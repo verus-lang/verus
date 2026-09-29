@@ -398,7 +398,6 @@ pub fn run_verus_with_crate_args(
     let mut no_external_by_default = false;
     let mut is_core = false;
     let mut use_internal_test_mode = true;
-    let mut allow_hand_written_internal_attrs = false;
     let mut crate_name = "test_crate";
 
     for option in options.iter() {
@@ -430,16 +429,14 @@ pub fn run_verus_with_crate_args(
             verus_args.push("--no-report-long-running".to_string());
         } else if *option == "--no-cheating" {
             verus_args.push("--no-cheating".to_string());
-        } else if *option == "--no-trait-conflicts" {
-            verus_args.push("--no-trait-conflicts".to_string());
+        } else if option.starts_with("--emit-trust-manifest=") {
+            verus_args.push(option.to_string());
         } else if *option == "--output-json" {
             verus_args.push("--output-json".to_string());
         } else if *option == "--incremental" {
             // mimic cargo's default for dev builds
             verus_args.push("-C".to_string());
             verus_args.push(format!("incremental={}", test_dir.join("incremental").display()));
-        } else if *option == "--time" {
-            verus_args.push("--time".to_string());
         } else if *option == "vstd" {
             // ignore
         } else if *option == "-V allow-inline-air" {
@@ -468,8 +465,6 @@ pub fn run_verus_with_crate_args(
             is_core = true;
         } else if *option == "--disable-internal-test-mode" {
             use_internal_test_mode = false;
-        } else if *option == "--allow-hand-written-internal-attrs" {
-            allow_hand_written_internal_attrs = true;
         } else if *option == "no-bv-simplify" {
             verus_args.push("-V".to_string());
             verus_args.push("no-bv-simplify".to_string());
@@ -491,9 +486,6 @@ pub fn run_verus_with_crate_args(
         } else {
             panic!("option '{}' not recognized by test harness", option);
         }
-    }
-    if allow_hand_written_internal_attrs {
-        verus_args.insert(0, "--internal-test-allow-hand-written-internal-attrs".to_string());
     }
     if use_internal_test_mode {
         verus_args.insert(0, "--internal-test-mode".to_string());
@@ -583,8 +575,7 @@ pub fn run_verus_with_crate_args(
         ]);
     }
 
-    // with `--is-core`, vstd is embedded (or not) by the test itself
-    if !import_vstd && !is_core {
+    if !import_vstd {
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
     }
 
