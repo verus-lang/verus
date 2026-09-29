@@ -1746,3 +1746,24 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // an impl with an anonymous lifetime (`impl Deref for Wrap<'_, T>`): the proxy makes the
+    // lifetime early-bound with an outlives bound (`T: 'b`), which does not count as a trait bound
+    #[test] assume_specification_outlives_bound code! {
+        use vstd::prelude::*;
+        pub struct Wrap<'b, T: ?Sized>(pub &'b T);
+        impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.0 }
+        }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
+            pub assume_specification<'a, 'b, T: ?Sized + 'b>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'a T;
+            fn test<'b>(r: &Wrap<'b, u8>) -> u8 { **r }
+        }
+    } => Ok(())
+}
