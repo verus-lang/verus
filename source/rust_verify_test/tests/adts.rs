@@ -234,10 +234,80 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] test_no_empty_enums verus_code! {
+    // a zero-arm match on an exec or proof value of an empty enum is unreachable
+    #[test] test_empty_enums verus_code! {
+        use vstd::prelude::*;
         enum Empty {
         }
-    } => Err(err) => assert_vir_error_msg(err, "datatype must have at least one non-recursive variant")
+        fn f(v: Empty) -> (x: u32) ensures x == 7 { match v {} }
+        fn g(r: Result<u32, Empty>) -> (x: u32) ensures r is Ok ==> x == r->Ok_0 {
+            match r { Ok(x) => x, Err(e) => match e {} }
+        }
+        proof fn p(tracked v: Empty) ensures false { match v {} }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // spec code treats `Empty` as inhabited, so `Err` stays possible
+    #[test] test_empty_enum_result_not_known_ok verus_code! {
+        enum Empty {
+        }
+        fn no_false(r: Result<u32, Empty>) {
+            assert(r is Ok); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // rustc accepts `match s {}`, as `S` has a field of an uninhabited type, but proof code
+    // can build an `S` because that field is ghost
+    #[test] test_empty_match_on_struct_with_ghost_field_rejected verus_code! {
+        use vstd::prelude::*;
+        enum Empty {
+        }
+        tracked struct S {
+            ghost g: Empty,
+        }
+        proof fn test() ensures false {
+            let tracked s = S { g: arbitrary() };
+            match s {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a match with no arms is supported only on a value of type `!` or of an enum with no variants")
+}
+
+test_verify_one_file! {
+    // a tuple with an empty enum component is not an empty enum either
+    #[test] test_empty_match_on_tuple_rejected verus_code! {
+        enum Empty {
+        }
+        fn f(t: (Empty, u32)) -> u32 {
+            match t {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a match with no arms is supported only on a value of type `!` or of an enum with no variants")
+}
+
+test_verify_one_file! {
+    // the same for an enum whose only variant has a ghost field of an uninhabited type
+    #[test] test_empty_match_on_variant_with_ghost_field_rejected verus_code! {
+        use vstd::prelude::*;
+        enum Empty {
+        }
+        tracked enum E {
+            G { ghost g: Empty },
+        }
+        proof fn test() ensures false {
+            let tracked e = E::G { g: arbitrary() };
+            match e {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a match with no arms is supported only on a value of type `!` or of an enum with no variants")
+}
+
+test_verify_one_file! {
+    #[test] test_empty_enum_spec_match_rejected verus_code! {
+        enum Empty {
+        }
+        spec fn s(v: Empty) -> int { match v {} }
+    } => Err(err) => assert_vir_error_msg(err, "match must have at least one arm")
 }
 
 test_verify_one_file! {
