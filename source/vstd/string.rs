@@ -181,6 +181,17 @@ pub trait ExPattern: Sized {
 
     /// Byte-offset version of `matches_at`.
     spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool;
+
+    type Searcher<'a>: core::str::pattern::Searcher<'a>;
+
+    fn into_searcher(self, haystack: &str) -> (r: Self::Searcher<'_>)
+        ensures
+            self.obeys_pattern_spec() ==> searcher_built_from(
+                r,
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+            ),
+    ;
 }
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
@@ -411,6 +422,454 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::rfind::<P> ](
             }
         },
 ;
+
+/// Byte offset `k` of `chars`' UTF-8 encoding is a char boundary.
+pub open spec fn is_char_offset(chars: Seq<char>, k: int) -> bool {
+    exists|i: int| 0 <= i <= chars.len() && #[trigger] encode_utf8(chars.subrange(0, i)).len() == k
+}
+
+/// `searcher.haystack()` returns the haystack the searcher was built on.
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_haystack_is(r: &str, haystack: Seq<char>) -> bool {
+    r@ == haystack
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn searcher_haystack_is(r: &str, haystack: Seq<char>) -> bool;
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+pub struct ExSearchStep(core::str::pattern::SearchStep);
+
+// A searcher's state: the haystack, the unsearched byte window [front, back), and whether an
+// empty match at `front`/`back` was already returned (only the empty `&str` pattern has those).
+// Double-ended searchers share the window between both directions. `StrSearcher` doesn't (its
+// forward and backward searches ignore each other's cursor), so a direction is exact only while
+// the other one is unused.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(SearcherSpec via SearcherSpecImpl)]
+pub unsafe trait ExSearcher<'a> {
+    type ExternalTraitSpecificationFor: core::str::pattern::Searcher<'a>;
+
+    /// When false, the methods below give no guarantees.
+    spec fn obeys_searcher_spec(&self) -> bool;
+
+    spec fn haystack_view(&self) -> Seq<char>;
+
+    /// The pattern matches bytes [start, end) of the haystack.
+    spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    spec fn front(&self) -> int;
+
+    spec fn back(&self) -> int;
+
+    spec fn front_empty_match_done(&self) -> bool;
+
+    spec fn back_empty_match_done(&self) -> bool;
+
+    spec fn is_double_ended(&self) -> bool;
+
+    fn haystack(&self) -> (r: &'a str)
+        ensures
+            self.obeys_searcher_spec() ==> searcher_haystack_is(r, self.haystack_view()),
+    ;
+
+    fn next(&mut self) -> (r: core::str::pattern::SearchStep)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+                &&& r matches core::str::pattern::SearchStep::Match(a, b) ==> old(
+                    self,
+                ).searcher_matches_at(a as int, b as int)
+            },
+    ;
+
+    fn next_match(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+                &&& r matches Some((a, b)) ==> old(self).searcher_matches_at(a as int, b as int)
+                &&& r is Some ==> final(self).back_empty_match_done() == old(
+                    self,
+                ).back_empty_match_done()
+            },
+            // The leftmost match in the window not already returned.
+            old(self).obeys_searcher_spec() && (old(self).is_double_ended() || (old(self).back()
+                == encode_utf8(old(self).haystack_view()).len() && !old(
+                self,
+            ).back_empty_match_done())) ==> {
+                let s = old(self);
+                // An empty match already returned at either cursor (only the empty `&str`
+                // pattern sets these flags; for the other searchers they stay false).
+                let returned = |k: int, e: int|
+                    k == e && ((s.front_empty_match_done() && k == s.front()) || (
+                    s.back_empty_match_done() && e == s.back()));
+                match r {
+                    Some((a, b)) => {
+                        &&& s.front() <= a <= b <= s.back()
+                        &&& !returned(a as int, b as int)
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k < a && k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).front() == b
+                        &&& final(self).front_empty_match_done() == (a == b)
+                    },
+                    // The empty-match flags are left unconstrained on `None`: `StrSearcher`'s
+                    // two directions share one `is_finished`, so a later call on the other side
+                    // can return `None` even though its own flag is still unset.
+                    None => {
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).front() == s.back()
+                    },
+                }
+            },
+    ;
+
+    fn next_reject(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+            },
+    ;
+}
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_trait_specification]
+pub unsafe trait ExReverseSearcher<'a>: core::str::pattern::Searcher<'a> {
+    type ExternalTraitSpecificationFor: core::str::pattern::ReverseSearcher<'a>;
+
+    fn next_back(&mut self) -> (r: core::str::pattern::SearchStep)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+                &&& r matches core::str::pattern::SearchStep::Match(a, b) ==> old(
+                    self,
+                ).searcher_matches_at(a as int, b as int)
+            },
+    ;
+
+    fn next_match_back(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+                &&& r matches Some((a, b)) ==> old(self).searcher_matches_at(a as int, b as int)
+                &&& r is Some ==> final(self).front_empty_match_done() == old(
+                    self,
+                ).front_empty_match_done()
+            },
+            // The rightmost match in the window not already returned.
+            old(self).obeys_searcher_spec() && (old(self).is_double_ended() || (old(self).front()
+                == 0 && !old(self).front_empty_match_done())) ==> {
+                let s = old(self);
+                // An empty match already returned at either cursor (only the empty `&str`
+                // pattern sets these flags; for the other searchers they stay false).
+                let returned = |k: int, e: int|
+                    k == e && ((s.front_empty_match_done() && k == s.front()) || (
+                    s.back_empty_match_done() && e == s.back()));
+                match r {
+                    Some((a, b)) => {
+                        &&& s.front() <= a <= b <= s.back()
+                        &&& !returned(a as int, b as int)
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            a < k && k <= e <= s.back() && s.searcher_matches_at(k, e) ==> returned(
+                                k,
+                                e,
+                            )
+                        &&& final(self).back() == a
+                        &&& final(self).back_empty_match_done() == (a == b)
+                    },
+                    // The empty-match flags are left unconstrained on `None`: `StrSearcher`'s
+                    // two directions share one `is_finished`, so a later call on the other side
+                    // can return `None` even though its own flag is still unset.
+                    None => {
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).back() == s.front()
+                    },
+                }
+            },
+    ;
+
+    fn next_reject_back(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+            },
+    ;
+}
+
+// Each searcher type's state is uninterpreted; `into_searcher` (in `ExPattern`) ties it to the
+// haystack and the pattern it was built from.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharSearcher<'a>(core::str::pattern::CharSearcher<'a>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStrSearcher<'a, 'b>(core::str::pattern::StrSearcher<'a, 'b>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharArraySearcher<'a, const N: usize>(core::str::pattern::CharArraySearcher<'a, N>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharArrayRefSearcher<'a, 'b, const N: usize>(
+    core::str::pattern::CharArrayRefSearcher<'a, 'b, N>,
+);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharSliceSearcher<'a, 'b>(core::str::pattern::CharSliceSearcher<'a, 'b>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(F)]
+pub struct ExCharPredicateSearcher<'a, F: FnMut(char) -> bool>(
+    core::str::pattern::CharPredicateSearcher<'a, F>,
+);
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a> SearcherSpecImpl<'a> for core::str::pattern::CharSearcher<'a> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b> SearcherSpecImpl<'a> for core::str::pattern::StrSearcher<'a, 'b> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    uninterp spec fn front_empty_match_done(&self) -> bool;
+
+    uninterp spec fn back_empty_match_done(&self) -> bool;
+
+    open spec fn is_double_ended(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, const N: usize> SearcherSpecImpl<'a> for core::str::pattern::CharArraySearcher<'a, N> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b, const N: usize> SearcherSpecImpl<'a> for core::str::pattern::CharArrayRefSearcher<
+    'a,
+    'b,
+    N,
+> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b> SearcherSpecImpl<'a> for core::str::pattern::CharSliceSearcher<'a, 'b> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, F: FnMut(char) -> bool> SearcherSpecImpl<'a> for core::str::pattern::CharPredicateSearcher<
+    'a,
+    F,
+> {
+    uninterp spec fn obeys_searcher_spec(&self) -> bool;
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+/// A freshly built searcher over `haystack`: the whole haystack unsearched, no match returned.
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_fresh<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+) -> bool {
+    &&& SearcherSpec::haystack_view(&s) == haystack@
+    &&& SearcherSpec::front(&s) == 0
+    &&& SearcherSpec::back(&s) == haystack.spec_bytes().len()
+    &&& !SearcherSpec::front_empty_match_done(&s)
+    &&& !SearcherSpec::back_empty_match_done(&s)
+}
+
+/// `s` is a fresh searcher over `haystack` for a pattern whose byte matches are `matches`.
+/// Searchers only stop at char boundaries, which matters only for the empty `&str` pattern.
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+) -> bool {
+    &&& searcher_fresh(s, haystack)
+    &&& SearcherSpec::obeys_searcher_spec(&s)
+    &&& forall|i: int, j: int| #[trigger]
+        SearcherSpec::searcher_matches_at(&s, i, j) == (matches(haystack.spec_bytes(), i, j) && (i
+            == j ==> is_char_offset(haystack@, i)))
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+) -> bool;
 
 #[cfg(not(verus_verify_core))]
 pub assume_specification[ str::from_utf8_unchecked ](v: &[u8]) -> (res: &str)
