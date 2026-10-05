@@ -52,6 +52,39 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] pin_box_unsize verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+        use vstd::std_specs::pin::PinAdditionalFns;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 { 4 }
+        }
+
+        fn shape() -> Pin<Box<dyn Shape>> {
+            Box::pin(Square)
+        }
+
+        fn slice() -> Pin<Box<[u8]>> {
+            Box::pin([1u8, 2, 3])
+        }
+
+        fn pinned(x: u8) {
+            let b = Box::pin(x);
+            assert(*b.pointer() == x);
+        }
+
+        fn unsized_is_opaque() {
+            let b: Pin<Box<[u8]>> = Box::pin([1u8, 2, 3]);
+            assert(b.pointer()@.len() == 3); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+test_verify_one_file! {
     #[test] pin_new_unchecked_ok verus_code! {
         use vstd::prelude::*;
         use vstd::std_specs::pin::{PinAdditionalFns, PinAdditionalSpecFns};
