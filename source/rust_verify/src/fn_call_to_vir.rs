@@ -101,7 +101,7 @@ pub(crate) fn fn_call_to_vir<'tcx>(
 
             let arg_ty = bctx.types.expr_ty_adjusted(args[0]);
             let vir_arg = mk_one_vir_arg(bctx, expr.span, &args)?;
-            let vir_place = ExprOrPlace::Expr(vir_arg).to_place(bctx, expr.span, arg_ty)?;
+            let vir_place = ExprOrPlace::Expr(vir_arg).to_place(bctx, args[0], arg_ty)?;
 
             let ty = match arg_ty.kind() {
                 TyKind::Ref(_, t, Mutability::Not) => t,
@@ -1778,7 +1778,7 @@ fn verus_item_to_vir<'tcx, 'a>(
                     let cast_to = crate::rust_to_vir_expr::expr_cast_enum_int_to_vir(
                         bctx,
                         args[0],
-                        source_vir0.to_place(bctx, expr.span, source_vir0_ty)?,
+                        source_vir0.to_place(bctx, args[0], source_vir0_ty)?,
                         mk_expr,
                         bctx.types.expr_ty_adjusted(args[0]),
                     )?;

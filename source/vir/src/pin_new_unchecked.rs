@@ -294,7 +294,8 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
             | ExprX::Old(_)
             | ExprX::ForcePureAndNonProphetic(..)
             | ExprX::Await(_)
-            | ExprX::ShrRefStructWrap(..) => {}
+            | ExprX::ShrRefStructWrap(..)
+            | ExprX::Drop(_) => {}
         }
         self.visit_expr_rec(expr)
     }
