@@ -102,6 +102,69 @@ test_verify_one_file! {
             let res: Option<u32> = opt.cloned();
             assert(res.is_none());
         }
+
+        fn clone_from_transitions() {
+            let mut dest: Option<u64> = None;
+            dest.clone_from(&None);
+            assert(dest == None::<u64>);
+            dest.clone_from(&Some(7));
+            assert(dest == Some(7u64));
+            dest.clone_from(&Some(9));
+            assert(dest == Some(9u64));
+            dest.clone_from(&None);
+            assert(dest == None::<u64>);
+        }
+
+        fn clone_from_nested_vec_box() {
+            let source: Option<Vec<Box<u64>>> = Some(vec![Box::new(7)]);
+            let mut dest: Option<Vec<Box<u64>>> = Some(vec![Box::new(1), Box::new(2)]);
+            dest.clone_from(&source);
+            let v = dest.unwrap();
+            assert(v@.len() == 1);
+            assert(*v@[0] == 7);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] clone_from_uses_previous_destination verus_code! {
+        use vstd::prelude::*;
+
+        pub struct Toggle { pub bit: bool }
+        impl Clone for Toggle {
+            fn clone(&self) -> (result: Self)
+                ensures result.bit == self.bit,
+            {
+                Toggle { bit: self.bit }
+            }
+
+            fn clone_from(&mut self, source: &Self)
+                ensures final(self).bit == (old(self).bit != source.bit),
+            {
+                self.bit = self.bit != source.bit;
+            }
+        }
+
+        // When the override would flip the bit, only the copy branch allows the source.
+        proof fn cloned_from_allows_copy(source: Toggle, previous: Toggle)
+            requires previous.bit,
+            ensures
+                cloned_from(source, previous, source),
+                !strictly_cloned_from(source, previous, source),
+        {}
+
+        fn option() {
+            let source = Some(Toggle { bit: true });
+            let mut dest = Some(Toggle { bit: true });
+            dest.clone_from(&source);
+            assert(!dest.unwrap().bit);
+            dest.clone_from(&source);
+            assert(dest.unwrap().bit);
+
+            let mut fresh: Option<Toggle> = None;
+            fresh.clone_from(&source);
+            assert(fresh.unwrap().bit);
+        }
     } => Ok(())
 }
 

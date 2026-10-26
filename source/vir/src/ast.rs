@@ -2057,6 +2057,9 @@ pub struct TraitImplX {
     pub owning_module: Option<Path>,
     // Not declared directly to Verus, but imported based on related traits and types:
     pub auto_imported: bool,
+    /// Trait defaults this impl inherits. For Rust impls, rustc confirms that the
+    /// selected item is final. Synthesized empty extension impls inherit all defaults.
+    pub inherited_default_methods: Arc<Vec<Fun>>,
     // Is a blanket implementation declared by external_trait_extension:
     pub external_trait_blanket: bool,
     // Not verified by Verus: auto_imported, or declared via assume_specification on its methods
