@@ -1245,6 +1245,7 @@ fn add_fndef_axioms_to_function(
                 trait_typ_arg_impls: Spanned::new(function.span.clone(), Arc::new(vec![])),
                 owning_module: None,
                 auto_imported: true,
+                inherited_default_methods: Arc::new(vec![]),
                 external_trait_blanket: false,
                 is_unsafe: false,
             };
@@ -1580,6 +1581,7 @@ fn add_tuple_auto_impl(
         trait_typ_arg_impls: Spanned::new(ctx.no_span.clone(), Arc::new(vec![])),
         owning_module: None,
         auto_imported: true,
+        inherited_default_methods: Arc::new(vec![]),
         external_trait_blanket: false,
         is_unsafe: false,
     };
@@ -1780,6 +1782,7 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
             trait_typ_arg_impls: Spanned::new(ctx.no_span.clone(), Arc::new(vec![])),
             owning_module: None,
             auto_imported: true,
+            inherited_default_methods: Arc::new(vec![]),
             external_trait_blanket: false,
             is_unsafe: false,
         };

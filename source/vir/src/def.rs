@@ -439,6 +439,13 @@ pub(crate) fn trait_default_name(default_fun: &Fun) -> Fun {
     })
 }
 
+/// Extracts the unqualified method name from a name produced by
+/// [`trait_inherit_default_name`].
+pub fn trait_inherit_default_method_name(fun: &Fun) -> Option<&str> {
+    let last = fun.path.segments.last()?.name()?;
+    last.split_once(TRAIT_DEFAULT_SEPARATOR).map(|(_, method)| method)
+}
+
 pub fn trait_inherit_default_name(default_fun: &Fun, impl_path: &Path) -> Fun {
     let path = (**impl_path).clone();
     let mut segments = (*path.segments).clone();

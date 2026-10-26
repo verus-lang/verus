@@ -1221,6 +1221,12 @@ test_verify_one_file! {
             }
         }
 
+        // An auto-imported impl also gets the default spec bodies from TSpec.
+        #[verifier::external]
+        impl T<u8> for i16 {
+            fn f(&self, _: u8) -> bool { false }
+        }
+
         // impl of TSpecImpl that overrides some, but not all, of the defaults
         impl T<u8> for u32 {
             fn f(&self, a: u8) -> bool {
@@ -1254,6 +1260,7 @@ test_verify_one_file! {
         proof fn test(x: X<u16>, u: u32, v: u64) {
             assert(!TSpec::<u8>::obeys(&x));
             assert(!TSpec::<u8>::g(&x, 3u8, 5int));
+            assert(!TSpec::<u8>::g(&0i16, 3u8, 5int));
             assert(TSpec::<u8>::obeys(&u));
             assert(TSpec::<u8>::g(&u, 3u8, true));
             assert(TSpec::<u8>::req(&u) == 7);
