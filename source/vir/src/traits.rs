@@ -797,6 +797,7 @@ pub(crate) fn trait_method_impl_shell(
         atomic_update: None,
         mask_spec: None,
         unwind_spec: None,
+        unwind_ensure: Arc::new(vec![]),
         item_kind: method.x.item_kind,
         attrs: Arc::new(crate::ast::FunctionAttrsX::default()),
         body: None,
@@ -2093,6 +2094,7 @@ fn check_dyn_spec(f: &Function) -> Result<(), ()> {
         mask_spec,
         atomic_update,
         unwind_spec,
+        unwind_ensure,
         item_kind: _,
         attrs: _,
         body: _,
@@ -2116,6 +2118,7 @@ fn check_dyn_spec(f: &Function) -> Result<(), ()> {
     if let Some(unwind_spec) = unwind_spec {
         visitor.visit_unwind_spec(unwind_spec)?;
     }
+    visitor.visit_exprs(unwind_ensure)?;
     Ok(())
 }
 
