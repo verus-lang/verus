@@ -1162,3 +1162,16 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cyclic dependency")
 }
+
+test_verify_one_file! {
+    // a `returns` clause is an `ensures` clause
+    #[test] test_impls_cannot_extend_spec_no_add_returns verus_code! {
+        trait T {
+            #[verifier::impls_cannot_extend_spec]
+            fn e() -> u8;
+        }
+        impl T for u8 {
+            fn e() -> u8 returns 3u8 { 3 }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`")
+}
