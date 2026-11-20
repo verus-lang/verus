@@ -65,15 +65,18 @@ impl<V, T: Future<Output = V>> FutureAdditionalSpecFns<V> for T {
     uninterp spec fn awaited(&self) -> bool;
 }
 
-// Do not call this function. Call the regular Rust `await` keyword instead.
+#[verifier::external_type_specification]
 #[verifier::external_body]
-fn exec_await<F: Future>(
+pub struct ExResumeTy(core::future::ResumeTy);
+
+pub assume_specification<'a, 'b>[ core::future::get_context ](cx: core::future::ResumeTy) -> &'a mut Context<'b>;
+
+// Do not call this function. This models the `yield` in the desugaring of the `await` keyword.
+#[verifier::external_body]
+fn exec_yield<Y, R>(
     #[allow(unused_variables)]
-    future: F,
-) -> (ret: F::Output)
-    ensures
-        future.awaited() == true,
-        future.obeys_future_laws() ==> ret == future@,
+    y: Y,
+) -> R
     opens_invariants any
 {
     unimplemented!()

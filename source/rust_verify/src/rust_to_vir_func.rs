@@ -419,6 +419,7 @@ fn mk_bctx<'tcx>(
         in_postcondition: false,
         in_old: false,
         in_explicit_prophecy_node: false,
+        in_await_desugar: false,
         params: std::rc::Rc::new(vec![param_names]),
         header_setting: HeaderSetting::Fn,
         external_opaque_type_map,
@@ -440,7 +441,10 @@ fn body_to_vir<'tcx>(
     params: &[vir::ast::Param],
     external_opaque_type_map: Option<HashMap<Path, Path>>,
     is_async: bool,
-) -> Result<(vir::ast::Expr, Vec<(vir::ast::Stmt, vir::ast::Stmt)>, BodyCtxt<'tcx>), VirErr> {
+) -> Result<
+    (vir::ast::Expr, Vec<(vir::ast::Stmt, vir::ast::Stmt)>, Option<vir::ast::Stmt>, BodyCtxt<'tcx>),
+    VirErr,
+> {
     let param_names = params.iter().map(|p| p.x.name.clone()).collect();
     let bctx = mk_bctx(
         ctxt,
@@ -456,6 +460,8 @@ fn body_to_vir<'tcx>(
     let body_expr =
         if is_async { extract_desugared_async_body(&bctx.ctxt, body)? } else { &body.value };
     let e = expr_to_vir_consume(&bctx, body_expr)?;
+    let task_context_decl =
+        if is_async { Some(async_task_context_decl(&bctx, body)?) } else { None };
 
     bctx.push_body_erasure(
         fun_id.expect_local(),
@@ -492,12 +498,52 @@ fn body_to_vir<'tcx>(
 
     if external_body {
         match &e.x {
-            vir::ast::ExprX::NeverToAny(e) => Ok((e.clone(), param_decls, bctx)),
-            _ => Ok((e, param_decls, bctx)),
+            vir::ast::ExprX::NeverToAny(e) => Ok((e.clone(), param_decls, task_context_decl, bctx)),
+            _ => Ok((e, param_decls, task_context_decl, bctx)),
         }
     } else {
-        Ok((e, param_decls, bctx))
+        Ok((e, param_decls, task_context_decl, bctx))
     }
+}
+
+/// The body of an async function is a coroutine closure `|mut _task_context: ResumeTy| ...`.
+/// The desugared `.await` expressions read and assign `_task_context`, so declare it
+/// (uninitialized, so its initial value is arbitrary) at the start of the async function's body.
+fn async_task_context_decl<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    body: &Body<'tcx>,
+) -> Result<vir::ast::Stmt, VirErr> {
+    let param = match body.value.kind {
+        rustc_hir::ExprKind::Closure(cls) => {
+            let closure_body = crate::rust_to_vir_func::find_body(&bctx.ctxt, &cls.body);
+            match closure_body.params {
+                [param] => param,
+                _ => {
+                    return crate::util::internal_err_span(
+                        body.value.span,
+                        "async function desugared closure should have one parameter".to_string(),
+                    );
+                }
+            }
+        }
+        _ => {
+            return crate::util::internal_err_span(
+                body.value.span,
+                "async function desugared body is not a closure".to_string(),
+            );
+        }
+    };
+    let pattern = crate::rust_to_vir_expr::pattern_to_vir(bctx, param.pat)?;
+    Ok(bctx.spanned_new(
+        param.pat.span,
+        vir::ast::StmtX::Decl {
+            pattern,
+            mode: Some((Mode::Exec, vir::ast::DeclProph::Default)),
+            init: None,
+            els: None,
+            assert_irrefutable: false,
+        },
+    ))
 }
 
 pub(crate) fn extract_desugared_async_body<'tcx>(
@@ -2029,7 +2075,7 @@ pub(crate) fn check_item_fn<'tcx>(
             return err_span(sig.span, "`reveal_group` must have body");
         };
         let body = find_body(ctxt, body_id);
-        let (vir_body, _, _) = body_to_vir(
+        let (vir_body, _, _, _) = body_to_vir(
             ctxt,
             id,
             body_id,
@@ -2265,7 +2311,7 @@ pub(crate) fn check_item_fn<'tcx>(
         }
     }
 
-    if path == vir::def::exec_await_path() {
+    if path == vir::def::exec_yield_path() {
         visibility.restricted_to = None;
     }
 
@@ -2448,7 +2494,7 @@ pub(crate) fn finish_function<'tcx>(
             let body = find_body(ctxt, body_id);
             let external_body = vattrs.external_body || vattrs.external_fn_specification;
 
-            let (mut vir_body, param_decls, bctx) = body_to_vir(
+            let (mut vir_body, param_decls, task_context_decl, bctx) = body_to_vir(
                 ctxt,
                 body_def_id,
                 body_id,
@@ -2465,6 +2511,13 @@ pub(crate) fn finish_function<'tcx>(
             let mut header =
                 vir::headers::read_header(&mut vir_body, &vir::headers::HeaderAllows::All)?;
             add_param_decls(&bctx, sig.span, &mut header, &mut vir_body, param_decls)?;
+            if let Some(decl) = task_context_decl {
+                vir_body = bctx.ctxt.spanned_typed_new_vir(
+                    &vir_body.span,
+                    &vir_body.typ,
+                    vir::ast::ExprX::Block(Arc::new(vec![decl]), Some(vir_body.clone())),
+                );
+            }
             (Some(vir_body), header, Some(body.value.hir_id), Some(bctx))
         }
         CheckItemFnEither::ParamNames(_params) => {
@@ -3587,7 +3640,7 @@ pub(crate) fn finish_const_or_static<'tcx>(
     } = function.x.clone();
 
     let body = find_body(ctxt, &body_id);
-    let (mut vir_body, _, bctx) = body_to_vir(
+    let (mut vir_body, _, _, bctx) = body_to_vir(
         ctxt,
         id,
         &body_id,

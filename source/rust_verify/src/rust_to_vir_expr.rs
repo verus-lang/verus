@@ -3638,17 +3638,32 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                 }
             }
         }
-        // This is a desugared `await` expression: `match IntoFuture::into_future(x) { ... }`.
-        // Keep the `into_future` call so that the awaited future is the one it returns.
-        ExprKind::Match(into_future, _arms, rustc_hir::MatchSource::AwaitDesugar) => {
-            let vir_expr = expr_to_vir_consume(bctx, into_future)?;
-            mk_expr(ExprX::Await(vir_expr))
-        }
-        ExprKind::Match(expr, arms, _match_source) => {
+        ExprKind::Match(expr, arms, match_source) => {
             let vir_place = expr_to_vir_place(bctx, expr)?;
             let vir_place = simplify_place_by_cancelling(&vir_place);
+            // A desugared `.await` is translated literally:
+            //   match IntoFuture::into_future(x) {
+            //       mut __awaitee => loop {
+            //           match unsafe { Future::poll(Pin::new_unchecked(&mut __awaitee),
+            //                                       get_context(_task_context)) } {
+            //               Poll::Ready(result) => break result,
+            //               Poll::Pending => {}
+            //           }
+            //           _task_context = yield ();
+            //       }
+            //   }
+            // The only difference from an ordinary match is that the loop is
+            // translated with `loop_isolation: false`.
+            let arm_bctx_await;
+            let arm_bctx = if *match_source == rustc_hir::MatchSource::AwaitDesugar {
+                arm_bctx_await = BodyCtxt { in_await_desugar: true, ..bctx.clone() };
+                &arm_bctx_await
+            } else {
+                bctx
+            };
             let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
             for arm in arms.iter() {
+                let bctx = arm_bctx;
                 let pattern = pattern_to_vir(bctx, &arm.pat)?;
                 let guard = match &arm.guard {
                     None => bctx.spanned_typed_new(
@@ -3668,7 +3683,19 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             let label = bctx.fresh_label(expr.hir_id, label);
             let allow_complex_invariants = allow_complex_invariants();
             let typ = typ_of_node_unadjusted(bctx, block.span, &block.hir_id)?;
-            let mut body = block_to_vir(bctx, block, &expr.span, &typ)?;
+            // The loop of a desugared `.await` (see ExprKind::Match above) is not isolated.
+            // It also has no `decreases` clause (polling may return `Pending` any number of
+            // times), so termination is assumed, as for any other exec call.
+            let loop_isolation = if bctx.in_await_desugar { false } else { loop_isolation };
+            let assume_termination = bctx.in_await_desugar || expr_vattrs.assume_termination;
+            let body_bctx_await;
+            let body_bctx = if bctx.in_await_desugar {
+                body_bctx_await = BodyCtxt { in_await_desugar: false, ..bctx.clone() };
+                &body_bctx_await
+            } else {
+                bctx
+            };
+            let mut body = block_to_vir(body_bctx, block, &expr.span, &typ)?;
             let mut header =
                 vir::headers::read_header(&mut body, &vir::headers::HeaderAllows::Loop)?;
             let allow_no_decreases = expr_vattrs.assume_termination
@@ -3703,7 +3730,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     loop_isolation,
                     allow_complex_invariants,
                     is_for_loop: expr_vattrs.for_loop,
-                    assume_termination: expr_vattrs.assume_termination,
+                    assume_termination,
                     label,
                     cond: None,
                     body,
@@ -4082,7 +4109,10 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
         ExprKind::Let(..) => {
             unsupported_err!(expr.span, format!("`let` expressions in conditions"))
         }
-        ExprKind::Yield(..) => unsupported_err!(expr.span, format!("yield expressions")),
+        ExprKind::Yield(e, _yield_source) => {
+            let vir_expr = expr_to_vir_consume(bctx, e)?;
+            mk_expr(ExprX::Yield(vir_expr))
+        }
         ExprKind::InlineAsm(..) => unsupported_err!(expr.span, format!("inline-asm expressions")),
         ExprKind::Err(..) => {
             unsupported_err!(expr.span, format!("expressions that failed to type-check"))

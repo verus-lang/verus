@@ -296,7 +296,7 @@ fn outer_reason_by_expr_kind(e: &Expr) -> Option<OuterProphReason> {
             | ExprX::InvMask(..)
             | ExprX::Old(..)
             | ExprX::ForcePureAndNonProphetic(..)
-            | ExprX::Await(..)
+            | ExprX::Yield(..)
         => None,
         ExprX::NonSpecClosure { .. } => Some(OuterProphReason::NonSpecClosure),
         ExprX::Loop { source, .. } => match source {
@@ -3789,7 +3789,7 @@ fn check_expr(
             }
             Ok((Mode::Spec, proph))
         }
-        ExprX::Await(e) => {
+        ExprX::Yield(e) => {
             match (ctxt.fun_mode, outer_mode) {
                 (Mode::Proof, _) | (Mode::Spec, _) => {
                     return Err(error(&expr.span, "cannot await from non-exec code"));
