@@ -2956,6 +2956,28 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             if types_equal(source_vir_ty, &to_vir_ty) {
                 return Ok(ExprOrPlace::Expr(source_vir_expr));
             }
+            // An identity cast of a shared reference (`s as &str`, `x as &[u16]`): rustc
+            // reborrows the source (`&*s`), whose VIR type then has an extra `&`. The cast does
+            // nothing, so it is the source without that adjustment.
+            {
+                let unadjusted_ty = bctx.types.expr_ty(source);
+                let to_ty = bctx.types.expr_ty(expr);
+                if matches!(to_ty.kind(), TyKind::Ref(_, _, Mutability::Not))
+                    && tcx.erase_and_anonymize_regions(unadjusted_ty)
+                        == tcx.erase_and_anonymize_regions(to_ty)
+                {
+                    let e = expr_to_vir_with_adjustments(
+                        bctx,
+                        source,
+                        bctx.types.expr_adjustments(source),
+                        0,
+                    )?
+                    .consume(bctx, unadjusted_ty);
+                    if types_equal(&e.typ, &to_vir_ty) {
+                        return Ok(ExprOrPlace::Expr(e));
+                    }
+                }
+            }
 
             if let Some(expr) = maybe_do_ptr_cast(bctx, expr, source, &source_vir_expr)? {
                 return Ok(ExprOrPlace::Expr(expr));
