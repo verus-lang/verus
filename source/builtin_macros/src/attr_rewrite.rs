@@ -1133,14 +1133,8 @@ fn rewrite_with_expr(
     let mut compiled_call: Option<Expr> = None;
     if outputs.is_some() || inputs.len() > 0 {
         match expr {
-            syn::Expr::Call(_) => {
+            syn::Expr::Call(_) | syn::Expr::MethodCall(_) => {
                 compiled_call = Some(expr.clone());
-            }
-            syn::Expr::MethodCall(_) => {
-                compiled_call = Some(expr.clone());
-                let syn::Expr::MethodCall(method) = expr else { unreachable!() };
-                let name = &method.method;
-                method.method = syn::Ident::new(&format!("{VERIFIED}_{name}"), name.span());
             }
             syn::Expr::Try(syn::ExprTry { expr, .. }) => {
                 let call_with_spec = verus_syn::WithSpecOnExpr {
@@ -1283,10 +1277,10 @@ fn rewrite_unverified_func(
     fun.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
     fun.attrs.push(crate::syntax::mk_rust_attr_syn(span, "allow", quote! {non_snake_case}));
 
-    // In erase mode, we just keep the verified function with unimplemented!()
-    // since we do not need to verifying the function body and only unverified
-    // function is called in erase mode.
     if erase.erase() {
+        // In erase mode, we just keep the verified function with unimplemented!()
+        // since we do not need to verifying the function body and only unverified
+        // function is called in erase mode.
         fun.block.stmts.clear();
         fun.block.stmts.push(unimplemented);
     }
