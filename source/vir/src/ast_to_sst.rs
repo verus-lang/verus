@@ -3924,8 +3924,11 @@ pub(crate) fn expr_to_stm_opt(
         ExprX::ForcePureAndNonProphetic(_, e) => expr_to_stm_opt(ctx, state, e),
         ExprX::MatchGuardFreeze(scrutinee, body) => {
             let (stms, e) = expr_to_stm_opt(ctx, state, body)?;
-            let (stms0, scrutinee) = place_to_exp_pair(ctx, state, scrutinee)?;
-            assert!(stms0.len() == 0);
+            // Only the scrutinee's location is needed here, to find assignments to it in the
+            // guard. Its statements (the well-formedness checks of an index place, as for
+            // `match v[i]` with `v: &mut [T]`) were already emitted where the scrutinee was
+            // evaluated, before the guard, so they are not emitted again.
+            let (_stms0, scrutinee) = place_to_exp_pair(ctx, state, scrutinee)?;
             let loc = match scrutinee {
                 Maybe::Some((s, _, _)) => s,
                 Maybe::Never => panic!("Verus Internal Error: MatchGuardFreeze failed"),

@@ -1788,3 +1788,33 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "overloaded deref in pattern")
 }
+
+test_verify_one_file! {
+    // a match guard on an element of a `&mut` slice (unicode-bidi's resolve_weak): the
+    // scrutinee's place has well-formedness checks, which the guard's freeze does not repeat
+    #[test] match_guard_index_mut_slice verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Clone, Copy)]
+        pub enum Class { EN, L, R }
+
+        pub fn w7(classes: &mut [Class], i: usize, last_strong_is_l: bool)
+            requires i < old(classes).len(),
+            ensures
+                old(classes)[i as int] == Class::EN && last_strong_is_l ==> final(classes)[i as int] == Class::L,
+        {
+            match classes[i] {
+                Class::EN if last_strong_is_l => {
+                    classes[i] = Class::L;
+                }
+                _ => {}
+            }
+        }
+
+        pub fn out_of_bounds(classes: &mut [Class], i: usize, b: bool) {
+            match classes[i] { // FAILS
+                Class::EN if b => {}
+                _ => {}
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
