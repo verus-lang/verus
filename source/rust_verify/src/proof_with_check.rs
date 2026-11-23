@@ -6,7 +6,7 @@
 //! of `proof_with_callee`; `crate::rust_to_vir_expr::check_proof_with_callee` checks that
 //! the two calls agree after type checking, and [`check_proof_with_args`] checks that
 //! the two calls have the same arguments apart from the extra arguments.
-//! Counterpart lookup lives in [`crate::proof_with_ast_rewrite::ProofWithCtx::find_verified_counterpart`].
+//! Pre-type-check counterpart lookup lives in [`crate::proof_with_ast_rewrite`].
 
 use crate::attributes::{is_unverified_stub, is_verified_counterpart};
 use crate::context::BodyCtxt;
