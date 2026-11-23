@@ -68,6 +68,7 @@ pub struct ContextX<'tcx> {
     pub(crate) external_trait_extension_spec_to_impl: RefCell<HashMap<Path, Path>>,
     /// Cache of TSpec DefId -> TSpecImpl DefId (None if TSpec is not an extension trait)
     pub(crate) external_trait_extension_impl_def_ids: RefCell<HashMap<DefId, Option<DefId>>>,
+    pub(crate) proof_with: Arc<crate::proof_with_ast_rewrite::ProofWithCtx>,
 }
 
 /// Warnings and notes collected while translating HIR to VIR, waiting to be reported.
@@ -177,6 +178,7 @@ impl<'tcx> ContextX<'tcx> {
         verus_items: Arc<VerusItems>,
         no_vstd: bool,
         crate_name: CrateId,
+        proof_with: Arc<crate::proof_with_ast_rewrite::ProofWithCtx>,
     ) -> Self {
         ContextX {
             cmd_line_args,
@@ -191,6 +193,7 @@ impl<'tcx> ContextX<'tcx> {
             next_read_kind_id: AtomicU64::new(0),
             external_trait_extension_spec_to_impl: RefCell::new(HashMap::new()),
             external_trait_extension_impl_def_ids: RefCell::new(HashMap::new()),
+            proof_with,
         }
     }
 
