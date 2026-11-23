@@ -101,11 +101,10 @@ fn register_friendly_path_as_rust_name<'tcx>(
 }
 
 fn def_to_friendly_path_ident<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Segment {
-    let def_path = tcx.def_path(def_id);
-    match def_path.data.last().expect("unexpected empty impl path").data {
-        rustc_hir::definitions::DefPathData::ValueNs(name) => {
-            Segment::V(Arc::new(name.to_string()), 0)
-        }
+    let path = def_path_to_vir_path(tcx, tcx.def_path(def_id)).expect("unexpected empty impl path");
+    // A function declared with `with ..` is shown under its name in VIR.
+    match with_fn_path(tcx, def_id, path).last_segment() {
+        Segment::V(name, _) => Segment::V(name, 0),
         _ => panic!("unexpected name of impl"),
     }
 }
@@ -192,7 +191,81 @@ fn unchecked_def_id_to_vir_path<'tcx>(
         segments.push(if in_type_ns { Segment::T(last, 0) } else { Segment::V(last, 0) });
         return Some(Arc::new(PathX { krate: CrateId::Vstd, segments: Arc::new(segments) }));
     }
-    def_path_to_vir_path(tcx, tcx.def_path(def_id))
+    def_path_to_vir_path(tcx, tcx.def_path(def_id)).map(|p| with_fn_path(tcx, def_id, p))
+}
+
+/// Maps generated pairs so the verified counterpart, which holds the specification, retains
+/// the source name in VIR. This keeps diagnostics, `--verify-function`, and profiler output
+/// aligned with the user's function rather than a generated counterpart name.
+///
+/// Attribute markers disambiguate user-written names that begin with `VERIFIED_PREFIX`.
+/// Definitions and call sites both pass through this function, so the mapping cannot live only
+/// in `check_item_fn`. Trait-method specification items are separate items whose names embed
+/// the function name, so only the portion after their prefix is renamed.
+fn with_fn_path<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, path: Path) -> Path {
+    use rustc_hir::def::DefKind;
+    if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn) {
+        return path;
+    }
+    let Segment::V(name, disambiguator) = path.last_segment() else {
+        return path;
+    };
+    let (prefix, base) = match name.strip_prefix(vir::def::VERUS_SPEC) {
+        Some(rest) => (vir::def::VERUS_SPEC, rest),
+        None => ("", name.as_str()),
+    };
+    let attrs = def_attrs(tcx, def_id);
+    let renamed = if crate::attributes::is_verified_counterpart(attrs) {
+        let impl_prefix = in_impl_companion(tcx, def_id)
+            .then(|| base.strip_prefix(crate::attributes::VERIFIED_IMPL_PREFIX))
+            .flatten();
+        match impl_prefix.or_else(|| base.strip_prefix(crate::attributes::VERIFIED_PREFIX)) {
+            Some(base) => base.to_owned(),
+            None => return path,
+        }
+    } else if crate::attributes::is_unverified_stub(attrs) {
+        // The stub gives up its name whatever it is, so no user-written name can collide
+        // with it or with its counterpart.
+        format!("{}{base}", crate::attributes::UNVERIFIED_PREFIX)
+    } else {
+        return path;
+    };
+    path.replace_last(Segment::V(Arc::new(format!("{prefix}{renamed}")), disambiguator))
+}
+
+/// Does `with_fn_path` rename this function? Only the two halves of a `with ..` split
+/// are renamed; every other function keeps the name it is written with.
+pub(crate) fn is_with_fn_renamed<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
+    match def_path_to_vir_path(tcx, tcx.def_path(def_id)) {
+        Some(path) => with_fn_path(tcx, def_id, path.clone()).last_segment() != path.last_segment(),
+        None => false,
+    }
+}
+
+/// Is `def_id` a method of a trait that declares the specifications of overriding bodies,
+/// or of an implementation of such a trait? Only these counterparts carry
+/// `VERIFIED_IMPL_PREFIX`; any other name that starts with it was written by the user.
+fn in_impl_companion<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
+    use rustc_hir::def::DefKind;
+    let Some(parent) = tcx.opt_parent(def_id) else {
+        return false;
+    };
+    let trait_def_id = match tcx.def_kind(parent) {
+        DefKind::Trait => parent,
+        DefKind::Impl { of_trait: true } => tcx.impl_trait_id(parent),
+        _ => return false,
+    };
+    let attrs = def_attrs(tcx, trait_def_id);
+    crate::attributes::is_verified_impl_trait(attrs)
+        || crate::attributes::is_verified_impl_helper(attrs)
+}
+
+/// The attributes of any item, local or not.
+fn def_attrs<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx [rustc_hir::Attribute] {
+    match def_id.as_local() {
+        Some(local) => tcx.hir_attrs(tcx.local_def_id_to_hir_id(local)),
+        None => tcx.attrs_for_def(def_id),
+    }
 }
 
 fn def_path_to_vir_path<'tcx>(tcx: TyCtxt<'tcx>, def_path: DefPath) -> Option<Path> {

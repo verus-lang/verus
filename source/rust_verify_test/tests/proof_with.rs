@@ -1490,6 +1490,88 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_one_fails(err)
 }
 
+// --- `--verify-function` selects the counterpart ---
+
+test_verify_one_file_with_options! {
+    // The counterpart is named after the user's function, so `--verify-function` selects it.
+    #[test] test_verify_function_selects_counterpart
+        ["--verify-function test", "--verify-root"] => code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r =>
+            with Tracked(b): Tracked<u64>
+            requires b == 1,
+            ensures r == 3u64,
+        )]
+        fn test(a: u64) -> u64 {
+            a
+        }
+    } => Err(err) => assert_eq!(err.errors.len(), 1)
+}
+
+test_verify_one_file_with_options! {
+    // Likewise for an inherent method.
+    #[test] test_verify_function_selects_method_counterpart
+        ["--verify-function S::f", "--verify-root"] => code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 3u64, // FAILS
+            )]
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // Likewise for a trait method; only the named one of several `with` methods is verified.
+    #[test] test_verify_function_selects_trait_method_counterpart
+        ["--verify-function S::g", "--verify-root"] => code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait T {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<int>
+                ensures r == a,
+            )]
+            fn f(&self, a: u64) -> u64;
+
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 2, // FAILS
+            )]
+            fn g(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl T for S {
+            #[verus_spec(with Ghost(g): Ghost<int>)]
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn g(&self) -> u64 {
+                3
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 // --- The verified counterpart is not callable by hand ---
 //
 // It is only reachable through the function it belongs to, with `proof_with!`.
@@ -2020,4 +2102,81 @@ test_verify_crates! {
             }
         },
     ] => Ok(())
+}
+
+// Names that the `with` split generates for another function do not capture user
+// functions.
+
+test_verify_one_file! {
+    #[test] test_with_fn_names_like_generated_names code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<u64>
+            ensures r == 1,
+        )]
+        fn f() -> u64 {
+            1
+        }
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<u64>
+            ensures r == 2,
+        )]
+        fn IMPL_f() -> u64 {
+            2
+        }
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<u64>
+            ensures r == 3,
+        )]
+        fn _VERUS_VERIFIED_h() -> u64 {
+            3
+        }
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Ghost(0u64)}
+            let a = f();
+            proof_with!{Ghost(0u64)}
+            let b = IMPL_f();
+            proof_with!{Ghost(0u64)}
+            let c = _VERUS_VERIFIED_h();
+            proof!{ assert(a == 1 && b == 2 && c == 3); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // Block-local `with` functions in function and constant bodies.
+    #[test] test_with_fn_block_local code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r => ensures r == 1)]
+        fn outer() -> u64 {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u64>
+                ensures r == 1,
+            )]
+            fn f() -> u64 {
+                1
+            }
+
+            proof_with!{Ghost(0u64)}
+            f()
+        }
+
+        const C: u64 = {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u64>
+                ensures r == 2,
+            )]
+            fn f() -> u64 {
+                2
+            }
+
+            2
+        };
+    } => Ok(())
 }

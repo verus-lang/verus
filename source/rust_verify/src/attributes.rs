@@ -1068,6 +1068,8 @@ pub(crate) const VERIFIED_PREFIX: &str = "_VERUS_VERIFIED_";
 /// The proc macro uses this prefix for counterparts that carry an overriding impl's body.
 /// It extends `VERIFIED_PREFIX`, so it has to be stripped first where it applies.
 pub(crate) const VERIFIED_IMPL_PREFIX: &str = "_VERUS_VERIFIED_IMPL_";
+/// VIR uses this prefix for stubs after assigning the source name to their counterparts.
+pub(crate) const UNVERIFIED_PREFIX: &str = "_VERUS_UNVERIFIED_";
 
 pub(crate) fn is_unverified_stub(attrs: &[Attribute]) -> bool {
     parse_attrs_opt(attrs, None).into_iter().any(|a| matches!(a, Attr::UnverifiedStub))

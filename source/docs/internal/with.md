@@ -192,6 +192,21 @@ is rejected, since the executable call could not infer it.
 
 `proof_with_callee` ties the result types of the two copies.
 
+### What VIR sees
+
+The counterpart is what carries the specification, so it is the item VIR verifies. To
+keep diagnostics, `--verify-function` and profiler output naming the function the user
+wrote, `rust_to_vir_path::with_fn_path` swaps the two names on the way into VIR:
+
+```
+_VERUS_VERIFIED_f   ->  f
+f (the stub)        ->  _VERUS_UNVERIFIED_f
+```
+
+Both definitions and call sites pass through that mapping, and
+`rust_to_vir_impl::translate_impl_item` names an impl method after the renamed
+declaration so a trait method and its impls agree.
+
 ## The cases
 
 ### 1. Free function
@@ -335,7 +350,9 @@ method as the resolved target.
 In VIR, the helper trait itself is skipped, and `proof_with_to_vir::helper_impl_target`
 remaps the helper's implementation to an implementation of `_VERUS_VERIFIED_IMPL_TRAIT_Tr`
 with the arguments of the implemented `Tr` reference. Its methods take the visibility of
-the companion's declarations.
+the companion's declarations. Inside the impl companion and the helpers, `with_fn_path`
+strips `_VERUS_VERIFIED_IMPL_`, elsewhere `_VERUS_VERIFIED_`, so both counterparts map to
+the same VIR name and line up as an ordinary trait method and its implementation.
 `check_override_sig` rejects a helper method whose `with` clause does not match the
 declaration in `_VERUS_VERIFIED_IMPL_TRAIT_Tr` (`incompatible type for trait`), or has
 stricter lifetime requirements than it (`lifetime mismatch`, checked as rustc checks an
