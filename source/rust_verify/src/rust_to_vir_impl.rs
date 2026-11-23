@@ -1,6 +1,8 @@
+use crate::attributes::is_unverified_stub;
 use crate::automatic_derive::is_automatically_derived;
 use crate::context::Context;
 use crate::external::CrateItems;
+use crate::proof_with_check::def_attrs;
 use crate::rust_to_vir::State;
 use crate::rust_to_vir_base::{mid_ty_const_to_vir, mk_visibility};
 use crate::rust_to_vir_func::{CheckItemFnEither, FunctionOrConstInfo, check_item_fn};
@@ -119,6 +121,29 @@ fn find_inherited_default_methods<'tcx>(
     Arc::new(inherited_methods)
 }
 
+/// A helper implementation stands for an implementation of the companion `companion`,
+/// which Rust never implements, so it inherits each of the companion's methods it does
+/// not define.
+fn helper_inherited_methods<'tcx>(
+    ctxt: &Context<'tcx>,
+    impl_def_id: DefId,
+    companion: DefId,
+    trait_path: &Path,
+) -> Arc<Vec<Fun>> {
+    let tcx = ctxt.tcx;
+    let defined: Vec<_> =
+        tcx.associated_items(impl_def_id).in_definition_order().map(|item| item.name()).collect();
+    let inherited = tcx
+        .associated_items(companion)
+        .in_definition_order()
+        .filter(|item| matches!(item.kind, AssocKind::Fn { .. }) && !defined.contains(&item.name()))
+        .map(|item| {
+            let name = ctxt.def_id_to_vir_path(item.def_id).last_segment();
+            Arc::new(FunX { path: trait_path.push_segment(name) })
+        });
+    Arc::new(inherited.collect())
+}
+
 fn trait_impl_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
     span: rustc_span::Span,
@@ -154,14 +179,22 @@ fn trait_impl_to_vir<'tcx>(
         return Ok(None);
     }
 
-    let trait_ref = ctxt.tcx.impl_trait_ref(impl_def_id);
-    let trait_did = trait_ref.skip_binder().def_id;
+    let trait_ref = ctxt.tcx.impl_trait_ref(impl_def_id).skip_binder();
+    let helper_target = crate::proof_with_to_vir::helper_impl_target(
+        ctxt,
+        span,
+        impl_def_id,
+        trait_ref.def_id,
+        trait_ref.args,
+    )
+    .transpose()?;
+    let (trait_did, args) = helper_target.unwrap_or((trait_ref.def_id, trait_ref.args));
     let impl_paths = crate::rust_to_vir_base::get_impl_paths(
         ctxt.tcx,
         &ctxt.verus_items,
         impl_def_id,
         trait_did,
-        trait_ref.skip_binder().args,
+        args,
         None,
         span,
     )?;
@@ -169,7 +202,6 @@ fn trait_impl_to_vir<'tcx>(
     // If we have `impl X for Z<A, B, C>` then the list of types is [X, A, B, C].
     // We keep this full list, with the first element being the Self type X
     let mut types: Vec<Typ> = Vec::new();
-    let args = trait_ref.skip_binder().args;
     for arg in args.iter() {
         match arg.kind() {
             GenericArgKind::Lifetime(_) => {}
@@ -208,8 +240,11 @@ fn trait_impl_to_vir<'tcx>(
         Some(&mut *ctxt.diagnostics.borrow_mut()),
     )?;
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
-    let inherited_default_methods =
-        find_inherited_default_methods(ctxt, impl_def_id, trait_did, &trait_path);
+    let inherited_default_methods = if helper_target.is_some() {
+        helper_inherited_methods(ctxt, impl_def_id, trait_did, &trait_path)
+    } else {
+        find_inherited_default_methods(ctxt, impl_def_id, trait_did, &trait_path)
+    };
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,
@@ -303,48 +338,28 @@ fn translate_assoc_type<'tcx>(
     Ok(ctxt.spanned_new(impl_item_span, assocx))
 }
 
-/// A trait default method declared with `#[verus_spec(with ...)]` becomes two trait methods:
-/// `_VERUS_VERIFIED_f` (verified, called by `proof_with!` in the verification run) and `f`
-/// (called in the compiled program).
-/// An impl that overrides one of them would make the verified and compiled programs
-/// dispatch to different functions, and the generated twins cannot be used as an
-/// override either (the unverified twin has `requires false`), so reject overriding them.
+/// An override without `with` has no verified counterpart for the body Rust runs.
 fn check_verus_spec_with_overrides<'tcx>(
     ctxt: &Context<'tcx>,
     impl_def_id: DefId,
     trait_def_id: DefId,
 ) -> Result<(), Vec<VirErr>> {
     let tcx = ctxt.tcx;
-    // trait item -> overriding impl item
-    let overridden: HashMap<DefId, DefId> = tcx
-        .associated_items(impl_def_id)
-        .in_definition_order()
-        .filter_map(|a| a.trait_item_def_id().map(|t| (t, a.def_id)))
-        .collect();
-    let trait_items = tcx.associated_items(trait_def_id);
-    for verified in trait_items.in_definition_order() {
-        if !matches!(verified.kind, AssocKind::Fn { .. }) {
+    for item in tcx.associated_items(impl_def_id).in_definition_order() {
+        if !matches!(item.kind, AssocKind::Fn { .. }) {
             continue;
         }
-        let verified_name = verified.name();
-        let Some(name) = verified_name.as_str().strip_prefix(crate::attributes::VERIFIED_PREFIX)
-        else {
-            continue;
-        };
-        let Some(compiled) = trait_items
-            .filter_by_name_unhygienic(rustc_span::Symbol::intern(name))
-            .find(|a| matches!(a.kind, AssocKind::Fn { .. }))
-        else {
-            continue;
-        };
-        if let Some(impl_item) =
-            overridden.get(&verified.def_id).or_else(|| overridden.get(&compiled.def_id))
+        let Some(decl) = item.trait_item_def_id() else { continue };
+        if tcx.parent(decl) == trait_def_id
+            && is_unverified_stub(def_attrs(tcx, decl))
+            && !is_unverified_stub(def_attrs(tcx, item.def_id))
         {
             return err_span_vec(
-                tcx.def_span(*impl_item),
+                tcx.def_span(item.def_id),
                 format!(
-                    "cannot override `{}`: a trait method declared with `#[verus_spec(with ...)]` cannot be overridden",
-                    tcx.def_path_str(compiled.def_id)
+                    "cannot override `{}`: a trait method declared with `#[verus_spec(with ...)]` \
+                     cannot be overridden without repeating the `with` clause",
+                    tcx.def_path_str(decl)
                 ),
             );
         }
@@ -764,11 +779,19 @@ pub(crate) fn translate_impl_item<'tcx>(
     };
     match assoc_item.kind {
         AssocKind::Fn { name: _name, has_self: true | false } => {
-            let impl_item_visibility = mk_visibility(&ctxt, impl_item.owner_id.to_def_id());
+            // The helper trait is private to the anonymous constant that declares it, but
+            // its implementation stands for one of the companion, so it is as visible.
+            let helper_companion = ctxt
+                .tcx
+                .impl_opt_trait_id(impl_def_id)
+                .and_then(|helper| crate::proof_with_to_vir::helper_companion(ctxt, helper));
+            let impl_item_visibility = match helper_companion {
+                Some(companion) => mk_visibility(&ctxt, companion),
+                None => mk_visibility(&ctxt, impl_item.owner_id.to_def_id()),
+            };
             match &impl_item.kind {
                 ImplItemKind::Fn(sig, body_id) => {
                     let kind = mk_trait_function_kind();
-
                     check_item_fn(
                         ctxt,
                         state,

@@ -730,6 +730,766 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+// --- `with` on a trait method ---
+//
+// A method that declares extra ghost/tracked parameters cannot be its own
+// verified counterpart, so the counterparts are collected into a companion
+// trait, `_VERUS_VERIFIED_TRAIT_X`, declared next to `X` as a subtrait of it and
+// blanket-implemented for every implementor of `X`. The method of `X` keeps
+// `requires(false)`; an overriding implementation puts its body in a second
+// companion, `_VERUS_VERIFIED_IMPL_TRAIT_X`. Because the blanket impl covers
+// every type, no caller needs an extra bound. None of this is spelled out in the
+// source.
+
+// A trait whose method `f` declares a `Ghost` input, and a type `S` to implement it for.
+
+const TRAIT_WITH_GHOST_INPUT: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verus_verify]
+    trait X {
+        #[verus_spec(ret =>
+            with Ghost(g): Ghost<u64>
+            requires g@ < 100,
+            ensures ret == a,
+        )]
+        fn f(&self, a: u64) -> u64;
+    }
+
+    #[verus_verify]
+    struct S;
+};
+
+// A trait whose method `f` has a `Ghost` input and output, implemented for `S`.
+
+const TRAIT_WITH_GHOST_OUTPUT: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verus_verify]
+    trait X {
+        #[verus_spec(ret =>
+            with Ghost(g): Ghost<u64> -> g2: Ghost<u64>
+            ensures ret == a, g2 == g,
+        )]
+        fn f(&self, a: u64) -> u64;
+    }
+
+    #[verus_verify]
+    struct S;
+
+    #[verus_verify]
+    impl X for S {
+        #[verus_spec(with Ghost(g): Ghost<u64> -> g2: Ghost<u64>)]
+        fn f(&self, a: u64) -> u64 {
+            proof_with!{|= Ghost(g)}
+            a
+        }
+    }
+};
+
+test_verify_one_file! {
+    #[test] test_local_trait_supertrait_call
+        TRAIT_WITH_GHOST_OUTPUT.to_string() + code_str!{
+        #[verus_verify]
+        trait Y: X {}
+
+        #[verus_verify]
+        impl Y for S {}
+
+        #[verus_spec]
+        fn call_via_subtrait<A: Y>(x: &A) {
+            proof_with!{Ghost(3u64) => Ghost(g2)}
+            let r = x.f(7);
+            proof!{ assert(g2 == 3); }
+        }
+
+        #[verus_verify]
+        fn test() {
+            call_via_subtrait(&S);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_inherent_impl_bound
+        TRAIT_WITH_GHOST_OUTPUT.to_string() + code_str!{
+        #[verus_verify]
+        struct Wrapper<A>(A);
+
+        #[verus_verify]
+        impl<A: X> Wrapper<A> {
+            #[verus_spec]
+            fn call(&self) {
+                proof_with!{Ghost(3u64) => Ghost(g2)}
+                let r = self.0.f(7);
+                proof!{ assert(g2 == 3); }
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            Wrapper(S).call();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_unrelated_bound
+        TRAIT_WITH_GHOST_OUTPUT.to_string() + code_str!{
+        #[verus_verify]
+        trait Z {
+            #[verus_spec(ret => ensures ret == a)]
+            fn g(&self, a: u64) -> u64;
+        }
+
+        #[verus_spec(r => ensures r == 7)]
+        fn call_other<A: Z, B: X>(z: &A, _x: &B) -> u64 {
+            z.g(7)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_forward_output
+        TRAIT_WITH_GHOST_OUTPUT.to_string() + code_str!{
+        #[verus_verify]
+        struct Fwd<A>(A);
+
+        #[verus_verify]
+        impl<A: X> X for Fwd<A> {
+            #[verus_spec(with Ghost(g): Ghost<u64> -> g2: Ghost<u64>)]
+            fn f(&self, a: u64) -> u64 {
+                proof_with!{Ghost(g) => Ghost(inner)}
+                let r = self.0.f(a);
+                proof_with!{|= Ghost(inner)}
+                r
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Ghost(3u64) => Ghost(g2)}
+            let r = Fwd(S).f(7);
+            proof!{ assert(r == 7); assert(g2 == 3); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_generic_arguments code! {
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        trait Tr<A> {
+            #[verus_spec(with Ghost(g): Ghost<u64>)]
+            fn m(&self, a: A);
+        }
+
+        #[verus_verify]
+        impl Tr<u64> for S {
+            #[verus_spec(with Ghost(g): Ghost<u64>)]
+            fn m(&self, _a: u64) {}
+        }
+
+        #[verus_spec]
+        fn call_generic_args<A: Tr<u64>>(x: &A) {
+            proof_with!{Ghost(1u64)}
+            x.m(1u64);
+        }
+
+        #[verus_verify]
+        fn test() {
+            call_generic_args(&S);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_dyn_call
+        TRAIT_WITH_GHOST_OUTPUT.to_string() + code_str!{
+        #[verus_spec]
+        fn call_dyn(x: &dyn X) {
+            proof_with!{Ghost(3u64) => Ghost(g2)}
+            let r = x.f(7);
+            proof!{ assert(r == 7); assert(g2 == 3); }
+        }
+
+        #[verus_verify]
+        fn test() {
+            call_dyn(&S);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_associated_type code! {
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait X {
+            type Item;
+
+            #[verus_spec(ret =>
+                with Ghost(g): Ghost<u64> -> g2: Ghost<u64>
+                ensures g2 == g,
+            )]
+            fn f(&self, a: Self::Item) -> Self::Item;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl X for S {
+            type Item = u64;
+
+            #[verus_spec(with Ghost(g): Ghost<u64> -> g2: Ghost<u64>)]
+            fn f(&self, a: u64) -> u64 {
+                proof_with!{|= Ghost(g)}
+                a
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: &S) {
+            proof_with!{Ghost(3u64) => Ghost(g2)}
+            let _r = X::f(s, 7);
+            proof!{ assert(g2 == 3); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_local_trait_mixed_methods code! {
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait X {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<int> -> g2: Ghost<int>
+                ensures r == a, g2@ == g + 1,
+            )]
+            fn ghost_method(&self, a: u64) -> u64;
+
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 2,
+            )]
+            fn tracked_method(&self) -> u64;
+
+            #[verus_spec(r => ensures r == 5)]
+            fn plain(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl X for S {
+            #[verus_spec(with Ghost(g): Ghost<int> -> g2: Ghost<int>)]
+            fn ghost_method(&self, a: u64) -> u64 {
+                proof_decl!{ let ghost gg: int = g + 1; }
+                proof_with!{|= Ghost(gg)}
+                a
+            }
+
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn tracked_method(&self) -> u64 {
+                2
+            }
+
+            fn plain(&self) -> u64 {
+                5
+            }
+        }
+
+        // one bound gives a generic caller both counterparts at once
+        #[verus_verify]
+        fn call_all<A: X>(x: &A) {
+            proof_with!{Ghost(3int) => Ghost(g2)}
+            let r = x.ghost_method(7);
+            proof_with!{Tracked(1u64)}
+            let q = x.tracked_method();
+            let p = x.plain();
+            proof!{ assert(r == 7); assert(g2 == 4); assert(q == 2); assert(p == 5); }
+        }
+
+        #[verus_verify]
+        fn test() {
+            call_all(&S);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // A plain call hits the stub's `requires(false)`; a bad extra argument fails `requires`.
+    #[test] test_trait_with_missing_or_failed_requires
+        TRAIT_WITH_GHOST_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl X for S {
+            #[verus_spec(with Ghost(g): Ghost<u64>)]
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+        }
+
+        #[verus_spec]
+        fn call_missing(s: &S) {
+            let r = s.f(3); // FAILS
+        }
+
+        #[verus_spec]
+        fn call_failed_requires(s: &S) {
+            proof_with!{Ghost(300u64)}
+            let r = s.f(3); // FAILS
+        }
+    } => Err(e) => assert_fails(e, 2)
+}
+
+test_verify_one_file! {
+    // An impl that omits the trait's `with` clause implements no counterpart.
+    #[test] test_trait_with_missing_in_impl
+        TRAIT_WITH_GHOST_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl X for S {
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: &S) {
+            proof_with!{Ghost(3u64)}
+            let r = s.f(3);
+        }
+    } => Err(e) => assert_vir_error_msg(e, "cannot be overridden without repeating the `with` clause")
+}
+
+test_verify_one_file! {
+    // rustc checks the extra parameters of the implementation against the trait.
+    #[test] test_trait_with_mismatched_in_impl
+        TRAIT_WITH_GHOST_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl X for S {
+            #[verus_spec(with Tracked(g): Tracked<u64>)]
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "incompatible type for trait")
+}
+
+test_verify_one_file! {
+    // A default body is inherited by non-overriding impls; overriding impls supply their own.
+    #[test] test_trait_with_default_body code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait T {
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r >= 2,
+            )]
+            fn g(&self) -> u64 {
+                2
+            }
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        struct S2;
+
+        #[verus_verify]
+        impl T for S {
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                ensures r == 7,
+            )]
+            fn g(&self) -> u64 {
+                7
+            }
+        }
+
+        #[verus_verify]
+        impl T for S2 {}
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Tracked(1u64)}
+            let a = S.g();
+            proof!{ assert(a == 7); }
+            proof_with!{Tracked(1u64)}
+            let b = S2.g();
+            proof!{ assert(b >= 2); }
+        }
+
+        #[verus_verify]
+        fn test_generic<A: T>(x: &A) {
+            proof_with!{Tracked(1u64)}
+            let r = x.g();
+            proof!{ assert(r >= 2); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // An override that drops the `with` clause would otherwise inherit the default's contract.
+    #[test] test_trait_with_default_body_missing_in_impl code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait T {
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                ensures r == 1,
+            )]
+            fn g(&self) -> u64 {
+                1
+            }
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl T for S {
+            fn g(&self) -> u64 {
+                2
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Tracked(1u64)}
+            let r = S.g();
+            proof!{ assert(r == 1); }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "cannot be overridden without repeating the `with` clause")
+}
+
+test_verify_one_file! {
+    // An override without the `with` clause leaves the counterpart unimplemented.
+    #[test] test_trait_with_missing_in_impl_of_several code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait T {
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn g(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl T for S {
+            fn g(&self) -> u64 {
+                3
+            }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "cannot be overridden without repeating the `with` clause")
+}
+
+// --- calls to a trait `with` method resolve to its counterpart ---
+
+// A trait whose method `m` has a `Tracked` input and ensures `r == 2`, implemented for `S`.
+
+const TRAIT_WITH_TRACKED_INPUT: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verus_verify]
+    trait T {
+        #[verus_spec(r =>
+            with Tracked(b): Tracked<u64>
+            ensures r == 2,
+        )]
+        fn m(&self) -> u64;
+    }
+
+    #[verus_verify]
+    struct S;
+
+    #[verus_verify]
+    impl T for S {
+        #[verus_spec(with Tracked(b): Tracked<u64>)]
+        fn m(&self) -> u64 {
+            2
+        }
+    }
+};
+
+// Like `TRAIT_WITH_TRACKED_INPUT`, but `m` also requires `b == 1`.
+
+const TRAIT_WITH_TRACKED_INPUT_REQUIRES: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verus_verify]
+    trait T {
+        #[verus_spec(r =>
+            with Tracked(b): Tracked<u64>
+            requires b == 1,
+            ensures r == 2,
+        )]
+        fn m(&self) -> u64;
+    }
+
+    #[verus_verify]
+    struct S;
+
+    #[verus_verify]
+    impl T for S {
+        #[verus_spec(with Tracked(b): Tracked<u64>)]
+        fn m(&self) -> u64 {
+            2
+        }
+    }
+};
+
+test_verify_one_file! {
+    // An inherent method named like the counterpart cannot hijack the call.
+    #[test] test_inherent_impostor_does_not_hijack_method_call
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                ensures r == 7,
+            )]
+            fn _VERUS_VERIFIED_m(&self, _b: Tracked<u64>) -> u64 {
+                7
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: S) {
+            proof_with!{Tracked(1u64)}
+            let r = s.m();
+            proof!{ assert(r == 2); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // Rust prefers the inherent `m` (no counterpart), so using the trait contract would be unsound.
+    #[test] test_inherent_shadowing_trait_with_method_rejected
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                ensures r == 5,
+            )]
+            fn m(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: S) {
+            proof_with!{Tracked(1u64)}
+            let r = s.m();
+            proof!{ assert(r == 2); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is not declared with `#[verus_spec(with ..)]")
+}
+
+test_verify_one_file! {
+    // A smart-pointer receiver must not hide the inherent shadowing.
+    #[test] test_inherent_shadowing_through_deref_rejected
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                ensures r == 5,
+            )]
+            fn m(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: Box<S>) {
+            proof_with!{Tracked(1u64)}
+            let r = s.m();
+            proof!{ assert(r == 2); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is not declared with `#[verus_spec(with ..)]")
+}
+
+test_verify_one_file! {
+    // Without shadowing, a dereferenced receiver reaches the counterpart.
+    #[test] test_with_call_through_deref_receiver
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        fn test(s: Box<S>) {
+            proof_with!{Tracked(1u64)}
+            let r = s.m();
+            proof!{ assert(r == 2); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_inherent_shadowing_trait_with_path_call_rejected
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                ensures r == 5,
+            )]
+            fn m(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: S) {
+            proof_with!{Tracked(1u64)}
+            let r = S::m(&s);
+            proof!{ assert(r == 2); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is not declared with `#[verus_spec(with ..)]")
+}
+
+test_verify_one_file! {
+    #[test] test_qualified_with_call_is_not_shadowed
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        impl S {
+            #[verus_spec(r =>
+                ensures r == 5,
+            )]
+            fn m(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test_qualified(s: S) {
+            proof_with!{Tracked(1u64)}
+            let r = <S as T>::m(&s);
+            proof!{ assert(r == 2); }
+        }
+
+        #[verus_verify]
+        fn test_trait_path(s: S) {
+            proof_with!{Tracked(1u64)}
+            let r = T::m(&s);
+            proof!{ assert(r == 2); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // An unrelated type's inherent `with` method of the same name does not interfere.
+    #[test] test_unrelated_inherent_with_method_of_same_name
+        TRAIT_WITH_TRACKED_INPUT.to_string() + code_str!{
+        #[verus_verify]
+        struct Unrelated;
+
+        #[verus_verify]
+        impl T for Unrelated {
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn m(&self) -> u64 {
+                2
+            }
+        }
+
+        #[verus_verify]
+        impl Unrelated {
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                ensures r == 5,
+            )]
+            fn m(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test(s: S, u: Unrelated) {
+            proof_with!{Tracked(1u64)}
+            let r = s.m();
+            proof!{ assert(r == 2); }
+
+            proof_with!{Tracked(1u64)}
+            let r2 = u.m();
+            proof!{ assert(r2 == 5); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // A callee path through an associated type leaves several segments for type checking.
+    #[test] test_with_call_through_associated_type
+        TRAIT_WITH_TRACKED_INPUT_REQUIRES.to_string() + code_str!{
+        #[verus_verify]
+        trait A {
+            type B: T;
+        }
+
+        #[verus_verify]
+        struct SA;
+
+        #[verus_verify]
+        impl A for SA {
+            type B = S;
+        }
+
+        #[verus_verify]
+        fn generic<X: A>(b: &X::B) {
+            proof_with!{Tracked(1u64)}
+            let r = X::B::m(b);
+            proof!{ assert(r == 2); }
+        }
+
+        #[verus_verify]
+        fn qualified(s: &S) {
+            proof_with!{Tracked(1u64)}
+            let r = <SA as A>::B::m(s);
+            proof!{ assert(r == 2); }
+        }
+
+        #[verus_verify]
+        fn generic_bad<X: A>(b: &X::B) {
+            proof_with!{Tracked(2u64)}
+            let r = X::B::m(b); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // `use T::m; m(..)` has no trait segment, so one naming the companion is inserted.
+    #[test] test_with_call_through_imported_trait_method ["no-auto-import-verus_builtin"] =>
+        // the features must precede the prelude, which is therefore written here
+        code_str!{
+            #![feature(proc_macro_hygiene)]
+            #![feature(import_trait_associated_functions)]
+            use verus_builtin::*;
+            use verus_builtin_macros::*;
+        }.to_string() + TRAIT_WITH_TRACKED_INPUT_REQUIRES + code_str!{
+        use T::m;
+
+        #[verus_verify]
+        fn good(s: &S) {
+            proof_with!{Tracked(1u64)}
+            let r = m(s);
+            proof!{ assert(r == 2); }
+        }
+
+        #[verus_verify]
+        fn bad(s: &S) {
+            proof_with!{Tracked(2u64)}
+            let r = m(s); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 // --- The verified counterpart is not callable by hand ---
 //
 // It is only reachable through the function it belongs to, with `proof_with!`.
@@ -815,4 +1575,449 @@ test_verify_one_file! {
             let _v = c();
         }
     } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file! {
+    // Only generated companions are searched for overrides: user items with the
+    // generated names are ordinary items.
+    #[test] test_user_companion_names_not_redirected code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait _VERUS_VERIFIED_TRAIT_T {
+            #[verus_spec(r => ensures r == 1)]
+            fn _VERUS_VERIFIED_f(&self) -> u64 {
+                1
+            }
+        }
+
+        #[verus_verify]
+        trait _VERUS_VERIFIED_IMPL_TRAIT_T {
+            #[verus_spec(r => ensures r == 2)]
+            fn _VERUS_VERIFIED_IMPL_f(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl _VERUS_VERIFIED_TRAIT_T for S {}
+
+        #[verus_verify]
+        impl _VERUS_VERIFIED_IMPL_TRAIT_T for S {
+            fn _VERUS_VERIFIED_IMPL_f(&self) -> u64 {
+                2
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            let r = S._VERUS_VERIFIED_f();
+            proof!{ assert(r == 1); }
+            proof!{ assert(r == 2); } // FAILS
+        }
+    } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file! {
+    // The implementation names the trait through a renamed import, and the call site
+    // through another path.
+    #[test] test_trait_with_override_through_renamed_import code!{
+        mod m {
+            use vstd::prelude::*;
+
+            #[verus_verify]
+            pub trait Tr {
+                #[verus_spec(r =>
+                    with Ghost(g): Ghost<u64>
+                    ensures r >= 1,
+                )]
+                fn f(&self) -> u64 {
+                    1
+                }
+            }
+        }
+
+        mod n {
+            use vstd::prelude::*;
+            use crate::m::Tr as T2;
+
+            #[verus_verify]
+            pub struct S;
+
+            #[verus_verify]
+            impl T2 for S {
+                #[verus_spec(r =>
+                    with Ghost(g): Ghost<u64>
+                    ensures r == 5,
+                )]
+                fn f(&self) -> u64 {
+                    5
+                }
+            }
+        }
+
+        mod o {
+            use vstd::prelude::*;
+            use crate::m::Tr;
+
+            #[verus_verify]
+            fn test() {
+                proof_with!{Ghost(0u64)}
+                let r = crate::n::S.f();
+                proof!{ assert(r == 5); }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // An override's contract comes from its own implementation, not from another
+    // implementation of the same trait.
+    #[test] test_trait_with_override_per_impl code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        trait Tr<A> {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u64>
+                ensures r >= 1,
+            )]
+            fn f(&self, a: A) -> u64 {
+                1
+            }
+        }
+
+        #[verus_verify]
+        struct S<B>(B);
+
+        #[verus_verify]
+        impl<B> Tr<u8> for S<B> {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u64>
+                ensures r == 5,
+            )]
+            fn f(&self, a: u8) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        impl<B> Tr<u16> for S<B> {
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u64>
+                ensures r == 7,
+            )]
+            fn f(&self, a: u16) -> u64 {
+                7
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            let s = S(true);
+            proof_with!{Ghost(0u64)}
+            let r = s.f(0u8);
+            proof_with!{Ghost(0u64)}
+            let q = s.f(0u16);
+            proof!{ assert(r == 5 && q == 7); }
+            proof!{ assert(r == 7); } // FAILS
+        }
+    } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file! {
+    // A receiver call resolves through a bound, without importing the trait.
+    #[test] test_with_call_through_bound_without_import code!{
+        mod m {
+            use vstd::prelude::*;
+
+            #[verus_verify]
+            pub trait Tr {
+                #[verus_spec(r =>
+                    with Ghost(g): Ghost<u64>
+                    ensures r == 1,
+                )]
+                fn f(&self) -> u64 {
+                    1
+                }
+            }
+
+            #[verus_verify]
+            pub trait Sub: Tr {}
+        }
+
+        mod n {
+            use vstd::prelude::*;
+
+            #[verus_verify]
+            fn call<T: crate::m::Tr>(x: &T) {
+                proof_with!{Ghost(0u64)}
+                let r = x.f();
+                proof!{ assert(r == 1); }
+            }
+
+            #[verus_verify]
+            fn call_sub<T: crate::m::Sub>(x: &T) {
+                proof_with!{Ghost(0u64)}
+                let r = x.f();
+                proof!{ assert(r == 1); }
+            }
+
+            #[verus_verify]
+            fn call_dyn(x: &dyn crate::m::Tr) {
+                proof_with!{Ghost(0u64)}
+                let r = x.f();
+                proof!{ assert(r == 1); }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_with_in_external_trait_specification_rejected code!{
+        use vstd::prelude::*;
+
+        pub trait Ext {
+            fn f(&self) -> u64;
+        }
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        pub trait ExExt {
+            type ExternalTraitSpecificationFor: Ext;
+
+            #[verus_spec(with Ghost(g): Ghost<u64>)]
+            fn f(&self) -> u64;
+        }
+    } => Err(e) => assert_help_error_msg(e, "`with` is not supported in an external trait specification")
+}
+
+const DOUBLER_CRATE: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verus_verify]
+    pub trait Doubler {
+        #[verus_spec(ret =>
+            with Ghost(g): Ghost<u64>
+            requires a < 100,
+            ensures ret >= a,
+        )]
+        fn double(&self, a: u64) -> u64 {
+            a + a
+        }
+    }
+};
+
+test_verify_crates! {
+    // A downstream implementation overrides the method of a trait from another crate.
+    #[test] test_trait_with_override_cross_crate [
+        "a" => DOUBLER_CRATE.to_string(),
+        "b" => code! {
+            use vstd::prelude::*;
+            use a::Doubler;
+
+            #[verus_verify]
+            pub struct Mine;
+
+            #[verus_verify]
+            impl Doubler for Mine {
+                #[verus_spec(ret =>
+                    with Ghost(g): Ghost<u64>
+                    ensures ret == a,
+                )]
+                fn double(&self, a: u64) -> u64 {
+                    a
+                }
+            }
+
+            #[verus_verify]
+            fn test() {
+                proof_with!{Ghost(0u64)}
+                let r = Mine.double(3);
+                proof!{ assert(r == 3); }
+            }
+        },
+    ] => Ok(())
+}
+
+test_verify_crates! {
+    // An override in another crate must repeat the `with` clause as well.
+    #[test] test_trait_with_override_cross_crate_missing_with [
+        "a" => DOUBLER_CRATE.to_string(),
+        "b" => code! {
+            use vstd::prelude::*;
+            use a::Doubler;
+
+            #[verus_verify]
+            pub struct Mine;
+
+            #[verus_verify]
+            impl Doubler for Mine {
+                fn double(&self, a: u64) -> u64 {
+                    0
+                }
+            }
+        },
+    ] => Err(e) => assert_vir_error_msg(e, "cannot be overridden without repeating the `with` clause")
+}
+
+const PROOF_WITH_LIB_CRATE: &str = code_str! {
+    use vstd::prelude::*;
+
+    // The free-function counterpart is exported through crate metadata.
+    #[verus_spec(ret =>
+        with Tracked(expected): Tracked<u8>
+        requires x == expected,
+        ensures ret == !b,
+    )]
+    pub fn negate(b: bool, x: u8) -> bool {
+        !b
+    }
+
+    #[verus_verify]
+    pub struct Counter(pub u8);
+
+    // The inherent counterpart remains in the same implementation.
+    #[verus_verify]
+    impl Counter {
+        #[verus_spec(ret =>
+            with Tracked(step): Tracked<u8> -> next: Tracked<u8>
+            requires step == 1u8,
+            ensures ret == 7u8, next@ == step,
+        )]
+        pub fn bump(&self) -> u8 {
+            proof_with! {|= Tracked(step)}
+            7
+        }
+    }
+
+    // Trait counterparts and their implementations are exported through a companion trait.
+    #[verus_verify]
+    pub trait Doubler {
+        #[verus_spec(ret =>
+            with Ghost(g): Ghost<u64>
+            requires g < 100, a < 100,
+            ensures ret == a + a,
+        )]
+        fn double(&self, a: u64) -> u64;
+    }
+
+    #[verus_verify]
+    pub struct Twice;
+
+    #[verus_verify]
+    impl Doubler for Twice {
+        #[verus_spec(with Ghost(g): Ghost<u64>)]
+        fn double(&self, a: u64) -> u64 {
+            a + a
+        }
+    }
+
+    // The inherent method deliberately shadows the trait method.
+    #[verus_verify]
+    pub struct Shadowed;
+
+    #[verus_verify]
+    impl Doubler for Shadowed {
+        #[verus_spec(with Ghost(g): Ghost<u64>)]
+        fn double(&self, a: u64) -> u64 {
+            a + a
+        }
+    }
+
+    #[verus_verify]
+    impl Shadowed {
+        #[verus_spec(ret =>
+            with Ghost(g): Ghost<u64>
+            requires g < 100, a < 100,
+            ensures ret == a + 1,
+        )]
+        pub fn double(&self, a: u64) -> u64 {
+            a + 1
+        }
+    }
+};
+
+test_verify_crates! {
+    // `proof_with!` calls the counterparts that another crate exports.
+    #[test] test_with_calls_cross_crate [
+        "a" => PROOF_WITH_LIB_CRATE.to_string(),
+        "b" => code! {
+            mod free_function {
+                use vstd::prelude::*;
+                use a::negate;
+
+                #[verus_spec(
+                    with Tracked(t): Tracked<u8>
+                    requires t == 1u8,
+                )]
+                pub fn test() {
+                    proof_with! {Tracked(t)}
+                    let r = negate(true, 1);
+                    proof! { assert(r == false); }
+                }
+            }
+
+            // An inherent method with an extra tracked result.
+            mod inherent_method {
+                use vstd::prelude::*;
+                use a::Counter;
+
+                #[verus_spec(
+                    with Tracked(t): Tracked<u8>
+                    requires t == 1u8,
+                )]
+                pub fn test(c: &Counter) {
+                    proof_with! {Tracked(t) => Tracked(next)}
+                    let r = c.bump();
+                    proof! {
+                        assert(r == 7u8);
+                        assert(next == 1u8);
+                    }
+                }
+            }
+
+            // A trait method resolves its counterpart through the companion trait.
+            mod trait_method {
+                use vstd::prelude::*;
+                use a::{Doubler, Twice};
+
+                #[verus_spec(
+                    with Ghost(g): Ghost<u64>
+                    requires g < 100,
+                )]
+                pub fn test(t: &Twice) {
+                    proof_with! {Ghost(g)}
+                    let r = t.double(3);
+                    proof! { assert(r == 6u64); }
+                }
+            }
+
+            // Lookup cannot choose a shadowing inherent counterpart of another crate before
+            // type checking; qualified syntax identifies the inherent method.
+            mod inherent_shadow {
+                use vstd::prelude::*;
+                use a::{Doubler, Shadowed};
+
+                #[verus_spec(
+                    with Ghost(g): Ghost<u64>
+                    requires g < 100,
+                )]
+                pub fn test(s: &Shadowed) {
+                    proof_with! {Ghost(g)}
+                    let r = Shadowed::double(s, 3);
+                    proof! { assert(r == 4u64); }
+                }
+            }
+
+            // Unverified code calls the functions with their executable signatures.
+            mod unverified_caller {
+                #[verifier::external]
+                pub fn test() -> (bool, u8) {
+                    (a::negate(true, 1), a::Counter(0).bump())
+                }
+            }
+        },
+    ] => Ok(())
 }

@@ -358,6 +358,14 @@ fn check_item<'tcx>(
             impl_restriction: _,
         } => {
             let trait_def_id = item.owner_id.to_def_id();
+            if crate::attributes::is_verified_impl_helper(attrs) {
+                // VIR treats implementations of the helper as implementations of the
+                // companion it stands for, so the helper itself has no meaning in VIR.
+                for trait_item in trait_items.iter() {
+                    no_erasure_needed.push(trait_item.owner_id.to_def_id());
+                }
+                return Ok(());
+            }
             crate::rust_to_vir_trait::translate_trait(
                 ctxt,
                 state,

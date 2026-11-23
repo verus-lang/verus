@@ -48,12 +48,26 @@ use crate::{
     syntax_trait,
 };
 
-// rust_verify relies on this name (see VERUS_VERIFIED_PREFIX in rust_verify/src/rust_to_vir_expr.rs)
+// rust_verify relies on these names (see `VERIFIED_PREFIX` and friends in
+// rust_verify/src/attributes.rs).
+/// Prefix of a verified counterpart, the target of a redirected call; stripped in VIR.
 pub const VERIFIED: &str = "_VERUS_VERIFIED";
+/// Prefix of the companion trait that declares a trait's verified counterparts.
+pub const VERIFIED_TRAIT_PREFIX: &str = "_VERUS_VERIFIED_TRAIT";
+/// Prefix of the counterpart that carries an overriding impl's body and spec; stripped in VIR.
+pub const VERIFIED_IMPL: &str = "_VERUS_VERIFIED_IMPL";
+/// Prefix of the companion trait that carries overriding impls' bodies and specs.
+pub const VERIFIED_IMPL_TRAIT_PREFIX: &str = "_VERUS_VERIFIED_IMPL_TRAIT";
+/// The name of the helper trait generated, in an anonymous constant, for an implementation.
+pub const VERIFIED_IMPL_HELPER: &str = "_VERUS_VERIFIED_IMPL_HELPER";
 
 pub const DUAL_SPEC_PREFIX: &str = "__VERUS_SPEC";
 
 const VERUS_SPEC: &str = "verus_spec";
+
+fn is_verus_spec_attr(attr: &syn::Attribute) -> bool {
+    attr.path().get_ident().is_some_and(|ident| ident == VERUS_SPEC)
+}
 
 enum VerusIOTarget {
     Local(syn::Local),
@@ -107,13 +121,45 @@ impl syn::parse::Parse for VerusSpecTarget {
     }
 }
 
+/// Emits companion declarations in erase mode.
+///
+/// In this mode, `#[verus_spec]` does not declare counterparts itself. The companion
+/// trait and implementation must therefore remain in metadata so downstream crates can
+/// resolve calls to verified counterparts.
+fn erase_verus_attribute(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let Ok(mut item) = syn::parse::<syn::Item>(input.clone()) else {
+        return input;
+    };
+    let span = item.span();
+    let impl_helper = match split_trait_impl(&mut item) {
+        Ok(impl_helper) => impl_helper,
+        Err(error_tokens) => return error_tokens.into(),
+    };
+    let companions = match companion_traits_of(&mut item) {
+        Ok(companions) => companions,
+        Err(error_tokens) => return error_tokens.into(),
+    };
+    if impl_helper.is_none() && companions.spec_trait.is_none() {
+        return input;
+    }
+    let mut new_stream = quote_spanned! {span=> #item };
+    if let Some(impl_helper) = impl_helper {
+        impl_helper.to_tokens(span, TokenStream::new(), &mut new_stream);
+    }
+    companions.to_tokens(span, TokenStream::new(), &mut new_stream);
+    new_stream.into()
+}
+
 pub(crate) fn rewrite_verus_attribute(
     erase: &EraseGhost,
     attr_args: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    if !erase.keep() {
+    if erase.erase_all() {
         return input;
+    }
+    if erase.erase() {
+        return erase_verus_attribute(input);
     }
 
     let mut item = syn::parse_macro_input!(input as Item);
@@ -204,12 +250,27 @@ pub(crate) fn rewrite_verus_attribute(
         attributes.push(quote_spanned!(item.span() => #[#VERUS_INTERNAL(verify)]));
     }
 
+    let impl_helper = match split_trait_impl(&mut item) {
+        Ok(impl_helper) => impl_helper,
+        Err(error_tokens) => return error_tokens.into(),
+    };
+
+    let companions = match companion_traits_of(&mut item) {
+        Ok(companions) => companions,
+        Err(error_tokens) => return error_tokens.into(),
+    };
+
     // Inject #[verus_spec] where missing and stamp impl methods with the sentinel marker.
-    prepare_items_for_verus_spec(args.span(), &mut item);
+    prepare_items_for_verus_spec(args.span(), &mut item, false);
+
     let mut new_stream = quote_spanned! {item.span()=>
         #(#attributes)*
         #item
     };
+    if let Some(impl_helper) = impl_helper {
+        impl_helper.to_tokens(args.span(), quote! {#(#attributes)*}, &mut new_stream);
+    }
+    companions.to_tokens(args.span(), quote! {#[#VERUS_INTERNAL(verify)]}, &mut new_stream);
     spec_fun.map(|f| f.to_tokens(&mut new_stream));
     new_stream.into()
 }
@@ -283,7 +344,7 @@ impl VisitMut for ExecReplacer {
                 syn::Stmt::Item(
                     item @ (Item::Fn(_) | Item::Const(_) | Item::Static(_) | Item::Impl(_)),
                 ) if !self.inside_external_code => {
-                    prepare_items_for_verus_spec(span, item);
+                    prepare_items_for_verus_spec(span, item, false);
                 }
                 _ => self.visit_stmt_mut(stmt),
             }
@@ -422,12 +483,411 @@ fn is_verus_macro_applied(attrs: &syn::Attribute) -> bool {
         && !expected_internal(&attrs.meta)
 }
 
+/// Splits a trait implementation without requiring any annotation beyond each method's
+/// `with` clause. The method defines its counterpart in an implementation of a helper
+/// trait generated for this implementation alone, while the original implementation
+/// retains the unverified stub.
+///
+/// For example:
+/// ```ignore
+/// impl<A> T<A> for S<A> {
+///     #[verus_spec(with Ghost(g): Ghost<u64>)]
+///     fn f(&self, a: u64) -> u64 { BODY }
+/// }
+/// ```
+///
+/// produces:
+/// ```ignore
+/// const _: () = {
+///     #[verus::internal(verified_impl_helper)]
+///     trait _VERUS_VERIFIED_IMPL_HELPER<A>: T<A> {
+///         #[verus_spec(with Ghost(g): Ghost<u64>)]
+///         fn _VERUS_VERIFIED_IMPL_f(&self, a: u64, Ghost(g): Ghost<u64>) -> u64;
+///     }
+///     impl<A> _VERUS_VERIFIED_IMPL_HELPER<A> for S<A> {
+///         #[verus_spec(with Ghost(g): Ghost<u64>)]
+///         fn _VERUS_VERIFIED_IMPL_f(&self, a: u64, Ghost(g): Ghost<u64>) -> u64 { BODY }
+///     }
+/// };
+/// ```
+///
+/// The helper names `T` exactly as the implementation does, so the trait may be imported,
+/// renamed or external: the macro cannot know which trait a path refers to. VIR treats the
+/// helper's implementation as an implementation of `T`'s `_VERUS_VERIFIED_IMPL_TRAIT_T`
+/// companion, which declares the specifications of the overriding bodies.
+/// The helper's generics are the implementation's, so the two implementations' generic
+/// arguments correspond one to one.
+///
+/// An implementation that overrides nothing produces nothing: it inherits the trait's
+/// default body, which the call target verifies once.
+///
+/// The `f` left in `impl T for S` is an `external_body` stub that inherits
+/// `requires(false)` from the trait declaration. In erase mode, the stub retains the
+/// executable body, while the helper remains in metadata.
+fn split_trait_impl(item: &mut syn::Item) -> Result<Option<ImplHelper>, TokenStream> {
+    let span = item.span();
+    let syn::Item::Impl(item_impl) = item else {
+        return Ok(None);
+    };
+    let Some((_, trait_path, _)) = &item_impl.trait_ else {
+        return Ok(None);
+    };
+    let helper_ident = syn::Ident::new(VERIFIED_IMPL_HELPER, span);
+    let mut decls: Vec<syn::TraitItem> = Vec::new();
+    let mut bodies: Vec<syn::ImplItem> = Vec::new();
+    for impl_item in item_impl.items.iter_mut() {
+        let syn::ImplItem::Fn(fun) = impl_item else {
+            continue;
+        };
+        if !has_with_clause(&fun.attrs)? {
+            continue;
+        }
+        // The helper is not verified itself, so its declaration only needs the extra
+        // parameters; the specification may name the implementation's types.
+        let mut decl_attrs = with_only_spec_attrs(&fun.attrs)?;
+        decl_attrs.push(mk_impl_companion_marker(span));
+        let mut decl = syn::TraitItemFn {
+            attrs: decl_attrs,
+            sig: fun.sig.clone(),
+            default: None,
+            semi_token: None,
+        };
+        assume_default_body(&mut decl, span);
+        decls.push(syn::TraitItem::Fn(decl));
+
+        let mut counterpart = fun.clone();
+        counterpart.attrs.push(mk_impl_companion_marker(span));
+        bodies.push(syn::ImplItem::Fn(counterpart));
+        fun.attrs.push(mk_companion_marker(span));
+    }
+    if bodies.is_empty() {
+        return Ok(None);
+    }
+    let generics = &item_impl.generics;
+    let (_, helper_args, _) = generics.split_for_impl();
+    let mut supertraits = syn::punctuated::Punctuated::new();
+    supertraits.push(mk_trait_bound(trait_path.clone()));
+    let helper_trait = syn::ItemTrait {
+        attrs: Vec::new(),
+        vis: syn::Visibility::Inherited,
+        unsafety: None,
+        auto_token: None,
+        restriction: None,
+        trait_token: syn::token::Trait { span },
+        ident: helper_ident.clone(),
+        generics: generics.clone(),
+        colon_token: Some(syn::token::Colon { spans: [span] }),
+        supertraits,
+        brace_token: item_impl.brace_token,
+        items: decls,
+    };
+    let mut helper_impl = item_impl.clone();
+    helper_impl.attrs = Vec::new();
+    // The helper adds verification-only methods and introduces no unsafe obligation.
+    helper_impl.unsafety = None;
+    helper_impl.trait_ = Some((
+        None,
+        syn::parse_quote_spanned!(span => #helper_ident #helper_args),
+        syn::token::For { span },
+    ));
+    helper_impl.items = bodies;
+    Ok(Some(ImplHelper {
+        helper_trait: syn::Item::Trait(helper_trait),
+        helper_impl: syn::Item::Impl(helper_impl),
+    }))
+}
+
+/// The helper trait and implementation generated beside a trait implementation that
+/// overrides a `with` method; see `split_trait_impl`.
+struct ImplHelper {
+    helper_trait: syn::Item,
+    helper_impl: syn::Item,
+}
+
+impl ImplHelper {
+    /// Emits the helper in an anonymous constant, which keeps its name out of the
+    /// enclosing scope; `verify` holds the attributes of the original implementation.
+    fn to_tokens(self, span: proc_macro2::Span, verify: TokenStream, stream: &mut TokenStream) {
+        let ImplHelper { mut helper_trait, mut helper_impl } = self;
+        prepare_items_for_verus_spec(span, &mut helper_trait, true);
+        prepare_items_for_verus_spec(span, &mut helper_impl, true);
+        quote_spanned! {span=>
+            const _: () = {
+                #[allow(non_camel_case_types, dead_code)]
+                #[#VERUS_INTERNAL(verified_impl_helper)]
+                #verify
+                #helper_trait
+                #verify
+                #helper_impl
+            };
+        }
+        .to_tokens(stream);
+    }
+}
+
+/// The `#[verus_spec]` attributes in `attrs`, keeping only the result pattern and the
+/// `with` clause.
+fn with_only_spec_attrs(attrs: &[syn::Attribute]) -> Result<Vec<syn::Attribute>, TokenStream> {
+    let mut spec_attrs = Vec::new();
+    for attr in attrs.iter().filter(|attr| is_verus_spec_attr(attr)) {
+        let mut attr = attr.clone();
+        if let syn::Meta::List(list) = &mut attr.meta {
+            let spec: verus_syn::SignatureSpecAttr = match verus_syn::parse2(list.tokens.clone()) {
+                Ok(spec) => spec,
+                Err(err) => return Err(err.to_compile_error()),
+            };
+            // `SignatureSpec` does not print `with`, so the clause is printed here.
+            let ret_pat = spec.ret_pat.as_ref().map(|(pat, arrow)| quote! { #pat #arrow });
+            let with = spec.spec.with.as_ref().map(|with| {
+                let verus_syn::WithSpecOnFn { with, inputs, outputs } = with;
+                let outputs = outputs.as_ref().map(|(arrow, outs)| quote! { #arrow #outs });
+                quote! { #with #inputs #outputs }
+            });
+            list.tokens = quote! { #ret_pat #with };
+        }
+        spec_attrs.push(attr);
+    }
+    Ok(spec_attrs)
+}
+
+/// The two companion traits generated beside a trait that has a `with` method.
+///
+/// Adding the counterparts to the trait itself would change its public signature and
+/// break existing implementors, so they live in generated traits instead.
+#[derive(Default)]
+struct Companions {
+    /// Declares the counterparts that calls resolve to, together with their
+    /// specifications and the trait's default bodies.
+    spec_trait: Option<syn::Item>,
+    /// Implements the call target for every implementor of the original trait, so a
+    /// caller needs no bound it does not already have and `dyn Tr` still works.
+    blanket_impl: Option<syn::Item>,
+    /// Declares the specifications of the counterparts that an overriding implementation
+    /// defines. Nothing implements it in Rust: VIR treats each implementation's helper
+    /// (see `split_trait_impl`) as its implementation. It cannot be the same trait as the
+    /// call target, because the call target is blanket-implemented.
+    impl_trait: Option<syn::Item>,
+}
+
+/// Creates the companion traits because adding counterparts would change the original
+/// trait's public signature and break existing implementors.
+///
+/// Making them subtraits preserves access to the original trait's associated items.
+fn companion_traits_of(item: &mut syn::Item) -> Result<Companions, TokenStream> {
+    let syn::Item::Trait(item_trait) = item else {
+        return Ok(Companions::default());
+    };
+    let span = item_trait.ident.span();
+    if is_external_trait_specification(item_trait) {
+        for trait_item in item_trait.items.iter() {
+            let syn::TraitItem::Fn(fun) = trait_item else {
+                continue;
+            };
+            if has_with_clause(&fun.attrs)? {
+                return Err(quote_spanned! {fun.sig.ident.span() =>
+                    ::core::compile_error!("`with` is not supported in an external trait specification");
+                });
+            }
+        }
+        return Ok(Companions::default());
+    }
+    let mut spec_methods: Vec<syn::TraitItem> = Vec::new();
+    let mut impl_methods: Vec<syn::TraitItem> = Vec::new();
+    for trait_item in item_trait.items.iter_mut() {
+        let syn::TraitItem::Fn(fun) = trait_item else {
+            continue;
+        };
+        if !has_with_clause(&fun.attrs)? {
+            continue;
+        }
+        let mut spec_method = fun.clone();
+        if spec_method.default.is_none() {
+            // Nothing checks an implementation that the macro never saw, so the
+            // specification such an implementation would inherit is assumed here and
+            // an unprocessed override is reported separately.
+            assume_default_body(&mut spec_method, span);
+        }
+        spec_methods.push(syn::TraitItem::Fn(spec_method));
+
+        // No implementation ever inherits this default: one that overrides the method
+        // replaces it, and one that does not gets no implementation of this trait.
+        let mut impl_method = fun.clone();
+        impl_method.attrs.push(mk_impl_companion_marker(span));
+        assume_default_body(&mut impl_method, span);
+        impl_methods.push(syn::TraitItem::Fn(impl_method));
+
+        fun.attrs.push(mk_companion_marker(span));
+    }
+    if spec_methods.is_empty() {
+        return Ok(Companions::default());
+    }
+    let trait_path = self_trait_path(item_trait);
+    let spec_path = companion_trait_path(&trait_path);
+    let impl_path = impl_companion_trait_path(&trait_path);
+    let mk = |path: &syn::Path, items: Vec<syn::TraitItem>| {
+        let mut supertraits = syn::punctuated::Punctuated::new();
+        supertraits.push(mk_trait_bound(trait_path.clone()));
+        syn::Item::Trait(syn::ItemTrait {
+            attrs: Vec::new(),
+            vis: item_trait.vis.clone(),
+            unsafety: None,
+            auto_token: None,
+            restriction: None,
+            trait_token: item_trait.trait_token,
+            ident: path.segments.last().expect("non-empty path").ident.clone(),
+            generics: item_trait.generics.clone(),
+            colon_token: Some(syn::token::Colon { spans: [span] }),
+            supertraits,
+            brace_token: item_trait.brace_token,
+            items,
+        })
+    };
+    Ok(Companions {
+        spec_trait: Some(mk(&spec_path, spec_methods)),
+        blanket_impl: Some(mk_blanket_impl(item_trait, &trait_path, &spec_path, span)),
+        impl_trait: Some(mk(&impl_path, impl_methods)),
+    })
+}
+
+/// Does `item_trait` specify a trait declared elsewhere? Its methods are specifications
+/// of that trait's methods, which have no counterparts to call.
+fn is_external_trait_specification(item_trait: &syn::ItemTrait) -> bool {
+    let is_spec_attr = |attr: &syn::Attribute| {
+        let segments: Vec<String> =
+            attr.path().segments.iter().map(|s| s.ident.to_string()).collect();
+        segments == ["verifier", "external_trait_specification"]
+    };
+    item_trait.attrs.iter().any(is_spec_attr)
+        || item_trait.items.iter().any(|item| {
+            matches!(item, syn::TraitItem::Type(ty) if ty.ident == "ExternalTraitSpecificationFor")
+        })
+}
+
+impl Companions {
+    /// Emits the generated items, each with its own marker: the specifications of the
+    /// overriding bodies must not be mistaken for a trait a call can resolve through.
+    fn to_tokens(self, span: proc_macro2::Span, verify: TokenStream, stream: &mut TokenStream) {
+        let Companions { spec_trait, blanket_impl, impl_trait } = self;
+        if let Some(mut spec_trait) = spec_trait {
+            prepare_items_for_verus_spec(span, &mut spec_trait, true);
+            quote_spanned! {span=>
+                #[allow(non_camel_case_types)]
+                #[#VERUS_INTERNAL(verified_trait)]
+                #verify
+                #spec_trait
+            }
+            .to_tokens(stream);
+        }
+        if let Some(blanket_impl) = blanket_impl {
+            quote_spanned! {span=>
+                #verify
+                #blanket_impl
+            }
+            .to_tokens(stream);
+        }
+        if let Some(mut impl_trait) = impl_trait {
+            prepare_items_for_verus_spec(span, &mut impl_trait, true);
+            quote_spanned! {span=>
+                #[allow(non_camel_case_types)]
+                #[#VERUS_INTERNAL(verified_impl_trait)]
+                #verify
+                #impl_trait
+            }
+            .to_tokens(stream);
+        }
+    }
+}
+
+/// Replaces a method's body with an assumed `external_body` default.
+fn assume_default_body(fun: &mut syn::TraitItemFn, span: proc_macro2::Span) {
+    fun.attrs.push(mk_verifier_attr_syn(span, quote! { external_body }));
+    fun.default = Some(syn::parse_quote_spanned!(span => { unimplemented!() }));
+    fun.semi_token = None;
+}
+
+/// Implements the call target for every implementor of the original trait.
+///
+/// This is what lets a call resolve without any generated bound, and it is possible
+/// only because the call target carries no per-implementation body.
+fn mk_blanket_impl(
+    item_trait: &syn::ItemTrait,
+    trait_path: &syn::Path,
+    spec_path: &syn::Path,
+    span: proc_macro2::Span,
+) -> syn::Item {
+    let self_ty = syn::Ident::new("_VerusSelf", span);
+    let mut generics = item_trait.generics.clone();
+    generics.params.insert(
+        0,
+        syn::parse_quote_spanned!(span => #self_ty: #trait_path + ?::core::marker::Sized),
+    );
+    let where_clause = &item_trait.generics.where_clause;
+    let (impl_generics, _, _) = generics.split_for_impl();
+    syn::parse_quote_spanned!(span =>
+        impl #impl_generics #spec_path for #self_ty #where_clause {}
+    )
+}
+
+fn mk_trait_bound(path: syn::Path) -> syn::TypeParamBound {
+    syn::TypeParamBound::Trait(syn::TraitBound {
+        paren_token: None,
+        modifier: syn::TraitBoundModifier::None,
+        lifetimes: None,
+        path,
+    })
+}
+
+/// The trait itself, named with the arguments of its own generics: `X<A>` for
+/// `trait X<A>`.
+fn self_trait_path(item_trait: &syn::ItemTrait) -> syn::Path {
+    let ident = &item_trait.ident;
+    let (_, ty_generics, _) = item_trait.generics.split_for_impl();
+    syn::parse_quote_spanned!(ident.span() => #ident #ty_generics)
+}
+
+fn has_with_clause(attrs: &[syn::Attribute]) -> Result<bool, TokenStream> {
+    for attr in attrs {
+        if !is_verus_spec_attr(attr) {
+            continue;
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            continue;
+        };
+        let spec: verus_syn::SignatureSpecAttr = match verus_syn::parse2(list.tokens.clone()) {
+            Ok(spec) => spec,
+            Err(err) => return Err(err.to_compile_error()),
+        };
+        if spec.spec.with.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Derives the companion path by renaming the final segment of the written trait path.
+/// Alias paths are not resolved here.
+pub(crate) fn companion_trait_path(trait_path: &syn::Path) -> syn::Path {
+    renamed_trait_path(trait_path, VERIFIED_TRAIT_PREFIX)
+}
+
+/// The companion that carries the bodies of overriding implementations.
+pub(crate) fn impl_companion_trait_path(trait_path: &syn::Path) -> syn::Path {
+    renamed_trait_path(trait_path, VERIFIED_IMPL_TRAIT_PREFIX)
+}
+
+fn renamed_trait_path(trait_path: &syn::Path, prefix: &str) -> syn::Path {
+    let mut companion = trait_path.clone();
+    let segment = companion.segments.last_mut().expect("non-empty trait path");
+    segment.ident = syn::Ident::new(&format!("{prefix}_{}", segment.ident), segment.ident.span());
+    companion
+}
+
 /// Adds a `#[verus_spec]` attribute to the given attributes if it's not already present.
 /// #[verus_spec] may be applied earlier or later than the current attribute.
 /// If it's applied earlier, we can infer it via verus::internal(xxx).
 /// If it's applied later, we can find it directly.
 fn add_verus_spec_if_needed(attrs: &mut Vec<syn::Attribute>, span: proc_macro2::Span) {
-    if attrs.iter().any(|attr| attr.path().get_ident().map_or(false, |ident| ident == VERUS_SPEC)) {
+    if attrs.iter().any(is_verus_spec_attr) {
         return;
     }
     // `#[cfg_attr(pred, verus_spec(..))]` is expanded after this attribute (code that is also
@@ -487,8 +947,24 @@ fn cfg_attr_verus_spec_pred(attr: &syn::Attribute) -> Option<TokenStream> {
 ///
 /// Recursion into nested items is intentionally skipped here; `#[verus_spec]`
 /// handles that during its own expansion pass.
-fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
+fn prepare_items_for_verus_spec(
+    span: proc_macro2::Span,
+    i: &mut syn::Item,
+    is_verified_trait: bool,
+) {
     match i {
+        syn::Item::Trait(t) if is_verified_trait => {
+            for item in &mut t.items {
+                if let syn::TraitItem::Fn(syn::TraitItemFn { attrs, .. }) = item {
+                    add_verus_spec_if_needed(attrs, span);
+                    attrs.push(crate::syntax::mk_rust_attr_syn(
+                        span,
+                        "allow",
+                        quote_spanned! { span => (unused, verus_verified_trait_marker)},
+                    ));
+                }
+            }
+        }
         syn::Item::Const(syn::ItemConst { attrs, .. })
         | syn::Item::Static(syn::ItemStatic { attrs, .. })
         | syn::Item::Fn(syn::ItemFn { attrs, .. }) => {
@@ -496,6 +972,11 @@ fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
         }
         syn::Item::Impl(i) => {
             let is_trait_impl = i.trait_.is_some();
+            let marker = if i.trait_.is_some() {
+                quote_spanned! { span => (unused, verus_trait_impl_method_marker)}
+            } else {
+                quote_spanned! { span => (unused, verus_impl_method_marker)}
+            };
             for item in &mut i.items {
                 match item {
                     syn::ImplItem::Const(syn::ImplItemConst { attrs, .. }) if !is_trait_impl => {
@@ -505,11 +986,14 @@ fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
                     }
                     syn::ImplItem::Fn(syn::ImplItemFn { attrs, .. }) => {
                         add_verus_spec_if_needed(attrs, span);
-                        attrs.push(crate::syntax::mk_rust_attr_syn(
-                            span,
-                            "allow",
-                            quote_spanned! { span => (unused, verus_impl_method_marker)},
-                        ));
+                        attrs.push(crate::syntax::mk_rust_attr_syn(span, "allow", marker.clone()));
+                        if is_verified_trait {
+                            attrs.push(crate::syntax::mk_rust_attr_syn(
+                                span,
+                                "allow",
+                                quote_spanned! { span => (unused, verus_verified_trait_marker)},
+                            ));
+                        }
                     }
                     _ => {}
                 }
@@ -517,6 +1001,49 @@ fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
         }
         _ => {}
     }
+}
+
+/// Marks the original trait side, where only the executable stub is emitted.
+fn mk_companion_marker(span: proc_macro2::Span) -> syn::Attribute {
+    crate::syntax::mk_rust_attr_syn(
+        span,
+        "allow",
+        quote_spanned! { span => (unused, verus_companion_marker)},
+    )
+}
+
+fn is_companion_marker(attr: &syn::Attribute) -> bool {
+    attr.path().get_ident().map_or(false, |ident| ident == "allow")
+        && matches!(&attr.meta, syn::Meta::List(meta_list)
+            if meta_list.tokens.to_string().contains("verus_companion_marker"))
+}
+
+/// Marks a counterpart that belongs to the body-carrying companion, so that its name is
+/// derived with the other prefix and the two halves stay distinguishable.
+fn mk_impl_companion_marker(span: proc_macro2::Span) -> syn::Attribute {
+    crate::syntax::mk_rust_attr_syn(
+        span,
+        "allow",
+        quote_spanned! { span => (unused, verus_impl_companion_marker)},
+    )
+}
+
+fn is_impl_companion_marker(attr: &syn::Attribute) -> bool {
+    attr.path().get_ident().map_or(false, |ident| ident == "allow")
+        && matches!(&attr.meta, syn::Meta::List(meta_list)
+            if meta_list.tokens.to_string().contains("verus_impl_companion_marker"))
+}
+
+/// The prefix that names a counterpart, chosen by which companion it belongs to.
+fn counterpart_prefix(attrs: &[syn::Attribute]) -> &'static str {
+    if attrs.iter().any(is_impl_companion_marker) { VERIFIED_IMPL } else { VERIFIED }
+}
+
+/// Recognizes the companion side, where only the verified counterpart is emitted.
+fn is_verified_trait_marker(attr: &syn::Attribute) -> bool {
+    attr.path().get_ident().map_or(false, |ident| ident == "allow")
+        && matches!(&attr.meta, syn::Meta::List(meta_list)
+            if meta_list.tokens.to_string().contains("verus_verified_trait_marker"))
 }
 
 fn is_verus_proof_stmt(stmt: &syn::Stmt) -> bool {
@@ -729,19 +1256,40 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
 
             fun.attrs.push(mk_verus_attr_syn(fun.span(), quote! { verus_macro }));
 
-            let is_hidden_impl_marker = |attr: &syn::Attribute| {
-                attr.path().get_ident().map_or(false, |ident| {
-                    ident == "allow"
-                        && matches!(&attr.meta, syn::Meta::List(meta_list)
-                        if meta_list.tokens.to_string().contains("verus_impl_method_marker"))
-                })
+            let impl_marker = |attr: &syn::Attribute| -> Option<bool> {
+                if attr.path().get_ident().map_or(true, |ident| ident != "allow") {
+                    return None;
+                }
+                let syn::Meta::List(meta_list) = &attr.meta else {
+                    return None;
+                };
+                let tokens = meta_list.tokens.to_string();
+                if tokens.contains("verus_trait_impl_method_marker") {
+                    Some(true)
+                } else if tokens.contains("verus_impl_method_marker") {
+                    Some(false)
+                } else {
+                    None
+                }
             };
 
             // Check if the function has the impl method marker
-            let is_impl_fn = fun.attrs.iter().any(&is_hidden_impl_marker);
+            let impl_kind = fun.attrs.iter().find_map(&impl_marker);
+            let is_impl_fn = impl_kind.is_some();
+            let is_trait_impl_fn = impl_kind == Some(true);
 
             // Remove the marker attribute (internal use only)
-            fun.attrs.retain(|attr| !is_hidden_impl_marker(attr));
+            fun.attrs.retain(|attr| impl_marker(attr).is_none());
+
+            // Trait methods emit each item in the corresponding original or companion impl.
+            let emit_stub = !fun.attrs.iter().any(is_verified_trait_marker);
+            let emit_counterpart = !fun.attrs.iter().any(is_companion_marker);
+            let prefix = counterpart_prefix(&fun.attrs);
+            fun.attrs.retain(|attr| {
+                !is_verified_trait_marker(attr)
+                    && !is_companion_marker(attr)
+                    && !is_impl_companion_marker(attr)
+            });
 
             let mut new_stream = TokenStream::new();
             let mut rustdoc_attrs: Vec<syn::Attribute> = vec![];
@@ -777,22 +1325,45 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
                 }
             }
 
-            // Create a copy of unverified function.
-            // To avoid misuse of the unverified function,
-            // we add `requires false` and thus prevent verified function to use it.
-            // Allow unverified code to use the function without changing in/output.
             if let Some(with) = &spec_attr.spec.with {
-                let mut unverified_fun = rewrite_unverified_func(&mut fun, with.with.span(), erase);
+                let span = with.with.span();
+                if emit_stub {
+                    let mut unverified_fun =
+                        rewrite_unverified_func(&mut fun, span, erase, is_trait_impl_fn);
 
-                if crate::rustdoc::env_rustdoc() {
-                    unverified_fun.attrs.extend(rustdoc_attrs.clone());
+                    if crate::rustdoc::env_rustdoc() {
+                        unverified_fun.attrs.extend(rustdoc_attrs.clone());
+                        fun.attrs.push(crate::syntax::mk_rust_attr_syn(
+                            with.with.span(),
+                            "doc",
+                            quote! {hidden},
+                        ));
+                    }
+                    unverified_fun.to_tokens(&mut new_stream);
+                } else {
+                    let x = &fun.sig.ident;
+                    fun.sig.ident = syn::Ident::new(&format!("{prefix}_{x}"), x.span());
+                    fun.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
                     fun.attrs.push(crate::syntax::mk_rust_attr_syn(
-                        with.with.span(),
-                        "doc",
-                        quote! {hidden},
+                        span,
+                        "allow",
+                        quote! {non_snake_case},
                     ));
+                    if erase.erase() {
+                        // The executable body has the stub's signature, not the counterpart's.
+                        fun.block.stmts.clear();
+                        fun.block.stmts.push(syn::Stmt::Expr(
+                            syn::Expr::Verbatim(quote_spanned! {span => unimplemented!()}),
+                            Some(syn::token::Semi { spans: [span] }),
+                        ));
+                    }
+                    if crate::rustdoc::env_rustdoc() {
+                        fun.attrs.extend(rustdoc_attrs.clone());
+                    }
                 }
-                unverified_fun.to_tokens(&mut new_stream);
+                if !emit_counterpart {
+                    return proc_macro::TokenStream::from(new_stream);
+                }
             } else if crate::rustdoc::env_rustdoc() {
                 fun.attrs.extend(rustdoc_attrs);
             }
@@ -850,6 +1421,38 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             replace_block(erase, fun.block_mut().unwrap(), inside_external_code);
             fun.to_tokens(&mut new_stream);
             proc_macro::TokenStream::from(new_stream)
+        }
+        // Erased metadata retains companion declarations for downstream resolution.
+        AnyFnOrLoop::TraitMethod(mut method) if erase.erase() => {
+            let spec_attr =
+                verus_syn::parse_macro_input!(outer_attr_tokens as verus_syn::SignatureSpecAttr);
+            let declares_counterpart = method.attrs.iter().any(is_verified_trait_marker);
+            let prefix = counterpart_prefix(&method.attrs);
+            method.attrs.retain(|attr| {
+                !is_verified_trait_marker(attr)
+                    && !is_companion_marker(attr)
+                    && !is_impl_companion_marker(attr)
+            });
+            let Some(with) = &spec_attr.spec.with else {
+                return method.to_token_stream().into();
+            };
+            if !declares_counterpart {
+                // Downstream impls of the trait must see the stub as one.
+                let span = with.with.span();
+                method.attrs.push(mk_verus_attr_syn(span, quote! { unverified_stub }));
+                return method.to_token_stream().into();
+            }
+            let span = method.sig.ident.span();
+            let x = &method.sig.ident;
+            method.sig.ident = syn::Ident::new(&format!("{prefix}_{x}"), x.span());
+            method.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
+            method.attrs.push(crate::syntax::mk_rust_attr_syn(
+                span,
+                "allow",
+                quote! {non_snake_case},
+            ));
+            let _ = syntax::sig_specs_attr(erase, spec_attr, &mut method.sig, true, false);
+            method.to_token_stream().into()
         }
         // erase non-function cases if in erase mode
         _ if erase.erase() => return f.to_token_stream().into(),
@@ -911,14 +1514,50 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
                 verus_syn::parse_macro_input!(outer_attr_tokens as verus_syn::SignatureSpecAttr);
             let mut new_stream = TokenStream::new();
 
+            let emit_stub = !method.attrs.iter().any(is_verified_trait_marker);
+            let emit_counterpart = !method.attrs.iter().any(is_companion_marker);
+            let prefix = counterpart_prefix(&method.attrs);
+            method.attrs.retain(|attr| {
+                !is_verified_trait_marker(attr)
+                    && !is_companion_marker(attr)
+                    && !is_impl_companion_marker(attr)
+            });
+
             if let Some(with) = &spec_attr.spec.with {
-                // Trait method requires can only be inherited from the trait declaration
-                // However, we cannot distinguish trait function impl vs other function impl.
-                // let unverified_method = rewrite_unverified_func(&mut method, with.with.span());
-                // unverified_method.to_tokens(&mut new_stream);
-                return proc_macro::TokenStream::from(
-                    quote_spanned!(with.with.span() => ::core::compile_error!("`with` does not support trait");),
-                );
+                let span = with.with.span();
+                // The stub preserves the public signature; the counterpart carries the
+                // extra parameters and specification.
+                if emit_stub {
+                    let mut stub = method.clone();
+                    stub.attrs.push(mk_verus_attr_syn(span, quote! { unverified_stub }));
+                    stub.attrs.push(mk_verus_attr_syn(span, quote! { verus_macro }));
+                    if !crate::rustdoc::env_rustdoc() {
+                        stub.attrs.push(crate::syntax::mk_rust_attr_syn(
+                            span,
+                            "doc",
+                            quote! {hidden},
+                        ));
+                    }
+                    let mut stub_spec_fun_opt =
+                        syntax_trait::split_trait_method_syn(&stub, erase.erase());
+                    let stub_spec_fun = stub_spec_fun_opt.as_mut().unwrap_or(&mut stub);
+                    if let Some(block) = stub_spec_fun.block_mut() {
+                        block.stmts.insert(0, unverified_stub_precondition(span));
+                    }
+                    stub_spec_fun_opt.to_tokens(&mut new_stream);
+                    stub.to_tokens(&mut new_stream);
+                }
+                if !emit_counterpart {
+                    return proc_macro::TokenStream::from(new_stream);
+                }
+                let x = &method.sig.ident;
+                method.sig.ident = syn::Ident::new(&format!("{prefix}_{x}"), x.span());
+                method.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
+                method.attrs.push(crate::syntax::mk_rust_attr_syn(
+                    span,
+                    "allow",
+                    quote! {non_snake_case},
+                ));
             }
 
             let inputs = method.sig.inputs.clone();
@@ -1246,18 +1885,8 @@ fn proof_with_callee_path(span: proc_macro2::Span) -> TokenStream {
     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::proof_with_callee)
 }
 
-// Return the original-signature function and rename `fun` to the verified counterpart.
-fn rewrite_unverified_func(
-    fun: &mut syn::ItemFn,
-    span: proc_macro2::Span,
-    erase: EraseGhost,
-) -> syn::ItemFn {
-    let mut unverified_fun = fun.clone();
-    let unimplemented = syn::Stmt::Expr(
-        syn::Expr::Verbatim(quote_spanned! {span => ::core::unimplemented!()}),
-        Some(syn::token::Semi { spans: [span] }),
-    );
-    let precondition_false = syn::Stmt::Expr(
+fn unverified_stub_precondition(span: proc_macro2::Span) -> syn::Stmt {
+    syn::Stmt::Expr(
         syn::Expr::Verbatim(quote_spanned_builtin!(verus_builtin, span =>
             #verus_builtin::requires([
                 #[verifier::custom_err("Use `proof_with!(...)` before this call to pass the ghost arguments")]
@@ -1265,7 +1894,30 @@ fn rewrite_unverified_func(
             ])
         )),
         Some(syn::token::Semi { spans: [span] }),
+    )
+}
+
+/// Emits two items because executable code must retain the user's signature while
+/// verification must expose the extra ghost or tracked inputs and outputs.
+///
+/// The unverified stub keeps the original name and executable signature. The verified
+/// counterpart is named `_VERUS_VERIFIED_{name}` and carries the extra parameters,
+/// the extra results, and the specification. Erased metadata retains the counterpart
+/// declaration so downstream marker calls can resolve it, but only the stub executes.
+/// In keep mode, ordinary stubs use `unimplemented!()`. Const functions keep their
+/// executable body for const evaluation.
+fn rewrite_unverified_func(
+    fun: &mut syn::ItemFn,
+    span: proc_macro2::Span,
+    erase: EraseGhost,
+    is_trait_impl_fn: bool,
+) -> syn::ItemFn {
+    let mut unverified_fun = fun.clone();
+    let unimplemented = syn::Stmt::Expr(
+        syn::Expr::Verbatim(quote_spanned! {span => ::core::unimplemented!()}),
+        Some(syn::token::Semi { spans: [span] }),
     );
+    let precondition_false = unverified_stub_precondition(span);
     unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { external_body }));
     if !crate::rustdoc::env_rustdoc() {
         unverified_fun.attrs_mut().push(crate::syntax::mk_rust_attr_syn(
@@ -1275,26 +1927,24 @@ fn rewrite_unverified_func(
         ));
     }
     if let Some(block) = unverified_fun.block_mut() {
-        // For an unverified function, if it is in keep mode,
-        // we erase the function body to avoid using
-        // proof code, since we do not need to verify anything in unverified
-        // function and we never pass ghost/tracked to unverified function
-        // and so it may cause errors due to undefined vars.
-        // Since the body is erased only in keep mode, we still
-        // see correct body in generated executable in erase mode.
-        // A const fn keeps its executable code, without the proof code,
-        // because const evaluation during type checking may call it.
+        // Verification cannot type-check the executable body against the stub signature
+        // when the body refers to the erased parameters.
         if erase.keep() {
             if fun.sig.constness.is_some() {
+                // A const fn keeps its executable code, without the proof code,
+                // because const evaluation during type checking may call it.
                 replace_block(EraseGhost::Erase, block, has_external_code_syn(&fun.attrs));
+                block.stmts.insert(0, precondition_false);
             } else {
                 block.stmts.clear();
+                // Trait implementations inherit the stub precondition from the trait.
+                if !is_trait_impl_fn {
+                    block.stmts.push(precondition_false);
+                }
                 block.stmts.push(unimplemented.clone());
             }
-            block.stmts.insert(0, precondition_false);
         }
     }
-    // change name to verified_{fname}
     let x = &fun.sig.ident;
     fun.sig.ident = syn::Ident::new(&format!("{VERIFIED}_{x}"), x.span());
     fun.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
