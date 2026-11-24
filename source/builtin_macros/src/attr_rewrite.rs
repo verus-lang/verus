@@ -1134,10 +1134,14 @@ fn rewrite_with_expr(
     if outputs.is_some() || inputs.len() > 0 {
         match expr {
             syn::Expr::Call(_) => {
-                compiled_call = Some(expr.clone());
+                let mut call = expr.clone();
+                StripProofWithCallee.visit_expr_mut(&mut call);
+                compiled_call = Some(call);
             }
             syn::Expr::MethodCall(_) => {
-                compiled_call = Some(expr.clone());
+                let mut call = expr.clone();
+                StripProofWithCallee.visit_expr_mut(&mut call);
+                compiled_call = Some(call);
                 let syn::Expr::MethodCall(method) = expr else { unreachable!() };
                 let name = &method.method;
                 method.method = syn::Ident::new(&format!("{VERIFIED}_{name}"), name.span());
@@ -1223,6 +1227,27 @@ fn rewrite_with_expr(
         });
     }
     x_declares
+}
+
+/// Replaces nested `proof_with_callee(verified, compiled)` markers with `compiled`.
+/// The compiled copy of a call omits the verified copies of nested calls, which would
+/// otherwise be duplicated at every level of nesting.
+struct StripProofWithCallee;
+
+impl VisitMut for StripProofWithCallee {
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Expr::Call(syn::ExprCall { func, args, .. }) = e {
+            if let Expr::Path(syn::ExprPath { path, .. }) = &**func {
+                if args.len() == 2
+                    && path.segments.last().is_some_and(|s| s.ident == "proof_with_callee")
+                {
+                    *e = args[1].clone();
+                    return;
+                }
+            }
+        }
+        syn::visit_mut::visit_expr_mut(self, e);
+    }
 }
 
 fn proof_with_callee_path(span: proc_macro2::Span) -> TokenStream {
