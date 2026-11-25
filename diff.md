@@ -203,7 +203,7 @@ Out of this series:
 - Workaround, delete-before-merge files, `Cargo.lock` (probably drop).
 
 **Opened as PRs:** 1a, 1b, 1c, 3, 4, 5, 6a, 6b, 6c (all reviewable except 1b, a draft).
-Still to open: 2, 7, 8, 9.
+Still to open: 2, 7a–c, 8, 9.
 3, 4, 5 and 6a–c stay as they are; differences with verify-rustlib are fixed on verify-rustlib and in rustlib
 (see "Bring verify-rustlib in line with the opened PRs" below).
 
@@ -233,11 +233,15 @@ Still to open: 2, 7, 8, 9.
    - 6b. Miscellaneous specs (`pr-vstd-misc-specs`): `control_flow.rs`, `std_specs/core.rs`, `option.rs`, `slice.rs`.
    - 6c. `Seq` borrows (`pr-vstd-seq-borrows`): `seq.rs`.
    Callers of 6b's and 6c's renamed and dropped functions are listed under 8 and 9.
-7. `--is-core` compiler fixes (the list above), one commit each. Independent.
-   Branch `pr-is-core-fixes` (from main at 48ed2e8a3), worktree `/Users/estang/verus-pr7`.
-   Before opening: resolve MERGE_TODO verus item 8 (check the target's pointer width, not just `--is-core`),
-   and state why rustlib needs `--no-cheating` with `--is-core` (it loosens #2568's rule;
-   could be a separate PR if it should go to #2568's reviewers on its own).
+7. `--is-core` compiler fixes (the list above), as three independent PRs, each with its tests,
+   so each goes to the author of the rule it loosens.
+   Worked on in branch `pr-is-core-fixes` (from main at 48ed2e8a3), worktree `/Users/estang/verus-pr7`;
+   each PR's branch is from main, with that change's commit.
+   - 7a. Large `usize` enum discriminants under `--is-core` with `global size_of usize == 8` (MERGE_TODO verus item 8),
+     loosens #2770 (Travis): `rust_to_vir_expr.rs`, tests in `integers.rs`.
+   - 7b. `extern crate self as core;` under `--is-core`, loosens #3574 (Travis): `rust_to_vir.rs`, tests in `shadowed_names.rs`.
+   - 7c. `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core`, loosens #2568 (Bryan): `config.rs`, tests in `no_cheating.rs`.
+     State why rustlib needs it.
 8. Raw pointer overhaul, as one PR with two commits so tests never break (squash-merged, so commit 1 needn't build alone). After 3, 4, 5, 6a–c.
    - Commit 1 (the one reviewers look at): `raw_ptr/`, `SharedReference` deletion, `group_points_to_lemmas` in `vstd.rs`.
      - Excludes `type_representation_implements_encode_decode` and the two

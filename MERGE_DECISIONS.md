@@ -117,6 +117,22 @@ This is the only list of follow-ups; the sections below point here.
    - `std_specs::iter::group_iter_axioms` is not in `group_vstd_default` under `verus_verify_core`:
      main's `ExIterator::advance_by` spec uses `NonZero`'s view, which in core reaches modules that `broadcast use group_vstd_default`,
      so the iterator axioms close a cycle; rustlib modules that need them `broadcast use` the group explicitly.
+   - `std_specs/iter.rs` `VerusForLoopWrapper::next` (main's `for`-loop support): two new `ensures`,
+     `iter_state_preserved!(&old(self).iter, &final(self).iter)` and `decreases_to!` on `iter.decrease()` when `ret is Some`.
+     main's loop got these only through `exists |m| (I::next).ensures((m,), ret) ...`,
+     and in core `Iterator::next` has `shadow_data`, which disables the `call_ensures` axioms (follow-up 3),
+     so no `for` loop over an iterator verified in rustlib's core (the auto `decrease() is Some` invariant and `decreases` failed).
+     Outside core the new clauses repeat what `(I::next).ensures` gives.
+   - `raw_ptr/points_to_collections.rs` `untyped_mut_join` and `raw_parts_mut`: proof hints in the `assert forall` over `init`
+     (`init[k] == old_perms[k]`; in `raw_parts_mut` also `old_perms[i].wf()` and its address),
+     which verified in vstd's own build but not inside rustlib's core (flaky there).
+   - `type_representation.rs` `impl_type_representation_for_scalar_range_repr`: asserts restating the postconditions
+     in `encoding_exists`, `encoding_invertible`, `encoding_size` and `encoding_independent_of_shadow_data`
+     (and in rustlib's `valid_scalar_range_repr`, `core/src/num/niche_types.rs`).
+     Workaround for a Verus call-graph ordering gap (`MERGE_TODO.md` verus item 13):
+     a trait method impl's query can come before the definitions of its own impl's spec functions,
+     including inherited default ones (`encode` / `decode`), since nothing in the call graph orders them.
+     The new `advance_by` → `NonZero<usize>` path (above) changed the order, so only `NonZeroUsizeInner` failed.
 
 **Upstream reports** (optional; drafts for 6 and 7 in `UPSTREAM_REPORTS.md`, not filed)
 

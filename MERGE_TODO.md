@@ -51,17 +51,18 @@ the rest are for later.
    which now also requires `obeys_from_spec()`
    (`FromSpecImpl<TryReserveErrorKind> for TryReserveError`'s is `closed`; making it `open` or adding a lemma is a spec change, so propose it first).
    Details: `diff.md`, "Bring verify-rustlib in line with the opened PRs".
-8. **Large `usize` enum discriminants under `--is-core`** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; before PR 7 in `diff.md`):
+8. **Large `usize` enum discriminants under `--is-core`** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; PR 7a in `diff.md`):
    main's #2770 rejects `enum as usize` casts with discriminants above `u32::MAX`;
    for the Rust 1.100 update this is allowed whenever `--is-core` is set (rustlib's 64-bit `AlignmentEnum`, `core/src/mem/alignment.rs`).
-   Make sure the target width is actually fixed when it's allowed:
-   rustlib's `global layout usize is size == ...` (`specs/intrinsics.rs`) and the `target_pointer_width` cfgs on `AlignmentEnum` must agree with the `--target` rustlib is verified for,
-   and consider checking against the target's pointer width (as the `isize` case does with `tcx.data_layout`) instead of trusting `--is-core`.
-   Proposed (not yet approved): allow them exactly when the crate declares a 64-bit `usize`
-   (`global size_of usize == 8`, recorded in `ctxt.arch_word_bits` as `ArchWordBits::Exactly(64)`, `rust_verify/src/context.rs`),
-   for any crate, with no `--is-core` special case.
-   To check: that `arch_word_bits` is set before the cast is converted, and that the `global` directive is checked against the real target.
-   Work on it in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-fixes`, from `origin/main`), separate from the port's build.
+   Decided (2026-11-25): allow them only with `--is-core` and a declared 64-bit `usize`
+   (`global size_of usize == 8`, i.e. `ctxt.arch_word_bits == Some(Exactly(64))`).
+   rustc truncates discriminants to the target's `usize`, so a value above `u32::MAX` already implies a 64-bit target;
+   the declaration makes Verus's `usize` model agree.
+   `arch_word_bits` is set by `process_const_early` before any body is converted.
+   `isize` keeps main's 32-bit limit.
+   Implemented with tests in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-fixes`).
+   Later, maybe: drop the `--is-core` condition (any crate declaring 64 bits), and the same for `isize`.
+   Separate gap: `global size_of usize == N` is checked against the target only with `--compile` (item 12).
 
 ### Later
 
@@ -77,6 +78,48 @@ the rest are for later.
 11. **Merge `verify-rustlib` into `verify-rustlib-refactor`**:
     take `verify-rustlib`'s side at the `TODO(verify-rustlib-transmute-v2)` spots,
     and drop the `SharedReference` parts of `TRUSTED_REVIEW.md` and `TODO.md` (`SharedReference` is deleted).
+12. **(Potential upstream PR or issue) Check `global size_of usize` / `isize` against the target during verification**
+    (`rust_verify/src/rust_to_vir_global.rs`, `process_const_early`):
+    the declared size is checked against the target only by the static assertion the macro emits with `--compile`
+    (`builtin_macros/src/syntax.rs`), so plain verification trusts it.
+    Fix: compare it with `tcx.data_layout.pointer_size()` and reject a mismatch.
+    This changes main's behavior: tests like `test_set_to_32` (`rust_verify_test/tests/layout.rs`) declare 32 bits on a 64-bit host,
+    and would need a 32-bit `--target` (and that target's std).
+    Ask main's maintainers whether declaring a width other than the host's without `--target` is intended.
+    Not needed for item 8 or for rustlib, whose declaration is cfg'd by `target_pointer_width`.
+13. **(Potential upstream PR or issue) Call-graph ordering gap for trait method impls** (`vir/src/recursion.rs`, `expand_call_graph`):
+    a proof or exec fn `f` in `impl T for D` gets its `requires` / `ensures` from `T`,
+    and these can mention `D: T`'s own spec functions, including ones `D` inherits from `T`'s default bodies (`default%...`).
+    `f` has an edge only to `TraitReqEns(D: T, false)`, which has no out-edges,
+    so nothing orders those definitions before `f`'s query; when the SCC walk reaches `f` first (through the `D: T` node),
+    the query can't unfold them and the trivial proof fails.
+    Proposed fix: for a non-spec `f`, add `f --> TraitReqEns(D: T, true)` (spec functions can't call proof functions, so no new cycle;
+    for exec `f`, check that a spec function using `call_ensures` on `f` doesn't now form one, or limit the edge to proof fns).
+    Add the reproducer below to `rust_verify_test/tests/traits.rs`.
+    Once fixed, remove the workaround asserts in vstd's `impl_type_representation_for_scalar_range_repr` (`type_representation.rs`)
+    and rustlib's `valid_scalar_range_repr` (`core/src/num/niche_types.rs`); see `MERGE_DECISIONS.md` follow-up 5.
+    Reproducer (fails: `postcondition not satisfied`; it verifies without `uses_s`):
+    ```rust
+    pub trait T {
+        spec fn depends() -> bool;
+        spec fn no_dep(x: int) -> bool;
+        open spec fn enc(x: int, s: int) -> bool {
+            if Self::depends() { s == x } else { Self::no_dep(x) }
+        }
+        proof fn lemma(x: int, s1: int, s2: int)
+            requires !Self::depends(),
+            ensures Self::enc(x, s1) == Self::enc(x, s2);
+    }
+    spec fn uses_t<A: T>() -> bool { true }
+    // reaches `S::lemma` through the `S: T` node before `S`'s `default%enc`
+    spec fn uses_s() -> bool { uses_t::<S>() }
+    pub struct S;
+    impl T for S {
+        open spec fn depends() -> bool { false }
+        open spec fn no_dep(x: int) -> bool { x > 0 }
+        proof fn lemma(x: int, s1: int, s2: int) {}
+    }
+    ```
 
 ## Rust 1.100 update: steps 4-5 (rustlib branch `update-1.100.0`)
 
@@ -90,26 +133,21 @@ Remove each item once it's done.
      modules that need the iterator axioms must `broadcast use crate::vstd::std_specs::iter::group_iter_axioms`;
    - specs using vstd APIs main changed (`Option::into_iter`);
    - `#[unstable_feature_bound(allocator_ext)]` on `impl AllocatorNightly for A` (`alloc/src/alloc.rs`), if Verus sees it.
-2. **Fix core's verification failures** (core builds; 13 failing functions after the port errors):
-   `cmp::max` (`core/src/cmp.rs`), `niche_types`' type-representation proofs and an overflow (`core/src/num/niche_types.rs`),
-   `NonNull` (`core/src/ptr/non_null.rs`; after its axiomatization, rustlib item 8),
-   `small_slice_eq`'s zip loop (`core/src/str/pattern.rs`),
-   and vstd's `raw_ptr/points_to_collections.rs` (`untyped_mut_join`'s caller).
-3. **Check in the alloc build:**
+2. **Check in the alloc build:**
    - `const` closures with an `ensures` (`layout_array` / `finish_grow`, `alloc/src/raw_vec/mod.rs`);
    - `#[derive_const]` on `Global`;
    - `#[unstable(feature = "allocator_api")]` on Box's Verus-only functions (stable in 1.100; probably `allocator_ext`);
    - `current_memory`'s `self.ptr.into()` resolving to vstd's identity `FromSpecImpl<T> for T`
      (if not, put `impl<T> From<T> for T` in `verus!`);
    - the `IntoIter::next` changes in rustlib items 2 and 3.
-4. **After the port errors** (approved):
+3. **After the port errors** (approved):
    - `dealloc_verus` takes `NonNull<u8>` and the runtime path calls `dealloc_nonnull` (send the spec text first);
    - `#[verus::trusted] // just for closure` on `dealloc_nonnull`, `realloc_nonnull` (`alloc/src/alloc.rs`),
      `forget_remaining_elements_and_dealloc` and `dealloc_only` (`alloc/src/vec/into_iter.rs`);
    - try `LinkedList::front_mut`'s proof before the borrow (dropping `res`); keep it only if it verifies;
    - remove the remaining `CHANGED (1.100)` / `TODO(1.100)` comments
      (`CHANGED` marks only differences from the library, not version history).
-5. **Re-check that the verified `Global` and `Box` code follows 1.100's call graph** (`alloc/src/alloc.rs`, `alloc/src/boxed.rs`;
+4. **Re-check that the verified `Global` and `Box` code follows 1.100's call graph** (`alloc/src/alloc.rs`, `alloc/src/boxed.rs`;
    `GLOBAL_ALLOC_PLAN.md` claims it does, checked against 1.95; nothing checks it automatically,
    `--no-cheating` only checks that trusted code stays closed).
    Upstream 1.100 changes (`diff -u library-1.95.0/alloc/src/alloc.rs library-1.100.0/alloc/src/alloc.rs`):
