@@ -11,22 +11,26 @@ postcondition as plain Rust and asserts that it agrees with the std function it 
 all inputs up to a bound stated in the harness. A failing harness is a specification that
 disagrees with std.
 
+Most specifications are checked by `tools/vstd-spec-check`, which runs
+[Verus SpecCheck](https://github.com/verus-lang/verus-spec-check) on them. This crate holds
+the harnesses for what SpecCheck cannot check with Kani yet: specifications whose spec
+functions recurse (bit counts), or that it does not accept (the `char` case conversions and
+UTF-8 specifications, `wrapping_*`, `Option`/`Result` predicates on references,
+`RangeInclusive`, iterators), and the regression harnesses for fixed specification bugs.
+(`src/chars.rs` checks every claim of `std_specs/char.rs` in one harness, including the
+`char` predicates that SpecCheck also checks.)
+
 ## Contents
 
-- `src/generated.rs`: harnesses that `generate.py` derives from `std_specs/num.rs`, for
-  specifications whose postcondition is a single scalar expression (`checked_*`,
-  `saturating_*`, `is_multiple_of`). `GENERATED_REPORT.md` lists every specification the
-  generator skipped, with the reason. Regenerate with `python3 generate.py`; CI checks that
-  `src/generated.rs` is up to date.
 - `src/bits.rs`: `trailing_zeros`, `leading_zeros`, `trailing_ones`, `leading_ones` and
   `count_ones` for all unsigned types that vstd specifies them for (`std_specs/bits.rs`).
 - `src/chars.rs`: the `char` predicates and ASCII conversions (`std_specs/char.rs`),
   `char::is_whitespace`, and `char::len_utf8` together with std's UTF-8 encoding against
   `encode_scalar` (`utf8.rs`).
-- `src/lib.rs`: signed `/` and `%` (`rust_div`/`rust_rem`), hand-written `checked_*` and
-  `wrapping_*` harnesses, `Option::is_some`/`is_none`/`unwrap_or`,
-  `Result::is_ok`/`is_err`, `RangeInclusive` bounds and emptiness on fresh and iterated
-  ranges, `enumerate`, and the regression harnesses for #2603.
+- `src/lib.rs`: signed `/` and `%` (`rust_div`/`rust_rem`), `wrapping_add`/`wrapping_sub`,
+  `Option::is_some`/`is_none`, `Result::is_ok`/`is_err`, `RangeInclusive` bounds and
+  emptiness on fresh and iterated ranges, `enumerate`, and the regression harnesses for
+  #2603.
 
 The regression harnesses encode the specification as it was before the fix, and are marked
 `#[kani::should_panic]`: they pass only if Kani finds the counterexample. #2674 has no such
@@ -60,16 +64,15 @@ cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
 cargo kani --harness chars::char_specs
 ```
 
-The nightly workflow `.github/workflows/nightly-vstd-kani.yml` runs both, and checks that
-`generate.py` reproduces the checked-in `src/generated.rs`.
+The nightly workflow `.github/workflows/nightly-vstd-kani.yml` runs both.
 
 ## Adding harnesses
 
-A new or changed vstd specification whose postcondition can be computed in Rust can get a
-harness here: transcribe the spec functions it uses, call the std function on `kani::any()`
+A new or changed vstd specification that SpecCheck cannot check, and whose postcondition can
+be computed in Rust, can get a harness here: transcribe the spec functions it uses, call the std function on `kani::any()`
 inputs, and assert that the two agree. Keep the predicate a plain function that `cargo test`
 can also run. For loops (iterators, slices), bound the input size and give the harness a
 `#[kani::unwind(n)]` large enough that Kani's unwinding assertions pass.
 
-`survey.py` classifies the `assume_specification`s of a `std_specs` directory by how
-directly they translate into such checks.
+Prefer SpecCheck where it applies: `tools/vstd-spec-check` checks a specification without
+any transcription, and its report says why it cannot check the others.

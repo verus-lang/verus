@@ -43,11 +43,6 @@ jobs:
           cargo kani setup
           cargo kani --version
 
-      - name: check that the generated harnesses are up to date
-        run: |
-          python3 tools/vstd-kani/generate.py
-          git diff --exit-code -- tools/vstd-kani/src/generated.rs
-
       - name: run kani harnesses
         working-directory: ./tools/vstd-kani
         shell: bash
