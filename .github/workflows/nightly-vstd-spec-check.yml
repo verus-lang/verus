@@ -1,0 +1,60 @@
+# Nightly check of vstd's specifications of std with Verus SpecCheck, in proptest and in Kani
+# mode. See tools/vstd-spec-check/README.md. The specifications SpecCheck cannot check with Kani
+# yet have hand-written harnesses in tools/vstd-kani (nightly-vstd-kani).
+name: nightly-vstd-spec-check
+
+on:
+  schedule:
+    # 05:00 UTC, an hour before nightly-vstd-kani
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-check:
+    if: github.repository == 'verus-lang/verus' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: checkout verus
+        uses: actions/checkout@v6
+
+      - name: checkout the verus-spec-check release for this vstd
+        shell: bash
+        run: |
+          # vstd 0.0.0-YYYY-MM-DD-NNNN is paired with the verus-spec-check tag verus-YYYY-MM-DD
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' source/vstd/Cargo.toml | head -1)
+          date=$(echo "$version" | sed -E 's/^0\.0\.0-([0-9]{4}-[0-9]{2}-[0-9]{2})-.*$/\1/')
+          git clone --depth 1 --branch "verus-$date" \
+            https://github.com/verus-lang/verus-spec-check.git "$RUNNER_TEMP/verus-spec-check"
+
+      - name: setup nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: install kani
+        run: |
+          # bump deliberately: a new Kani brings a new std
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          cargo kani --version
+
+      - name: run
+        working-directory: ./tools/vstd-spec-check
+        run: python3 vstd_spec_check.py --spec-check "$RUNNER_TEMP/verus-spec-check" --kani --jobs 4
+
+      - name: summarise
+        if: always()
+        shell: bash
+        run: sed -n '1,/^## Why/p' tools/vstd-spec-check/work/COVERAGE.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vstd-spec-check-results
+          path: |
+            ${{ github.workspace }}/tools/vstd-spec-check/work/COVERAGE.md
+            ${{ github.workspace }}/tools/vstd-spec-check/work/crate/report
+          retention-days: 90

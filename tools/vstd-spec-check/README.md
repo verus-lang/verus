@@ -1,0 +1,81 @@
+# vstd-spec-check: checking vstd's std specifications with Verus SpecCheck
+
+vstd's `assume_specification`s of the Rust standard library are trusted: Verus never checks
+them against what std does, and a wrong one lets verified code prove false facts. This tool
+runs [Verus SpecCheck](https://github.com/verus-lang/verus-spec-check) on them: for each
+specification, SpecCheck generates a harness that calls the std function and checks the
+specification's contract against what it returns, with proptest (random inputs) and with
+[Kani](https://github.com/model-checking/kani) (all inputs).
+
+It checks the vstd of this checkout, without changing it. `COVERAGE.md` lists every
+specification and what was found, and why SpecCheck does not accept the ones it does not
+check. The specifications that SpecCheck cannot check with Kani yet, and the regression
+harnesses for fixed specification bugs, are in `tools/vstd-kani`.
+
+## How it works
+
+`vstd_spec_check.py` does the following, in `work/`:
+
+1. **capture**: compiles each vstd module with `capture_macros` standing in for `verus!`, and
+   prints it with `rustc -Zunpretty=expanded`. This expands vstd's `macro_rules!` macros (which
+   generate most of the integer specifications) and leaves the tokens of each `verus!` block in
+   a string constant.
+2. **generate**: `extract` (which parses Verus syntax with this checkout's `verus_syn`) turns
+   each `std_specs` module into a module of the crate `work/crate`. Each `assume_specification`
+   with a contract gets its own submodule, with `#[vcheck(mode = "proptest", T = u8, ..)]`
+   (type parameters are instantiated with `u8`, allocators with `Global`), and copies of the
+   vstd spec functions it calls. The crate depends on this checkout's vstd, built with
+   SpecCheck's `verus!` (its overlay of `verus_builtin_macros`). `sanity.rs` adds a few
+   deliberately wrong specifications.
+3. **prune**: compiles the crate and removes each specification that a compile error points
+   into, recording the error (SpecCheck does not accept the specification), until the crate
+   compiles.
+4. **proptest**: runs the harnesses with `cargo nextest`, one process per harness.
+5. **kani** (with `--kani`): switches the harnesses to `mode = "kani"` and runs `cargo kani`,
+   with a time limit per harness (`--kani-timeout`, 120 s) and a memory limit per process
+   (`--kani-mem`).
+6. **report**: writes `work/COVERAGE.md` (and, with `--write-coverage`, `COVERAGE.md`).
+
+The run fails if a harness fails (a specification that disagrees with std, or a harness
+problem) other than as `expected.tsv` says, or if SpecCheck does not refute each
+specification of `sanity.rs`. Under Kani, a timeout, or a failure that SpecCheck reports
+because an intermediate value exceeds its `i128` model of `int`, means that the
+specification is not verified, not that it is wrong.
+
+## Running
+
+```
+# a verus-spec-check release paired with this vstd: vstd 0.0.0-YYYY-MM-DD-NNNN pairs with
+# the tag verus-YYYY-MM-DD (the script checks the pin)
+git clone --branch verus-YYYY-MM-DD https://github.com/verus-lang/verus-spec-check.git /tmp/sc
+
+cargo install --locked cargo-nextest
+python3 vstd_spec_check.py --spec-check /tmp/sc            # proptest only, a few minutes
+
+cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
+python3 vstd_spec_check.py --spec-check /tmp/sc --kani     # about an hour with --jobs 4
+```
+
+The script sets `RUSTC_BOOTSTRAP=1`, since the specified std functions and vstd's
+specifications use unstable features. The nightly workflow
+`.github/workflows/nightly-vstd-spec-check.yml` runs it with `--kani`.
+
+To check a single generated specification by hand, run `cargo test` or
+`cargo kani --tests --harness <name>` in `work/crate` (after a run).
+
+## Limits
+
+- About a third of the specifications have no contract of their own: they claim nothing (many
+  atomic operations), or their meaning comes from a trait specification
+  (`external_trait_specification`: comparisons, conversions, ...), which SpecCheck does not
+  support yet.
+- Of those with a contract, SpecCheck does not accept the ones that call vstd spec functions
+  it cannot execute (uninterpreted ones, such as the well-formedness of `HashMap`, or ones over
+  `int`), or that take types it cannot generate (atomics, closures, references to some std
+  types); see "Why SpecCheck does not accept a specification" in `COVERAGE.md`.
+- Under Kani, recursive spec functions (bit counts) and inputs of unbounded size (vectors)
+  are not bounded, so their harnesses time out; and SpecCheck models `int` as `i128`, which
+  128-bit arithmetic and 64-bit multiplication exceed.
+- Each type parameter is instantiated with `u8` only.
+- The overlay of `verus_builtin_macros` is that of the SpecCheck release; vstd syntax newer
+  than the release would not compile.

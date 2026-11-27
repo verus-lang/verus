@@ -1,0 +1,8 @@
+# The failures vstd_spec_check.py expects, with the reason; any other failure fails the run.
+# tier	module::harness (the function after `vcheck___vcheck_assume_`), or a module for kani-skip-module	reason
+proptest	vec::Vec_with_capacity	a large sampled capacity makes the allocation fail, which aborts the process; the specification allows the capacity-overflow panic before it
+proptest	vec::Vec_reserve	as for Vec::with_capacity
+proptest	vecdeque::VecDeque_with_capacity	as for Vec::with_capacity
+proptest	vecdeque::VecDeque_reserve	as for Vec::with_capacity
+kani	vec::Vec_with_capacity	a capacity overflow panics, which the specification allows (it is not no_unwind), but the harness counts as a failure
+kani-skip-module	control_flow	Kani 0.68.0 panics compiling it (an internal error in the code of `<Result<Infallible, u8> as PartialEq>::eq`)
