@@ -42,7 +42,8 @@ jobs:
 
       - name: run
         working-directory: ./tools/vstd-spec-check
-        run: python3 vstd_spec_check.py --spec-check "$RUNNER_TEMP/verus-spec-check" --kani --jobs 4
+        # three Kani processes of at most 4 GiB each (--kani-mem) on a 16 GiB runner
+        run: python3 vstd_spec_check.py --spec-check "$RUNNER_TEMP/verus-spec-check" --kani --jobs 3
 
       - name: summarise
         if: always()

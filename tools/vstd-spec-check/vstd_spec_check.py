@@ -23,6 +23,7 @@ specification of `sanity.rs` is not refuted.
 """
 import argparse
 import collections
+import concurrent.futures
 import datetime
 import json
 import os
@@ -310,6 +311,13 @@ def prune(crate, cmd, tag, rounds=40, env=None):
 # 4. proptest, 5. kani
 
 HARNESS = re.compile(r'^([A-Za-z0-9_]+)::(?:__s(\d+)::)?__verus_spec_check_\d+::vcheck_(\w+)$')
+# under Kani, the collections that the harnesses generate have at most this many elements
+KANI_COLLECTION_MAX = 2
+COLLECTION = re.compile(r'\b(Vec|VecDeque|HashMap|HashSet|BTreeMap|BTreeSet|String|str)\b|\[ *T *\]')
+INT_WIDTH = re.compile(r'\b[ui](8|16|32|64|128|size)\b')
+# the statuses of a harness that Kani did not verify, without refuting the specification
+NOT_VERIFIED = ('timeout', 'out of memory', 'int model range', 'unwinding bound', 'may panic',
+                'unsupported by Kani', 'Kani error')
 
 
 def harness_key(hid):
@@ -340,12 +348,67 @@ def parse_proptest(out):
     return results
 
 
-def kani(crate, jobs, timeout, mem_kib, skip_modules):
+def spec_modules(crate):
+    """{(module, index): text} of the specification modules `__s<i>` of the crate"""
+    out = {}
+    for fn in sorted(os.listdir(os.path.join(crate, 'src'))):
+        lines = open(os.path.join(crate, 'src', fn)).read().split('\n')
+        for n, l in enumerate(lines):
+            if MOD_START.match(l):
+                rng = module_range(lines, n)
+                if rng:
+                    out[(fn[:-3], rng[0])] = '\n'.join(lines[rng[1]:rng[2] + 1])
+    return out
+
+
+def kani_options(text):
+    """The Kani options for the specification module `text`: Kani unrolls loops and recursion,
+    so a specification over collections gets a bound on their length and an unwinding bound
+    above it, and one with a recursive spec function (with `decreases`) over integers an
+    unwinding bound above their width. Kani's unwinding assertions check that the bound
+    suffices."""
+    spec = next((l for l in text.split('\n') if 'assume_specification' in l), '')
+    opts = []
+    unwind = 0
+    if COLLECTION.search(spec):
+        opts.append(f'collection_max = {KANI_COLLECTION_MAX}')
+        # enough for comparing the concatenation of two collections (`memcmp`)
+        unwind = 2 * KANI_COLLECTION_MAX + 2
+    if re.search(r'\bdecreases\b', text):
+        widths = [64 if w == 'size' else int(w) for w in INT_WIDTH.findall(text)]
+        unwind = max(unwind, max(widths, default=KANI_COLLECTION_MAX) + 2)
+    if unwind:
+        opts.insert(0, f'unwind = {unwind}')
+    return opts
+
+
+def kani_options_supported(spec_check):
+    config = os.path.join(spec_check, 'source', 'attr', 'src', 'config.rs')
+    return 'collection_max' in open(config).read()
+
+
+def kani(crate, spec_check, jobs, timeout, mem_kib, skip_modules):
     # the same harnesses, for Kani
+    supported = kani_options_supported(spec_check)
+    if not supported:
+        log(f'kani: {spec_check} has no `unwind` and `collection_max` options; recursive '
+            'specifications and ones over collections will time out')
     for fn in os.listdir(os.path.join(crate, 'src')):
         path = os.path.join(crate, 'src', fn)
-        s = open(path).read()
-        open(path, 'w').write(s.replace('#[vcheck(mode = "proptest"', '#[vcheck(mode = "kani"'))
+        lines = open(path).read().split('\n')
+        for n, l in enumerate(lines):
+            if not l.startswith('#[vcheck(mode = "proptest"'):
+                continue
+            opts = []
+            if supported:
+                for k in range(n, -1, -1):
+                    if MOD_START.match(lines[k]):
+                        _, start, end = module_range(lines, k)
+                        opts = kani_options('\n'.join(lines[start:end + 1]))
+                        break
+            lines[n] = l.replace('#[vcheck(mode = "proptest"',
+                                 ', '.join(['#[vcheck(mode = "kani"'] + opts))
+        open(path, 'w').write('\n'.join(lines))
     lib = os.path.join(crate, 'src', 'lib.rs')
     s = open(lib).read()
     for m in skip_modules:
@@ -353,36 +416,104 @@ def kani(crate, jobs, timeout, mem_kib, skip_modules):
     open(lib, 'w').write(s)
     # Kani compiles with its own nightly toolchain, whose std may lack what the other has
     pruned = prune(crate, ['cargo', 'kani', '--tests', '--only-codegen'], 'kani')
+    rc, out = run(['cargo', 'kani', '--tests', 'list', '--format', 'json'], crate)
+    listing = os.path.join(crate, 'kani-list.json')
+    if rc != 0 or not os.path.exists(listing):
+        sys.exit('kani: cannot list the harnesses:\n' + out[-4000:])
+    harnesses = sorted(h for hs in json.load(open(listing))['standard-harnesses'].values()
+                       for h in hs)
+    # one process per harness: when CBMC runs out of memory, Kani 0.68 can crash, losing the
+    # results of a run of all harnesses
+    out_dir = os.path.join(crate, 'report', 'kani')
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir)
+
+    def check(i_h):
+        i, h = i_h
+        js = os.path.join(out_dir, f'{i}.json')
+        rc, out = run(['cargo', 'kani', '--tests', '-Z', 'unstable-options', '--exact',
+                       '--harness', h, '--harness-timeout', f'{timeout}s', '--export-json', js,
+                       '--output-format', 'terse'], crate, timeout=timeout + 600,
+                      mem_kib=mem_kib)
+        open(os.path.join(out_dir, f'{i}.log'), 'w').write(out)
+        result = None
+        if os.path.exists(js):
+            d = json.load(open(js))
+            rs = [r for r in d['verification_results']['results'] if r['harness_id'] == h]
+            if rs:
+                result = {'result': rs[0], 'details': [e for e in d.get('error_details', [])
+                                                       if e['harness_id'] == h]}
+        if result is None:
+            # no result: Kani or CBMC failed
+            why = ('out of memory' if 'Out of memory' in out or 'std::bad_alloc' in out
+                   else 'timeout' if rc == 124 else 'Kani error')
+            result = {'result': {'harness_id': h, 'status': 'Failure', 'checks': []},
+                      'details': [], 'no_result': why}
+        return result
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(check, enumerate(harnesses)))
     js = os.path.join(crate, 'report', 'kani.json')
-    rc, out = run(['cargo', 'kani', '--tests', '-j', str(jobs), '-Z', 'unstable-options',
-                   '--harness-timeout', f'{timeout}s', '--export-json', js,
-                   '--output-format', 'terse'], crate, timeout=6 * 3600, mem_kib=mem_kib)
-    open(os.path.join(crate, 'report', 'kani.log'), 'w').write(out)
-    if not os.path.exists(js):
-        sys.exit('kani: no results:\n' + out[-4000:])
-    return parse_kani(js), pruned
+    json.dump({'harnesses': results}, open(js, 'w'), indent=1)
+    return parse_kani(js, crate), pruned
 
 
-def parse_kani(js):
-    d = json.load(open(js))
-    details = {e['harness_id']: e for e in d.get('error_details', [])}
+def kani_failure(check, no_unwind):
+    """Why a failed Kani check does not refute the specification, or None if it does"""
+    desc = check.get('description', '')
+    file = check.get('location', {}).get('file', '')
+    if check.get('status') == 'Error':
+        # a construct that Kani does not support is reachable
+        return 'unsupported by Kani'
+    if 'unwinding assertion' in desc:
+        # a loop or a recursion needs more iterations than the unwinding bound
+        return 'unwinding bound'
+    if 'spec_int_kani.rs' in file:
+        # SpecCheck models `int` with a fixed width under Kani, and reports values beyond it
+        return 'int model range'
+    if not no_unwind and '/rustlib/src/rust/library/' in file:
+        # a panic in std (Kani reports each panic as a failed check), which a specification
+        # without `no_unwind` allows; the harness checks the contract where the call returns
+        return 'may panic'
+    return None
+
+
+def parse_kani(js, crate):
+    no_unwind = {k for k, t in spec_modules(crate).items()
+                 if re.search(r'\bno_unwind\b', next(
+                     (l for l in t.split('\n') if 'assume_specification' in l), ''))}
     results = {}
-    for r in d['verification_results']['results']:
+    for h in json.load(open(js))['harnesses']:
+        r = h['result']
         hid = r['harness_id']
+        if 'no_result' in h:
+            results[hid] = h['no_result']
+            continue
         if r['status'] == 'Success':
             results[hid] = 'verified'
             continue
-        if details.get(hid, {}).get('exit_status') == 'timeout':
+        if any(e.get('exit_status') == 'timeout' for e in h['details']):
             results[hid] = 'timeout'
             continue
-        failed = [c for c in r.get('checks', []) if c.get('status') == 'Failure']
-        if failed and all('spec_int_kani.rs' in c.get('location', {}).get('file', '') for c in failed):
-            # SpecCheck models `int` as `i128` under Kani, and reports values beyond it
-            results[hid] = 'i128 range'
+        mod, idx, _ = harness_key(hid)
+        failed = [c for c in r.get('checks', []) if c.get('status') in ('Failure', 'Error')]
+        if not failed:
+            # CBMC stopped without a result: status 6 is how it reports running out of memory
+            codes = {e.get('exit_status') for e in h['details']}
+            results[hid] = 'out of memory' if 'exit_code_6' in codes else 'Kani error'
+            continue
+        why = [kani_failure(c, (mod, idx) in no_unwind) for c in failed]
+        if failed and None not in why:
+            results[hid] = ' + '.join(sorted(set(why)))
         else:
             results[hid] = 'failed: ' + '; '.join(
-                sorted({c.get('description', '?') for c in failed}))[:200]
+                sorted({c.get('description', '?') for c, w in zip(failed, why) if w is None}))[:200]
     return results
+
+
+def not_verified(status):
+    """Whether `status` is that of a harness that Kani did not verify, without a refutation"""
+    return all(s in NOT_VERIFIED for s in status.split(' + '))
 
 
 # --------------------------------------------------------------------------------------------
@@ -427,7 +558,7 @@ def report(work, crate, spec_check, pruned, pt, kn, expected, kani_skipped):
             if mod == 'sanity':
                 sanity[key][tier] = st
                 continue
-            ok = st in ('passed', 'verified', 'timeout', 'i128 range')
+            ok = st in ('passed', 'verified') or not_verified(st)
             if not ok:
                 if st == 'fail':
                     st = 'failed'
@@ -441,7 +572,7 @@ def report(work, crate, spec_check, pruned, pt, kn, expected, kani_skipped):
                 by_spec[(mod, idx)][tier] = st
     for key, tiers in sanity.items():
         for tier, st in tiers.items():
-            if st in ('passed', 'verified', 'timeout', 'i128 range'):
+            if st in ('passed', 'verified') or not_verified(st):
                 unexpected.append(f'{tier}: {key}: a deliberately wrong specification was not refuted ({st})')
     if len(sanity) < 2 or any(len(t) < (2 if kn else 1) for t in sanity.values()):
         unexpected.append('the deliberately wrong specifications of sanity.rs did not all run')
@@ -478,8 +609,19 @@ def report(work, crate, spec_check, pruned, pt, kn, expected, kani_skipped):
     w('')
     if kani_skipped:
         w('Not checked with Kani: ' + ', '.join(f'`{m}` ({r})' for m, r in kani_skipped.items()) + '.\n')
-    w('Under Kani, `timeout` and `i128 range` mean "not verified": SpecCheck models `int` as '
-      '`i128` under Kani, and reports an intermediate value beyond it as a failure.\n')
+    w('Under Kani, these results mean "not verified", but not refuted either:\n')
+    w('- `timeout`, `out of memory`: Kani did not finish within the limits of the run;')
+    w('- `int model range`: SpecCheck models `int` with a fixed width under Kani, and an '
+      'intermediate value exceeded it;')
+    w('- `unwinding bound`: a loop or a recursion needed more iterations than the unwinding '
+      'bound of the harness;')
+    w('- `may panic`: std panicked, which a specification without `no_unwind` allows; the '
+      'contract holds on the paths without a panic, but a panic while evaluating the contract '
+      'would leave it unchecked on its path;')
+    w('- `unsupported by Kani`: Kani does not support a construct that it may reach;')
+    w('- `Kani error`: Kani stopped without a result.\n')
+    w(f'Collections have at most {KANI_COLLECTION_MAX} elements under Kani, and at most 16 with '
+      'proptest.\n')
     w('## Why SpecCheck does not accept a specification\n')
     w('| specifications | first compile error (normalized) |\n|---:|---|')
     for r, n in reasons.most_common():
@@ -539,7 +681,7 @@ def main():
         pruned = [tuple(l.rstrip('\n').split('\t')) for l in open(os.path.join(rep, 'pruned.tsv'))]
         pt = parse_proptest(open(os.path.join(rep, 'proptest.log')).read())
         js = os.path.join(rep, 'kani.json')
-        kn = parse_kani(js) if a.kani and os.path.exists(js) else {}
+        kn = parse_kani(js, crate) if a.kani and os.path.exists(js) else {}
         finish(a, crate, pruned, pt, kn, expected, kani_skip)
         return
     log('capture')
@@ -555,7 +697,8 @@ def main():
     kn = {}
     if a.kani:
         log('kani')
-        kn, kani_pruned = kani(crate, a.jobs, a.kani_timeout, a.kani_mem, kani_skip)
+        kn, kani_pruned = kani(crate, a.spec_check, a.jobs, a.kani_timeout, a.kani_mem,
+                               kani_skip)
         pruned += kani_pruned
     finish(a, crate, pruned, pt, kn, expected, kani_skip)
 
