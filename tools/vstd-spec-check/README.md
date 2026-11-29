@@ -45,7 +45,8 @@ harnesses for fixed specification bugs, are in `tools/vstd-kani`.
 The run fails if a harness fails (a specification that disagrees with std, or a harness
 problem) other than as `expected.tsv` says, or if SpecCheck does not refute each
 specification of `sanity.rs`. Under Kani, some results mean that the specification is not
-verified, not that it is wrong: a timeout; running out of memory; an intermediate value
+verified, not that it is wrong: a timeout; running out of memory (or a solver error, which
+CBMC reports when it runs out of memory while solving); an intermediate value
 beyond SpecCheck's fixed-width model of `int` under Kani; an unwinding bound that does not
 suffice; a construct that Kani does not support; and a panic in std, which a specification
 without `no_unwind` allows. `COVERAGE.md` explains each.
@@ -92,8 +93,7 @@ To check a single generated specification by hand, run `cargo test` or
   `int`), or that take types it cannot generate (atomics, closures, references to some std
   types); see "Why SpecCheck does not accept a specification" in `COVERAGE.md`.
 - Under Kani, collections have at most 2 elements; some harnesses over collections need
-  more memory or time than the limits, or reach constructs that Kani does not support (such
-  as the allocation-error handler). Most divisions and remainders of 16-bit and wider
+  more memory or time than the limits. Most divisions and remainders of 16-bit and wider
   integers time out, and so do the multiplications of signed 64-bit and of 128-bit integers.
   verus-spec-check releases up to verus-2026-11-22 model `int` as `i128` under Kani, which
   128-bit arithmetic and 64-bit multiplication exceed.

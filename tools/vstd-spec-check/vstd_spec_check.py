@@ -339,8 +339,8 @@ KANI_COLLECTION_MAX = 2
 COLLECTION = re.compile(r'\b(Vec|VecDeque|HashMap|HashSet|BTreeMap|BTreeSet|String|str)\b|\[ *T *\]')
 INT_WIDTH = re.compile(r'\b[ui](8|16|32|64|128|size)\b')
 # the statuses of a harness that Kani did not verify, without refuting the specification
-NOT_VERIFIED = ('timeout', 'out of memory', 'int model range', 'unwinding bound', 'may panic',
-                'unsupported by Kani', 'Kani error')
+NOT_VERIFIED = ('timeout', 'out of memory', 'solver error', 'int model range', 'unwinding bound',
+                'may panic', 'unsupported by Kani', 'Kani error')
 
 
 def harness_key(hid):
@@ -486,8 +486,12 @@ def kani_failure(check, no_unwind):
     desc = check.get('description', '')
     file = check.get('location', {}).get('file', '')
     if check.get('status') == 'Error':
-        # a construct that Kani does not support is reachable
-        return 'unsupported by Kani'
+        if check.get('category') == 'unsupported_construct':
+            # a construct that Kani does not support is reachable
+            return 'unsupported by Kani'
+        # CBMC could not decide the check; it does this for the checks it has not decided yet
+        # when it runs out of memory while solving
+        return 'solver error'
     if 'unwinding assertion' in desc:
         # a loop or a recursion needs more iterations than the unwinding bound
         return 'unwinding bound'
@@ -527,7 +531,11 @@ def parse_kani(js, crate):
             continue
         why = [kani_failure(c, (mod, idx) in no_unwind) for c in failed]
         if failed and None not in why:
-            results[hid] = ' + '.join(sorted(set(why)))
+            why = set(why)
+            if 'solver error' in why:
+                # then the checks of unsupported constructs are undecided too
+                why.discard('unsupported by Kani')
+            results[hid] = ' + '.join(sorted(why))
         else:
             results[hid] = 'failed: ' + '; '.join(
                 sorted({c.get('description', '?') for c, w in zip(failed, why) if w is None}))[:200]
@@ -641,6 +649,8 @@ def report(work, crate, spec_check, pruned, pt, kn, expected, kani_skipped):
     w('- `may panic`: std panicked, which a specification without `no_unwind` allows; the '
       'contract holds on the paths without a panic, but a panic while evaluating the contract '
       'would leave it unchecked on its path;')
+    w('- `solver error`: CBMC reported checks as errors, which it does for the checks it has '
+      'not decided yet when it runs out of memory while solving;')
     w('- `unsupported by Kani`: Kani does not support a construct that it may reach;')
     w('- `Kani error`: Kani stopped without a result.\n')
     w(f'Collections have at most {KANI_COLLECTION_MAX} elements under Kani, and at most 16 with '
