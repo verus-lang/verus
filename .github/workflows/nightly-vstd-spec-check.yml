@@ -21,14 +21,20 @@ jobs:
       - name: checkout verus
         uses: actions/checkout@v6
 
-      - name: checkout the verus-spec-check release for this vstd
+      - name: checkout verus-spec-check
         shell: bash
         run: |
-          # vstd 0.0.0-YYYY-MM-DD-NNNN is paired with the verus-spec-check tag verus-YYYY-MM-DD
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' source/vstd/Cargo.toml | head -1)
-          date=$(echo "$version" | sed -E 's/^0\.0\.0-([0-9]{4}-[0-9]{2}-[0-9]{2})-.*$/\1/')
-          git clone --depth 1 --branch "verus-$date" \
-            https://github.com/verus-lang/verus-spec-check.git "$RUNNER_TEMP/verus-spec-check"
+          # The revision of verus-spec-check to use: no release has the `unwind` and
+          # `collection_max` options of Kani harnesses and the 256-bit model of `int` under
+          # Kani yet, so this is the head of the branch kani-bounds-and-wide-int of
+          # https://github.com/tautschnig/verus-spec-check. Once a release has them, use the
+          # release whose verus_builtin_macros is that of source/vstd (tag verus-YYYY-MM-DD).
+          # vstd_spec_check.py checks that the macro versions agree.
+          rev=a41cffedffe39e38eca95a972d65371db28d9736
+          git init -q "$RUNNER_TEMP/verus-spec-check"
+          cd "$RUNNER_TEMP/verus-spec-check"
+          git fetch -q --depth 1 https://github.com/tautschnig/verus-spec-check.git "$rev"
+          git checkout -q FETCH_HEAD
 
       - name: setup nextest
         uses: taiki-e/install-action@nextest

@@ -4,8 +4,8 @@
     python3 vstd_spec_check.py --spec-check DIR [--work DIR] [--kani] [--jobs N]
                                [--kani-timeout SECONDS] [--write-coverage]
 
-DIR is a checkout of https://github.com/verus-lang/verus-spec-check whose vstd pin is the
-version of this checkout's vstd. The steps (see README.md):
+DIR is a checkout of https://github.com/verus-lang/verus-spec-check built on the same
+`verus_builtin_macros` and `verus_builtin` as this checkout's vstd. The steps (see README.md):
 
 1. capture: compile each vstd module with `capture_macros` as `verus!` and print it with
    `rustc -Zunpretty=expanded`, which expands vstd's `macro_rules!` macros and leaves the
@@ -82,6 +82,27 @@ def vstd_version():
     sys.exit('cannot read the version of vstd')
 
 
+def pinned(manifest, crate):
+    """The exact version `=V` of `crate` that `manifest` depends on"""
+    m = re.search(r'^%s = (?:\{ version = )?"=([^"]+)"' % re.escape(crate),
+                  open(manifest).read(), re.M)
+    return m.group(1) if m else None
+
+
+def spec_check_vstd(spec_check):
+    """The vstd version that the verus-spec-check checkout depends on. Its `verus!` (an overlay
+    of `verus_builtin_macros`) must be that of this checkout's vstd; its vstd is replaced by
+    this checkout's, whose version may be newer, since Verus publishes vstd more often than
+    the macros."""
+    ext = os.path.join(spec_check, 'source', 'vstd_ext', 'Cargo.toml')
+    for c in ('verus_builtin_macros', 'verus_builtin'):
+        ours, theirs = pinned(os.path.join(VSTD, 'Cargo.toml'), c), pinned(ext, c)
+        if ours != theirs:
+            sys.exit(f'{spec_check} is built on {c} {theirs}, but this vstd on {ours}; check out '
+                     f'a verus-spec-check revision built on {c} {ours} (see README.md)')
+    return pinned(ext, 'vstd')
+
+
 # --------------------------------------------------------------------------------------------
 # 1. capture
 
@@ -133,12 +154,14 @@ def build_extractor(work):
 
 
 def write_crate_files(crate, spec_check, mods):
-    version = vstd_version()
     # vstd from this checkout, but with the macros of SpecCheck's overlay of
-    # verus_builtin_macros (patched in below)
+    # verus_builtin_macros (patched in below), and with the version that SpecCheck depends on,
+    # so that the patch applies to SpecCheck's dependency on vstd too
+    version = spec_check_vstd(spec_check)
     shim = os.path.join(crate, 'vstd-shim')
     os.makedirs(shim, exist_ok=True)
     s = open(os.path.join(VSTD, 'Cargo.toml')).read()
+    s = re.sub(r'^version = "[^"]*"', f'version = "{version}"', s, count=1, flags=re.M)
     s = s.replace('path = "vstd.rs"', 'path = "%s"' % os.path.join(VSTD, 'vstd.rs'))
     s = re.sub(r'(verus_builtin_macros = \{ version = "=[^"]*"), path = "[^"]*" \}', r'\1 }', s)
     s = s.replace('path = "../', 'path = "%s/' % SOURCE)
@@ -669,10 +692,7 @@ def main():
     ap.add_argument('--report-only', action='store_true',
                     help='only write the report, from the results of the last run in WORK')
     a = ap.parse_args()
-    pin = open(os.path.join(a.spec_check, 'source', 'vstd_ext', 'Cargo.toml')).read()
-    if f'vstd = "={vstd_version()}"' not in pin:
-        sys.exit(f'{a.spec_check} is not paired with vstd {vstd_version()}; check out the '
-                 'verus-spec-check release for this vstd (tag verus-<date>)')
+    spec_check_vstd(a.spec_check)
     os.makedirs(a.work, exist_ok=True)
     expected, kani_skip = read_expected()
     if a.report_only:

@@ -53,16 +53,26 @@ without `no_unwind` allows. `COVERAGE.md` explains each.
 ## Running
 
 ```
-# a verus-spec-check release paired with this vstd: vstd 0.0.0-YYYY-MM-DD-NNNN pairs with
-# the tag verus-YYYY-MM-DD (the script checks the pin)
-git clone --branch verus-YYYY-MM-DD https://github.com/verus-lang/verus-spec-check.git /tmp/sc
+# the verus-spec-check revision of the nightly workflow (see below)
+git init /tmp/sc && cd /tmp/sc
+git fetch --depth 1 https://github.com/tautschnig/verus-spec-check.git <rev> && git checkout FETCH_HEAD
+cd -
 
 cargo install --locked cargo-nextest
 python3 vstd_spec_check.py --spec-check /tmp/sc            # proptest only, a few minutes
 
 cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
-python3 vstd_spec_check.py --spec-check /tmp/sc --kani     # about an hour with --jobs 4
+python3 vstd_spec_check.py --spec-check /tmp/sc --kani     # about an hour with --jobs 6
 ```
+
+The verus-spec-check checkout must be built on the `verus_builtin_macros` and `verus_builtin`
+of this checkout's vstd, since its `verus!` is an overlay of `verus_builtin_macros`; the
+script checks this. Its vstd is replaced by this checkout's, which may be newer: Verus
+publishes vstd more often than the macros. The nightly workflow names the revision it uses:
+for now, the head of the branch `kani-bounds-and-wide-int` of
+https://github.com/tautschnig/verus-spec-check, since no release has the Kani options and
+the `int` model that the Kani step relies on. A release of verus-spec-check is a tag
+`verus-YYYY-MM-DD`; `source/vstd_ext/Cargo.toml` shows the macro versions it is built on.
 
 The script sets `RUSTC_BOOTSTRAP=1`, since the specified std functions and vstd's
 specifications use unstable features. The nightly workflow
@@ -88,5 +98,3 @@ To check a single generated specification by hand, run `cargo test` or
   verus-spec-check releases up to verus-2026-11-22 model `int` as `i128` under Kani, which
   128-bit arithmetic and 64-bit multiplication exceed.
 - Each type parameter is instantiated with `u8` only.
-- The overlay of `verus_builtin_macros` is that of the SpecCheck release; vstd syntax newer
-  than the release would not compile.
