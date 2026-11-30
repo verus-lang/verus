@@ -1429,6 +1429,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             trait_typ_arg_impls,
             owning_module,
             auto_imported,
+            inherited_default_methods,
             external_trait_blanket,
             is_unsafe,
         } = &imp.x;
@@ -1444,6 +1445,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 trait_typ_arg_impls: trait_typ_arg_impls.clone(),
                 owning_module: owning_module.clone(),
                 auto_imported: *auto_imported,
+                inherited_default_methods: inherited_default_methods.clone(),
                 external_trait_blanket: *external_trait_blanket,
                 is_unsafe: *is_unsafe,
             })
