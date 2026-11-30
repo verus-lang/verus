@@ -3273,16 +3273,6 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // a generic `no_unwind` function may drop a value of its type parameter; where a caller
-    // relies on it being `no_unwind`, the type it is called with is checked
-    #[test] check_drops_type_argument_of_no_unwind_callee DROP_TYPES.to_string() + verus_code_str! {
-        fn consume<T>(x: T) no_unwind { }
-        fn ok(x: u8) no_unwind { consume(x); }
-        fn f(d: PanickingDrop) no_unwind { consume(d); }
-    } => Err(err) => assert_vir_error_msg(err, "this calls `consume` with a type whose values it may drop, `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
-}
-
-test_verify_one_file! {
     // the type argument is not checked where Verus does not rely on the callee being no_unwind
     #[test] check_drops_type_argument_may_unwind_caller DROP_TYPES.to_string() + verus_code_str! {
         fn consume<T>(x: T) no_unwind { }

@@ -1138,3 +1138,27 @@ test_verify_one_file! {
         }
     } => Err(e) => assert_fails(e, 2)
 }
+
+test_verify_one_file! {
+    #[test] issue3633 verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic_ghost::{AtomicInvariantPredicate, AtomicPtr};
+        use vstd::{atomic_with_ghost, prelude::*};
+
+        trait HasTarget {
+            type Target;
+        }
+
+        struct Always;
+
+        impl<T> AtomicInvariantPredicate<(), *mut T, ()> for Always {
+            open spec fn atomic_inv(_: (), _: *mut T, _: ()) -> bool { true }
+        }
+
+        fn load<P: HasTarget>(ptr: &AtomicPtr<P::Target, (), (), Always>) -> *mut P::Target
+            requires ptr.well_formed(),
+        {
+            atomic_with_ghost!(ptr => load(); g => {})
+        }
+    } => Ok(())
+}

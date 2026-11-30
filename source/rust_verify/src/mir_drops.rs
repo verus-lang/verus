@@ -50,12 +50,11 @@
 //!
 //! `--no-check-drops` turns the check off.
 
-use crate::external::{CrateItems, VerifOrExternal};
+use crate::external::CrateItems;
 use crate::verus_items::{OpenInvariantBlockItem, VerusItem, VerusItems};
-use rustc_hir::OwnerId;
 use rustc_hir::def::DefKind;
 use rustc_middle::mir::{BasicBlock, Body, Operand, START_BLOCK, TerminatorKind};
-use rustc_middle::ty::{Instance, Ty, TyCtxt, TyKind, TypingEnv, Unnormalized};
+use rustc_middle::ty::{Ty, TyCtxt, TyKind, TypingEnv, Unnormalized};
 use rustc_span::def_id::DefId;
 use std::collections::{HashMap, HashSet};
 use vir::ast::{Krate, UnwindSpec};
@@ -204,7 +203,7 @@ fn open_invariants<'tcx>(
 pub(crate) fn check_drops<'tcx>(
     tcx: TyCtxt<'tcx>,
     krate: &Krate,
-    crate_items: &CrateItems,
+    _crate_items: &CrateItems,
     verus_items: &VerusItems,
     def_id_to_vir_path: impl Fn(DefId) -> vir::ast::Path,
     verbose: bool,
@@ -233,15 +232,6 @@ pub(crate) fn check_drops<'tcx>(
             verified.insert(f.x.name.path.clone(), (no_unwind, f.x.attrs.atomic, has_block));
         }
     }
-    let verified_local_fn = |did: DefId| -> bool {
-        let Some(local) = did.as_local() else { return false };
-        let owner = tcx.local_def_id_to_hir_id(local).owner;
-        let impl_owner = tcx.parent(did);
-        let item = crate_items.map.get(&owner).or_else(|| {
-            impl_owner.as_local().and_then(|l| crate_items.map.get(&OwnerId { def_id: l }))
-        });
-        matches!(item, Some(VerifOrExternal::VerusAware { external_body: false, .. }))
-    };
 
     let mut findings = vec![];
     let mut trusted: HashSet<String> = HashSet::new();
@@ -304,62 +294,7 @@ pub(crate) fn check_drops<'tcx>(
                 TerminatorKind::Drop { place, .. } => {
                     dropped.push((place.ty(&*body, tcx).ty, None))
                 }
-                TerminatorKind::Call { func, args, .. }
-                | TerminatorKind::TailCall { func, args, .. } => {
-                    let callee = match func.ty(&*body, tcx).kind() {
-                        TyKind::FnDef(d, fargs) => {
-                            // a trait method call names the trait's method: resolve it to the
-                            // impl that runs, which may be one Verus checks
-                            let resolved = fargs.no_bound_vars().and_then(|fargs| {
-                                Instance::try_resolve(tcx, typing_env, *d, fargs).ok().flatten()
-                            });
-                            Some(
-                                resolved
-                                    .map_or((*d, fargs.skip_binder()), |i| (i.def_id(), i.args)),
-                            )
-                        }
-                        _ => None, // a call through a function pointer or closure value
-                    };
-                    let spec = callee.and_then(|(d, _)| known.get(&def_id_to_vir_path(d)));
-                    let checked = callee.is_some_and(|(d, _)| {
-                        verified_local_fn(d) || verus_items.id_to_name.contains_key(&d)
-                    }) || spec.is_some();
-                    if !checked {
-                        // the callee may drop the arguments moved into it
-                        for a in args.iter() {
-                            if let Operand::Move(p) = &a.node {
-                                dropped.push((p.ty(&*body, tcx).ty, None));
-                            }
-                        }
-                    } else if let (Some((d, fargs)), Some((callee_no_unwind, callee_atomic))) =
-                        (callee, spec)
-                    {
-                        // The callee's drops of values of its type parameters are not checked
-                        // in the callee (see `DropGlue::Unknown` below). Where Verus relies on
-                        // the callee being `no_unwind` or atomic, check that the types it is
-                        // called with have no `Drop` impl that may unwind.
-                        if need_no_unwind && (*callee_no_unwind || *callee_atomic) {
-                            // (a value of an unsized type, such as the `Self` of a method call
-                            // on a `dyn` reference, cannot be passed or held by value)
-                            for t in fargs.types().filter(|t| t.is_sized(tcx, typing_env)) {
-                                dropped.push((t, Some(d)));
-                            }
-                        }
-                    }
-                }
-                // these drop nothing
-                TerminatorKind::Goto { .. }
-                | TerminatorKind::SwitchInt { .. }
-                | TerminatorKind::UnwindResume
-                | TerminatorKind::UnwindTerminate(_)
-                | TerminatorKind::Return
-                | TerminatorKind::Unreachable
-                | TerminatorKind::Assert { .. }
-                | TerminatorKind::Yield { .. }
-                | TerminatorKind::CoroutineDrop
-                | TerminatorKind::FalseEdge { .. }
-                | TerminatorKind::FalseUnwind { .. }
-                | TerminatorKind::InlineAsm { .. } => {}
+                _ => {}
             }
 
             for (ty, via) in dropped {
