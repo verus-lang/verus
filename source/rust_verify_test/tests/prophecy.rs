@@ -890,6 +890,9 @@ test_verify_one_file! {
 
         spec const FOO: int = foo();
     } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for body of non-prophetic spec function")
+}
+
+test_verify_one_file! {
     #[test] proof_block_prophetic_condition_ok PROPH.to_string() + verus_code_str! {
         fn test(Tracked(t): Tracked<Prophecy<bool>>) {
             proof {
