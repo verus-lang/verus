@@ -294,7 +294,20 @@ pub(crate) fn check_drops<'tcx>(
                 TerminatorKind::Drop { place, .. } => {
                     dropped.push((place.ty(&*body, tcx).ty, None))
                 }
-                _ => {}
+                TerminatorKind::Call { .. }
+                | TerminatorKind::TailCall { .. }
+                | TerminatorKind::Goto { .. }
+                | TerminatorKind::SwitchInt { .. }
+                | TerminatorKind::UnwindResume
+                | TerminatorKind::UnwindTerminate(_)
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable
+                | TerminatorKind::Assert { .. }
+                | TerminatorKind::Yield { .. }
+                | TerminatorKind::CoroutineDrop
+                | TerminatorKind::FalseEdge { .. }
+                | TerminatorKind::FalseUnwind { .. }
+                | TerminatorKind::InlineAsm { .. } => {}
             }
 
             for (ty, via) in dropped {
