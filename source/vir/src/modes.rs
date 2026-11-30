@@ -77,6 +77,7 @@ enum ProphReasonKind {
     MutRefFuture(MutRefFutureSourceName),
     AfterBorrow,
     HasResolved,
+    ClosureSpecFun(&'static str),
     SpecFunction(Span),
     SpecConst(Span),
     Var(VarIdent, ProphVarReason),
@@ -358,6 +359,10 @@ impl ProphReason {
             ProphReasonKind::HasResolved => {
                 err = err.secondary_label(&root.span, "the `has_resolved` builtin is prophetic");
             }
+            ProphReasonKind::ClosureSpecFun(name) => {
+                err = err
+                    .secondary_label(&root.span, format!("the `{:}` builtin is prophetic", name));
+            }
             ProphReasonKind::SpecFunction(decl_span) => {
                 err = err.secondary_label(&root.span, "the result of this call is prophetic");
                 err = err.secondary_label(
@@ -530,6 +535,9 @@ struct Record {
     mut_bor_place_modes: HashMap<crate::messages::AstId, (Mode, Option<ProofModeMutRefNote>)>,
     /// Nodes to set the 'assert_irrefutable' flag
     assert_irrefutable: HashSet<crate::messages::AstId>,
+    /// Does the function contain any calls to `Pin::new_unchecked`?
+    /// (If so, pin_new_unchecked.rs needs to check the function.)
+    has_pin_new_unchecked: bool,
 }
 
 #[derive(Debug)]
@@ -2103,6 +2111,9 @@ fn check_expr(
                 };
                 out_proph = out_proph.join(p);
             }
+            if function.x.attrs.is_pin_new_unchecked {
+                record.has_pin_new_unchecked = true;
+            }
             if function.x.attrs.tracked_swap || function.x.attrs.tracked_take_option {
                 if typing.block_ghostness == Ghost::Exec {
                     return Err(error(&expr.span, mode_error_msg()));
@@ -2143,7 +2154,7 @@ fn check_expr(
             Ok((Mode::Spec, proph))
         }
         ExprX::Call {
-            target: CallTarget::BuiltinSpecFun(_f, _typs, _impl_paths),
+            target: CallTarget::BuiltinSpecFun(f, _typs, _impl_paths),
             args: es,
             post_args: None,
             body,
@@ -2152,7 +2163,10 @@ fn check_expr(
             if typing.block_ghostness == Ghost::Exec {
                 return Err(error(&expr.span, "cannot call spec function from exec mode"));
             }
-            let mut proph = Proph::No;
+            let mut proph = Proph::Yes(ProphReason {
+                span: expr.span.clone(),
+                kind: ProphReasonKind::ClosureSpecFun(crate::ast_util::builtin_spec_fun_name(f)),
+            });
             for arg in es.iter() {
                 let p = check_expr_has_mode(
                     ctxt,
@@ -3263,6 +3277,14 @@ fn check_expr(
             } else {
                 inner_mode
             };
+            if is_unit(&e1.typ) {
+                // A unit-valued Ghost/Tracked block (e.g. a proof block) carries no information
+                // in its value, so it can't leak a prophetic value.
+                // (Any effects that depend on prophetic values, such as assignments
+                // or calls to proof functions with tracked parameters, are checked
+                // separately via outer_proph.)
+                return Ok((mode.0, Proph::No));
+            }
             if mode.0 != Mode::Spec {
                 mode.1.check(
                     &expr.span,
@@ -3992,6 +4014,7 @@ fn check_function_inner(
         infer_spec_for_implicit_reborrows,
         mut_bor_place_modes,
         assert_irrefutable,
+        has_pin_new_unchecked,
     } = record;
     // Reset the fields that are per-function
     *type_inv_info = TypeInvInfo { ctor_needs_check: HashMap::new() };
@@ -4001,6 +4024,7 @@ fn check_function_inner(
     *infer_spec_for_implicit_reborrows = None;
     *mut_bor_place_modes = HashMap::new();
     *assert_irrefutable = HashSet::new();
+    *has_pin_new_unchecked = false;
 
     let mut fun_typing = typing.push_var_scope();
 
@@ -4367,6 +4391,7 @@ pub fn check_function(
         infer_spec_for_implicit_reborrows: None,
         mut_bor_place_modes: HashMap::new(),
         assert_irrefutable: HashSet::new(),
+        has_pin_new_unchecked: false,
     };
     let mut state = State {
         vars: ScopeMap::new(),
@@ -4398,6 +4423,7 @@ pub fn check_function(
                 temporary_modes: record.temporary_modes,
                 typ_inv_info: record.type_inv_info,
                 dual_mode,
+                has_pin_new_unchecked: record.has_pin_new_unchecked,
             });
         }
     }
