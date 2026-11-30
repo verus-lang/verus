@@ -939,6 +939,21 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] array_view_symbolic_github3076 verus_code! {
+        use vstd::prelude::*;
+
+        proof fn test(a: [int; 3]) {
+            assert(a@.len() == 3) by (compute);
+            assert(a@[1] == a[1]) by (compute);
+        }
+
+        proof fn test_fail(a: [int; 3]) {
+            assert(a@.len() == 4) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
     #[test] range_all_simple verus_code! {
         use vstd::prelude::*;
         use core::ops::Range;
@@ -1692,4 +1707,70 @@ test_verify_one_file! {
             assert(g(*x) == 4) by (compute);
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] seq_to_sst_array_view_not_pruned_regression_3074 verus_code! {
+        use vstd::prelude::*;
+
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        spec fn mk(n: nat) -> Seq<int>
+            decreases n,
+        {
+            if n == 0 { Seq::empty() } else { mk((n - 1) as nat).push(n as int) }
+        }
+
+        proof fn test() {
+            assert(p(mk(4))) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] inline_quant_shadows_outer_quant_var verus_code! {
+        spec fn f(x: int) -> int { x }
+
+        #[verifier::inline]
+        spec fn inl(b: int) -> bool { forall|x: int| #[trigger] f(x) == f(b) }
+
+        proof fn test() {
+            assert(forall|x: int| { let y = x; inl(y) }) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_on_seq_not_builtin_seq_fn verus_code! {
+        use vstd::prelude::*;
+        pub trait MyLen {
+            spec fn len(self) -> nat;
+        }
+        impl<A> MyLen for Seq<A> {
+            open spec fn len(self) -> nat { 0 }
+        }
+        proof fn test() {
+            assert(<Seq<u8> as MyLen>::len(Seq::<u8>::empty().push(1u8)) == 1) by (compute); // FAILS
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which evaluates to false")
+}
+
+test_verify_one_file! {
+    #[test] str_literal_view_regression_3078 verus_code! {
+        use vstd::prelude::*;
+
+        // GitHub issue 3078: string literals used to stay symbolic, so `str::len`'s
+        // recursive spec over the literal's view unfolded forever
+        proof fn test() {
+            assert("abc".len() == 3) by (compute);
+            assert("héllo".len() == 6) by (compute);
+            assert("abc"@ =~= seq!['a', 'b', 'c']) by (compute_only);
+            assert("héllo"@[1] == 'é') by (compute_only);
+            assert(""@.len() == 0) by (compute_only);
+        }
+
+        proof fn bad() {
+            assert("abc".len() == 4) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }

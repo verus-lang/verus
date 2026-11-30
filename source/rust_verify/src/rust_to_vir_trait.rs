@@ -11,8 +11,8 @@ use crate::unsupported_err_unless;
 use crate::util::{err_span, err_span_bare};
 use rustc_hir::{Generics, Safety, TraitFn, TraitItem, TraitItemId, TraitItemKind};
 use rustc_middle::ty::{
-    AliasTyKind, ClauseKind, TraitPredicate, TraitRef, Ty, TyCtxt, TyKind, TypeFoldable,
-    TypeFolder, TypeSuperFoldable, TypingEnv,
+    AliasTyKind, ClauseKind, TraitClause, TraitRef, Ty, TyCtxt, TyKind, TypeFoldable, TypeFolder,
+    TypeSuperFoldable, TypingEnv,
 };
 use rustc_span::Span;
 use rustc_span::def_id::DefId;
@@ -79,10 +79,13 @@ pub(crate) fn make_external_trait_extension_impl_map<'tcx>(
 
     for krate in imported.iter() {
         for t in &krate.traits {
-            if let Some((spec, imp)) = &t.x.external_trait_extension {
+            for (spec, imp) in t.x.external_trait_extension.iter() {
                 let m = &mut external_info.external_trait_extension_impl_map;
                 assert!(!m.contains_key(imp));
                 m.insert(imp.clone(), spec.clone());
+                ctxt.external_trait_extension_spec_to_impl
+                    .borrow_mut()
+                    .insert(spec.clone(), imp.clone());
             }
         }
     }
@@ -105,7 +108,10 @@ pub(crate) fn make_external_trait_extension_impl_map<'tcx>(
                                     .replace_last(vir::ast::Segment::T(Arc::new(imp.clone()), 0));
                                 let m = &mut external_info.external_trait_extension_impl_map;
                                 assert!(!m.contains_key(&imp));
-                                m.insert(imp, spec);
+                                m.insert(imp.clone(), spec.clone());
+                                ctxt.external_trait_extension_spec_to_impl
+                                    .borrow_mut()
+                                    .insert(spec, imp);
                             }
                         }
                         _ => {}
@@ -136,9 +142,9 @@ pub(crate) fn external_trait_specification_of<'tcx>(
                         .skip_binder();
                     for (bound, _) in bounds {
                         match bound.kind().skip_binder() {
-                            ClauseKind::Trait(TraitPredicate {
+                            ClauseKind::Trait(TraitClause {
                                 trait_ref,
-                                polarity: rustc_middle::ty::PredicatePolarity::Positive,
+                                polarity: rustc_middle::ty::ClausePolarity::Positive,
                             }) => {
                                 let trait_def_id = trait_ref.def_id;
                                 if Some(trait_def_id) == tcx.lang_items().sized_trait() {
@@ -363,17 +369,24 @@ pub(crate) fn translate_trait<'tcx>(
             );
             if mode == Mode::Spec {
                 if external_trait_extension.is_some() {
-                    if let TraitItemKind::Fn(_, TraitFn::Provided(_)) = kind {
-                        if !is_verus_spec {
-                            return err_span(
-                                *span,
-                                "Verus does not currently support default bodies in external spec extensions",
-                            );
-                        }
-                        // TODO: support defaults
-                        // (they would currently just get dropped here if we didn't return an error)
+                    // Forbid extension spec functions from sharing a name with an item
+                    // in the value namespace (e.g. a method) of the original trait.
+                    // (Rust would consider such names ambiguous in many contexts,
+                    // and Verus merges the extension trait into the original trait.)
+                    let overlap = ex_assoc_items
+                        .filter_by_name_unhygienic(ident.name)
+                        .any(|a| !matches!(a.kind, rustc_middle::ty::AssocKind::Type { .. }));
+                    if overlap {
+                        let name = tcx.def_path_str(ex_trait_id_for);
+                        return err_span(
+                            *span,
+                            format!(
+                                "spec function `{ident}` in `external_trait_extension` has the same name as a member of trait `{name}`"
+                            ),
+                        );
                     }
                     // spec functions live in extension trait, not in our trait
+                    // (including any default bodies, which are copied to the extension trait)
                     no_erasure_needed.push(owner_id.to_def_id());
                     continue;
                 } else if !is_verus_spec && ex_assoc_item.is_none() {
@@ -612,9 +625,9 @@ pub(crate) fn translate_trait<'tcx>(
     let external_trait_extension = if let Some((spec, imp)) = external_trait_extension {
         let spec = orig_trait_path.replace_last(vir::ast::Segment::T(Arc::new(spec.clone()), 0));
         let imp = orig_trait_path.replace_last(vir::ast::Segment::T(Arc::new(imp.clone()), 0));
-        Some((spec, imp))
+        vec![(spec, imp)]
     } else {
-        None
+        vec![]
     };
     let traitx = TraitX {
         name: trait_path,
@@ -810,6 +823,7 @@ fn make_trait_decl<'tcx>(
     Ok(FunctionInfo {
         function: vir::def::Spanned::new(method.span.clone(), methodx),
         function_for_autospec: None,
+        autoderive_aux_function: None,
         pre_header: spec_method_info.pre_header.clone(),
         def_id: spec_method_info.def_id,
         body_id: spec_method_info.body_id.clone(),

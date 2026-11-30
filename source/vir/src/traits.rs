@@ -1,14 +1,14 @@
 use crate::ast::{
-    CallTarget, CallTargetKind, Expr, ExprX, Fun, Function, FunctionKind, FunctionX, GenericBound,
-    GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths, Krate, Mode, Path, Place,
-    Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitX, Typ, TypX, Typs, VirErr,
-    Visibility,
+    CallTarget, CallTargetKind, CrateId, Expr, ExprX, Fun, Function, FunctionKind, FunctionX,
+    GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths, Krate, Mode,
+    Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX, TraitX, Typ, TypX,
+    Typs, VirErr, Visibility,
 };
 use crate::ast_util::path_as_friendly_rust_name;
 use crate::ast_visitor::VisitorScopeMap;
 use crate::context::Ctx;
 use crate::def::Spanned;
-use crate::messages::{Span, ToAny, error};
+use crate::messages::{Span, error};
 use crate::sst_to_air::typ_to_ids;
 use air::ast::{Command, CommandX, Commands, DeclX};
 use air::ast_util::{ident_apply, ident_var, mk_bind_expr, mk_implies, mk_unnamed_axiom, str_typ};
@@ -41,7 +41,7 @@ impl DemoteTraitLookup {
         let mut extension_traits: HashSet<Path> = HashSet::new();
         let mut impl_to_spec_traits: HashMap<Path, Path> = HashMap::new();
         for t in traits_iter() {
-            if let Some((extension, imp)) = &t.x.external_trait_extension {
+            for (extension, imp) in t.x.external_trait_extension.iter() {
                 extension_traits.insert(extension.clone());
                 impl_to_spec_traits.insert(imp.clone(), extension.clone());
             }
@@ -155,12 +155,13 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
             args,
             post_args,
             body,
-        } if extension_traits.contains(&get_trait(fun)) => {
+        } if extension_traits.contains(&get_trait(fun)) && !funs.contains(resolved_fun) => {
             assert!(traits.contains(&get_trait(fun)));
             assert!(funs.contains(fun));
-            assert!(!funs.contains(resolved_fun));
-            // Extension traits have just one impl (an external blanket impl);
-            // calls to this are always dynamic
+            // The call resolved to the external blanket impl for the extension trait
+            // (rust_verify redirects calls to TSpecImpl impls when possible,
+            // in which case resolved_fun is in funs and we keep the DynamicResolved);
+            // calls to the blanket impl are always dynamic
             let ct = CallTarget::Fun(
                 CallTargetKind::Dynamic,
                 fun.clone(),
@@ -231,13 +232,14 @@ pub fn method_if_not_demoted(lookup: &DemoteTraitLookup, function: &Function) ->
     }
 }
 
+fn is_copy_trait(trait_path: &Path) -> bool {
+    *trait_path == crate::path!(CrateId::Core => "marker", "Copy")
+}
+
 // We consider methods for external traits to be static.
-pub fn demote_external_traits(
-    diagnostics: &(impl air::messages::Diagnostics + ?Sized),
-    warning_ctx: &crate::context::WarningCtx,
-    krate: &Krate,
-    lookup: &DemoteTraitLookup,
-) -> Result<Krate, VirErr> {
+pub fn demote_external_traits(krate: &Krate, lookup: &DemoteTraitLookup) -> Result<Krate, VirErr> {
+    check_unsafe_trait_impls(krate, lookup)?;
+
     let DemoteTraitLookup { traits, funs, .. } = &lookup;
 
     let mut kratex = (**krate).clone();
@@ -252,33 +254,42 @@ pub fn demote_external_traits(
                 GenericBoundX::ConstTyp(..) => continue,
             };
             let our_trait = traits.contains(trait_path);
-            if !our_trait {
-                let Some(warn_config) = warning_ctx.fun_warn_configs.get(&function.x.name) else {
-                    panic!("missing warn_config for function {:?}", function.x.name);
-                };
-                crate::messages::warning_maybe_if_in_local_crate(
-                    warn_config,
+
+            // `Copy` is declared in vstd, but checking it here allows it to work in --no-vstd
+            if !our_trait && !is_copy_trait(trait_path) {
+                return Err(error(
                     &function.span,
-                    &crate::messages::WarningAllow::UndeclaredExternalTrait,
-                    || {
-                        format!(
-                            "cannot use external trait {} as a bound without declaring the trait \
-                            (use `#[verifier::external_trait_specification]` to declare the trait); \
-                            this is a warning for now but will eventually be an error",
-                            path_as_friendly_rust_name(trait_path)
-                        )
-                    },
-                    |msg| diagnostics.report(&msg.to_any()),
-                );
+                    format!(
+                        "cannot use external trait `{}` as a bound without declaring the trait",
+                        path_as_friendly_rust_name(trait_path)
+                    ),
+                )
+                .help("use `#[verifier::external_trait_specification]` to declare the trait"));
             }
         }
 
         if let FunctionKind::TraitMethodImpl { method, trait_path, .. } = &function.x.kind {
-            let our_trait_method = traits.contains(trait_path) && funs.contains(method);
+            let our_trait = traits.contains(trait_path);
+            let our_trait_method = funs.contains(method);
             let mut functionx = function.x.clone();
-            if !our_trait_method {
+            if !our_trait
+                || (!our_trait_method && function.x.attrs.assume_compatibility_with_trait_spec)
+            {
                 check_modes(function, &function.span)?;
                 functionx.kind = FunctionKind::Static;
+            } else if !our_trait_method {
+                return Err(
+                    error(
+                        &function.span,
+                        format!(
+                            "no specification for trait method `{:}` on trait `{:}` supplied to Verus",
+                            method.path.last_segment(),
+                            path_as_friendly_rust_name(trait_path)
+                        ),
+                    )
+                    .help("if this trait is declared via `#[verifier::external_trait_specification]` consider adding a specification for the method there")
+                    .help("alternatively, use `#[verifier::assume_compatibility_with_trait_spec]` on this method to declare an (unchecked) assumption that the implementation is compatible with the trait's specification")
+                );
             }
             *function = Spanned::new(function.span.clone(), functionx);
         }
@@ -308,6 +319,20 @@ pub fn demote_external_traits(
         }
     }
     Ok(Arc::new(kratex))
+}
+
+fn check_unsafe_trait_impls(krate: &Krate, lookup: &DemoteTraitLookup) -> Result<(), VirErr> {
+    for trait_impl in krate.trait_impls.iter() {
+        if trait_impl.x.is_unsafe && !lookup.traits.contains(&trait_impl.x.trait_path) {
+            return Err(error(
+                &trait_impl.span,
+                format!("`unsafe impl` of trait `{:}` which is unknown to Verus (i.e., the trait is either declared outside the verus! macro or it is marked as `external`)", path_as_friendly_rust_name(&trait_impl.x.trait_path)),
+            )
+            .help("since the trait is unsafe, there may be obligations cannot check without a specification for the trait")
+            .help("you may be able to give Verus a spec for this trait using `external_trait_specification`"));
+        }
+    }
+    Ok(())
 }
 
 /// Walk all expressions in the function and demote all Calls to foreign trait functions
@@ -562,6 +587,7 @@ copy by fn_call_to_vir in the rust_verify crate.  For example:
 */
 pub fn inherit_default_bodies(
     krate: &Krate,
+    unpruned_krate: &Krate,
     warning_ctx: &mut crate::context::WarningCtx,
 ) -> Result<Krate, VirErr> {
     let mut kratex = (**krate).clone();
@@ -599,13 +625,36 @@ pub fn inherit_default_bodies(
         }
     }
 
-    for trait_impl in &krate.trait_impls {
+    // map TSpec to T for each external_trait_extension(TSpec via TSpecImpl) on T
+    let mut extension_to_trait: HashMap<Path, Path> = HashMap::new();
+    for tr in unpruned_krate.traits.iter() {
+        for (extension, _) in tr.x.external_trait_extension.iter() {
+            extension_to_trait.insert(extension.clone(), tr.x.name.clone());
+        }
+    }
+    let synthesized_impls = synthesize_extension_impls(
+        krate,
+        unpruned_krate,
+        &trait_map,
+        &default_methods,
+        &extension_to_trait,
+    );
+    kratex.trait_impls.extend(synthesized_impls.iter().cloned());
+
+    for trait_impl in krate.trait_impls.iter().chain(synthesized_impls.iter()) {
         if !trait_map.contains_key(&trait_impl.x.trait_path) {
             // skip external traits and marker traits
             continue;
         }
-        if trait_impl.x.auto_imported {
+        if trait_impl.x.external_trait_blanket {
+            // the blanket impl for an extension trait implements every method
+            continue;
+        }
+        if trait_impl.x.auto_imported && !extension_to_trait.contains_key(&trait_impl.x.trait_path)
+        {
             // skip external impls
+            // (but extension trait spec functions can only be overridden by Verus code,
+            // so the default bodies are valid even for external types)
             continue;
         }
         for default_function in &default_methods[&trait_impl.x.trait_path] {
@@ -615,118 +664,20 @@ pub fn inherit_default_bodies(
                 // Create a shell Function for trait_impl, with these purposes:
                 // - used as a recursion::Node::Fun in the call graph
                 // - for spec functions, used by sst_to_air_func to create a definition axiom
-                let inherit_kind = FunctionKind::TraitMethodImpl {
-                    method: default_function.x.name.clone(),
-                    impl_path: impl_path.clone(),
-                    trait_path: trait_impl.x.trait_path.clone(),
-                    trait_typ_args: trait_impl.x.trait_typ_args.clone(),
-                    inherit_body_from: Some(default_function.x.name.clone()),
-                };
                 let tr = trait_map[&trait_impl.x.trait_path];
-                let mut subst_map: HashMap<Ident, Typ> = HashMap::new();
-                assert!(trait_impl.x.trait_typ_args.len() == tr.x.typ_params.len() + 1);
-                let tr_params = tr.x.typ_param_names_with_self();
-                let n_outer = tr_params.len(); // Self + trait params
-                for (x, t) in tr_params.iter().zip(trait_impl.x.trait_typ_args.iter()) {
-                    assert!(!subst_map.contains_key(x));
-                    subst_map.insert(x.clone(), t.clone());
-                }
-                // Note: Rust won't let tr_params conflict with f_typ_params.
-                // However, trait_impl.x.typ_params could have the same names as f_typ_params.
-                // So we have to rename f_typ_params.
-                let rename_f_typ_param = |x: &Ident| -> Ident {
-                    let s = format!("{}{}", crate::def::PREFIX_DEFAULT_TYP_PARAM, x);
-                    Arc::new(s)
-                };
-                let f_typ_params: Vec<Ident> =
-                    default_function.x.typ_params.iter().skip(n_outer).cloned().collect();
-                for x in &f_typ_params {
-                    let r = rename_f_typ_param(x);
-                    subst_map.insert(x.clone(), Arc::new(TypX::TypParam(r)));
-                }
-                let ft = |_: &mut (), t: &Typ| -> Result<Typ, VirErr> {
-                    match &**t {
-                        TypX::TypParam(x) => Ok(subst_map[x].clone()),
-                        _ => Ok(t.clone()),
-                    }
-                };
-                let params = crate::ast_visitor::map_params_visitor(
-                    &default_function.x.params,
-                    &mut (),
-                    &ft,
-                )
-                .unwrap();
-                let outer_ret = crate::ast_visitor::map_param_visitor(
-                    &default_function.x.outer_ret,
-                    &mut (),
-                    &ft,
-                )
-                .unwrap();
-                let inner_ret = crate::ast_visitor::map_param_visitor(
-                    &default_function.x.inner_ret,
-                    &mut (),
-                    &ft,
-                )
-                .unwrap();
                 let name =
                     crate::def::trait_inherit_default_name(&default_function.x.name, &impl_path);
-                let visibility = Visibility {
-                    restricted_to: default_function
-                        .x
-                        .visibility
-                        .restricted_to
-                        .clone()
-                        .and(trait_impl.x.owning_module.clone()),
-                };
-                let f_typ_params = f_typ_params.iter().map(rename_f_typ_param);
-                let typ_params: Vec<Ident> =
-                    trait_impl.x.typ_params.iter().cloned().chain(f_typ_params).collect();
-                let mut f_typ_bounds = default_function.x.typ_bounds.clone();
-                remove_self_is_itself_bound(
-                    &mut f_typ_bounds,
-                    &trait_impl.x.trait_path,
-                    &tr.x.typ_params,
-                );
-                let f_typ_bounds =
-                    crate::ast_visitor::map_generic_bounds_visitor(&f_typ_bounds, &mut (), &ft)
-                        .expect("map_generic_bounds_visitor");
-                let typ_bounds: Vec<GenericBound> =
-                    trait_impl.x.typ_bounds.iter().chain(f_typ_bounds.iter()).cloned().collect();
-                let inherit_functionx = FunctionX {
+                let origin_trait = extension_to_trait.get(&trait_impl.x.trait_path);
+                let inherit_function = trait_method_impl_shell(
+                    trait_impl,
+                    tr,
+                    default_function,
                     name,
-                    proxy: None,
-                    kind: inherit_kind,
-                    // TODO: we could try to use the impl visibility and owning module for better pruning:
-                    visibility,
-                    body_visibility: default_function.x.body_visibility.clone(),
-                    opaqueness: default_function.x.opaqueness.clone(),
-                    owning_module: trait_impl.x.owning_module.clone(),
-                    mode: default_function.x.mode,
-                    typ_params: Arc::new(typ_params),
-                    typ_bounds: Arc::new(typ_bounds),
-                    params,
-                    outer_ret,
-                    inner_ret,
-                    require: Arc::new(vec![]),
-                    ensure: (Arc::new(vec![]), Arc::new(vec![])),
-                    returns: None,
-                    decrease: Arc::new(vec![]),
-                    decrease_when: None,
-                    decrease_by: None,
-                    fndef_axioms: None,
-                    atomic_update: None,
-                    mask_spec: None,
-                    unwind_spec: None,
-                    item_kind: default_function.x.item_kind,
-                    attrs: Arc::new(crate::ast::FunctionAttrsX::default()),
-                    body: None,
-                    return_opaque_type_eqs: Arc::new(vec![]),
-                    extra_dependencies: vec![],
-                    hidden: Arc::new(vec![]),
-                };
-                let warn_config = warning_ctx.fun_warn_configs[&default_function.x.name].clone();
-                warning_ctx.fun_warn_configs.insert(inherit_functionx.name.clone(), warn_config);
-                kratex.functions.push(default_function.new_x(inherit_functionx));
+                    Some(default_function.x.name.clone()),
+                    origin_trait,
+                    warning_ctx,
+                );
+                kratex.functions.push(inherit_function);
             }
         }
     }
@@ -734,11 +685,215 @@ pub fn inherit_default_bodies(
     Ok(Arc::new(kratex))
 }
 
+/// Create a body-less implementation of trait method `method` (declared in trait `tr`)
+/// for `trait_impl`, named `name`.
+/// If inherit_body_from is Some, this is a shell for a default method that trait_impl inherits.
+/// If inherit_body_from is None, this is an uninterpreted implementation.
+/// If tr is an external_trait_extension TSpec of origin_trait T,
+/// trait_impl may be an impl of either TSpec or T.
+pub(crate) fn trait_method_impl_shell(
+    trait_impl: &TraitImpl,
+    tr: &Trait,
+    method: &Function,
+    name: Fun,
+    inherit_body_from: Option<Fun>,
+    origin_trait: Option<&Path>,
+    warning_ctx: &mut crate::context::WarningCtx,
+) -> Function {
+    let impl_path = &trait_impl.x.impl_path;
+    let kind = FunctionKind::TraitMethodImpl {
+        method: method.x.name.clone(),
+        impl_path: impl_path.clone(),
+        trait_path: tr.x.name.clone(),
+        trait_typ_args: trait_impl.x.trait_typ_args.clone(),
+        inherit_body_from,
+    };
+    let mut subst_map: HashMap<Ident, Typ> = HashMap::new();
+    assert!(trait_impl.x.trait_typ_args.len() == tr.x.typ_params.len() + 1);
+    let tr_params = tr.x.typ_param_names_with_self();
+    let n_outer = tr_params.len(); // Self + trait params
+    for (x, t) in tr_params.iter().zip(trait_impl.x.trait_typ_args.iter()) {
+        assert!(!subst_map.contains_key(x));
+        subst_map.insert(x.clone(), t.clone());
+    }
+    // Note: Rust won't let tr_params conflict with f_typ_params.
+    // However, trait_impl.x.typ_params could have the same names as f_typ_params.
+    // So we have to rename f_typ_params.
+    let rename_f_typ_param = |x: &Ident| -> Ident {
+        let s = format!("{}{}", crate::def::PREFIX_DEFAULT_TYP_PARAM, x);
+        Arc::new(s)
+    };
+    let f_typ_params: Vec<Ident> = method.x.typ_params.iter().skip(n_outer).cloned().collect();
+    for x in &f_typ_params {
+        let r = rename_f_typ_param(x);
+        subst_map.insert(x.clone(), Arc::new(TypX::TypParam(r)));
+    }
+    let ft = |_: &mut (), t: &Typ| -> Result<Typ, VirErr> {
+        match &**t {
+            TypX::TypParam(x) => Ok(subst_map[x].clone()),
+            _ => Ok(t.clone()),
+        }
+    };
+    let params = crate::ast_visitor::map_params_visitor(&method.x.params, &mut (), &ft).unwrap();
+    let outer_ret =
+        crate::ast_visitor::map_param_visitor(&method.x.outer_ret, &mut (), &ft).unwrap();
+    let inner_ret =
+        crate::ast_visitor::map_param_visitor(&method.x.inner_ret, &mut (), &ft).unwrap();
+    let visibility = Visibility {
+        restricted_to: method
+            .x
+            .visibility
+            .restricted_to
+            .clone()
+            .and(trait_impl.x.owning_module.clone()),
+    };
+    let f_typ_params = f_typ_params.iter().map(rename_f_typ_param);
+    let typ_params: Vec<Ident> =
+        trait_impl.x.typ_params.iter().cloned().chain(f_typ_params).collect();
+    let mut f_typ_bounds = method.x.typ_bounds.clone();
+    remove_self_is_itself_bound(&mut f_typ_bounds, &tr.x.name, &tr.x.typ_params);
+    if let Some(origin_trait) = origin_trait {
+        // For TSpec: T, also remove the Self: T bound,
+        // since the impl of TSpec is merged with the impl of T
+        // (just as for spec functions explicitly implemented in impls of TSpecImpl)
+        remove_self_is_itself_bound(&mut f_typ_bounds, origin_trait, &tr.x.typ_params);
+    }
+    let f_typ_bounds = crate::ast_visitor::map_generic_bounds_visitor(&f_typ_bounds, &mut (), &ft)
+        .expect("map_generic_bounds_visitor");
+    let typ_bounds: Vec<GenericBound> =
+        trait_impl.x.typ_bounds.iter().chain(f_typ_bounds.iter()).cloned().collect();
+    let functionx = FunctionX {
+        name,
+        proxy: None,
+        kind,
+        // TODO: we could try to use the impl visibility and owning module for better pruning:
+        visibility,
+        body_visibility: method.x.body_visibility.clone(),
+        opaqueness: method.x.opaqueness.clone(),
+        owning_module: trait_impl.x.owning_module.clone(),
+        mode: method.x.mode,
+        typ_params: Arc::new(typ_params),
+        typ_bounds: Arc::new(typ_bounds),
+        params,
+        outer_ret,
+        inner_ret,
+        require: Arc::new(vec![]),
+        ensure: (Arc::new(vec![]), Arc::new(vec![])),
+        returns: None,
+        decrease: Arc::new(vec![]),
+        decrease_when: None,
+        decrease_by: None,
+        fndef_axioms: None,
+        atomic_update: None,
+        mask_spec: None,
+        unwind_spec: None,
+        item_kind: method.x.item_kind,
+        attrs: Arc::new(crate::ast::FunctionAttrsX::default()),
+        body: None,
+        return_opaque_type_eqs: Arc::new(vec![]),
+        extra_dependencies: vec![],
+        hidden: Arc::new(vec![]),
+    };
+    let warn_config = warning_ctx.fun_warn_configs[&method.x.name].clone();
+    warning_ctx.fun_warn_configs.insert(functionx.name.clone(), warn_config);
+    method.new_x(functionx)
+}
+
+/// For `#[verifier::external_trait_extension(TSpec via TSpecImpl)]` on a trait `T`,
+/// an `impl T for ...` may be paired with an `impl TSpecImpl for ...`
+/// (which Verus represents as an impl of `TSpec`).
+/// If `TSpec` has spec functions with default bodies, then any impl of `T` that
+/// is *not* paired with an impl of `TSpecImpl` still gets the default bodies from `TSpec`.
+/// To support this, we synthesize an impl of `TSpec` for each such unpaired impl of `T`,
+/// as if the user had written an empty impl of `TSpecImpl`.
+/// inherit_default_bodies then fills in the synthesized impl with the default bodies.
+///
+/// Note: to decide whether an impl of `T` is paired, we look at the unpruned crate,
+/// so that we never synthesize a default when a user-written `TSpecImpl` impl exists
+/// (e.g. in another crate) but has been pruned away.
+/// I'm not sure this is necessary - ideally prune.rs wouldn't prune anyway
+/// _just_ the spec impl anyway - but I'm not sure what the current behavior is there,
+/// so using the unpruned crate is more conservative.
+fn synthesize_extension_impls(
+    krate: &Krate,
+    unpruned_krate: &Krate,
+    trait_map: &HashMap<Path, &Trait>,
+    default_methods: &HashMap<Path, Vec<&Function>>,
+    extension_to_trait: &HashMap<Path, Path>,
+) -> Vec<TraitImpl> {
+    // map T to TSpec, for each extension trait TSpec that has at least one default method
+    let mut trait_to_extension: HashMap<Path, Path> = HashMap::new();
+    for (extension, t) in extension_to_trait.iter() {
+        if trait_map.contains_key(extension)
+            && default_methods.get(extension).is_some_and(|ms| !ms.is_empty())
+        {
+            trait_to_extension.insert(t.clone(), extension.clone());
+        }
+    }
+    if trait_to_extension.is_empty() {
+        return vec![];
+    }
+
+    // Find all impls of T that are paired with an impl of TSpec
+    let unpruned_impl_map: HashMap<Path, TraitImpl> =
+        unpruned_krate.trait_impls.iter().map(|ti| (ti.x.impl_path.clone(), ti.clone())).collect();
+    let mut paired: HashSet<Path> = HashSet::new();
+    for ti in unpruned_krate.trait_impls.iter() {
+        if ti.x.external_trait_blanket {
+            continue;
+        }
+        let Some(t) = extension_to_trait.get(&ti.x.trait_path) else { continue };
+        if !trait_to_extension.contains_key(t) {
+            continue;
+        }
+        match find_trait_impl_from_extension(ti, &unpruned_impl_map, t) {
+            Ok(origin) => {
+                paired.insert(origin.x.impl_path.clone());
+            }
+            Err(_) => {
+                // The error is reported elsewhere (see trait_extensions::eliminate_trait_extensions);
+                // to be conservative, treat all possible candidates as paired.
+                // (TODO: report that error here instead?)
+                for imp in ti.x.trait_typ_arg_impls.x.iter() {
+                    if let ImplPath::TraitImplPath(imp) = imp {
+                        paired.insert(imp.clone());
+                    }
+                }
+                continue;
+            }
+        }
+    }
+
+    let mut synthesized: Vec<TraitImpl> = Vec::new();
+    for ti in krate.trait_impls.iter() {
+        if ti.x.external_trait_blanket || paired.contains(&ti.x.impl_path) {
+            continue;
+        }
+        let Some(extension) = trait_to_extension.get(&ti.x.trait_path) else { continue };
+        // The bounds on TSpecImpl are the bounds on T plus T itself
+        let mut trait_typ_arg_impls = vec![ImplPath::TraitImplPath(ti.x.impl_path.clone())];
+        trait_typ_arg_impls.extend(ti.x.trait_typ_arg_impls.x.iter().cloned());
+        let trait_implx = TraitImplX {
+            impl_path: crate::def::synthesized_extension_impl_path(&ti.x.impl_path),
+            typ_params: ti.x.typ_params.clone(),
+            typ_bounds: ti.x.typ_bounds.clone(),
+            trait_path: extension.clone(),
+            trait_typ_args: ti.x.trait_typ_args.clone(),
+            trait_typ_arg_impls: ti.x.trait_typ_arg_impls.new_x(Arc::new(trait_typ_arg_impls)),
+            owning_module: ti.x.owning_module.clone(),
+            auto_imported: ti.x.auto_imported,
+            external_trait_blanket: false,
+            is_unsafe: false,
+        };
+        synthesized.push(ti.new_x(trait_implx));
+    }
+    synthesized
+}
+
 pub(crate) fn redirect_calls_in_default_methods(
     func_map: &HashMap<Fun, Function>,
     trait_map: &HashMap<Path, Trait>,
     trait_impl_map: &HashMap<(Fun, Path), Fun>,
-    trait_impl_from_extension: &HashMap<Path, Path>,
     function: &Function,
     span: &Span,
     callee: Fun,
@@ -750,7 +905,6 @@ pub(crate) fn redirect_calls_in_default_methods(
         FunctionKind::TraitMethodImpl {
             trait_path: caller_trait,
             impl_path: caller_impl,
-            trait_typ_args: caller_trait_typ_args,
             inherit_body_from,
             ..
         },
@@ -780,14 +934,14 @@ pub(crate) fn redirect_calls_in_default_methods(
                     // specialized to our impl, we need to do extra work to
                     // redirect calls from the inherited body back to our own impl.
                     // See comments above regarding trait_inherit_default_name.
-                    let default_name = crate::def::trait_inherit_default_name(&callee, caller_impl);
-                    let callee = if func_map.contains_key(&default_name) {
-                        // turn T::f into impl::default-f
-                        default_name
-                    } else {
-                        // turn T::f into impl::f
-                        trait_impl_map[&(callee, caller_impl.clone())].clone()
-                    };
+                    // Turn T::f into impl::f, or into impl::default-f if impl inherits f.
+                    // Note: we look up the method by its full name (callee)
+                    // rather than computing trait_inherit_default_name(callee, caller_impl),
+                    // since the latter uses only the last segment of callee's name,
+                    // which is ambiguous when T has merged in an external_trait_extension TSpec
+                    // that declares a method with the same name as one of T's methods
+                    // (see trait_extensions::eliminate_trait_extensions).
+                    let callee = trait_impl_map[&(callee, caller_impl.clone())].clone();
 
                     // If we can directly resolve a call from f1 inside impl to f2 inside
                     // the same impl, then we don't try to pass a dictionary for impl from f1 to f2.
@@ -821,45 +975,6 @@ pub(crate) fn redirect_calls_in_default_methods(
                         span,
                         "call from provided method to same trait with different type arguments is not allowed",
                     ));
-                }
-            }
-
-            // Similar to default methods, we also have a special case to allow
-            // calls within an impl of a trait extension, for which we don't have precise
-            // impl_paths from rustc in general.
-            // (By default, demote_one_expr replaces these calls with Dynamic, which is sound
-            // but imprecise.)
-            if let Some(origin_impl) = trait_impl_from_extension.get(caller_impl) {
-                // We handle only the case where the traits and trait args are the same
-                if callee_trait != caller_trait {
-                    return Ok((callee, impl_paths));
-                }
-                for i in 0..caller_trait_typ_args.len() {
-                    if !crate::ast_util::types_equal(&caller_trait_typ_args[i], &ts[i]) {
-                        return Ok((callee, impl_paths));
-                    }
-                }
-
-                let key = (callee.clone(), caller_impl.clone());
-                if let Some(callee) = trait_impl_map.get(&key) {
-                    let f2 = &func_map[callee];
-                    let FunctionKind::TraitMethodImpl {
-                        trait_path: callee_trait,
-                        impl_path: callee_impl,
-                        ..
-                    } = &f2.x.kind
-                    else {
-                        panic!("expected TraitMethodImpl")
-                    };
-                    assert!(callee_trait == caller_trait);
-                    assert!(caller_impl == callee_impl);
-                    // This is a call within a single impl of the trait extension;
-                    // we can compute more precise impl_paths and callee for this case
-                    let origin_trail_impl = ImplPath::TraitImplPath(origin_impl.clone());
-                    let filter = |p: &ImplPath| p != &origin_trail_impl;
-                    let impl_paths =
-                        Arc::new(impl_paths.iter().filter(|p| filter(*p)).cloned().collect());
-                    return Ok((callee.clone(), impl_paths));
                 }
             }
         }
@@ -1404,20 +1519,6 @@ pub(crate) fn fix_missing_trigger_params_fn(
     (substs, extra_trigger_terms)
 }
 
-pub fn external_trait_blanket_impls_to_air(ctx: &Ctx, imps: &Vec<TraitImpl>) -> Commands {
-    // If TSpec extends T, the generated blanket impl "impl<A: T> TSpec for A" yields
-    //   forall A. tr_bound%T(A) ==> tr_bound%TSpec(A)
-    // This is the converse of TSpec's supertrait axiom (see trait_bound_axioms),
-    // and like that axiom, it depends only on the traits, not on any other impls or functions,
-    // and it has no proof obligations (the blanket impl's methods are all external_body),
-    // so we emit it up front.
-    let mut commands: Vec<Command> = Vec::new();
-    for imp in imps.iter().filter(|imp| imp.x.external_trait_blanket) {
-        commands.extend(trait_impl_to_air(ctx, imp).iter().cloned());
-    }
-    Arc::new(commands)
-}
-
 pub fn trait_impl_to_air(ctx: &Ctx, imp: &TraitImpl) -> Commands {
     // Axiom for bounds predicates (based on trait impls)
     // forall typ_params. typ_bounds ==> tr_bound%T(...typ_args...)
@@ -1497,7 +1598,7 @@ pub fn merge_external_traits(
                     mut methods,
                     is_unsafe,
                     dyn_compatible,
-                    external_trait_extension,
+                    mut external_trait_extension,
                 } = prev.x.clone();
                 assert!(name == t.x.name);
                 if visibility != t.x.visibility {
@@ -1540,6 +1641,11 @@ pub fn merge_external_traits(
                     }
                 }
                 methods = Arc::new(methods.iter().chain(t.x.methods.iter()).cloned().collect());
+                for ext in t.x.external_trait_extension.iter() {
+                    if !external_trait_extension.contains(ext) {
+                        external_trait_extension.push(ext.clone());
+                    }
+                }
                 let prevx = TraitX {
                     name,
                     proxy,
@@ -1560,6 +1666,34 @@ pub fn merge_external_traits(
             }
         } else {
             traits.push(t.clone());
+        }
+    }
+
+    // If there are multiple external_trait_extensions for the same trait,
+    // they are all merged into the trait (see trait_extensions::eliminate_trait_extensions),
+    // so their methods must have distinct names
+    let trait_index: HashMap<Path, usize> =
+        traits.iter().enumerate().map(|(i, t)| (t.x.name.clone(), i)).collect();
+    for t in traits.iter() {
+        let mut names: HashMap<crate::ast::Segment, &Trait> = HashMap::new();
+        for (extension, _) in t.x.external_trait_extension.iter() {
+            let Some(i) = trait_index.get(extension) else { continue };
+            let ext = &traits[*i];
+            for m in ext.x.methods.iter() {
+                let name = m.path.last_segment();
+                if let Some(prev_ext) = names.get(&name) {
+                    return Err(error(
+                        &ext.span,
+                        format!(
+                            "spec function `{}` is declared by more than one `external_trait_extension` for trait `{}`",
+                            name,
+                            path_as_friendly_rust_name(&t.x.name),
+                        ),
+                    )
+                    .secondary_span(&prev_ext.span));
+                }
+                names.insert(name, ext);
+            }
         }
     }
 
@@ -1585,9 +1719,21 @@ pub fn merge_external_traits(
 
 pub(crate) fn find_trait_impl_from_extension(
     extension: &TraitImpl,
-    candidates: Vec<TraitImpl>,
+    trait_impl_map: &HashMap<Path, TraitImpl>,
     origin_trait_path: &Path,
 ) -> Result<TraitImpl, VirErr> {
+    let mut candidates: Vec<TraitImpl> = Vec::new();
+    for imp in extension.x.trait_typ_arg_impls.x.iter() {
+        if let ImplPath::TraitImplPath(imp) = imp {
+            if let Some(candidate) = trait_impl_map.get(imp) {
+                if &candidate.x.trait_path == origin_trait_path
+                    && !candidate.x.external_trait_blanket
+                {
+                    candidates.push(candidate.clone());
+                }
+            }
+        }
+    }
     for candidate in candidates.iter() {
         if candidate.x.typ_params == extension.x.typ_params
             && crate::ast_util::n_types_equal(
@@ -1912,32 +2058,114 @@ fn get_dyn_compatibility(
     }
 }
 
-pub fn set_krate_dyn_compatibility(imported: &Vec<Krate>, krate: &mut crate::ast::KrateX) {
-    let mut tr_map: HashMap<Path, Trait> = HashMap::new();
-    for tr in &krate.traits {
-        tr_map.insert(tr.x.name.clone(), tr.clone());
-    }
+/// Compute dyn_compatible for each trait declared in krate.
+///
+/// A trait may be specified piecewise across several crates
+/// (via multiple external_trait_specification declarations).
+/// For such traits, dyn compatibility is computed on the merged trait,
+/// since a downstream specification can add methods/specs that make the trait
+/// no longer verus-dyn-compatible.
+/// If an upstream crate has already treated such a trait as verus-dyn-compatible
+/// (and so may have exported facts relying on dyn T: T),
+/// but the merged trait is not verus-dyn-compatible, the merge is rejected.
+pub fn set_krate_dyn_compatibility(
+    imported: &Vec<Krate>,
+    merged_traits: &MergedTraits,
+    krate: &mut crate::ast::KrateX,
+) -> Result<(), VirErr> {
+    use crate::ast::DynCompatible;
+    let tr_map: &HashMap<Path, Trait> = &merged_traits.trait_map;
     let mut fun_map: HashMap<Fun, Function> = HashMap::new();
-    for f in &krate.functions {
+    for f in imported.iter().flat_map(|k| k.functions.iter()).chain(krate.functions.iter()) {
         fun_map.insert(f.x.name.clone(), f.clone());
     }
     let mut unsized_blanketed_traits: HashSet<Path> = HashSet::new();
-    for ti in &krate.trait_impls {
+    for ti in merged_traits.trait_impls.iter() {
         if is_unsized_blanket_impl(ti) {
             unsized_blanketed_traits.insert(ti.x.trait_path.clone());
         }
     }
-    let mut dyn_map: HashMap<Path, Arc<crate::ast::DynCompatible>> = HashMap::new();
+    let local_traits: HashSet<Path> = krate.traits.iter().map(|t| t.x.name.clone()).collect();
+    // For each trait, the verdicts computed by the imported crates that declare it
+    let mut imported_verdicts: HashMap<Path, Vec<(Trait, Arc<DynCompatible>)>> = HashMap::new();
     for k in imported {
         for tr in &k.traits {
             let d = tr.x.dyn_compatible.as_ref().expect("imported dyn_compatible").clone();
-            dyn_map.insert(tr.x.name.clone(), d);
+            imported_verdicts.entry(tr.x.name.clone()).or_default().push((tr.clone(), d));
+        }
+    }
+    // Reuse an imported verdict only if the trait is declared by exactly one crate;
+    // otherwise, recompute the verdict on the merged trait.
+    let mut dyn_map: HashMap<Path, Arc<DynCompatible>> = HashMap::new();
+    for (path, verdicts) in imported_verdicts.iter() {
+        if verdicts.len() == 1 && !local_traits.contains(path) {
+            dyn_map.insert(path.clone(), verdicts[0].1.clone());
+        }
+    }
+    for tr in merged_traits.traits.iter() {
+        let path = &tr.x.name;
+        let Some(verdicts) = imported_verdicts.get(path) else { continue };
+        if verdicts.len() == 1 && !local_traits.contains(path) {
+            continue;
+        }
+        let d =
+            get_dyn_compatibility(tr_map, &unsized_blanketed_traits, &fun_map, &mut dyn_map, path);
+        if matches!(&*d, DynCompatible::Accept) {
+            continue;
+        }
+        if let Some((upstream, _)) =
+            verdicts.iter().find(|(_, v)| matches!(&**v, DynCompatible::Accept))
+        {
+            let reason = match &*d {
+                DynCompatible::Accept => unreachable!(),
+                DynCompatible::Reject { reason } => reason.clone(),
+                DynCompatible::RejectUnsizedBlanketImpl { .. } => {
+                    "it has an unsized blanket impl".to_string()
+                }
+            };
+            // The crate that declared a particular copy of the trait
+            // (via external_trait_specification, or the trait itself)
+            let spec_crate = |t: &Trait| match &t.x.proxy {
+                Some(proxy) => proxy.x.krate.to_string(),
+                None => t.x.name.krate.to_string(),
+            };
+            let name = path_as_friendly_rust_name(path);
+            let local = krate.traits.iter().find(|t| &t.x.name == path);
+            // Blame the first imported copy that is itself not dyn-compatible;
+            // otherwise blame the local copy;
+            // otherwise, the combination of the imported copies is to blame.
+            let culprit = verdicts.iter().find(|(_, v)| !matches!(&**v, DynCompatible::Accept));
+            let (span, culprit_desc) = match (culprit, local) {
+                (Some((t, _)), _) => (&t.span, format!("crate `{}`", spec_crate(t))),
+                (None, Some(t)) => (&t.span, format!("crate `{}`", spec_crate(t))),
+                (None, None) => {
+                    let mut crates: Vec<String> =
+                        verdicts.iter().map(|(t, _)| format!("`{}`", spec_crate(t))).collect();
+                    crates.dedup();
+                    (
+                        &tr.span,
+                        format!("the combined specifications from crates {}", crates.join(", ")),
+                    )
+                }
+            };
+            let upstream_crate = spec_crate(upstream);
+            return Err(crate::messages::error(
+                span,
+                format!(
+                    "{culprit_desc} makes trait `{name}` not Verus dyn-compatible ({reason}), \
+                    but crate `{upstream_crate}` already treats `{name}` as Verus dyn-compatible"
+                ),
+            )
+            .secondary_label(
+                &upstream.span,
+                format!("crate `{upstream_crate}` specifies `{name}` here"),
+            ));
         }
     }
     for tr in &mut krate.traits {
         assert!(tr.x.dyn_compatible.is_none());
         let d = get_dyn_compatibility(
-            &tr_map,
+            tr_map,
             &unsized_blanketed_traits,
             &fun_map,
             &mut dyn_map,
@@ -1945,4 +2173,5 @@ pub fn set_krate_dyn_compatibility(imported: &Vec<Krate>, krate: &mut crate::ast
         );
         Arc::make_mut(tr).x.dyn_compatible = Some(d);
     }
+    Ok(())
 }
