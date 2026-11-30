@@ -1,3 +1,4 @@
+use crate::internal_attrs::VERUS_INTERNAL;
 use std::sync::atomic::AtomicBool;
 
 use quote::quote;
@@ -88,7 +89,7 @@ fn attribute_is_variant_internal(
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
-                            #[verus::internal(spec)]
+                            #[#VERUS_INTERNAL(spec)]
                             #[verifier::inline]
                             #publish
                             #vis fn #get_ident(self) -> #field_ty {
@@ -112,7 +113,7 @@ fn attribute_is_variant_internal(
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
-                            #[verus::internal(spec)]
+                            #[#VERUS_INTERNAL(spec)]
                             #[verifier::inline]
                             #publish
                             #vis fn #get_ident(self) -> #field_ty {
@@ -129,7 +130,7 @@ fn attribute_is_variant_internal(
                 #verus_builtin_macros::verus! {
                     #[cfg(verus_keep_ghost)]
                     #[allow(non_snake_case)]
-                    #[verus::internal(spec)]
+                    #[#VERUS_INTERNAL(spec)]
                     #[verifier::inline]
                     #publish
                     #vis fn #fun_ident(&self) -> ::core::primitive::bool {
@@ -145,7 +146,7 @@ fn attribute_is_variant_internal(
     let generics = &ast.generics;
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let output = quote! {
+    quote! {
         #ast
 
         #[verus::internal(verus_macro)]
@@ -154,6 +155,5 @@ fn attribute_is_variant_internal(
         impl #impl_generics #struct_name #ty_generics #where_clause {
             #is_impls
         }
-    };
-    crate::internal_attrs::mark(&[quote!(#ast).into()], output.into()).into()
+    }
 }

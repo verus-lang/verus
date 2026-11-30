@@ -3,8 +3,7 @@
     feature(proc_macro_tracked_env),
     feature(proc_macro_expand),
     feature(proc_macro_diagnostic),
-    feature(proc_macro_def_site),
-    feature(proc_macro_span)
+    feature(proc_macro_def_site)
 )]
 
 use std::sync::OnceLock;
@@ -46,10 +45,7 @@ pub fn verus_enum_synthesize(
     attr: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    internal_attrs::mark(
-        &[attr.clone(), input.clone()],
-        enum_synthesize::attribute_verus_enum_synthesize(&cfg_erase(), attr, input),
-    )
+    enum_synthesize::attribute_verus_enum_synthesize(&cfg_erase(), attr, input)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,59 +89,53 @@ pub fn fndecl(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 
 #[proc_macro]
 pub fn verus_keep_ghost(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_items(input, EraseGhost::Keep, true))
+    syntax::rewrite_items(input, EraseGhost::Keep, true)
 }
 
 #[proc_macro]
 pub fn verus_erase_ghost(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_items(input, EraseGhost::Erase, true))
+    syntax::rewrite_items(input, EraseGhost::Erase, true)
 }
 
 #[proc_macro]
 pub fn verus(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_items(input, cfg_erase(), true))
+    syntax::rewrite_items(input, cfg_erase(), true)
 }
 
 /// Like verus!, but for use inside a (non-trait) impl
 #[proc_macro]
 pub fn verus_impl(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::rewrite_impl_items(input, cfg_erase(), true, false)
-    })
+    syntax::rewrite_impl_items(input, cfg_erase(), true, false)
 }
 
 /// Like verus!, but for use inside a trait impl
 #[proc_macro]
 pub fn verus_trait_impl(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::rewrite_impl_items(input, cfg_erase(), true, true)
-    })
+    syntax::rewrite_impl_items(input, cfg_erase(), true, true)
 }
 
 #[proc_macro]
 pub fn verus_proof_expr(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_expr(EraseGhost::Keep, true, input))
+    syntax::rewrite_expr(EraseGhost::Keep, true, input)
 }
 
 #[proc_macro]
 pub fn verus_exec_expr_keep_ghost(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        let erase = match cfg_erase() {
-            EraseGhost::Keep => EraseGhost::Keep,
-            EraseGhost::Erase | EraseGhost::EraseAll => EraseGhost::Erase,
-        };
-        syntax::rewrite_expr(erase, false, input)
-    })
+    let erase = match cfg_erase() {
+        EraseGhost::Keep => EraseGhost::Keep,
+        EraseGhost::Erase | EraseGhost::EraseAll => EraseGhost::Erase,
+    };
+    syntax::rewrite_expr(erase, false, input)
 }
 
 #[proc_macro]
 pub fn verus_exec_expr_erase_ghost(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_expr(EraseGhost::Erase, false, input))
+    syntax::rewrite_expr(EraseGhost::Erase, false, input)
 }
 
 #[proc_macro]
 pub fn verus_exec_expr(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::rewrite_expr(cfg_erase(), false, input))
+    syntax::rewrite_expr(cfg_erase(), false, input)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -289,14 +279,12 @@ fn cfg_no_vstd() -> bool {
 /// where exprs is a sequence of expressions separated by ",", ";", and/or "=>".
 #[proc_macro]
 pub fn verus_proof_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::proof_macro_exprs(EraseGhost::Keep, true, input)
-    })
+    syntax::proof_macro_exprs(EraseGhost::Keep, true, input)
 }
 
 #[proc_macro]
 pub fn verus_exec_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| syntax::proof_macro_exprs(cfg_erase(), false, input))
+    syntax::proof_macro_exprs(cfg_erase(), false, input)
 }
 
 // This is for expanding the body of an open_*_invariant in exec mode
@@ -304,32 +292,24 @@ pub fn verus_exec_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::Tok
 pub fn verus_exec_inv_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     // We pass `treat_elements_as_ghost: false` to treat all elements besides
     // the third ($eexpr) as ghost.
-    internal_attrs::mark_with(input, |input| {
-        syntax::inv_au_macro_exprs(cfg_erase(), false, 1, input)
-    })
+    syntax::inv_au_macro_exprs(cfg_erase(), false, 1, input)
 }
 
 // This is for expanding the body of an open_*_invariant in `proof` mode
 #[proc_macro]
 pub fn verus_ghost_inv_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     // We pass `treat_elements_as_ghost: true` to treat all elements as ghost.
-    internal_attrs::mark_with(input, |input| {
-        syntax::inv_au_macro_exprs(cfg_erase(), true, 1, input)
-    })
+    syntax::inv_au_macro_exprs(cfg_erase(), true, 1, input)
 }
 
 #[proc_macro]
 pub fn verus_exec_open_au_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::inv_au_macro_exprs(cfg_erase(), false, 0, input)
-    })
+    syntax::inv_au_macro_exprs(cfg_erase(), false, 0, input)
 }
 
 #[proc_macro]
 pub fn verus_ghost_open_au_macro_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::inv_au_macro_exprs(cfg_erase(), true, 0, input)
-    })
+    syntax::inv_au_macro_exprs(cfg_erase(), true, 0, input)
 }
 
 /// `verus_proof_macro_explicit_exprs!(f!(tts))` applies verus syntax to transform `tts` into
@@ -339,9 +319,7 @@ pub fn verus_ghost_open_au_macro_exprs(input: proc_macro::TokenStream) -> proc_m
 /// your needs.
 #[proc_macro]
 pub fn verus_proof_macro_explicit_exprs(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        syntax::proof_macro_explicit_exprs(EraseGhost::Keep, true, input)
-    })
+    syntax::proof_macro_explicit_exprs(EraseGhost::Keep, true, input)
 }
 
 #[proc_macro]
@@ -351,12 +329,12 @@ pub fn struct_with_invariants(input: proc_macro::TokenStream) -> proc_macro::Tok
 
 #[proc_macro]
 pub fn atomic_with_ghost_helper(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, atomic_ghost::atomic_ghost)
+    atomic_ghost::atomic_ghost(input)
 }
 
 #[proc_macro]
 pub fn calc_proc_macro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, calc_macro::calc_macro)
+    calc_macro::calc_macro(input)
 }
 
 /*** Verus small macro definition for executable items ***/
@@ -371,10 +349,7 @@ pub fn verus_verify(
     args: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    internal_attrs::mark(
-        &[args.clone(), input.clone()],
-        attr_rewrite::rewrite_verus_attribute(&cfg_erase(), args, input),
-    )
+    attr_rewrite::rewrite_verus_attribute(&cfg_erase(), args, input)
 }
 
 #[proc_macro_attribute]
@@ -382,10 +357,7 @@ pub fn verus_spec(
     attr: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    internal_attrs::mark(
-        &[attr.clone(), input.clone()],
-        attr_rewrite::rewrite_verus_spec(cfg_erase(), attr.into(), input.into()).into(),
-    )
+    attr_rewrite::rewrite_verus_spec(cfg_erase(), attr.into(), input.into()).into()
 }
 
 /// proof_with add ghost input/output to the next function call.
@@ -400,9 +372,7 @@ pub fn proof_with(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
 /// Add a verus proof block.
 #[proc_macro]
 pub fn proof(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    internal_attrs::mark_with(input, |input| {
-        attr_rewrite::proof_rewrite(cfg_erase(), input.into()).into()
-    })
+    attr_rewrite::proof_rewrite(cfg_erase(), input.into()).into()
 }
 
 /// proof_decl add extra stmts that are used only
@@ -416,7 +386,7 @@ pub fn proof(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 pub fn proof_decl(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let erase = cfg_erase();
     if erase.keep() {
-        internal_attrs::mark_with(input, |input| syntax::rewrite_proof_decl(erase, input.into()))
+        syntax::rewrite_proof_decl(erase, input.into())
     } else {
         proc_macro::TokenStream::new()
     }
