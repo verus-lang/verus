@@ -12,11 +12,13 @@
 //! - (c) any drop that is not one atomic step, in an atomic function or an atomic invariant
 //!   block.
 //!
+//! For (a) and (b), we currently require drops of unverified types to not unwind:
+//! [https://verus-lang.github.io/verus/guide/call-from-unverified-code.html#requirements-on-the-drop-trait]
+//!
+//! This file addresses issue (c).
+//!
 //! rustc's MIR after drop elaboration has one `Drop` terminator for each drop that can run,
-//! and this pass checks those on non-cleanup paths. Arguments moved into a callee that Verus
-//! knows nothing about (e.g. called through a function pointer) count as dropped too, since
-//! the callee may drop them; a callee Verus checks is checked for its own drops, and Verus
-//! relies on the specification of one it does not check (as for its other effects).
+//! and this pass checks those on non-cleanup paths.
 //!
 //! For each dropped value, the pass walks its drop glue for the `Drop` impls it can run:
 //!
@@ -40,7 +42,7 @@
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking. It has no drops of
 //! tracked or ghost variables, of ghost temporaries, or of the shadow copies time-travel
-//! prevention makes of exec variables (#3512), none of which the compiled program has. Its
+//! prevention makes of exec variables, none of which the compiled program has. Its
 //! drops are the compiled program's.
 //!
 //! Invariant blocks are found in the MIR itself: a block starts at a call to
