@@ -759,17 +759,23 @@ test_verify_one_file! {
 }
 
 // With no `global size_of usize`, large discriminants are rejected (`test_enums_with_arch_dependent`).
+// With one, they're allowed only if it declares 64 bits.
 
 #[cfg(target_pointer_width = "64")]
 test_verify_one_file! {
-    #[test] test_enums_with_large_usize_usize_64 verus_code! {
+    #[test] test_enums_with_arch_dependent_size_64 verus_code! {
         use vstd::prelude::*;
 
         global size_of usize == 8;
 
+        #[derive(Copy, Clone)] #[repr(isize)] enum Eisize { A = -0x1_0000_0000, B = 0 }
         #[derive(Copy, Clone)] #[repr(usize)] enum Eusize { A = 0x1_0000_0000, B = 0 }
 
         fn test() {
+            assert(Eisize::A as int == -0x1_0000_0000);
+        }
+
+        fn test2() {
             assert(Eusize::A as int == 0x1_0000_0000);
         }
     } => Ok(())
@@ -777,15 +783,23 @@ test_verify_one_file! {
 
 #[cfg(target_pointer_width = "64")]
 test_verify_one_file! {
-    #[test] test_enums_with_large_usize_usize_32 verus_code! {
+    #[test] test_enums_with_arch_dependent_size_32 verus_code! {
         use vstd::prelude::*;
 
         global size_of usize == 4;
 
+        #[derive(Copy, Clone)] #[repr(isize)] enum Eisize { A = -0x1_0000_0000, B = 0 }
         #[derive(Copy, Clone)] #[repr(usize)] enum Eusize { A = 0x1_0000_0000, B = 0 }
 
         fn test() {
+            assert(Eisize::A as int == -0x1_0000_0000);
+        }
+
+        fn test2() {
             assert(Eusize::A as int == 0x1_0000_0000);
         }
-    } => Err(err) => assert_vir_error_msg(err, "discriminants that do not fit in 32 bits when usize is used")
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "discriminants that do not fit in 32 bits when isize is used",
+        "discriminants that do not fit in 32 bits when usize is used",
+    ])
 }
