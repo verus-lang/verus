@@ -14,10 +14,11 @@ use air::ast::{Command, CommandX, Commands};
 use air::context::{QueryContext, SmtSolver, ValidityResult};
 use air::messages::{ArcDynMessage, Diagnostics as _};
 use air::profiler::Profiler;
+use rustc_driver::Compilation;
 use rustc_errors::Diag;
 use rustc_hir::OwnerNode;
 use rustc_interface::interface::Compiler;
-use rustc_session::config::ErrorOutputType;
+use rustc_session::config::{ErrorOutputType, OutFileName, OutputType};
 use std::sync::Mutex;
 
 use vir::messages::{
@@ -50,6 +51,12 @@ use vir::prelude::PreludeConfig;
 
 const RLIMIT_PER_SECOND_Z3: f32 = 3000000f32;
 const RLIMIT_PER_SECOND_CVC5: f32 = 333333f32; // ~= 5s
+
+pub(crate) fn rename_first_pass_dep_info(path: &std::path::Path) -> std::path::PathBuf {
+    let mut renamed_path = path.to_path_buf();
+    renamed_path.as_mut_os_string().push("-verus");
+    renamed_path
+}
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct ProgressBarId(String);
@@ -342,6 +349,8 @@ pub struct Verifier {
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
     pub(crate) compile: bool,
+    /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
+    pub allow_hand_written_internal_attrs: bool,
 
     // If we've already created the log directory, this is the path to it:
     created_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
@@ -496,6 +505,11 @@ impl CommandBatch {
 }
 
 impl Verifier {
+    /// Whether a second invocation of `rustc_driver::run_compiler` is necessary to generate code.
+    pub fn has_second_compile_pass(&self) -> bool {
+        self.compile || (!self.args.no_erasure_check && !self.args.no_lifetime)
+    }
+
     pub fn new(
         args: Args,
         via_cargo_args: Option<CargoVerusArgs>,
@@ -533,6 +547,7 @@ impl Verifier {
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
             compile,
+            allow_hand_written_internal_attrs: false,
 
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
             created_solver_log_dir: Arc::new(std::sync::Mutex::new(None)),
@@ -583,6 +598,7 @@ impl Verifier {
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
             compile: self.compile,
+            allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
             created_log_dir: self.created_log_dir.clone(),
             created_solver_log_dir: self.created_solver_log_dir.clone(),
@@ -1411,10 +1427,6 @@ impl Verifier {
             ),
             CommandBatch::new("Trait-Bounds", vir::traits::trait_bound_axioms(ctx, &krate.traits)),
             CommandBatch::new(
-                "Trait-Extension-Blanket-Impls",
-                vir::traits::external_trait_blanket_impls_to_air(ctx, &krate.trait_impls),
-            ),
-            CommandBatch::new(
                 "Associated-Type-Impls",
                 vir::assoc_types_to_air::assoc_type_impls_to_air(ctx, &krate.assoc_type_impls),
             ),
@@ -2065,6 +2077,9 @@ impl Verifier {
             None
         };
 
+        let mut warning_ctx = (*self.warning_ctx.clone().expect("warning_ctx")).clone();
+        let krate = vir::trait_extensions::eliminate_trait_extensions(&krate, &mut warning_ctx)?;
+        self.warning_ctx = Some(Arc::new(warning_ctx));
         let mut global_ctx = vir::context::GlobalCtx::new(
             &krate,
             self.crate_id.clone().expect("crate_id"),
@@ -2708,14 +2723,14 @@ impl Verifier {
         // --is-stdlib-outside-of-core) may do so.
         // In fact, defining a lang_item would likely come with a number of assumptions
         // that we do not currently check.
-        // We may want to add #[panic_handler] as an exception some day;
-        // it's stable and defines the panic_impl lang item.
+        // Note: we check panic_impl in rust_to_vir_func.rs rather than here,
+        // in order to allow verifier::external panic handlers.
         if !matches!(
             self.args.vstd,
             crate::config::Vstd::IsCore | crate::config::Vstd::ImportedViaCore
         ) {
             for (lang_item, def_id) in tcx.lang_items().iter() {
-                if def_id.is_local() {
+                if def_id.is_local() && Some(def_id) != tcx.lang_items().panic_impl() {
                     let err = vir::messages::error(
                         &spans.to_air_span(tcx.def_span(def_id)),
                         format!(
@@ -2752,6 +2767,13 @@ impl Verifier {
         };
         let map_errors_query_diagnostics =
             |(es, err)| (es, ctxt_diagnostics.borrow_mut().drain(..).collect(), err);
+
+        if !self.allow_hand_written_internal_attrs
+            && !matches!(self.args.vstd, crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore)
+        {
+            crate::attributes::check_no_hand_written_internal_attrs(ctxtx.tcx)
+                .map_err(map_errs_diagnostics)?;
+        }
 
         let crate_items = crate::external::get_crate_items(&ctxtx).map_err(map_errs_diagnostics)?;
 
@@ -3007,6 +3029,7 @@ fn check_no_opaque_types_in_trait<'tcx>(
 
 // TODO: move the callbacks into a different file, like driver.rs
 pub(crate) struct VerifierCallbacksEraseMacro {
+    pub first_pass_dep_info: Option<std::path::PathBuf>,
     pub(crate) verifier: Verifier,
     /// start time of the rustc compilation
     pub(crate) rust_start_time: Instant,
@@ -3159,6 +3182,24 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         }
 
         rustc_interface::passes::write_dep_info(tcx);
+        if tcx.sess.opts.output_types.contains_key(&OutputType::DepInfo) {
+            // Save the first pass's dep-info for the merge after the second pass.
+            if let OutFileName::Real(dep_info_path) =
+                tcx.output_filenames(()).path(OutputType::DepInfo)
+            {
+                let saved_dep_info_path = rename_first_pass_dep_info(&dep_info_path);
+                if let Err(err) = std::fs::rename(&dep_info_path, &saved_dep_info_path) {
+                    eprintln!(
+                        "error: failed to rename dep-info {} to {} due to {err}",
+                        dep_info_path.display(),
+                        saved_dep_info_path.display(),
+                    );
+                    self.verifier.encountered_error = true;
+                    return Compilation::Stop;
+                };
+                self.first_pass_dep_info = Some(dep_info_path);
+            }
+        }
         self.verifier.crate_id = Some(mk_crate_id(tcx, LOCAL_CRATE));
 
         let time_import0 = Instant::now();
@@ -3285,6 +3326,36 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
 
         if let Some(_guar) = compiler.sess.dcx().has_errors() {
             return rustc_driver::Compilation::Stop;
+        }
+
+        if self.verifier.args.check_drops && !self.verifier.args.no_lifetime {
+            // after borrowck, which drop elaboration needs
+            let crate_items = self.verifier.crate_items.as_ref().unwrap().clone();
+            let verus_items = self.verifier.verus_items.clone().expect("verus_items");
+            let findings = crate::mir_drops::check_drops(
+                tcx,
+                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &crate_items,
+                &verus_items,
+                |d| {
+                    crate::rust_to_vir_path::def_id_to_vir_path(
+                        tcx,
+                        &verus_items,
+                        d,
+                        None::<&mut HashMap<vir::ast::Path, rustc_span::def_id::DefId>>,
+                    )
+                },
+                std::env::var("VERUS_CHECK_DROPS_VERBOSE").is_ok(),
+            );
+            if !findings.is_empty() {
+                let reporter = Reporter::new(&spans, compiler);
+                for f in findings {
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                    reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                }
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
         }
 
         self.spans = Some(spans);
