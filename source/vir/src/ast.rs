@@ -1649,6 +1649,9 @@ pub struct FunctionAttrsX {
     /// Is this the `clone` method of a `Clone` impl for a type that also implements
     /// `TrivialClone`? If so, we add the postcondition `ensures ret == self`.
     pub has_trivial_clone: bool,
+    /// Is this the specification for `Pin::new_unchecked`? Calls to this function
+    /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
+    pub is_pin_new_unchecked: bool,
 }
 
 /// Function specification of its invariant mask
@@ -1971,9 +1974,11 @@ pub struct TraitX {
     // Initially set to None during translation to VIR,
     // then set to Some after all the Function declarations have been processed.
     pub dyn_compatible: Option<Arc<DynCompatible>>,
-    // If this trait has a verifier::external_trait_extension(TSpec via TSpecImpl),
-    // Some((TSpec, TSpecImpl))
-    pub external_trait_extension: Option<(Path, Path)>,
+    // For each verifier::external_trait_extension(TSpec via TSpecImpl) on this trait,
+    // (TSpec, TSpecImpl).
+    // (There may be more than one if there are multiple external_trait_specifications
+    // for this trait, each with its own external_trait_extension.)
+    pub external_trait_extension: Vec<(Path, Path)>,
 }
 
 /// impl<typ_params> trait_name<trait_typ_args[1..]> for trait_typ_args[0] { type name = typ; }
@@ -2008,6 +2013,11 @@ pub struct TraitImplX {
     pub auto_imported: bool,
     // Is a blanket implementation declared by external_trait_extension:
     pub external_trait_blanket: bool,
+    // Not verified by Verus: auto_imported, or declared via assume_specification on its methods
+    pub is_external: bool,
+    // For an impl of an external_trait_extension TSpecImpl:
+    // marked #[verifier::assume_external_impl], allowing the matching impl of T to be unverified
+    pub assume_external_impl: bool,
     pub is_unsafe: bool,
 }
 

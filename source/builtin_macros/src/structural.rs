@@ -1,3 +1,4 @@
+use crate::internal_attrs::VERUS_INTERNAL;
 use verus_syn::spanned::Spanned;
 
 pub fn derive_structural_mut(s: &mut synstructure::Structure) -> proc_macro2::TokenStream {
@@ -17,7 +18,7 @@ pub fn derive_structural_mut(s: &mut synstructure::Structure) -> proc_macro2::To
         .collect::<proc_macro2::TokenStream>();
 
     let mut tokens1 = quote::quote_spanned!(s.ast().span() =>
-        #[verus::internal(structural_const_wrapper)]
+        #[#VERUS_INTERNAL(structural_const_wrapper)]
     );
     let tokens2 = s.gen_impl(quote_spanned_builtin! { verus_builtin, s.ast().span() =>
         #[automatically_derived]
@@ -44,17 +45,23 @@ pub fn derive_structural_eq(mut s: synstructure::Structure) -> proc_macro2::Toke
     }
     let mut tokens1 = derive_structural_mut(&mut s);
     let name = &s.ast().ident;
-    let tokens2 = quote_spanned_builtin_vstd! { builtin, vstd, s.ast().span() =>
+    // Resolve at call_site so that the impl's span carries this derive's expansion,
+    // which Verus checks to exempt this impl from the `--no-cheating` check.
+    let span = s.ast().span().resolved_at(proc_macro2::Span::call_site());
+    let tokens2 = quote_spanned_builtin_vstd! { builtin, vstd, span =>
         #[automatically_derived]
         #[allow(non_local_definitions)]
+        // The PartialEq impl is typically derived (and therefore not verified),
+        // so StructuralEq trusts it to coincide with ==
+        #[verifier::assume_external_impl]
         impl #vstd::std_specs::cmp::PartialEqSpecImpl for #name {
-            #[verus::internal(spec)]
-            #[verus::internal(open)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(open)]
             fn obeys_eq_spec() -> ::core::primitive::bool {
                 true
             }
-            #[verus::internal(spec)]
-            #[verus::internal(open)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(open)]
             fn eq_spec(&self, other: &Self) -> ::core::primitive::bool {
                 #builtin::spec_eq(self, other)
             }
