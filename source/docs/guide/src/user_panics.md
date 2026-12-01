@@ -1,9 +1,9 @@
 # User panics
 
 By default, Verus checks for the absense of what we call "user panics", by which we mean
-panics that can reasonably be defended against by conditions on their input,
+panics in functions that can reasonably be defended against by conditions on the functions' input,
 but it does not check against errors due to memory exhaustion ("OOM") or unpredictable
-system failures.
+system failures (e.g., [failing to spawn a thread](https://doc.rust-lang.org/std/thread/fn.spawn.html#panics)).
 
 ```rust
 fn test_unwrap(a: Option<u64>) {

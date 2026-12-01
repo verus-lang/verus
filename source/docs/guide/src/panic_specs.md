@@ -139,7 +139,7 @@ other properties like memory safety and freedom from undefined behavior, even wh
 allow panicking behaviors. In some cases, this may mean having slightly more proof obligations.
 
 To concretely see the difference, let's consider what happens when potential UB is inserted
-into the code.
+into the code. We'll use [`std::hint::unreachable_unchecked`](https://doc.rust-lang.org/std/hint/fn.unreachable_unchecked.html), which Rust considers to be UB.
 
 ```rust
 fn checked_double_1(x: u8) -> (res: u8)
@@ -236,15 +236,15 @@ fn example()
 
 ## Summary
 
-| Signature header          | Meaning                                                     | Considered "user panic"? |
-|---------------------------|-------------------------------------------------------------|--------------------------|
-| `ensures e`               | Condition must hold on any normal exit                      |
-| `ensures[panic] e`        | Condition must hold on any panicking exit (unwind or abort) |
-| `ensures[unwind] e`       | Condition must hold on any unwinding panicking exit         |                          |
-| `no_panic`                | `ensures[panic] false`                                      |                          |
-| `no_unwind`               | `ensures[unwind] false`                                     |                          |
-| `requires[panic] e`       | `ensures[panic] !e`                                         | ✓                        |
-| `requires[panic exact] e` | `ensures e`, `ensures[panic] !e`                            | ✓                        |
+| Signature header             | Meaning                                                     | Considered "user panic"? |
+|------------------------------|-------------------------------------------------------------|--------------------------|
+| `ensures e`                  | Condition must hold on any normal exit                      |                          |
+| `ensures[panic] e`           | Condition must hold on any panicking exit (unwind or abort) |                          |
+| `ensures[unwind] e`          | Condition must hold on any unwinding panicking exit         |                          |
+| `no_panic`                   | `ensures[panic] false`                                      |                          |
+| `no_unwind`                  | `ensures[unwind] false`                                     |                          |
+| `requires[no_panic] e`       | `ensures[panic] !e`                                         | ✓                        |
+| `requires[no_panic exact] e` | `ensures e`, `ensures[panic] !e`                            | ✓                        |
 
 > [!NOTE]
 > Since unwinding panics are recoverable, it is possible that a function executes a panic handler,

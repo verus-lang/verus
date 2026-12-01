@@ -20,7 +20,7 @@ of your code, allowing you to be as defensive or permissive as you prefer.
 And yes, Verus checks all code paths, including panic-unwinding-and-recovery paths.
 
 > [!WARNING]
-> An exception to the above claim is that Verus assumes `Drop` does not unwind.
+> An exception to the above claim is that Verus currently assumes `Drop` does not unwind.
 > See [this page](./call-from-unverified-code.md#requirements-on-the-drop-trait) for more details.
 
 In this chapter, we'll see how to write specifications about a program's panicking behaviors.
