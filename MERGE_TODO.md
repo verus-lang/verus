@@ -162,6 +162,9 @@ Remove each item once it's done.
      `into_non_null_with_allocator_untyped_with_typed_value` still describe what 1.100's bodies do.
 5. **Review the `cfg(verus_verify_core)` declarations of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
    in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5), which have no specs.
+   `__iterator_get_unchecked` is `unsafe` but has no `requires`,
+   so verified code could call it without proving its safety precondition (index in bounds);
+   its only callers today are unverified std adapters (e.g. `Zip`). Consider adding a `requires`.
    Later, maybe: real specs (e.g. `count` returns `remaining().len()`, `last` its last element), which would be trusted specs
    for rustlib's `external_body` impls; main might want `count` / `last` upstream.
 

@@ -145,6 +145,9 @@ This is the only list of follow-ups; the sections below point here.
      Main's Verus rejects a trait-impl method that the trait's spec doesn't declare
      (unless it has `assume_compatibility_with_trait_spec`, which `--no-cheating` rejects; 1.95's Verus demoted such methods silently),
      and rustlib's trusted `linked_list::Iter::last` and `vec::IntoIter::{count, last, next_chunk, __iterator_get_unchecked}` define them.
+     They can't move outside `verus!`: Rust requires a trait impl's methods to be in one `impl` block,
+     so that would leave `next` unverified too.
+     With no specs, callers learn nothing about the results, which is sound since the bodies are trusted.
      `count` / `last` leave out upstream's `[const] Destruct` bounds, which a non-const trait spec can't state.
      rustlib core declares the types these need: `TrustedRandomAccessNoCoerce` (`iter/adapters/zip.rs`)
      and `array::IntoIter` (`array/iter.rs`, moved there from alloc's `vec/into_iter.rs`).
