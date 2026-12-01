@@ -35,9 +35,16 @@ pub axiom fn tracked_static_mut_ref<V>(tracked v: V) -> (tracked res: &'static m
         *res == v,
 ;
 
+// A private seal trait to prevent `TrivialOwnership` from being implemented outside of vstd.
+pub(crate) trait TrivialOwnershipSealed {
+
+}
+
 /// Types whose values own no resources (no permissions, tokens or other tracked data),
 /// so any spec value can be used as a tracked one.
-pub unsafe trait TrivialOwnership {
+/// Only vstd implements this trait.
+#[allow(private_bounds)]
+pub unsafe trait TrivialOwnership: TrivialOwnershipSealed {
     /// Any type invariants on `self`.
     /// Specs marked with `#[verifier::type_invariant]` should be included here.
     spec fn type_inv(&self) -> bool;
@@ -57,6 +64,10 @@ pub axiom fn tracked_from_spec<T: ?Sized + TrivialOwnership>(v: &T) -> (tracked 
 macro_rules! impl_trivial_ownership {
     ($($t:ty),* $(,)?) => {$(
         verus! {
+            impl TrivialOwnershipSealed for $t {
+
+            }
+
             unsafe impl TrivialOwnership for $t {
                 open spec fn type_inv(&self) -> bool {
                     true
@@ -84,16 +95,28 @@ impl_trivial_ownership!(
     char,
 );
 
+impl<T> TrivialOwnershipSealed for *const T {
+
+}
+
 unsafe impl<T> TrivialOwnership for *const T {
     open spec fn type_inv(&self) -> bool {
         true
     }
 }
 
+impl<T> TrivialOwnershipSealed for *mut T {
+
+}
+
 unsafe impl<T> TrivialOwnership for *mut T {
     open spec fn type_inv(&self) -> bool {
         true
     }
+}
+
+impl<T: TrivialOwnership> TrivialOwnershipSealed for [T] {
+
 }
 
 unsafe impl<T: TrivialOwnership> TrivialOwnership for [T] {
