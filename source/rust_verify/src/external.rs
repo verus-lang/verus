@@ -155,7 +155,7 @@ pub(crate) fn get_crate_items<'tcx>(ctxt: &ContextX<'tcx>) -> Result<CrateItems,
         in_impl: None,
     };
     let owner = ctxt.tcx.hir_owner_node(rustc_hir::CRATE_OWNER_ID);
-    visitor.visit_mod(root_module, owner.span(), rustc_hir::CRATE_HIR_ID);
+    visitor.visit_mod(root_module, owner.span(), rustc_span::def_id::CRATE_MOD_ID);
 
     if visitor.errors.len() > 0 {
         return Err(visitor.errors);
@@ -207,7 +207,12 @@ impl<'a, 'tcx> rustc_hir::intravisit::Visitor<'tcx> for VisitMod<'a, 'tcx> {
     // Configure the visitor for nested visits
     type NestedFilter = rustc_middle::hir::nested_filter::All;
 
-    fn visit_mod(&mut self, module: &'tcx rustc_hir::Mod<'tcx>, _span: Span, _id: HirId) {
+    fn visit_mod(
+        &mut self,
+        module: &'tcx rustc_hir::Mod<'tcx>,
+        _span: Span,
+        _id: rustc_span::def_id::LocalModId,
+    ) {
         // verus! surrounds each macro call in item position with begin and end markers,
         // so the items produced by the call are the items between the markers.
         // The contents of any module produced by the call are also produced by the call,
@@ -549,10 +554,6 @@ fn emit_errors_warnings_for_ignored_attrs<'tcx>(
     if eattrs.internal_get_field_many_variants {
         // The macro sometimes outputs this attribute together with 'external' for the purpose
         // of some diagnostics. We thus want to ignore it.
-        return;
-    }
-
-    if eattrs.uses_unerased_proxy {
         return;
     }
 

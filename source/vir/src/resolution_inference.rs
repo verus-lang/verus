@@ -296,6 +296,8 @@ pub struct ResolutionInfo {
     pub(crate) var_modes: HashMap<VarIdent, Mode>,
     pub(crate) temporary_modes: HashMap<AstId, Mode>,
     pub(crate) dual_mode: bool,
+    /// Does the function contain any calls to `Pin::new_unchecked`? (recorded by modes.rs)
+    pub(crate) has_pin_new_unchecked: bool,
 }
 
 pub fn krate_infer_resolution(
@@ -322,6 +324,14 @@ pub fn krate_infer_resolution(
     let mut errors = vec![];
     for function in &mut Arc::make_mut(&mut krate).functions {
         if let Some(res_info) = infos.get(&function.x.name) {
+            if res_info.has_pin_new_unchecked {
+                if let Err(err) = crate::pin_new_unchecked::check_function(
+                    function, res_info, &datatypes, &functions,
+                ) {
+                    errors.push(err);
+                    continue;
+                }
+            }
             let new_body = infer_resolution(
                 &function.x.params,
                 &function.x.body.as_ref().unwrap(),
@@ -849,6 +859,7 @@ impl<'a> Builder<'a> {
             | ExprX::ProofInSpec(..)
             | ExprX::AirStmt(..)
             | ExprX::Old(..)
+            | ExprX::ForcePureAndNonProphetic(..)
             | ExprX::Nondeterministic => Maybe::Some(bb),
 
             ExprX::AssertAssume { .. }
@@ -1169,8 +1180,11 @@ impl<'a> Builder<'a> {
 
                 Maybe::Some(post_bb)
             }
-            ExprX::OpenInvariant(arg, binder, body, _)
+            ExprX::OpenInvariant(_, arg, binder, body, _)
             | ExprX::TryOpenAtomicUpdate(arg, binder, body) => {
+                if let ExprX::OpenInvariant(credit, ..) = &expr.x {
+                    bb = unwrap!(self.build(credit, bb));
+                }
                 bb = unwrap!(self.build(arg, bb));
 
                 let local = FlattenedPlaceTyped {
@@ -1600,8 +1614,8 @@ impl<'a> Builder<'a> {
 
     fn is_move(&self, unfinal_read_kind: &UnfinalizedReadKind) -> bool {
         match &unfinal_read_kind.preliminary_kind {
-            ReadKind::Move => {
-                matches!(self.read_kind_finals[&unfinal_read_kind.id], ReadKind::Move)
+            ReadKind::Move(_) => {
+                matches!(self.read_kind_finals[&unfinal_read_kind.id], ReadKind::Move(_))
             }
             _ => false,
         }
@@ -2134,9 +2148,24 @@ pub fn pattern_all_bound_vars_with_ownership(
     ) {
         match &pattern.x {
             PatternX::Wildcard => {}
-            PatternX::Var(PatternBinding { name, user_mut: _, by_ref: _, typ, copy: _ })
+            PatternX::Var(PatternBinding {
+                name,
+                user_mut: _,
+                by_ref: _,
+                typ,
+                copy: _,
+                move_exec_to_proof_okay: _,
+            })
             | PatternX::Binding {
-                binding: PatternBinding { name, user_mut: _, by_ref: _, typ, copy: _ },
+                binding:
+                    PatternBinding {
+                        name,
+                        user_mut: _,
+                        by_ref: _,
+                        typ,
+                        copy: _,
+                        move_exec_to_proof_okay: _,
+                    },
                 sub_pat: _,
             } => {
                 let spec = matches!(&modes[name], Mode::Spec);
@@ -2175,7 +2204,7 @@ pub fn pattern_all_bound_vars_with_ownership(
 }
 
 /// See `moves_and_muts_for_place_being_matched`
-fn moves_and_muts_for_pattern(
+pub(crate) fn moves_and_muts_for_pattern(
     pattern: &Pattern,
     datatypes: &HashMap<Path, Datatype>,
     modes: &HashMap<VarIdent, Mode>,
@@ -2191,9 +2220,24 @@ fn moves_and_muts_for_pattern(
     ) {
         match &pattern.x {
             PatternX::Wildcard => {}
-            PatternX::Var(PatternBinding { name, user_mut: _, by_ref, typ: _, copy })
+            PatternX::Var(PatternBinding {
+                name,
+                user_mut: _,
+                by_ref,
+                typ: _,
+                copy,
+                move_exec_to_proof_okay: _,
+            })
             | PatternX::Binding {
-                binding: PatternBinding { name, user_mut: _, by_ref, typ: _, copy },
+                binding:
+                    PatternBinding {
+                        name,
+                        user_mut: _,
+                        by_ref,
+                        typ: _,
+                        copy,
+                        move_exec_to_proof_okay: _,
+                    },
                 sub_pat: _,
             } => {
                 // no need to descend into subpat, already moving or borrowing the whole thing
@@ -2723,8 +2767,10 @@ impl<'a> LocalCollection<'a> {
                     }
                     Some(PlaceTree::Struct(_, _, variants)) => {
                         let indices = field_opr_to_indices(field_opr, &self.datatypes);
-                        fp.projections.push(Projection::StructField(indices));
                         let child: Option<&PlaceTree> = variants[indices.0][indices.1].as_ref();
+                        if child.is_some() {
+                            fp.projections.push(Projection::StructField(indices));
+                        }
                         (fp, child)
                     }
                 })

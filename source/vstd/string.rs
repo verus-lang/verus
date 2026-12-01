@@ -191,8 +191,6 @@ pub broadcast proof fn to_string_from_display_ensures_for_str(t: &str, res: Stri
 pub assume_specification<T: core::fmt::Display + ?Sized>[ <T as ToString>::to_string ](
     t: &T,
 ) -> (res: String)
-    requires
-        forall|f: &core::fmt::Formatter<'_>| t.fmt_req(f),
     ensures
         to_string_from_display_ensures::<T>(t, res),
 ;
@@ -528,6 +526,10 @@ pub uninterp spec fn into_iter_elts<'a>(i: Chars<'a>) -> Seq<char>;
 pub assume_specification[ str::chars ](s: &str) -> (iter: Chars<'_>)
     ensures
         IteratorSpec::remaining(&iter) == s@,
+        // Every `char` takes at least one byte, and `s.len()` (a `usize`) counts bytes.
+        // This lets callers learn that the length fits in a `usize`
+        // (needed, e.g., by `enumerate` and `position`)
+        IteratorSpec::remaining(&iter).len() <= s.len(),
         IteratorSpec::decrease(&iter) is Some,
 ;
 
