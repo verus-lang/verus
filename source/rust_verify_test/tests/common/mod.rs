@@ -592,6 +592,11 @@ pub fn run_verus_with_crate_args(
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
     }
 
+    if !crate_args.deps.is_empty() {
+        // Lets rustc find the crates that a dependency itself depends on.
+        verus_args.push("-L".to_string());
+        verus_args.push(format!("dependency={}", test_dir.to_str().expect("valid path")));
+    }
     for (dep_name, rlib, vir) in crate_args.deps.iter() {
         verus_args.push("--extern".to_string());
         verus_args.push(format!("{dep_name}={}", rlib.to_str().expect("valid path")));

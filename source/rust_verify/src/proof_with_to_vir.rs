@@ -1,6 +1,6 @@
 use crate::attributes::{
-    VERIFIED_IMPL_PREFIX, VERIFIED_PREFIX, is_unverified_stub, is_verified_counterpart,
-    is_verified_impl_helper, is_verified_trait,
+    VERIFIED_IMPL_PREFIX, VERIFIED_PREFIX, is_verified_counterpart, is_verified_impl_helper,
+    is_verified_trait,
 };
 use crate::context::Context;
 use crate::proof_with_check::def_attrs;
@@ -53,10 +53,11 @@ pub(crate) fn impl_counterpart<'tcx>(
     let [trait_ref] = supertraits(tcx, spec_trait, None)[..] else {
         return Ok(None);
     };
+    // An external trait's method is not a stub; its specification is on the proxy.
     let Some(stub) = tcx
         .associated_items(trait_ref.def_id)
         .filter_by_name_unhygienic_and_kind(Symbol::intern(base), AssocTag::Fn)
-        .find(|item| is_unverified_stub(def_attrs(tcx, item.def_id)))
+        .next()
     else {
         return Ok(None);
     };

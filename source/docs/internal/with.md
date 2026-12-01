@@ -95,8 +95,9 @@ Recognition is by the marker attributes, not by name, so a user-written
 In verification mode `requires(false)` prevents verified code from calling the stub
 directly. Conversely, executable code may neither call a counterpart other than through
 `proof_with!` nor use it as a function value, since its compiled body is
-`unimplemented!()`. Const stubs retain their executable body for const evaluation. The
-separate erase-mode build retains the executable body under the original signature.
+`unimplemented!()`. Const stubs retain their executable body for const evaluation, and
+external specification proxies keep the call that identifies the target. The separate
+erase-mode build retains the executable body under the original signature.
 
 ## The three stages, end to end
 
@@ -172,8 +173,9 @@ ordinary rustc error about `_VERUS_VERIFIED_f`.
 The pass runs after name resolution, because the macro cannot resolve aliases, imports,
 or method receivers during expansion, and before type checking, because that is what
 makes rustc check the extras. It finds the counterpart from the callee's `DefId`
-(`proof_with_ast_rewrite::ProofWithCtx::lookup_counterpart`), so aliased imports, re-exports, and trait methods in verified dependencies work. The pass renames the callee;
-everything else is checked after type checking.
+(`proof_with_ast_rewrite::ProofWithCtx::lookup_counterpart`), so aliased imports, re-exports, trait methods,
+`assume_specification`s and imported crates all work. Renaming the callee is the pass's
+only change; everything else is checked after type checking.
 
 ### The conformance check
 
@@ -237,8 +239,8 @@ a._VERUS_VERIFIED_m(Tracked(1u64))
 
 ### 3. Trait method
 
-Adding a counterpart to the trait would change its public signature and break every
-existing implementor. So the counterparts go
+A counterpart cannot be added to an external trait, and adding one to a local trait would
+change its public signature and break every existing implementor. So the counterparts go
 on generated **companion subtraits**, and every implementation is split in two.
 
 There are two companions, because a single trait cannot be both blanket-implemented and
@@ -412,6 +414,111 @@ let (__verus_tmp_expr_var__, Ghost(d)) = _VERUS_VERIFIED_g(7, Ghost(2u32));
 `|= ..` rewrites the expression it follows into a tuple of that expression and the
 supplied values, which is exactly the counterpart's return shape.
 
+### 5. `assume_specification`
+
+The specified function is foreign, so the counterpart stands beside the
+`assume_specification` item. The `external_fn_specification` attribute stays on the stub —
+whose body's trailing call names the external function — and the counterpart is
+`external_body` with an `unimplemented!()` body, because its expanded signature cannot
+name the external target directly.
+
+`external_target_map` indexes the counterpart by the external function named in the
+stub's trailing call, so a call to `ext(x)` under `proof_with!` is redirected to
+`_VERUS_VERIFIED_ext_spec(x, ..)`.
+
+### 6. `external_trait_specification`
+
+The companion traits are generated beside the proxy, but made subtraits of the **external**
+trait rather than of the proxy, found through the proxy's
+`ExternalTraitSpecificationFor` member. `external_companion_traits` indexes companions
+that come from other crates.
+
+Everything else is case 3: the blanket impl covers every implementor of the external
+trait, so an `impl T for S2 {}` that inherits `T::g`'s foreign default body generates
+nothing and is still callable, and an implementation that overrides `g` puts its body in
+a helper trait that VIR treats as an implementation of `_VERUS_VERIFIED_IMPL_TRAIT_T`. The
+macro on the impl needs no knowledge of the proxy: the helper only names `T`, and
+`impl_companions` maps `T` to `_VERUS_VERIFIED_IMPL_TRAIT_T` wherever the proxy is.
+The proxy's stub keeps its name in VIR, because it is named after the external method.
+
+```rust
+// stage 1
+#[verifier::external]
+trait T {
+    fn g(&self) -> u64 { 2 }                      // a foreign default body
+}
+
+#[verus_verify]
+#[verifier::external_trait_specification]
+trait ExT {
+    type ExternalTraitSpecificationFor: T;
+
+    #[verus_spec(r =>
+        with Tracked(b): Tracked<u64>
+        requires b == 1,
+        ensures r == 2,
+    )]
+    fn g(&self) -> u64;
+}
+
+#[verus_verify] impl T for S  { #[verus_spec(with Tracked(b): Tracked<u64>)]
+                                fn g(&self) -> u64 { BODY } }
+#[verus_verify] impl T for S2 { }
+
+// stage 2
+#[verifier::external_trait_specification]
+trait ExT {
+    type ExternalTraitSpecificationFor: T;
+    #[verus::internal(unverified_stub)]
+    fn g(&self) -> u64;                           // requires(false)
+}
+
+// the companions extend `T`, not `ExT`
+#[verus::internal(verified_trait)]
+trait _VERUS_VERIFIED_TRAIT_T: T {
+    #[verus::internal(verified_with)]
+    #[verifier::external_body]
+    fn _VERUS_VERIFIED_g(&self, verus_tmp_b: Tracked<u64>) -> u64 {
+        requires(b == 1); ensures(|r| r == 2);
+        unimplemented!()
+    }
+}
+impl<_VerusSelf: T + ?Sized> _VERUS_VERIFIED_TRAIT_T for _VerusSelf {}
+
+#[verus::internal(verified_impl_trait)]
+trait _VERUS_VERIFIED_IMPL_TRAIT_T: T {
+    #[verus::internal(verified_with)]
+    #[verifier::external_body]
+    fn _VERUS_VERIFIED_IMPL_g(&self, verus_tmp_b: Tracked<u64>) -> u64 {
+        requires(b == 1); ensures(|r| r == 2);
+        unimplemented!()
+    }
+}
+
+impl T for S {
+    fn g(&self) -> u64 {
+        unimplemented!()
+    }
+}
+const _: () = {
+    #[verus::internal(verified_impl_helper)]
+    trait _VERUS_VERIFIED_IMPL_HELPER: T { /* `_VERUS_VERIFIED_IMPL_g` */ }
+    impl _VERUS_VERIFIED_IMPL_HELPER for S {
+        fn _VERUS_VERIFIED_IMPL_g(&self, verus_tmp_b: Tracked<u64>) -> u64 { BODY }
+    }
+};
+
+impl T for S2 { }                                 // keeps the foreign default body
+
+// stage 3
+S._VERUS_VERIFIED_g(Tracked(1u64))                // redirected to `_VERUS_VERIFIED_IMPL_g`
+S2._VERUS_VERIFIED_g(Tracked(1u64))               // stays on the assumed declaration
+```
+
+The declaration in `_VERUS_VERIFIED_TRAIT_T` is `external_body`, so it is an assumption in
+exactly the way the proxy's own method is: `S2` runs foreign code that nothing verifies,
+and the specification written on `ExT` is what verified callers get.
+
 ## Limitations
 
 - **An implementation of a trait the macro never sees has no companion impl.** A
@@ -428,5 +535,3 @@ supplied values, which is exactly the counterpart's return shape.
   candidate cannot be accepted, but a concrete type implementing two traits with
   same-named `with` methods can make the call ambiguous to rustc. Import the intended
   trait, or call it with a qualified path, in that case.
-- **`with` is not supported in an `external_trait_specification`.** The macro reports a
-  compile error.

@@ -2,7 +2,8 @@ use crate::verus_items::{VerusItem, VerusItems};
 use rustc_hir::QPath;
 use rustc_hir::definitions::DefPath;
 use rustc_middle::ty::{TyCtxt, TyKind};
-use rustc_span::def_id::{CrateNum, DefId};
+use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
+use rustc_span::sym;
 use std::collections::HashMap;
 use std::ops::DerefMut;
 use std::sync::Arc;
@@ -223,7 +224,8 @@ fn with_fn_path<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, path: Path) -> Path {
             Some(base) => base.to_owned(),
             None => return path,
         }
-    } else if crate::attributes::is_unverified_stub(attrs) {
+    } else if crate::attributes::is_unverified_stub(attrs) && !in_external_trait_proxy(tcx, def_id)
+    {
         // The stub gives up its name whatever it is, so no user-written name can collide
         // with it or with its counterpart.
         format!("{}{base}", crate::attributes::UNVERIFIED_PREFIX)
@@ -260,6 +262,19 @@ fn in_impl_companion<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
         || crate::attributes::is_verified_impl_helper(attrs)
 }
 
+/// An `external_trait_specification` method keeps its name because it is named after the
+/// external method it specifies, and call sites compute exactly that name. Its counterpart
+/// is declared by a companion of the external trait, so the names cannot collide.
+fn in_external_trait_proxy<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
+    let Some(parent) = tcx.opt_parent(def_id) else {
+        return false;
+    };
+    matches!(tcx.def_kind(parent), rustc_hir::def::DefKind::Trait)
+        && crate::attributes::parse_attrs_opt(def_attrs(tcx, parent), None)
+            .into_iter()
+            .any(|a| matches!(a, crate::attributes::Attr::ExternalTraitSpecification(..)))
+}
+
 /// The attributes of any item, local or not.
 fn def_attrs<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx [rustc_hir::Attribute] {
     match def_id.as_local() {
@@ -268,7 +283,7 @@ fn def_attrs<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx [rustc_hir::Attrib
     }
 }
 
-fn def_path_to_vir_path<'tcx>(tcx: TyCtxt<'tcx>, def_path: DefPath) -> Option<Path> {
+pub(crate) fn def_path_to_vir_path<'tcx>(tcx: TyCtxt<'tcx>, def_path: DefPath) -> Option<Path> {
     let krate = mk_crate_id(tcx, def_path.krate);
     let mut segments: Vec<Segment> = Vec::new();
     for d in def_path.data.iter() {
@@ -335,14 +350,22 @@ const VSTD_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::vstd::invariant::open_inv
 /// get a `CrateId::Id` with Rust's stable crate id.
 pub(crate) fn mk_crate_id<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> CrateId {
     let s = tcx.crate_name(krate).to_string();
-    let defined_by_krate = |def_id: Option<DefId>| def_id.map(|d| d.krate) == Some(krate);
+    // The AST rewrite needs dependency IDs before local HIR is available.
+    let defines_lang_item = |name| {
+        if krate == LOCAL_CRATE {
+            tcx.lang_items().iter().any(|(item, id)| item.name() == name && id.is_local())
+        } else {
+            tcx.defined_lang_items(krate).iter().any(|&(_, item)| item.name() == name)
+        }
+    };
     match s.as_str() {
-        "core" if defined_by_krate(tcx.lang_items().sized_trait()) => CrateId::Core,
-        "alloc" if defined_by_krate(tcx.lang_items().owned_box()) => CrateId::Alloc,
+        "core" if defines_lang_item(sym::sized) => CrateId::Core,
+        "alloc" if defines_lang_item(sym::owned_box) => CrateId::Alloc,
         "vstd"
-            if defined_by_krate(tcx.get_diagnostic_item(rustc_span::Symbol::intern(
-                VSTD_IDENTIFYING_DIAGNOSTIC_ITEM,
-            ))) =>
+            if tcx
+                .diagnostic_items(krate)
+                .name_to_id
+                .contains_key(&rustc_span::Symbol::intern(VSTD_IDENTIFYING_DIAGNOSTIC_ITEM)) =>
         {
             CrateId::Vstd
         }

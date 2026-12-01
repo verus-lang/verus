@@ -1,4 +1,4 @@
-use crate::attributes::is_unverified_stub;
+use crate::attributes::{VERIFIED_IMPL_PREFIX, is_unverified_stub};
 use crate::automatic_derive::is_automatically_derived;
 use crate::context::Context;
 use crate::external::CrateItems;
@@ -12,10 +12,10 @@ use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hir::{ConstItemRhs, ImplItemKind, Item, QPath, Safety, TraitImplHeader, TraitRef};
-use rustc_middle::ty::{AssocKind, GenericArgKind, PseudoCanonicalInput, TypingEnv};
+use rustc_middle::ty::{AssocKind, AssocTag, GenericArgKind, PseudoCanonicalInput, TypingEnv};
 use rustc_span::def_id::DefId;
 use rustc_span::hygiene::MacroKind;
-use rustc_span::{ExpnKind, Span, sym};
+use rustc_span::{ExpnKind, Span, Symbol, sym};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use vir::ast::{
@@ -345,13 +345,25 @@ fn check_verus_spec_with_overrides<'tcx>(
     trait_def_id: DefId,
 ) -> Result<(), Vec<VirErr>> {
     let tcx = ctxt.tcx;
+    let impl_companion = ctxt.proof_with.impl_companion_of(trait_def_id);
     for item in tcx.associated_items(impl_def_id).in_definition_order() {
         if !matches!(item.kind, AssocKind::Fn { .. }) {
             continue;
         }
         let Some(decl) = item.trait_item_def_id() else { continue };
+
+        // An external trait's method is not a stub, but its companion still declares the
+        // counterpart.
+        let has_with = is_unverified_stub(def_attrs(tcx, decl))
+            || impl_companion.is_some_and(|c| {
+                let name = format!("{VERIFIED_IMPL_PREFIX}{}", tcx.item_name(decl));
+                tcx.associated_items(c)
+                    .filter_by_name_unhygienic_and_kind(Symbol::intern(&name), AssocTag::Fn)
+                    .next()
+                    .is_some()
+            });
         if tcx.parent(decl) == trait_def_id
-            && is_unverified_stub(def_attrs(tcx, decl))
+            && has_with
             && !is_unverified_stub(def_attrs(tcx, item.def_id))
         {
             return err_span_vec(
