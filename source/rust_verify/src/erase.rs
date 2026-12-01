@@ -603,88 +603,31 @@ pub(crate) fn prepare_local_def_id<'tcx>(
     }
 }
 
-/// Should a call to the given verus item be erased in full-erasure mode?
-/// (See `FullErasureCtxt` in rustc_mir_build/verus.rs)
+/// Does a call to the given verus item mark the boundary between non-ghost code and ghost code?
+/// Such a call (along with its arguments) is ghost code, and it is erased in full-erasure mode.
+/// (See `GhostDetectionCtxt` in identify_ghost_code and `FullErasureCtxt` in
+/// rustc_mir_build/verus.rs.)
+///
+/// Other verus items (e.g., `Ghost::view` or `spec_add`) only appear inside ghost code anyway,
+/// so they are not needed to identify ghost code.
+/// None of these items may be callable with method-call syntax
+/// (the rustc_hir_typeck fork checks this).
 fn full_erasure_erases_call(verus_item: &VerusItem) -> bool {
-    use crate::verus_items::{BuiltinFunctionItem, CompilableOprItem};
+    use crate::verus_items::CompilableOprItem;
     match verus_item {
-        // Replaced by its compiled argument (see `FullErasureCtxt`)
-        VerusItem::BuiltinFunction(BuiltinFunctionItem::ProofWithCallee) => false,
-
-        VerusItem::Spec(_)
-        | VerusItem::Quant(_)
-        | VerusItem::Directive(_)
-        | VerusItem::Expr(_)
-        | VerusItem::BinaryOp(_)
-        | VerusItem::UnaryOp(_)
-        | VerusItem::Chained(_)
-        | VerusItem::Assert(_)
-        | VerusItem::UseTypeInvariant
-        | VerusItem::WithTriggers
-        | VerusItem::BuiltinFunction(_)
-        | VerusItem::BuiltinDeref(_)
-        | VerusItem::HasResolved
-        | VerusItem::HasResolvedUnsized
-        | VerusItem::MutRefCurrent
-        | VerusItem::MutRefFuture
-        | VerusItem::Final
-        | VerusItem::AfterBorrow
-        | VerusItem::MutRefTracked => true,
+        VerusItem::Spec(_) | VerusItem::Assert(_) | VerusItem::Directive(_) => true,
 
         // These get replaced by `Ghost::assume_new()` or `Tracked::assume_new()`
-        VerusItem::CompilableOpr(
-            CompilableOprItem::GhostExec
-            | CompilableOprItem::GhostNew
-            | CompilableOprItem::TrackedNew
-            | CompilableOprItem::TrackedExec,
-        ) => true,
-        // These only appear in ghost code anyway
-        VerusItem::CompilableOpr(
-            CompilableOprItem::TrackedGet
-            | CompilableOprItem::TrackedBorrow
-            | CompilableOprItem::TrackedBorrowMut,
-        ) => true,
-        VerusItem::CompilableOpr(
-            CompilableOprItem::Implies | CompilableOprItem::TrackedExecBorrow,
-        ) => false,
+        // (they are used for `Ghost(...)` and `Tracked(...)` in non-ghost code)
+        VerusItem::CompilableOpr(CompilableOprItem::GhostExec | CompilableOprItem::TrackedExec) => {
+            true
+        }
 
         // These only take and return tracked values; the exec code of an invariant block
         // or atomic update block appears between the begin and end calls, not inside them.
         // (In the compiled program, these calls are removed by `cfg(verus_keep_ghost_body)`.)
         VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_) => true,
 
-        // These are only introduced by (normal) erasure or by closure encoding
-        VerusItem::ErasedGhostValue
-        | VerusItem::ShadowGhostValue
-        | VerusItem::MutableReferenceTie
-        | VerusItem::TwoPhaseMutableReferenceTie
-        | VerusItem::GetFirst
-        | VerusItem::DummyCapture(_) => false,
-
-        VerusItem::Vstd(_, _)
-        | VerusItem::RustPrivate(_)
-        | VerusItem::Marker(_)
-        | VerusItem::BuiltinType(_)
-        | VerusItem::BuiltinTrait(_)
-        | VerusItem::Global(_)
-        | VerusItem::External(_) => false,
-    }
-}
-
-/// Can a call to the given verus item mark the boundary between non-ghost and ghost code?
-/// (See `boundary_fns` in `GhostDetectionCtxt`; this must be a subset of the items
-/// for which `full_erasure_erases_call` returns true.)
-fn is_ghost_boundary_call(verus_item: &VerusItem) -> bool {
-    use crate::verus_items::CompilableOprItem;
-    match verus_item {
-        VerusItem::Spec(_)
-        | VerusItem::Assert(_)
-        | VerusItem::Directive(_)
-        | VerusItem::OpenInvariantBlock(_)
-        | VerusItem::OpenAtomicUpdate(_)
-        | VerusItem::CompilableOpr(CompilableOprItem::GhostExec | CompilableOprItem::TrackedExec) => {
-            true
-        }
         _ => false,
     }
 }
@@ -725,14 +668,6 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
             .expect("assume_new function for Ghost/Tracked")
     };
 
-    let boundary_fns = verus_items
-        .id_to_name
-        .iter()
-        .filter(|(_, verus_item)| {
-            full_erasure_erases_call(verus_item) && is_ghost_boundary_call(verus_item)
-        })
-        .map(|(def_id, _)| *def_id)
-        .collect();
     let erase_call_fns = verus_items
         .id_to_name
         .iter()
@@ -747,7 +682,6 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
 
     let ghost_detection = identify_ghost_code::GhostDetectionCtxt {
         erase_call_fns,
-        boundary_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),

@@ -218,14 +218,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if !gd.is_ghost_expr(self.tcx, call_expr, Some(def_id)) {
             return false;
         }
-        if let hir::ExprKind::MethodCall(..) = call_expr.kind
-            && gd.is_ghost_boundary_fn(def_id)
-        {
+        if let hir::ExprKind::MethodCall(..) = call_expr.kind {
             // We identify ghost code before type-checking it, which relies on the calls
-            // that mark the boundary of ghost code being resolvable without type-checking.
+            // to ghost functions being resolvable without type-checking (see `erase_call_fns`).
             span_bug!(
                 call_expr.span,
-                "verus: the ghost-boundary function {} cannot be called as a method",
+                "verus: the ghost function {} cannot be called as a method",
                 self.tcx.def_path_str(def_id)
             );
         }
