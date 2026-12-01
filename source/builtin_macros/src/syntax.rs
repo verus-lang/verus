@@ -5921,13 +5921,13 @@ fn item_macro_call_markers(item_macro: &verus_syn::ItemMacro) -> (TokenStream, T
         },
     };
     let mut begin = quote_spanned! { start =>
-        #[verus::internal(item_macro_call_begin)]
+        #[#VERUS_INTERNAL(item_macro_call_begin)]
         #[verifier::external]
         const _: () = ()
     };
     begin.extend(quote_spanned! { end => ; });
     let end = quote_spanned! { end =>
-        #[verus::internal(item_macro_call_end)]
+        #[#VERUS_INTERNAL(item_macro_call_end)]
         #[verifier::external]
         const _: () = ();
     };
