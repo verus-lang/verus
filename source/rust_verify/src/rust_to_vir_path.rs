@@ -2,7 +2,8 @@ use crate::verus_items::{VerusItem, VerusItems};
 use rustc_hir::QPath;
 use rustc_hir::definitions::DefPath;
 use rustc_middle::ty::{TyCtxt, TyKind};
-use rustc_span::def_id::{CrateNum, DefId};
+use rustc_span::def_id::{CrateNum, DefId, LOCAL_CRATE};
+use rustc_span::sym;
 use std::collections::HashMap;
 use std::ops::DerefMut;
 use std::sync::Arc;
@@ -244,13 +245,18 @@ pub(crate) fn is_with_fn_renamed<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool
 
 /// A free function, inherent method, or method of a trait declared in this crate can give up
 /// its name because its counterpart is a sibling item or a companion-trait method.
+/// An `external_trait_specification` method cannot because it is named after the external
+/// method it specifies, and call sites compute exactly that name.
 fn has_sibling_counterpart<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
     use rustc_hir::def::DefKind;
     let Some(parent) = tcx.opt_parent(def_id) else {
         return false;
     };
     match tcx.def_kind(parent) {
-        DefKind::Mod | DefKind::Impl { .. } | DefKind::Trait => true,
+        DefKind::Mod | DefKind::Impl { .. } => true,
+        DefKind::Trait => crate::attributes::parse_attrs_opt(def_attrs(tcx, parent), None)
+            .into_iter()
+            .all(|a| !matches!(a, crate::attributes::Attr::ExternalTraitSpecification(..))),
         _ => false,
     }
 }
@@ -263,7 +269,7 @@ fn def_attrs<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx [rustc_hir::Attrib
     }
 }
 
-fn def_path_to_vir_path<'tcx>(tcx: TyCtxt<'tcx>, def_path: DefPath) -> Option<Path> {
+pub(crate) fn def_path_to_vir_path<'tcx>(tcx: TyCtxt<'tcx>, def_path: DefPath) -> Option<Path> {
     let krate = mk_crate_id(tcx, def_path.krate);
     let mut segments: Vec<Segment> = Vec::new();
     for d in def_path.data.iter() {
@@ -330,14 +336,22 @@ const VSTD_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::vstd::invariant::open_inv
 /// get a `CrateId::Id` with Rust's stable crate id.
 pub(crate) fn mk_crate_id<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> CrateId {
     let s = tcx.crate_name(krate).to_string();
-    let defined_by_krate = |def_id: Option<DefId>| def_id.map(|d| d.krate) == Some(krate);
+    // The AST rewrite needs dependency IDs before local HIR is available.
+    let defines_lang_item = |name| {
+        if krate == LOCAL_CRATE {
+            tcx.lang_items().iter().any(|(item, id)| item.name() == name && id.is_local())
+        } else {
+            tcx.defined_lang_items(krate).iter().any(|&(_, item)| item.name() == name)
+        }
+    };
     match s.as_str() {
-        "core" if defined_by_krate(tcx.lang_items().sized_trait()) => CrateId::Core,
-        "alloc" if defined_by_krate(tcx.lang_items().owned_box()) => CrateId::Alloc,
+        "core" if defines_lang_item(sym::sized) => CrateId::Core,
+        "alloc" if defines_lang_item(sym::owned_box) => CrateId::Alloc,
         "vstd"
-            if defined_by_krate(tcx.get_diagnostic_item(rustc_span::Symbol::intern(
-                VSTD_IDENTIFYING_DIAGNOSTIC_ITEM,
-            ))) =>
+            if tcx
+                .diagnostic_items(krate)
+                .name_to_id
+                .contains_key(&rustc_span::Symbol::intern(VSTD_IDENTIFYING_DIAGNOSTIC_ITEM)) =>
         {
             CrateId::Vstd
         }

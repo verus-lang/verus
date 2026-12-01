@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 vstd = { path = "../../../../../vstd" }
+external_lib = { package = "proof_with_external", path = "../../unverified/proof_with_external" }
 
 [package.metadata.verus]
 verify = true
