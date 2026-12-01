@@ -145,12 +145,10 @@ pub(crate) fn get_crate_items<'tcx>(ctxt: &ContextX<'tcx>) -> Result<CrateItems,
     let root_module = ctxt.tcx.hir_root_module();
     let root_module_path = crate::rust_to_vir::get_root_module_path(ctxt);
 
-    let item_macro_calls = get_item_macro_call_markers(ctxt);
-
     let mut visitor = VisitMod {
         items: vec![],
         ctxt: ctxt,
-        item_macro_calls,
+        in_item_macro_call: None,
         state: default_state,
         module_path: Some(root_module_path),
         errors: vec![],
@@ -195,8 +193,9 @@ struct InsideImpl {
 struct VisitMod<'a, 'tcx> {
     items: Vec<CrateItem>,
     ctxt: &'a ContextX<'tcx>,
-    /// Spans of the markers that verus! emits for macro calls in item position
-    item_macro_calls: Vec<Span>,
+    /// If we're visiting items produced by a macro call that appeared in item position
+    /// inside verus!, the span of the call (see item_macro_call_markers in builtin_macros)
+    in_item_macro_call: Option<Span>,
     errors: Vec<VirErr>,
 
     state: VerifState,
@@ -207,6 +206,36 @@ struct VisitMod<'a, 'tcx> {
 impl<'a, 'tcx> rustc_hir::intravisit::Visitor<'tcx> for VisitMod<'a, 'tcx> {
     // Configure the visitor for nested visits
     type NestedFilter = rustc_middle::hir::nested_filter::All;
+
+    fn visit_mod(&mut self, module: &'tcx rustc_hir::Mod<'tcx>, _span: Span, _id: HirId) {
+        // verus! surrounds each macro call in item position with begin and end markers,
+        // so the items produced by the call are the items between the markers.
+        // The contents of any module produced by the call are also produced by the call,
+        // so they inherit in_item_macro_call from the enclosing module.
+        let saved = self.in_item_macro_call;
+        let mut calls: Vec<Span> = Vec::new();
+        for &item_id in module.item_ids {
+            let item = self.ctxt.tcx.hir_item(item_id);
+            let (begin, end) = match item.kind {
+                ItemKind::Const(..) => {
+                    match self.ctxt.get_external_attrs(self.ctxt.tcx.hir_attrs(item.hir_id())) {
+                        Ok(eattrs) => (eattrs.item_macro_call_begin, eattrs.item_macro_call_end),
+                        Err(_) => (false, false),
+                    }
+                }
+                _ => (false, false),
+            };
+            if end {
+                calls.pop();
+            }
+            self.in_item_macro_call = calls.last().copied().or(saved);
+            self.visit_nested_item(item_id);
+            if begin {
+                calls.push(item.span);
+            }
+        }
+        self.in_item_macro_call = saved;
+    }
 
     fn visit_item(&mut self, item: &'tcx Item<'tcx>) {
         self.visit_general(GeneralItem::Item(item), item.hir_id(), item.span);
@@ -240,49 +269,7 @@ fn opts_in_to_verus(eattrs: &ExternalAttrs) -> bool {
         || eattrs.size_of_global
 }
 
-/// Collect the spans of the markers that the verus! macro emits after
-/// each macro call in item position (see item_macro_call_marker in builtin_macros)
-fn get_item_macro_call_markers<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<Span> {
-    crate::util::iter_crate_free_items(ctxt.tcx)
-        .filter(|item| matches!(item.kind, ItemKind::Const(..)))
-        .filter(|item| {
-            let attrs = ctxt.tcx.hir_attrs(item.hir_id());
-            match crate::attributes::get_external_attrs(attrs, None) {
-                Ok(eattrs) => eattrs.item_macro_call,
-                Err(_) => false,
-            }
-        })
-        .map(|item| item.span)
-        .collect()
-}
-
 impl<'a, 'tcx> VisitMod<'a, 'tcx> {
-    /// If the item at `span` was produced by a macro call that appeared in item position
-    /// inside verus!, return the span of that call's marker.
-    /// The item may come from the macro's definition (so that one of the item's
-    /// expansion call sites lies within the call) or from the call's arguments
-    /// (so that the item itself lies within the call).
-    fn get_enclosing_item_macro_call(&self, span: Span) -> Option<Span> {
-        if self.item_macro_calls.is_empty() {
-            return None;
-        }
-        let mut span = span;
-        loop {
-            for marker in self.item_macro_calls.iter() {
-                if marker.ctxt() == span.ctxt()
-                    && marker.lo() <= span.lo()
-                    && span.hi() <= marker.hi()
-                {
-                    return Some(*marker);
-                }
-            }
-            if !span.from_expansion() {
-                return None;
-            }
-            span = span.ctxt().outer_expn_data().call_site;
-        }
-    }
-
     fn visit_general(&mut self, general_item: GeneralItem<'tcx>, hir_id: HirId, span: Span) {
         let attrs = self.ctxt.tcx.hir_attrs(hir_id);
 
@@ -359,7 +346,7 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
                         | ItemKind::ForeignMod { .. }
                 );
                 if !harmless {
-                    if let Some(call_site) = self.get_enclosing_item_macro_call(span) {
+                    if let Some(call_site) = self.in_item_macro_call {
                         self.errors.push(
                             crate::util::err_span_bare(
                                 span,

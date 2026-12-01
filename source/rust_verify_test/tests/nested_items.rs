@@ -469,7 +469,52 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] item_macro_call_include_issue3154 verus_code! {
-        include!("does_not_matter.rs");
-    } => Err(err) => assert!(err.errors.iter().any(|e| e.message.contains("`include!` in item position is not supported inside `verus!`")))
+    #[test] item_macro_call_produces_mod_issue3154 verus_code! {
+        macro_rules! mk_mod {
+            () => {
+                mod m {
+                    fn unverified() -> u8 { 200 }
+                }
+            };
+        }
+
+        mk_mod!();
+    } => Err(err) => assert_vir_error_msg(err, ITEM_MACRO_CALL_ERR)
+}
+
+test_verify_one_file! {
+    #[test] item_macro_call_items_after_call_issue3154 verus_code! {
+        macro_rules! mk_nothing {
+            () => {};
+        }
+
+        mk_nothing!();
+
+        fn verified() {
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+#[test]
+fn item_macro_call_include_issue3154() {
+    let files = vec![
+        ("included.rs".to_string(), "fn unverified() -> u8 { 200 }".to_string()),
+        (
+            "test.rs".to_string(),
+            verus_code! {
+                use vstd::prelude::*;
+                include!("included.rs");
+            },
+        ),
+    ];
+    let err = verify_files_vstd(
+        "item_macro_call_include_issue3154",
+        files,
+        "test.rs".to_string(),
+        true,
+        &[],
+    )
+    .unwrap_err();
+    assert_vir_error_msg(err, ITEM_MACRO_CALL_ERR);
 }

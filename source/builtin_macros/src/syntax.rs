@@ -5586,17 +5586,10 @@ pub(crate) fn rewrite_items_inner(
         if visitor.erase_ghost.keep() {
             if let Item::Macro(item_macro) = item {
                 if item_macro.ident.is_none() {
-                    if is_include_macro(&item_macro.mac.path) {
-                        // The items produced by include! cannot be traced back
-                        // to the call by their spans, so reject the call outright
-                        let span = item_macro.mac.path.span();
-                        new_stream.extend(quote_spanned! { span =>
-                            ::core::compile_error!("`include!` in item position is not supported inside `verus!`, since Verus would not verify the included items; wrap the included file's contents in `verus! { ... }` and move the `include!` outside of `verus!`");
-                        });
-                        continue;
-                    }
+                    let (begin, end) = item_macro_call_markers(item_macro);
+                    new_stream.extend(begin);
                     item.to_tokens(&mut new_stream);
-                    new_stream.extend(item_macro_call_marker(item_macro));
+                    new_stream.extend(end);
                     continue;
                 }
             }
@@ -5606,23 +5599,14 @@ pub(crate) fn rewrite_items_inner(
     proc_macro::TokenStream::from(new_stream)
 }
 
-fn is_include_macro(path: &verus_syn::Path) -> bool {
-    let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-    match segments.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice() {
-        ["include"] => path.leading_colon.is_none(),
-        ["core" | "std", "include"] => true,
-        _ => false,
-    }
-}
-
 /// The verus! macro cannot see the expansion of a macro call in item position,
 /// so the items produced by the call do not get the verus_macro attribute.
-/// Emit a marker spanning the call so that rust_verify can recognize
-/// (and reject) such items, rather than silently treating them as external.
-/// The marker's first token is spanned at the start of the call and its last
-/// token at the end of the call, so that the marker item's span covers the call
-/// (including any items passed as arguments, e.g., via `$i:item`).
-fn item_macro_call_marker(item_macro: &verus_syn::ItemMacro) -> TokenStream {
+/// Surround the call with begin and end markers so that rust_verify can recognize
+/// (and reject) the items between them, rather than silently treating them as external.
+/// The begin marker's first token is spanned at the start of the call and its last
+/// token at the end of the call, so that the begin marker's span covers the call
+/// (rust_verify uses this span to point at the call in error messages).
+fn item_macro_call_markers(item_macro: &verus_syn::ItemMacro) -> (TokenStream, TokenStream) {
     let start = match &item_macro.mac.path.leading_colon {
         Some(colon) => colon.spans[0],
         None => match item_macro.mac.path.segments.first() {
@@ -5638,13 +5622,18 @@ fn item_macro_call_marker(item_macro: &verus_syn::ItemMacro) -> TokenStream {
             verus_syn::MacroDelimiter::Bracket(b) => b.span.close(),
         },
     };
-    let mut marker = quote_spanned! { start =>
-        #[verus::internal(item_macro_call)]
+    let mut begin = quote_spanned! { start =>
+        #[verus::internal(item_macro_call_begin)]
         #[verifier::external]
         const _: () = ()
     };
-    marker.extend(quote_spanned! { end => ; });
-    marker
+    begin.extend(quote_spanned! { end => ; });
+    let end = quote_spanned! { end =>
+        #[verus::internal(item_macro_call_end)]
+        #[verifier::external]
+        const _: () = ();
+    };
+    (begin, end)
 }
 
 pub(crate) fn rewrite_impl_items(
