@@ -522,6 +522,9 @@ pub fn path_as_friendly_rust_name(path: &Path) -> String {
 }
 
 pub fn path_as_vstd_name(path: &Path) -> Option<String> {
+    if !path.is_vstd_path() {
+        return None;
+    }
     crate::def::name_as_vstd_name(&path_as_friendly_rust_name(path))
 }
 
@@ -1708,5 +1711,15 @@ impl fmt::Display for LoopSource {
             LoopSource::Loop => write!(f, "loop"),
             LoopSource::BreakableBlock => write!(f, "breakable block"),
         }
+    }
+}
+
+/// The user-facing name of the builtin function corresponding to a BuiltinSpecFun
+pub fn builtin_spec_fun_name(f: &BuiltinSpecFun) -> &'static str {
+    match f {
+        BuiltinSpecFun::ClosureReq => "call_requires",
+        BuiltinSpecFun::ClosureEns => "call_ensures",
+        BuiltinSpecFun::ClosureOpensInvariants => "call_opens_invariants",
+        BuiltinSpecFun::DefaultEns => "default_ensures",
     }
 }

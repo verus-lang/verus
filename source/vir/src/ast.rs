@@ -1330,7 +1330,7 @@ pub enum ExprX {
     /// Marks an expression that is not allowed to be prophetic.
     /// The string is a description of the context, used in the error message.
     /// Like `Old`, this is only used for checks (in modes.rs) and otherwise has no meaning.
-    ProphecyDisallowed(Arc<String>, Expr),
+    ForcePureAndNonProphetic(Arc<String>, Expr),
     /// Async await
     Await(Expr),
     /// Used to check that match guards don't mutate the scrutinee, these are used between
@@ -1619,6 +1619,8 @@ pub struct FunctionAttrsX {
     /// Marked with external_body or external_fn_specification
     /// TODO: might be duplicate with https://github.com/verus-lang/verus/pull/1473
     pub is_external_body: bool,
+    /// This function may introduce assumptions when `--no-cheating` is enabled.
+    pub no_cheating_trusted: bool,
     /// Is the function marked unsafe (i.e., with the Rust keyword 'unsafe')
     pub is_unsafe: bool,
     /// Does the exec trait function disallow impls from extending the ensures clause
@@ -1647,6 +1649,9 @@ pub struct FunctionAttrsX {
     /// Is this the `clone` method of a `Clone` impl for a type that also implements
     /// `TrivialClone`? If so, we add the postcondition `ensures ret == self`.
     pub has_trivial_clone: bool,
+    /// Is this the specification for `Pin::new_unchecked`? Calls to this function
+    /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
+    pub is_pin_new_unchecked: bool,
 }
 
 /// Function specification of its invariant mask

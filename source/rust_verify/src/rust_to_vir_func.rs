@@ -298,6 +298,7 @@ fn handle_autospec<'tcx>(
                     size_of_broadcast_proof: false,
                     is_type_invariant_fn: false,
                     is_external_body: false,
+                    no_cheating_trusted: functionx.attrs.no_cheating_trusted,
                     is_unsafe: false,
                     impls_cannot_extend_spec: false,
                     exec_assume_termination: false,
@@ -309,6 +310,7 @@ fn handle_autospec<'tcx>(
                     is_async: false,
                     is_drop: false,
                     has_trivial_clone: false,
+                    is_pin_new_unchecked: false,
                 }),
                 decreases_len: 0,
                 returns: false,
@@ -469,6 +471,14 @@ fn body_to_vir<'tcx>(
     for (param, vir_param) in body.params.iter().zip(params) {
         let ParamX { name, typ, mode: param_mode, .. } = &vir_param.x;
         let pat = peel_verus_param(param.pat);
+        if *param_mode != Mode::Exec {
+            // Record the binders so erasure knows not to emit drops for them
+            param.pat.walk_always(|p| {
+                if let PatKind::Binding(..) = p.kind {
+                    bctx.erasure_info.borrow_mut().ghost_param_binders.push(p.hir_id);
+                }
+            });
+        }
         let decl = param_pat_to_decl(&bctx, pat, name, typ, *param_mode)?;
         // exec code can only initialize ghost and tracked variables in proof blocks
         if decl.is_some() && mode == Mode::Exec && *param_mode != Mode::Exec {
@@ -1586,6 +1596,8 @@ fn make_attributes<'tcx>(
         size_of_broadcast_proof: vattrs.size_of_broadcast_proof,
         is_type_invariant_fn: vattrs.type_invariant_fn,
         is_external_body: vattrs.external_body,
+        no_cheating_trusted: crate::no_cheating::effective_trust(ctxt.tcx, def_id)?
+            .permits_assumptions(),
         is_unsafe: match safety {
             Safety::Safe => false,
             Safety::Unsafe => true,
@@ -1606,6 +1618,7 @@ fn make_attributes<'tcx>(
         is_async: is_async,
         is_drop: is_drop,
         has_trivial_clone: false, // set later, see rust_to_vir_impl::set_trivial_clone_attrs
+        is_pin_new_unchecked: false,
     };
     Ok(Arc::new(fattrs))
 }
@@ -1751,6 +1764,13 @@ pub(crate) fn check_item_fn<'tcx>(
     } else {
         None
     };
+
+    if Some(id) == ctxt.tcx.lang_items().panic_impl() {
+        return err_span(
+            sig.span,
+            "`#[panic_handler]` must be outside verus! or marked #[verifier::external]",
+        );
+    }
 
     let (
         path,
@@ -2215,7 +2235,7 @@ pub(crate) fn check_item_fn<'tcx>(
         _ => false,
     };
 
-    let fattrs = make_attributes(
+    let mut fattrs = make_attributes(
         ctxt,
         id,
         &vattrs,
@@ -2227,6 +2247,9 @@ pub(crate) fn check_item_fn<'tcx>(
         matches!(kind, FunctionKind::TraitMethodDecl { has_default: false, .. }),
         is_drop,
     )?;
+    if external_id.is_some() && external_id == ctxt.tcx.lang_items().new_unchecked_fn() {
+        Arc::make_mut(&mut fattrs).is_pin_new_unchecked = true;
+    }
 
     // This function is marked 'private' at the source level to prevent the user from
     // calling it. But we translate things to point to it internally, so we need to
@@ -3152,10 +3175,17 @@ fn all_predicates<'tcx>(
     }
     let typing_env = TypingEnv::post_analysis(tcx, id);
     let preds = preds.instantiate(tcx, substs);
+    // `normalize_erasing_regions` ICEs when a clause mentions a projection it cannot
+    // normalize in this environment, which happens for `assume_specification`s whose
+    // bounds carry a projection of the proxy's own type parameter (e.g. `P::Target: Unpin`
+    // on `Pin::new`); keep such clauses as written instead of aborting.
     let mut clauses: Vec<Clause<'tcx>> = preds
         .clauses
         .into_iter()
-        .map(|clause| tcx.normalize_erasing_regions(typing_env, clause))
+        .map(|clause| {
+            tcx.try_normalize_erasing_regions(typing_env, clause.clone())
+                .unwrap_or_else(|_| clause.skip_normalization())
+        })
         .collect();
     if preliminarily_try_to_process_and_eliminate_trait_aliases {
         clauses.retain(|clause| match clause.kind().skip_binder() {
