@@ -398,6 +398,18 @@ fn compile_clone(
     }
 }
 
+/// Fully qualified path of `Clone::clone`, used for field-wise cloning, so that an
+/// inherent `clone` method on a field type can't shadow it (that would break the
+/// `obeys_key_model` assumption in `compile_exec_spec_key`).
+fn clone_fn_path(span: Span) -> TokenStream2 {
+    quote_spanned! { span => ::core::clone::Clone::clone }
+}
+
+/// Fully qualified path of `DeepViewClone::deep_clone`; see `clone_fn_path`.
+fn deep_clone_fn_path(span: Span) -> TokenStream2 {
+    quote_spanned! { span => vstd::contrib::exec_spec::DeepViewClone::deep_clone }
+}
+
 /// Compiles a struct item.
 fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
     // note: types of struct fields are effectively constrained to those whose compiled types impl DeepView, DeepViewClone, and ObeysDeepEq.
@@ -478,13 +490,13 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
     };
 
     // Generate the body of the DeepViewClone (`deep_clone`) and Clone (`clone`) impls
-    let clone_body = |clone_method: Ident| match &item_struct.fields {
+    let clone_body = |clone_fn: TokenStream2| match &item_struct.fields {
         Fields::Named(fields_named) => {
             let span = fields_named.span();
             let field_views = fields_named.named.iter().map(|field| {
                 let field_name = &field.ident;
                 let span = field.span();
-                quote_spanned! { span => #field_name: self.#field_name.#clone_method() }
+                quote_spanned! { span => #field_name: #clone_fn(&self.#field_name) }
             });
 
             quote_spanned! { span => #exec_name { #(#field_views,)* } }
@@ -494,7 +506,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
             let field_views = fields_unnamed.unnamed.iter().enumerate().map(|(i, field)| {
                 let i = Index::from(i);
                 let span = field.span();
-                quote_spanned! { span => self.#i.#clone_method() }
+                quote_spanned! { span => #clone_fn(&self.#i) }
             });
 
             quote_spanned! { span => #exec_name(#(#field_views,)*) }
@@ -556,12 +568,9 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
     let partial_eq = compile_partial_eq(&exec_name, eq_body);
 
     let field_types = compile_field_types(item_struct.fields.iter())?;
-    let clone = compile_clone(
-        &exec_name,
-        &field_types,
-        clone_body(Ident::new("clone", item_struct.span())),
-    );
-    let deep_clone_body = clone_body(Ident::new("deep_clone", item_struct.span()));
+    let clone =
+        compile_clone(&exec_name, &field_types, clone_body(clone_fn_path(item_struct.span())));
+    let deep_clone_body = clone_body(deep_clone_fn_path(item_struct.span()));
     let exec_spec_key = compile_exec_spec_key(&exec_name, &field_types);
 
     let span = item_struct.span();
@@ -585,7 +594,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
 
         impl<'a> vstd::contrib::exec_spec::ToOwned<#exec_name> for &'a #exec_name {
             fn get_owned(self) -> #exec_name {
-                self.deep_clone()
+                vstd::contrib::exec_spec::DeepViewClone::deep_clone(self)
             }
         }
 
@@ -719,7 +728,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
         });
 
     // Match arms in the DeepViewClone (`deep_clone`) and Clone (`clone`) implementations
-    let clone_variant_arms = |clone_method: Ident| {
+    let clone_variant_arms = |clone_fn: TokenStream2| {
         item_enum.variants.iter()
         .map(|variant| {
             let variant_name = &variant.ident;
@@ -732,7 +741,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                     let field_views = fields_named.named.iter().map(|field| {
                         let field_name = &field.ident;
                         let span = field.span();
-                        quote_spanned! { span => #field_name: #field_name.#clone_method() }
+                        quote_spanned! { span => #field_name: #clone_fn(#field_name) }
                     });
 
                     quote_spanned! { span => #exec_name::#variant_name { #(#field_names,)* } => #exec_name::#variant_name { #(#field_views,)* } }
@@ -747,7 +756,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                     let field_views = fields_unnamed.unnamed.iter().enumerate().map(|(i, field)| {
                         let field_name = &field_names[i];
                         let span = field.span();
-                        quote_spanned! { span => #field_name.#clone_method() }
+                        quote_spanned! { span => #clone_fn(#field_name) }
                     });
 
                     quote_spanned! { span => #exec_name::#variant_name(#(#field_names,)*) => #exec_name::#variant_name(#(#field_views,)*) }
@@ -957,7 +966,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
 
     let field_types =
         compile_field_types(item_enum.variants.iter().flat_map(|variant| variant.fields.iter()))?;
-    let clone_arms = clone_variant_arms(Ident::new("clone", item_enum.span()));
+    let clone_arms = clone_variant_arms(clone_fn_path(item_enum.span()));
     let clone = compile_clone(
         &exec_name,
         &field_types,
@@ -967,7 +976,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
             }
         },
     );
-    let deep_clone_variant_arms = clone_variant_arms(Ident::new("deep_clone", item_enum.span()));
+    let deep_clone_variant_arms = clone_variant_arms(deep_clone_fn_path(item_enum.span()));
     let exec_spec_key = compile_exec_spec_key(&exec_name, &field_types);
 
     let span = item_enum.span();
@@ -994,7 +1003,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
 
         impl<'a> vstd::contrib::exec_spec::ToOwned<#exec_name> for &'a #exec_name {
             fn get_owned(self) -> #exec_name {
-                self.deep_clone()
+                vstd::contrib::exec_spec::DeepViewClone::deep_clone(self)
             }
         }
 

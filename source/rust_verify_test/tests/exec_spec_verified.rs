@@ -3224,3 +3224,31 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    /// Generated cloning calls `Clone::clone` and `DeepViewClone::deep_clone` by path, so an
+    /// inherent `clone`/`deep_clone` on a field type can't replace them (e.g., to change a key
+    /// inside `HashMap::clone` without rehashing). Here the inherent methods take an extra argument,
+    /// so method-call syntax would not compile.
+    #[test] test_exec_spec_inherent_clone_not_used IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct Inner { pub id: u8 }
+            pub struct Outer { pub inner: Inner }
+            pub enum E { A(Inner), B { inner: Inner } }
+        }
+
+        impl ExecInner {
+            pub fn clone(&self, flip: bool) -> Self {
+                ExecInner { id: if flip { 1 } else { self.id } }
+            }
+
+            pub fn deep_clone(&self, flip: bool) -> Self {
+                ExecInner { id: if flip { 1 } else { self.id } }
+            }
+        }
+
+        fn clones(o: &ExecOuter, e: &ExecE) -> (ExecOuter, ExecE, ExecOuter, ExecE) {
+            (o.clone(), e.clone(), o.deep_clone(), e.deep_clone())
+        }
+    } => Ok(())
+}
