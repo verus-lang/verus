@@ -66,7 +66,7 @@ use rustc_middle::ty::{
     self, GenericArg, Ty, TyCtxt, TyVid, TypeSuperVisitable, TypeVisitable, TypeVisitableExt,
     TypeVisitor,
 };
-use rustc_span::Span;
+use rustc_span::{Span, span_bug};
 use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotationNeeded;
 
 use crate::TupleArgumentsFlag;
@@ -217,6 +217,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         };
         if !gd.is_ghost_expr(self.tcx, call_expr, Some(def_id)) {
             return false;
+        }
+        if let hir::ExprKind::MethodCall(..) = call_expr.kind
+            && gd.is_ghost_boundary_fn(def_id)
+        {
+            // We identify ghost code before type-checking it, which relies on the calls
+            // that mark the boundary of ghost code being resolvable without type-checking.
+            span_bug!(
+                call_expr.span,
+                "verus: the ghost-boundary function {} cannot be called as a method",
+                self.tcx.def_path_str(def_id)
+            );
         }
         if c_variadic
             || tuple_arguments != TupleArgumentsFlag::DontTupleArguments

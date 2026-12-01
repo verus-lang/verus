@@ -671,6 +671,24 @@ fn full_erasure_erases_call(verus_item: &VerusItem) -> bool {
     }
 }
 
+/// Can a call to the given verus item mark the boundary between non-ghost and ghost code?
+/// (See `boundary_fns` in `GhostDetectionCtxt`; this must be a subset of the items
+/// for which `full_erasure_erases_call` returns true.)
+fn is_ghost_boundary_call(verus_item: &VerusItem) -> bool {
+    use crate::verus_items::CompilableOprItem;
+    match verus_item {
+        VerusItem::Spec(_)
+        | VerusItem::Assert(_)
+        | VerusItem::Directive(_)
+        | VerusItem::OpenInvariantBlock(_)
+        | VerusItem::OpenAtomicUpdate(_)
+        | VerusItem::CompilableOpr(CompilableOprItem::GhostExec | CompilableOprItem::TrackedExec) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Do the given attributes (on an expression, let statement, or item) mark ghost code?
 /// (This is used for full erasure.)
 fn full_erasure_is_ghost_attrs(attrs: &[rustc_hir::Attribute]) -> bool {
@@ -707,6 +725,14 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
             .expect("assume_new function for Ghost/Tracked")
     };
 
+    let boundary_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| {
+            full_erasure_erases_call(verus_item) && is_ghost_boundary_call(verus_item)
+        })
+        .map(|(def_id, _)| *def_id)
+        .collect();
     let erase_call_fns = verus_items
         .id_to_name
         .iter()
@@ -721,6 +747,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
 
     let ghost_detection = identify_ghost_code::GhostDetectionCtxt {
         erase_call_fns,
+        boundary_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),

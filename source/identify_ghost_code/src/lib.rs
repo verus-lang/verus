@@ -37,6 +37,13 @@ use std::sync::{Arc, RwLock};
 pub struct GhostDetectionCtxt {
     /// Calls to these functions are ghost code
     pub erase_call_fns: HashSet<DefId>,
+    /// The subset of `erase_call_fns` whose calls can mark the boundary between non-ghost code
+    /// and ghost code (e.g., `assert`, `requires`, or `ghost_exec`, which is used for `Ghost(...)`),
+    /// as opposed to functions that only appear inside ghost code anyway (e.g., `Ghost::view`).
+    /// These must not be callable with method-call syntax: the rustc_hir_typeck fork needs to
+    /// identify ghost code before type-checking it, but a method can only be resolved by
+    /// type-checking its receiver. (The fork checks this.)
+    pub boundary_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
     pub ghost_assume_new_fn_def_id: DefId,
@@ -66,6 +73,11 @@ impl GhostDetectionCtxt {
     /// Is a call to the given function ghost code?
     pub fn is_ghost_callee(&self, def_id: DefId) -> bool {
         self.erase_call_fns.contains(&def_id)
+    }
+
+    /// Is the given function one that marks the boundary of ghost code? (See `boundary_fns`.)
+    pub fn is_ghost_boundary_fn(&self, def_id: DefId) -> bool {
+        self.boundary_fns.contains(&def_id)
     }
 
     /// Do the attributes of the given node (expression, let statement, or item) mark ghost code?
