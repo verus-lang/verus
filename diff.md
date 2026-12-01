@@ -170,9 +170,9 @@ Add cfg:
 - `source/vstd/vstd.rs` (`simple_pptr`, `group_nonzero_axioms`, `group_iter_axioms`; `group_bits_axioms` is in PR 1c)
 
 `--is-core` compiler fixes (Rust 1.100 update, uncommitted):
-- `source/rust_verify/src/rust_to_vir.rs`: allow `extern crate self as core;` in core (main's #3574 reserves `core` as an `extern crate` alias)
+- `source/rust_verify/src/rust_to_vir.rs`: allow `extern crate self as core;` in core (main's #3279 reserves `core` as an `extern crate` alias)
 - `source/rust_verify/src/rust_to_vir_expr.rs`: allow `enum as usize` discriminants above `u32::MAX` (MERGE_TODO verus item 8)
-- `source/rust_verify/src/config.rs`: allow `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core` (disallowed by #2568)
+- `source/rust_verify/src/config.rs`: allow `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core` (disallowed by #3392)
 
 Layout axioms (`source/vstd/layout.rs`, beyond the cfgs):
 - `layout_for_val_is_valid` takes `&V` instead of `Tracked<&V>` (API change)
@@ -237,10 +237,13 @@ Still to open: 2, 7a–c, 8, 9.
    so each goes to the author of the rule it loosens.
    Worked on in branch `pr-is-core-fixes` (from main at 48ed2e8a3), worktree `/Users/estang/verus-pr7`;
    each PR's branch is from main, with that change's commit.
-   - 7a. Large `usize` enum discriminants under `--is-core` with `global size_of usize == 8` (MERGE_TODO verus item 8),
+   - 7a. Large `usize` / `isize` enum discriminants with `global size_of usize == 8` (MERGE_TODO verus item 8),
      loosens #2770 (Travis): `rust_to_vir_expr.rs`, tests in `integers.rs`.
-   - 7b. `extern crate self as core;` under `--is-core`, loosens #3574 (Travis): `rust_to_vir.rs`, tests in `shadowed_names.rs`.
-   - 7c. `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core`, loosens #2568 (Bryan): `config.rs`, tests in `no_cheating.rs`.
+     In the description, cite #2767, #2783 and #3373 (which reads the target's width for `isize`),
+     and explain why the check is the declaration rather than the target:
+     rustc's truncation already implies a 64-bit target, and the declaration keeps the value consistent with Verus's `usize` / `isize`.
+   - 7b. `extern crate self as core;` in the actual core crate (`CrateId::Core`, identified by its `sized` lang item, as in #3574), loosens #3279 (Daniel Schoepe): `rust_to_vir.rs`, tests in `shadowed_names.rs`.
+   - 7c. `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core`, loosens #3392 (Bryan): `config.rs`, tests in `no_cheating.rs`.
      State why rustlib needs it.
 8. Raw pointer overhaul, as one PR with two commits so tests never break (squash-merged, so commit 1 needn't build alone). After 3, 4, 5, 6a–c.
    - Commit 1 (the one reviewers look at): `raw_ptr/`, `SharedReference` deletion, `group_points_to_lemmas` in `vstd.rs`.

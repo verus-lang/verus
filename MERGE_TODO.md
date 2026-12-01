@@ -51,17 +51,22 @@ the rest are for later.
    which now also requires `obeys_from_spec()`
    (`FromSpecImpl<TryReserveErrorKind> for TryReserveError`'s is `closed`; making it `open` or adding a lemma is a spec change, so propose it first).
    Details: `diff.md`, "Bring verify-rustlib in line with the opened PRs".
-8. **Large `usize` enum discriminants under `--is-core`** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; PR 7a in `diff.md`):
-   main's #2770 rejects `enum as usize` casts with discriminants above `u32::MAX`;
+8. **Large `usize` / `isize` enum discriminants** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; PR 7a in `diff.md`):
+   main's #2770 rejects `enum as usize` casts with discriminants above `u32::MAX` (and `isize` ones outside the `i32` range);
    for the Rust 1.100 update this is allowed whenever `--is-core` is set (rustlib's 64-bit `AlignmentEnum`, `core/src/mem/alignment.rs`).
-   Decided (2026-11-25): allow them only with `--is-core` and a declared 64-bit `usize`
-   (`global size_of usize == 8`, i.e. `ctxt.arch_word_bits == Some(Exactly(64))`).
-   rustc truncates discriminants to the target's `usize`, so a value above `u32::MAX` already implies a 64-bit target;
-   the declaration makes Verus's `usize` model agree.
+   Decided (2026-11-25, revised 2026-12-01): allow them whenever the crate declares a 64-bit `usize`
+   (`global size_of usize == 8`, i.e. `ctxt.arch_word_bits == Some(Exactly(64))`), with or without `--is-core`,
+   for both `usize` and `isize`.
+   rustc truncates discriminants to the target's `usize` / `isize`,
+   so a `usize` value above `u32::MAX` (or an `isize` one outside the `i32` range) already implies a 64-bit target;
+   the declaration makes Verus's `usize` / `isize` model agree.
+   The declaration, not the target, is the check that matters:
+   a crate declaring 32 bits would get a value outside `usize` / `isize`'s range (a contradiction),
+   and an undeclared crate (`Either32Or64`) could prove `usize` is 64-bit in a proof meant to hold for both widths.
+   Background: #2767 → #2770; #2783 (the `isize` arm used the host's width) → #3373 (Daniel, merged),
+   which reads the target's width from `tcx.data_layout`. Cite these in the 7a PR description.
    `arch_word_bits` is set by `process_const_early` before any body is converted.
-   `isize` keeps main's 32-bit limit.
-   Implemented with tests in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-fixes`).
-   Later, maybe: drop the `--is-core` condition (any crate declaring 64 bits), and the same for `isize`.
+   Implemented with tests in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-discriminants`).
    Separate gap: `global size_of usize == N` is checked against the target only with `--compile` (item 12).
 
 ### Later
@@ -83,6 +88,8 @@ the rest are for later.
     the declared size is checked against the target only by the static assertion the macro emits with `--compile`
     (`builtin_macros/src/syntax.rs`), so plain verification trusts it.
     Fix: compare it with `tcx.data_layout.pointer_size()` and reject a mismatch.
+    Precedent: #3373 (Daniel, merged) already reads the target's width this way for `isize` discriminants.
+    With this fix, item 8's condition would match the target exactly.
     This changes main's behavior: tests like `test_set_to_32` (`rust_verify_test/tests/layout.rs`) declare 32 bits on a 64-bit host,
     and would need a 32-bit `--target` (and that target's std).
     Ask main's maintainers whether declaring a width other than the host's without `--target` is intended.
@@ -120,33 +127,23 @@ the rest are for later.
         proof fn lemma(x: int, s1: int, s2: int) {}
     }
     ```
+14. **(On hold) Trust core's embedded vstd by attribute instead of by name**:
+    under `--is-core --no-cheating`, any top-level module named `vstd` or `verus_builtin` is trusted
+    (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
+    Marking rustlib core's `mod vstd` / `mod verus_builtin` `#[verus::trusted]` would let those special cases be deleted,
+    but then a snapshot of rustlib's trusted code would include all of vstd, which is mostly noise.
 
 ## Rust 1.100 update: steps 4-5 (rustlib branch `update-1.100.0`)
 
 Remove each item once it's done.
 
-1. **Port errors to expect in alloc** (from the merge; `MERGE_DECISIONS.md` follow-up 5):
-   - main's iterator API (`will_return_none` / `initial_value_relation` → `produces`)
-     in `alloc/src/vec/into_iter.rs` and `alloc/src/collections/linked_list.rs`
-     (core's `str/validations.rs` is done: `produces` lost exactly the consumed items);
-   - `group_iter_axioms` is no longer in `group_vstd_default` under `verus_verify_core`:
-     modules that need the iterator axioms must `broadcast use crate::vstd::std_specs::iter::group_iter_axioms`;
-   - specs using vstd APIs main changed (`Option::into_iter`);
-   - `#[unstable_feature_bound(allocator_ext)]` on `impl AllocatorNightly for A` (`alloc/src/alloc.rs`), if Verus sees it.
-2. **Check in the alloc build:**
-   - `const` closures with an `ensures` (`layout_array` / `finish_grow`, `alloc/src/raw_vec/mod.rs`);
-   - `#[derive_const]` on `Global`;
-   - `#[unstable(feature = "allocator_api")]` on Box's Verus-only functions (stable in 1.100; probably `allocator_ext`);
-   - `current_memory`'s `self.ptr.into()` resolving to vstd's identity `FromSpecImpl<T> for T`
-     (if not, put `impl<T> From<T> for T` in `verus!`);
-   - the `IntoIter::next` changes in rustlib items 2 and 3.
 3. **After the port errors** (approved):
    - `dealloc_verus` takes `NonNull<u8>` and the runtime path calls `dealloc_nonnull` (send the spec text first);
-   - `#[verus::trusted] // just for closure` on `dealloc_nonnull`, `realloc_nonnull` (`alloc/src/alloc.rs`),
-     `forget_remaining_elements_and_dealloc` and `dealloc_only` (`alloc/src/vec/into_iter.rs`);
-   - try `LinkedList::front_mut`'s proof before the borrow (dropping `res`); keep it only if it verifies;
-   - remove the remaining `CHANGED (1.100)` / `TODO(1.100)` comments
-     (`CHANGED` marks only differences from the library, not version history).
+     then remove the last `CHANGED (1.100)` comment (`alloc/src/alloc.rs`, in `dealloc_verus`;
+     `CHANGED` marks only differences from the library, not version history).
+   - `LinkedList::front_mut` / `push_front_mut` / `push_back_mut` now bind `let ghost final_self = *final(self)`
+     before borrowing `self.ghost_state` for the result (main's Verus treats `final(self)` after that borrow as a conflicting read).
+     The earlier idea (move `front_mut`'s proof before the borrow and drop `res`) wasn't needed.
 4. **Re-check that the verified `Global` and `Box` code follows 1.100's call graph** (`alloc/src/alloc.rs`, `alloc/src/boxed.rs`;
    `GLOBAL_ALLOC_PLAN.md` claims it does, checked against 1.95; nothing checks it automatically,
    `--no-cheating` only checks that trusted code stays closed).
@@ -155,7 +152,7 @@ Remove each item once it's done.
    - `dealloc` / `realloc` now call new private `dealloc_nonnull` / `realloc_nonnull`;
    - `deallocate_impl_runtime` calls `dealloc_nonnull(ptr, layout)` (ours: `dealloc_verus(ptr.as_ptr(), ...)`);
    - `grow_impl_runtime` / `shrink_impl_runtime` call `realloc_nonnull` (rustlib dropped the realloc path);
-   - `NonNull::slice_from_raw_parts` → `cast_slice` (done in the verified code; see rustlib item 4).
+   - `NonNull::slice_from_raw_parts` → `cast_slice` (done in the verified code; `NonNull::cast_slice` now has a verified spec).
    Update `GLOBAL_ALLOC_PLAN.md`'s call-graph description to match.
    `Box` (`diff -u library-1.95.0/alloc/src/boxed.rs library-1.100.0/alloc/src/boxed.rs`; mostly docs and attributes):
    - `new_in` / `try_new_in` / `new_uninit_in` dropped their `where A: Allocator` clauses (same calls);
@@ -163,6 +160,10 @@ Remove each item once it's done.
    - `Drop` for `Box` was restructured (still `Layout::for_value_raw` then `deallocate`);
    - check that the axiomatized `new_in`, `from_raw_in_untyped_with_typed_value` and
      `into_non_null_with_allocator_untyped_with_typed_value` still describe what 1.100's bodies do.
+5. **Review the `cfg(verus_verify_core)` declarations of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
+   in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5), which have no specs.
+   Later, maybe: real specs (e.g. `count` returns `remaining().len()`, `last` its last element), which would be trusted specs
+   for rustlib's `external_body` impls; main might want `count` / `last` upstream.
 
 ## rustlib side
 
@@ -175,20 +176,6 @@ Remove each item once it's done.
    For each one still built, add the spec in rustlib (verify it, or mark it `#[verus::trusted]`) and gate vstd's.
    Already gated during the Rust 1.100 update: `std_specs::{nonzero, bits, char, ptr}` (whole modules)
    and the `core::cmp::{min, max, min_by, max_by, min_by_key, max_by_key}` specs in `std_specs/cmp.rs`.
-2. **Verify `IntoIter::next`'s end check** (rustlib `alloc/src/vec/into_iter.rs`),
-   `self.ptr == unsafe { *((&self.end as *const *const T) as *const NonNull<T>) }`
-   (upstream's `non_null!(self.end, T)` without the raw borrow):
-   - vstd: a permission cast from `PointsTo<*const T>` to `PointsTo<NonNull<T>>`
-     (a replacement for the old `cast_points_to`), to justify the read;
-   - rustlib: a spec for `PartialEq for NonNull<T>` (`core/src/ptr/non_null.rs`, now outside `verus!`).
-3. **`IntoIter::next`'s read** (rustlib `alloc/src/vec/into_iter.rs`) now calls `ptr.read_verus(...)` inline
-   instead of the `read_front` helper.
-   If that doesn't verify (the helper's comment says inlining breaks the type invariant), switch back to `read_front`;
-   if it does, take `read_front` out.
-4. **Spec for `NonNull::cast_slice`** (rustlib core, outside `verus!`),
-   if verified code needs it (`alloc_impl_runtime_verus`, `alloc/src/alloc.rs`).
-   `<*const T>::cast_slice` and `<*mut T>::cast_slice` have `#[verus::trusted(spec)]` specs (approved),
-   matching `slice_from_raw_parts(_mut)`. New specs, so propose them for approval first.
 5. **See whether rustlib's `core/src/lib.rs` and `alloc/src/lib.rs` can differ less from the library**
    (commented-out features and lints, added attributes and modules); many of the changes will probably have to stay.
 6. **Switch `count_ones` to vstd's `nat_count_ones`** once the rustlib port is done and rustlib's vstd includes PR 1c (`pr-vstd-count-ones`;

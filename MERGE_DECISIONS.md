@@ -134,6 +134,23 @@ This is the only list of follow-ups; the sections below point here.
      including inherited default ones (`encode` / `decode`), since nothing in the call graph orders them.
      The new `advance_by` → `NonZero<usize>` path (above) changed the order, so only `NonZeroUsizeInner` failed.
 
+   Changes made to this branch while building rustlib's alloc (Rust 1.100 update) **[decisions]**:
+   - `vir/src/modes.rs`, `UnaryOp::ShadowData` (our shadow-data code): records the argument's read as `ReadKind::Spec`
+     in `read_kind_finals`. It returned without recording one, so main's resolution inference panicked
+     (`no entry found for key`, `resolution_inference.rs` `is_move`) on `shadow_data(b)` for a non-`Copy` `b`
+     (rustlib's `transmute_ptr_to_box`, `alloc/src/boxed.rs`).
+     New test `shadow_data.rs` `test_shadow_data_of_non_copy`.
+   - `std_specs/iter.rs` `ExIterator`: declarations (no specs) of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`,
+     under `#[cfg(verus_verify_core)]`.
+     Main's Verus rejects a trait-impl method that the trait's spec doesn't declare
+     (unless it has `assume_compatibility_with_trait_spec`, which `--no-cheating` rejects; 1.95's Verus demoted such methods silently),
+     and rustlib's trusted `linked_list::Iter::last` and `vec::IntoIter::{count, last, next_chunk, __iterator_get_unchecked}` define them.
+     `count` / `last` leave out upstream's `[const] Destruct` bounds, which a non-const trait spec can't state.
+     rustlib core declares the types these need: `TrustedRandomAccessNoCoerce` (`iter/adapters/zip.rs`)
+     and `array::IntoIter` (`array/iter.rs`, moved there from alloc's `vec/into_iter.rs`).
+     The `assume_compatibility_with_trait_spec` check in `well_formed.rs` is main's (ungated);
+     the `well_formed.rs` section below says it was gated, but the code never had the gate.
+
 **Upstream reports** (optional; drafts for 6 and 7 in `UPSTREAM_REPORTS.md`, not filed)
 
 6. `CastToInteger` (item 1), with the `s.push(d as int)` repro; once fixed, `digit_to_int` can go.
