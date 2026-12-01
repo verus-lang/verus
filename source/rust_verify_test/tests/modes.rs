@@ -228,19 +228,19 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] tuple_fails2 verus_code! {
         fn test(i: bool, j: bool) {
-            let ghost s = (i, j);
+            let ghost s: (bool, bool) = (i, j);
             let ii = s.0;
         }
-    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
 }
 
 test_verify_one_file! {
     #[test] tuple_fails3 verus_code! {
         fn test(i: bool, Ghost(j): Ghost<bool>) {
-            let ghost s = (i, j);
+            let ghost s: (bool, bool) = (i, j);
             let jj = s.0;
         }
-    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
 }
 
 test_verify_one_file! {
@@ -1272,13 +1272,13 @@ test_verify_one_file! {
         fn test2(Tracked(t1): Tracked<S>) {
             let tracked mut t2 = t1;
             let ghost mut i = 1000;
-            test1(Tracked(&mut i), Tracked(&mut t2));
+            test1(Tracked::<&mut _>(&mut i), Tracked(&mut t2));
         }
     } => Err(err) => {
         assert_eq!(err.errors.len(), 1);
         let error = &err.errors[0];
         assert_eq!(error.message, "mismatched types");
-        assert!(error.spans[0].label == Some("expected `Ghost<&mut int>`, found `Tracked<_>`".to_string()));
+        assert!(error.spans[0].label == Some("expected `Ghost<&mut int>`, found `Tracked<&mut _>`".to_string()));
     }
 }
 
