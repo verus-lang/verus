@@ -29,7 +29,7 @@ use rustc_span::{DUMMY_SP, Ident, Span, bug, kw, span_bug, sym};
 use rustc_trait_selection::error_reporting::infer::{FailureCode, ObligationCauseExt};
 use rustc_trait_selection::infer::InferCtxtExt;
 use rustc_trait_selection::traits::{self, ObligationCauseCode, ObligationCtxt, SelectionContext};
-use smallvec::SmallVec;
+use rustc_data_structures::smallvec::SmallVec; // verus
 use tracing::debug;
 
 use crate::Expectation::*;

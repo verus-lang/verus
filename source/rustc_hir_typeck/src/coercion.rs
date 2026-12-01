@@ -63,7 +63,7 @@ use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt;
 use rustc_trait_selection::traits::{
     self, ImplSource, NormalizeExt, ObligationCause, ObligationCauseCode, ObligationCtxt,
 };
-use smallvec::{SmallVec, smallvec};
+use rustc_data_structures::smallvec::{SmallVec, smallvec}; // verus
 use tracing::{debug, instrument};
 
 use crate::FnCtxt;

@@ -38,7 +38,7 @@ use rustc_trait_selection::traits::query::method_autoderef::{
     CandidateStep, MethodAutoderefBadTy, MethodAutoderefStepsResult,
 };
 use rustc_trait_selection::traits::{self, ObligationCause, ObligationCtxt};
-use smallvec::SmallVec;
+use rustc_data_structures::smallvec::SmallVec; // verus
 use tracing::{debug, instrument};
 
 use self::CandidateKind::*;

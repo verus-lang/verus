@@ -3095,6 +3095,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 providers.queries.check_mod_deathness = |_, _| {};
 
                 rustc_hir_analysis_verus::provide(&mut providers.queries);
+                rustc_hir_typeck_verus::provide(&mut providers.queries);
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
                 providers.queries.mir_borrowck =
@@ -3119,6 +3120,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 providers.queries.check_mod_deathness = |_, _| {};
 
                 rustc_hir_analysis_verus::provide(&mut providers.queries);
+                rustc_hir_typeck_verus::provide(&mut providers.queries);
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
                 rustc_mir_build_verus::verus_provide(providers);
