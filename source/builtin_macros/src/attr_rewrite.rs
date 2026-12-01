@@ -124,16 +124,29 @@ impl syn::parse::Parse for VerusSpecTarget {
 /// In this mode, `#[verus_spec]` does not declare counterparts itself. The companion
 /// trait and implementation must therefore remain in metadata so downstream crates can
 /// resolve calls to verified counterparts.
-fn erase_verus_attribute(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+fn erase_verus_attribute(
+    attr_args: proc_macro::TokenStream,
+    input: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    let parser = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+    let Ok(args) = syn::parse::Parser::parse(parser, attr_args) else {
+        return input;
+    };
+    let has_arg =
+        |name: &str| args.iter().any(|arg| arg.path().get_ident().map_or(false, |id| id == name));
     let Ok(mut item) = syn::parse::<syn::Item>(input.clone()) else {
         return input;
     };
+    let is_proxy = has_arg("external_trait_specification")
+        || matches!(&item, syn::Item::Trait(item_trait) if item_trait.attrs.iter().any(|attr| {
+            attr.path().segments.last().map_or(false, |seg| seg.ident == "external_trait_specification")
+        }));
     let span = item.span();
     let companion_impl = match split_trait_impl(&mut item) {
         Ok(companion_impl) => companion_impl,
         Err(error_tokens) => return error_tokens.into(),
     };
-    let companions = match companion_traits_of(&mut item) {
+    let companions = match companion_traits_of(&mut item, is_proxy) {
         Ok(companions) => companions,
         Err(error_tokens) => return error_tokens.into(),
     };
@@ -158,7 +171,7 @@ pub(crate) fn rewrite_verus_attribute(
         return input;
     }
     if erase.erase() {
-        return erase_verus_attribute(input);
+        return erase_verus_attribute(attr_args, input);
     }
 
     let mut item = syn::parse_macro_input!(input as Item);
@@ -176,6 +189,16 @@ pub(crate) fn rewrite_verus_attribute(
     const DUAL_OPAQUE_ATTR: &str = "opaque";
     const IGNORE_VERIFY_ATTRS: [&str; 3] =
         ["external", "external_body", "external_type_specification"];
+    const EXTERNAL_TRAIT_SPECIFICATION: &str = "external_trait_specification";
+    let mut is_external_trait_proxy = match &item {
+        syn::Item::Trait(item_trait) => item_trait.attrs.iter().any(|attr| {
+            attr.path()
+                .segments
+                .last()
+                .map_or(false, |seg| seg.ident == EXTERNAL_TRAIT_SPECIFICATION)
+        }),
+        _ => false,
+    };
     // Modifier attrs are compatible with both external and non-external attrs.
     // They neither set contains_external nor contains_non_external.
     const MODIFIER_ATTRS: [&str; 3] = [
@@ -186,7 +209,11 @@ pub(crate) fn rewrite_verus_attribute(
 
     for arg in &args {
         let path = arg.path().get_ident().expect("Invalid verus verifier attribute");
-        if IGNORE_VERIFY_ATTRS.contains(&path.to_string().as_str()) {
+        if EXTERNAL_TRAIT_SPECIFICATION == path.to_string().as_str() {
+            is_external_trait_proxy = true;
+            contains_external = true;
+            attributes.push(quote_spanned!(arg.span() => #[verifier::#arg]));
+        } else if IGNORE_VERIFY_ATTRS.contains(&path.to_string().as_str()) {
             contains_external = true;
             attributes.push(quote_spanned!(arg.span() => #[verifier::#arg]));
         } else if VERIFY_ATTRS.contains(&path.to_string().as_str()) {
@@ -254,7 +281,7 @@ pub(crate) fn rewrite_verus_attribute(
         Err(error_tokens) => return error_tokens.into(),
     };
 
-    let companions = match companion_traits_of(&mut item) {
+    let companions = match companion_traits_of(&mut item, is_external_trait_proxy) {
         Ok(companions) => companions,
         Err(error_tokens) => return error_tokens.into(),
     };
@@ -573,8 +600,9 @@ struct Companions {
 /// Creates the companion traits because adding counterparts would change the original
 /// trait's public signature and break existing implementors.
 ///
+/// For an external trait, the companions are generated beside its proxy declaration.
 /// Making them subtraits preserves access to the original trait's associated items.
-fn companion_traits_of(item: &mut syn::Item) -> Result<Companions, TokenStream> {
+fn companion_traits_of(item: &mut syn::Item, is_proxy: bool) -> Result<Companions, TokenStream> {
     let syn::Item::Trait(item_trait) = item else {
         return Ok(Companions::default());
     };
@@ -609,7 +637,17 @@ fn companion_traits_of(item: &mut syn::Item) -> Result<Companions, TokenStream> 
     if spec_methods.is_empty() {
         return Ok(Companions::default());
     }
-    let trait_path = self_trait_path(item_trait);
+    // A proxy's companions extend the external trait rather than the proxy.
+    let trait_path = if is_proxy {
+        let Some(external) = external_trait_of_proxy(item_trait) else {
+            return Err(quote_spanned!(span =>
+                compile_error!("`with` on the proxy of an external trait requires an `ExternalTraitSpecificationFor` member naming the external trait");
+            ));
+        };
+        external
+    } else {
+        self_trait_path(item_trait)
+    };
     let spec_path = companion_trait_path(&trait_path);
     let impl_path = impl_companion_trait_path(&trait_path);
     let mk = |path: &syn::Path, items: Vec<syn::TraitItem>| {
@@ -718,6 +756,23 @@ fn self_trait_path(item_trait: &syn::ItemTrait) -> syn::Path {
     syn::parse_quote_spanned!(ident.span() => #ident #ty_generics)
 }
 
+/// The external trait that a proxy specifies, named by the bound of its
+/// `ExternalTraitSpecificationFor` member.
+fn external_trait_of_proxy(item_trait: &syn::ItemTrait) -> Option<syn::Path> {
+    item_trait.items.iter().find_map(|trait_item| {
+        let syn::TraitItem::Type(assoc) = trait_item else {
+            return None;
+        };
+        if assoc.ident != "ExternalTraitSpecificationFor" {
+            return None;
+        }
+        assoc.bounds.iter().find_map(|bound| match bound {
+            syn::TypeParamBound::Trait(bound) => Some(bound.path.clone()),
+            _ => None,
+        })
+    })
+}
+
 fn has_with_clause(attrs: &[syn::Attribute]) -> Result<bool, TokenStream> {
     for attr in attrs {
         if !is_verus_spec_attr(attr) {
@@ -738,7 +793,9 @@ fn has_with_clause(attrs: &[syn::Attribute]) -> Result<bool, TokenStream> {
 }
 
 /// Derives the companion path by renaming the final segment of the written trait path.
-/// Alias paths are not resolved here.
+///
+/// This cannot repair aliases or paths that reach an external trait through a module
+/// other than the one containing its proxy.
 pub(crate) fn companion_trait_path(trait_path: &syn::Path) -> syn::Path {
     renamed_trait_path(trait_path, VERIFIED_TRAIT_PREFIX)
 }
@@ -1391,6 +1448,14 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             });
 
             if let Some(with) = &spec_attr.spec.with {
+                // An `assume_specification` function names its target with the
+                // trailing call of its body, so a bodyless one cannot be linked
+                // to an external function.
+                if method.attrs.iter().any(is_external_fn_specification_attr) {
+                    return proc_macro::TokenStream::from(quote_spanned!(with.with.span() =>
+                        ::core::compile_error!("`with` on an assume_specification requires a body that calls the specified function");
+                    ));
+                }
                 let span = with.with.span();
                 // The stub preserves the public signature; the counterpart carries the
                 // extra parameters and specification.
@@ -1741,6 +1806,29 @@ fn unverified_stub_precondition(span: proc_macro2::Span) -> syn::Stmt {
     )
 }
 
+/// Returns true for `#[verifier::assume_specification]` and
+/// `#[verifier::external_fn_specification]`, in either the `verifier::x` or the
+/// `verifier(x)` form, and for the internal form emitted by `verus!`.
+fn is_external_fn_specification_attr(attr: &syn::Attribute) -> bool {
+    let is_name = |n: &str| n == "assume_specification" || n == "external_fn_specification";
+    let segments: Vec<String> = attr.path().segments.iter().map(|s| s.ident.to_string()).collect();
+    match segments.as_slice() {
+        [verifier, name] if verifier == "verifier" => return is_name(name),
+        // `assume_specification` inside `verus!` is lowered to this spelling.
+        [verus, internal] if verus == "verus" && internal == "internal" => {}
+        [verifier] if verifier == "verifier" => {}
+        _ => return false,
+    }
+    match &attr.meta {
+        syn::Meta::List(list) => list
+            .parse_args::<syn::Path>()
+            .ok()
+            .and_then(|p| p.get_ident().map(|i| is_name(&i.to_string())))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// Emits two items because executable code must retain the user's signature while
 /// verification must expose the extra ghost or tracked inputs and outputs.
 ///
@@ -1749,20 +1837,25 @@ fn unverified_stub_precondition(span: proc_macro2::Span) -> syn::Stmt {
 /// the extra results, and the specification. Erased metadata retains the counterpart
 /// declaration so downstream marker calls can resolve it, but only the stub executes.
 /// In keep mode, ordinary stubs use `unimplemented!()`. Const functions keep their
-/// executable body for const evaluation.
+/// executable body for const evaluation, and external specification proxies keep their target call.
 fn rewrite_unverified_func(
     fun: &mut syn::ItemFn,
     span: proc_macro2::Span,
     erase: EraseGhost,
     is_trait_impl_fn: bool,
 ) -> syn::ItemFn {
+    let is_assume_spec = fun.attrs.iter().any(is_external_fn_specification_attr);
     let mut unverified_fun = fun.clone();
     let unimplemented = syn::Stmt::Expr(
         syn::Expr::Verbatim(quote_spanned! {span => ::core::unimplemented!()}),
         Some(syn::token::Semi { spans: [span] }),
     );
     let precondition_false = unverified_stub_precondition(span);
-    unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { external_body }));
+    if !is_assume_spec {
+        // `assume_specification` already implies an external body, and marking it
+        // `external_body` explicitly is rejected.
+        unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { external_body }));
+    }
     if !crate::rustdoc::env_rustdoc() {
         unverified_fun.attrs_mut().push(crate::syntax::mk_rust_attr_syn(
             span,
@@ -1774,7 +1867,10 @@ fn rewrite_unverified_func(
         // Verification cannot type-check the executable body against the stub signature
         // when the body refers to the erased parameters.
         if erase.keep() {
-            if fun.sig.constness.is_some() {
+            if is_assume_spec {
+                // Keep the body: its trailing call names the specified function.
+                block.stmts.insert(0, precondition_false);
+            } else if fun.sig.constness.is_some() {
                 // A const fn keeps its executable code, without the proof code,
                 // because const evaluation during type checking may call it.
                 replace_block(EraseGhost::Erase, block, has_external_code_syn(&fun.attrs));
@@ -1794,10 +1890,12 @@ fn rewrite_unverified_func(
     fun.attrs.push(mk_verus_attr_syn(span, quote! { verified_with }));
     fun.attrs.push(crate::syntax::mk_rust_attr_syn(span, "allow", quote! {non_snake_case}));
 
-    if erase.erase() {
-        // In erase mode, we just keep the verified function with unimplemented!()
-        // since we do not need to verifying the function body and only unverified
-        // function is called in erase mode.
+    if is_assume_spec {
+        // The counterpart's expanded signature cannot name the external target directly.
+        fun.attrs.retain(|attr| !is_external_fn_specification_attr(attr));
+        fun.attrs.push(mk_verus_attr_syn(span, quote! { external_body }));
+    }
+    if is_assume_spec || erase.erase() {
         fun.block.stmts.clear();
         fun.block.stmts.push(unimplemented);
     }
