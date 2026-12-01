@@ -648,8 +648,10 @@ fn full_erasure_erases_call(verus_item: &VerusItem) -> bool {
             CompilableOprItem::Implies | CompilableOprItem::TrackedExecBorrow,
         ) => false,
 
-        // These contain exec code
-        VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_) => false,
+        // These only take and return tracked values; the exec code of an invariant block
+        // or atomic update block appears between the begin and end calls, not inside them.
+        // (In the compiled program, these calls are removed by `cfg(verus_keep_ghost_body)`.)
+        VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_) => true,
 
         // These are only introduced by (normal) erasure or by closure encoding
         VerusItem::ErasedGhostValue
