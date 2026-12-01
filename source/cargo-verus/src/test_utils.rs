@@ -12,6 +12,9 @@ pub use crate::subcommands::{
 
 pub struct MockWorkspace {
     members: Vec<MockPackage>,
+    /// Packages placed in the given subdirectory but excluded from the workspace.
+    non_members: Vec<(String, MockPackage)>,
+    trusted_crates: Option<Vec<String>>,
 }
 
 pub struct MockPackage {
@@ -140,7 +143,22 @@ enum DepKind {
 
 impl MockWorkspace {
     pub fn new() -> Self {
-        MockWorkspace { members: vec![] }
+        MockWorkspace { members: vec![], non_members: vec![], trusted_crates: None }
+    }
+
+    /// Add a package in subdirectory `dir` that is excluded from the workspace, so that it can be
+    /// reached only as a path dependency (e.g. `MockDep::path(name, "../dir")`).
+    pub fn non_member(mut self, dir: &str, package: MockPackage) -> Self {
+        self.non_members.push((dir.to_owned(), package));
+        self
+    }
+
+    /// Set `trusted_crates` in `[workspace.metadata.verus]`.
+    pub fn trusted_crates(mut self, names: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.trusted_crates
+            .get_or_insert_with(Vec::new)
+            .extend(names.into_iter().map(|name| name.as_ref().to_owned()));
+        self
     }
 
     pub fn members(mut self, packages: impl IntoIterator<Item = MockPackage>) -> Self {
@@ -164,6 +182,13 @@ impl MockWorkspace {
             std::fs::create_dir(&package_dir).expect("create package dir {package_dir:?}");
             member.materialize_in_dir(&package_dir);
         }
+        let mut excluded_dirs = vec![];
+        for (dir, package) in self.non_members {
+            let package_dir = root.path().join(&dir);
+            std::fs::create_dir(&package_dir).expect("create package dir {package_dir:?}");
+            package.materialize_in_dir(&package_dir);
+            excluded_dirs.push(dir);
+        }
 
         let mut manifest_lines = vec!["[workspace]".to_owned()];
         manifest_lines.push("net.offline = true".to_owned());
@@ -173,7 +198,14 @@ impl MockWorkspace {
             manifest_lines.push(format!("    \"{name}\","));
         }
         manifest_lines.push("]".to_owned());
+        manifest_lines.push(format!("exclude = {excluded_dirs:?}"));
         manifest_lines.push("".to_owned());
+
+        if let Some(trusted_crates) = &self.trusted_crates {
+            manifest_lines.push("[workspace.metadata.verus]".to_owned());
+            manifest_lines.push(format!("trusted_crates = {trusted_crates:?}"));
+            manifest_lines.push("".to_owned());
+        }
 
         manifest_lines.push("[workspace.dependencies]".to_owned());
         for name in &member_names {

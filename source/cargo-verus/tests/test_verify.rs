@@ -517,12 +517,9 @@ fn crate_with_trusted_dep() {
     let trusted_child = "trusted_child";
     let untrusted_grandchild = "untrusted_grandchild";
     let workspace_dir = MockWorkspace::new()
+        .trusted_crates([trusted_child])
         .members([
-            MockPackage::new(root)
-                .lib()
-                .verify(true)
-                .trusted_crates([trusted_child])
-                .deps([MockDep::workspace(trusted_child)]),
+            MockPackage::new(root).lib().verify(true).deps([MockDep::workspace(trusted_child)]),
             MockPackage::new(trusted_child)
                 .lib()
                 .verify(true)
@@ -556,12 +553,9 @@ fn crate_with_trusted_dep_verify_trusted() {
     let root = "root";
     let trusted_child = "trusted_child";
     let workspace_dir = MockWorkspace::new()
+        .trusted_crates([trusted_child])
         .members([
-            MockPackage::new(root)
-                .lib()
-                .verify(true)
-                .trusted_crates([trusted_child])
-                .deps([MockDep::workspace(trusted_child)]),
+            MockPackage::new(root).lib().verify(true).deps([MockDep::workspace(trusted_child)]),
             MockPackage::new(trusted_child).lib().verify(true),
         ])
         .materialize();
@@ -587,4 +581,170 @@ fn crate_with_trusted_dep_verify_trusted() {
         "{VERUS_DRIVER_ARGS_FOR}{trusted_child}-0.1.0-"
     ));
     assert!(!trusted_child_args.contains(&"--no-verify"));
+}
+
+fn plan_verify(dir: &std::path::Path, extra: &[&str]) -> anyhow::Result<cargo_verus::CargoRunPlan> {
+    let mut args = vec![BIN_NAME, "verify", "--override-verus-version", "VerusVersion"];
+    args.extend_from_slice(extra);
+    match plan_execution(dir, args)? {
+        ExecutionPlan::RunCargo(cargo_plan) => Ok(cargo_plan),
+        _ => panic!("expected `ExecutionPlan::RunCargo`"),
+    }
+}
+
+fn is_no_verify(plan: &cargo_verus::CargoRunPlan, name: &str, version: &str) -> bool {
+    let args =
+        plan.parse_driver_args_for_key_prefix(&format!("{VERUS_DRIVER_ARGS_FOR}{name}-{version}-"));
+    args.contains(&"--no-verify")
+}
+
+/// Workspace members `b` and `c` both depend on non-member `a` (issue #3185, shape 2).
+fn shared_dep_workspace(workspace_trust: Option<&[&str]>) -> MockWorkspace {
+    let mut workspace =
+        MockWorkspace::new().non_member("a", MockPackage::new("a").lib().verify(true)).members([
+            MockPackage::new("b").lib().verify(true).deps([MockDep::path("a", "../a")]),
+            MockPackage::new("c").lib().verify(true).deps([MockDep::path("a", "../a")]),
+        ]);
+    if let Some(names) = workspace_trust {
+        workspace = workspace.trusted_crates(names.iter().copied());
+    }
+    workspace
+}
+
+#[test]
+fn trusted_crates_in_workspace_member_is_rejected() {
+    // `c` trusting `a` used to skip verification of `a` for `b` too under `--workspace`.
+    let workspace_dir = MockWorkspace::new()
+        .non_member("a", MockPackage::new("a").lib().verify(true))
+        .members([
+            MockPackage::new("b").lib().verify(true).deps([MockDep::path("a", "../a")]),
+            MockPackage::new("c")
+                .lib()
+                .verify(true)
+                .trusted_crates(["a"])
+                .deps([MockDep::path("a", "../a")]),
+        ])
+        .materialize();
+
+    for extra in [&["--workspace"][..], &["-p", "b"], &["-p", "c"]] {
+        let err = plan_verify(workspace_dir.path(), extra).err().expect("planning must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("workspace member `c`"), "{msg}");
+        assert!(msg.contains("[workspace.metadata.verus]"), "{msg}");
+    }
+}
+
+#[test]
+fn trusted_crates_in_single_member_workspace_is_rejected() {
+    // A member whose manifest is not the workspace root manifest is not a standalone package.
+    let workspace_dir = MockWorkspace::new()
+        .non_member("a", MockPackage::new("a").lib().verify(true))
+        .members([MockPackage::new("r")
+            .lib()
+            .verify(true)
+            .trusted_crates(["a"])
+            .deps([MockDep::path("a", "../a")])])
+        .materialize();
+    let err = plan_verify(workspace_dir.path(), &[]).err().expect("planning must fail");
+    assert!(format!("{err:#}").contains("workspace member `r`"));
+}
+
+#[test]
+fn workspace_trust_is_independent_of_selected_roots() {
+    for (trust, expect_trusted) in [(None, false), (Some(&["a"][..]), true)] {
+        let workspace_dir = shared_dep_workspace(trust).materialize();
+        for extra in [&["--workspace"][..], &["-p", "b"], &["-p", "c"]] {
+            let plan = plan_verify(workspace_dir.path(), extra).expect("plan");
+            assert_eq!(
+                is_no_verify(&plan, "a", "0.1.0"),
+                expect_trusted,
+                "trust = {trust:?}, args = {extra:?}"
+            );
+            for member in ["b", "c"] {
+                assert!(!is_no_verify(&plan, member, "0.1.0"));
+            }
+        }
+    }
+}
+
+#[test]
+fn workspace_trust_verify_trusted() {
+    let workspace_dir = shared_dep_workspace(Some(&["a"])).materialize();
+    let plan =
+        plan_verify(workspace_dir.path(), &["--workspace", "--verify-trusted"]).expect("plan");
+    assert!(!is_no_verify(&plan, "a", "0.1.0"));
+}
+
+/// `r` depends on `a 0.1.0` and on `m`; `m` depends on a different package `a 0.2.0`.
+fn same_name_workspace(trust: &[&str]) -> tempfile::TempDir {
+    MockWorkspace::new()
+        .trusted_crates(trust.iter().copied())
+        .non_member("a1", MockPackage::new("a").version("0.1.0").lib().verify(true))
+        .non_member("a2", MockPackage::new("a").version("0.2.0").lib().verify(true))
+        .members([
+            MockPackage::new("m").lib().verify(true).deps([MockDep::path("a", "../a2")]),
+            MockPackage::new("r")
+                .lib()
+                .verify(true)
+                .deps([MockDep::path("a", "../a1"), MockDep::workspace("m")]),
+        ])
+        .materialize()
+}
+
+#[test]
+fn trusted_crates_ambiguous_name_is_rejected() {
+    let workspace_dir = same_name_workspace(&["a"]);
+    let err = plan_verify(workspace_dir.path(), &["-p", "r"]).err().expect("planning must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("`trusted_crates` entry `a` is ambiguous"), "{msg}");
+    assert!(msg.contains("a@<version>"), "{msg}");
+}
+
+#[test]
+fn trusted_crates_name_at_version_selects_one_package() {
+    let workspace_dir = same_name_workspace(&["a@0.1.0"]);
+    let plan = plan_verify(workspace_dir.path(), &["-p", "r"]).expect("plan");
+    assert!(is_no_verify(&plan, "a", "0.1.0"));
+    assert!(!is_no_verify(&plan, "a", "0.2.0"));
+    assert!(!is_no_verify(&plan, "m", "0.1.0"));
+    assert!(!is_no_verify(&plan, "r", "0.1.0"));
+}
+
+#[test]
+fn trusted_crates_unknown_or_invalid_entry_is_rejected() {
+    let workspace_dir = shared_dep_workspace(Some(&["nonexistent"])).materialize();
+    let err =
+        plan_verify(workspace_dir.path(), &["--workspace"]).err().expect("planning must fail");
+    assert!(format!("{err:#}").contains("does not match any package"));
+
+    let workspace_dir = shared_dep_workspace(Some(&["a@0.1"])).materialize();
+    let err =
+        plan_verify(workspace_dir.path(), &["--workspace"]).err().expect("planning must fail");
+    assert!(format!("{err:#}").contains("invalid version"));
+}
+
+#[test]
+fn trusted_crates_cannot_include_selected_root() {
+    let workspace_dir = shared_dep_workspace(Some(&["b"])).materialize();
+    let err =
+        plan_verify(workspace_dir.path(), &["--workspace"]).err().expect("planning must fail");
+    assert!(format!("{err:#}").contains("cannot be listed in `trusted_crates`: b"));
+    // Trusting a member is fine when it is not selected for verification.
+    let plan = plan_verify(workspace_dir.path(), &["-p", "c"]).expect("plan");
+    assert!(!is_no_verify(&plan, "a", "0.1.0"));
+}
+
+#[test]
+fn trusted_crates_in_standalone_package() {
+    let dep_dir = MockPackage::new("a").lib().verify(true).materialize();
+    let dep_path = dep_dir.path().to_str().expect("utf-8 path").to_owned();
+    let project_dir = MockPackage::new("r")
+        .lib()
+        .verify(true)
+        .trusted_crates(["a"])
+        .deps([MockDep::path("a", &dep_path)])
+        .materialize();
+    let plan = plan_verify(project_dir.path(), &[]).expect("plan");
+    assert!(is_no_verify(&plan, "a", "0.1.0"));
+    assert!(!is_no_verify(&plan, "r", "0.1.0"));
 }

@@ -342,7 +342,7 @@ pub fn plan_cargo_run(cfg: VerusConfig) -> Result<CargoRunPlan> {
             &all_packages
         } else {
             // Remove `trusted_crates` from the set of packages to verify.
-            let trusted_packages = metadata_index.get_trusted(&root_packages, &all_packages);
+            let trusted_packages = metadata_index.get_trusted(&root_packages, &all_packages)?;
             &all_packages.difference(&trusted_packages).cloned().collect()
         }
     } else {
