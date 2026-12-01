@@ -72,6 +72,9 @@ pub trait VirObserver: Any {
     /// Observers should clear any pre-body binder accumulation here.
     fn on_body_lowering_start(&mut self) {}
     fn on_function_lowered(&mut self) {}
+    /// Fired once per bucket with the krate's SST before `poly`: types are still native and
+    /// there are no box/unbox coercions.
+    fn on_krate_sst(&mut self, _ctx: &crate::context::Ctx, _krate: &crate::sst::KrateSst) {}
 
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;

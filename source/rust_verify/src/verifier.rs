@@ -2005,7 +2005,14 @@ impl Verifier {
                 &self.args.log_args.vir_log_option,
             );
         }
+        if let Some(obs) = &ctx.observer {
+            obs.borrow_mut().on_krate_sst(&ctx, &krate_sst);
+        }
         if self.args.no_verify {
+            // No queries will run, so what the observer has now is its summary.
+            if let Some(obs) = &ctx.observer {
+                crate::observers::emit_observer_summaries(obs.borrow().as_any(), reporter);
+            }
             return Ok(ctx.free());
         }
         let krate_sst = vir::poly::poly_krate_for_module(&mut ctx, &krate_sst);

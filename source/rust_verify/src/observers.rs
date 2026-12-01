@@ -22,6 +22,11 @@ pub(crate) fn create_observer(name: &str) -> Option<vir::vir_observer::Observers
                 span_resolver: None,
             })
         }
+        "spec-infer" => {
+            let o = Rc::new(RefCell::new(crate::spec_infer_observer::SpecInferObserver::new()));
+            let vir: Rc<RefCell<dyn vir::vir_observer::VirObserver>> = o;
+            Some(vir::vir_observer::Observers { vir: Some(vir), ..Default::default() })
+        }
         // Dedicated single-trait observers: each populates only its own slot,
         // proving a consumer couples nothing it does not implement.
         "air-only" => {
@@ -57,7 +62,9 @@ pub(crate) fn emit_observer_summaries(
     any: &dyn std::any::Any,
     reporter: &impl air::messages::Diagnostics,
 ) {
-    if let Some(o) = any.downcast_ref::<crate::test_observer::TestObserver>() {
+    if let Some(o) = any.downcast_ref::<crate::spec_infer_observer::SpecInferObserver>() {
+        reporter.report(&note_bare(&o.summary_json()).to_any());
+    } else if let Some(o) = any.downcast_ref::<crate::test_observer::TestObserver>() {
         reporter.report(&note_bare(&o.summary_json()).to_any());
     } else if let Some(o) = any.downcast_ref::<crate::test_observer::AirOnlyObserver>() {
         reporter.report(&note_bare(&o.summary_json()).to_any());

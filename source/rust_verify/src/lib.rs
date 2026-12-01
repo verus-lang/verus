@@ -69,6 +69,7 @@ pub mod rust_to_vir_trait;
 #[cfg(feature = "singular")]
 pub mod singular;
 mod spans;
+pub mod spec_infer_observer;
 pub mod test_observer;
 pub mod trait_check;
 mod trait_check_ast;
