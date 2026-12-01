@@ -1,4 +1,4 @@
-## Panic specifications
+# Panic specifications
 
 In the previous section, we saw a piece of code that intentionally panics:
 
@@ -15,16 +15,42 @@ fn checked_double(x: u8) -> (res: u8)
 ```
 
 That's great and all, but it leaves clients in the lurch.
-The `checked_double` function contains the `panic!` as a purely internal details. Nothing in
+The `checked_double` function contains the `panic!` as a purely internal detail. Nothing in
 its specification says anything about panicking, so a client would have to conservatively assume
 it can just panic for any reason whatosever.
 In this section, we'll see how to write specifications that describe the panicking behaviors.
 
+## Normal and abnormal exits
+
+A function can exit by either a _normal exit_ or a _panicking exit_.
+
+In a normal exit, the function returns a value of the appropriate return type,
+and execution continues in the caller function.
+The standard `ensures` clause, which we have been considering everywhere in the guide up until now,
+concerns only the _normal exit_.
+
+A _panicking exit_ occurs when the callee panics.
+In fact, panicking exits can be divided further. When a panic occurs during execution of a Rust program,
+the runtime first calls the [panic handler](https://doc.rust-lang.org/nomicon/panic-handler.html)
+(which, e.g., might print a backtrace to `stderr`)
+and then either [aborts the program](https://doc.rust-lang.org/std/process/fn.abort.html) or [unwinds](https://doc.rust-lang.org/nomicon/unwinding.html).
+This is usually determined by the [`panic` codegen option](https://doc.rust-lang.org/rustc/codegen-options/index.html#panic).
+There are thus two kinds of abnormal exits: aborting exits and unwinding exits.
+
+The `ensures[panic]` clause can be used
+to write postconditions that apply only on _panicking exits_.
+You can also write `no_panic` as a shorthand for `ensures[panic] false`, i.e., an assurance
+that the function will not panic.
+
+You can also write postconditions specifically about unwindings exits—a subset of the panicking exits—via `ensures[unwind]` and `no_unwind`.
+See [Unwinding and Recoverable Panics](./recoverable_panics.md) for more on this.
+
+## Example
+
+Here, we'll demonstrate the use of panicking-exit preconditions.
+
 In all our examples, we'll keep the `#[check_user_panics(false)]`.
 Thus, all panic-related errors will result from our explicit specifications.
-
-We can declare that a function won't panic using the `no_panic`. Let's try it out, by writing
-a client of `checked_double`:
 
 ```rust
 #![check_user_panics(false)] // apply to the whole module
@@ -34,6 +60,7 @@ verus!{
 
 fn checked_double(x: u8) -> (res: u8)
     ensures res == 2 * x,
+    ensures[panic] x >= 128,
 {
     if x >= 128 {
         panic!("checked_double: overflow");
@@ -44,52 +71,120 @@ fn checked_double(x: u8) -> (res: u8)
 fn client()
     no_panic
 {
-    checked_double(20);
+    let r = checked_double(20);
+    assert(r == 40);
+}
+
 }
 ```
 
-This doesn't work:
+First, we have `checked_double` again, this time with a new `ensures[panic]` line,
+which says that _if_ `checked_double` panics, then `x >= 128`.
+The `ensures` clause, as usual, only applies to the normal exit path, and it is unchanged from what
+we had before.
 
-```rust
-error: possible panic
-  --> panic_example.rs:29:5
-   |
-   |     checked_double(20);
-   |     ^^^^^^^^^^^^^^^^^^ call to `panic_example::checked_double` might panic
-```
+Let's look carefully at how Verus checks each of the above functions.
 
-The error says `checked_double` might panic, and indeed, it might! The signature of
-`checked_double` still says nothing about its own panicking behavior.
-
-To fix this, we can write a _postcondition_ for `checked_double` that applies only on the
-_abnormal exit path_ of a panic.
+First, let's look at `checked_double`. Verus has to check two different exit paths,
+one from the `panic!` line, and one from the returned expression at the end of the block:
 
 ```rust
 fn checked_double(x: u8) -> (res: u8)
     ensures res == 2 * x,
-    ensures[panic] x >= 128
+    ensures[panic] x >= 128,
 {
     if x >= 128 {
-        panic!("checked_double: overflow"); // checks the panic-postcondition: `x >= 128`
+        panic!("checked_double: overflow"); // checks the panicking-exit postcondition: `x >= 128`
     }
-    return x * 2; // checks the normal postcondition: `x >= 128`
+    x * 2 // checks the normal postcondition: `res == 2 * x`
 }
 ```
 
-With this signature for `checked_double`, our `client()` function will now pass:
+Now let's look at `client`.
 
 ```rust
 fn client()
     no_panic
 {
-    checked_double(20); // If this function panics, then the panic postcondition holds:
-                        // `20 >= 128`. This is a contradiction, showing the panic path is impossible.
+    let r = checked_double(20);
+    assert(r == 40);
 }
 ```
 
-### Panicking conditions as preconditions
+The call to `checked_double(20)` has two exiting paths.
 
-It's also possible to write the panicking condition in "precondition-style".
+ * In the normal path, we get the return value `r` and postcondition `r == 2 * 20`. We then proceed to the next line `assert(r == 10)`.
+ * In the panicking path, the panic bubbles up and `client` panics as well. However, `client` is marked `no_panic`, i.e., `ensures[panic] false`, so we need to prove `false`. Fortunately, the `ensures[panic]` clause on `checked_double` gives us `20 >= 128`, which lets us prove the contradiction.
+
+### Panicking postconditions verus preconditions
+
+In previous chapters, we would have defined `checked_double` with a `requires` clause.
+
+```rust
+fn checked_double(x: u8) -> (res: u8)
+    requires res < 128,
+    ensures res == 2 * x,
+...
+```
+
+What's the difference?
+
+ * With a `requires` clause, the condition `x < 128` is assumed at the beginning
+   of the `checked_double` function. Only these paths are checked, and paths with `x >= 128`
+   are not checked.
+ * Without the `requires` clause, _all_ paths are checked, including the `x >= 128` paths.
+
+In particular, this means that in the latter case, the `x >= 128` paths are still checked for
+other properties like memory safety and freedom from undefined behavior, even when they
+allow panicking behaviors. In some cases, this may mean having slightly more proof obligations.
+
+To concretely see the difference, let's consider what happens when potential UB is inserted
+into the code.
+
+```rust
+fn checked_double_1(x: u8) -> (res: u8)
+    ensures res == 2 * x,
+    ensures[panic] x >= 128,
+{
+    if x >= 128 {
+        // this is an error; Verus requires UB-freedom even on panicking paths.
+        unsafe { std::hint::unreachable_unchecked() }
+
+        panic!("checked_double: overflow");
+    }
+    x * 2
+}
+
+fn checked_double_1(x: u8) -> (res: u8)
+    requires x < 128,
+    ensures res == 2 * x,
+{
+    if x >= 128 {
+        // this is ok; because of the `requires`, this path is unchecked.
+        unsafe { std::hint::unreachable_unchecked() }
+
+        panic!("checked_double: overflow");
+    }
+    x * 2
+}
+```
+
+If a function is intended to be called from unverified code
+(which is of course unable to check the precondition), it may be more appropriate
+to use `ensures[panic]`.
+
+### Writing panicking postconditions as preconditions
+
+We just explored the difference between `ensures[panic]` and `requires`.
+However, one might want the stronger specification of `ensures[panic]` to be desirable
+while still preferring the "precondition style".
+
+Verus provides an equivalent form, `requires[no_panic] e`, which is equivalent to
+`ensures[no_panic] !e`. The former says, "if `e` holds, then the function does not panic,"
+while the latter says, "if a panic occurs, then `!e` holds".
+These statements are contrapositives, i.e., they are equivalent.
+
+This lets us write the panicking specification in a form that should look a little more familiar:
 
 ```rust
 fn checked_double(x: u8) -> (res: u8)
@@ -97,82 +192,54 @@ fn checked_double(x: u8) -> (res: u8)
     ensures res == 2 * x,
 {
     if x >= 128 {
-        panic!("checked_double: overflow"); // checks the panic-postcondition: `x >= 128`
+        panic!("checked_double: overflow");
     }
-    return x * 2; // checks the normal postcondition: `x >= 128`
+    return x * 2;
 }
 ```
 
 This can be more intuitive, since users of the function often want to know what precondition
 they need to establish in order to correctly call the function. Don't get it confused with a
-"normal" precondition, though. Verus still has to check the panicking paths for memory safety.
-This would still be an error:
+"normal" precondition, though. Verus still has to check the panicking paths for memory safety,
+like we saw above.
 
-```rust
-fn my_unwrap(x: Option<u8>)
-    requires[no_panic] x.is_some()
-{
-    let y = unsafe { x.unwrap_unchecked() }; // this is UB if x == None
-}
+Furthermore, the `requires[no_panic]` registers the condition as a [user panic](./user_panics.md), causing it to be checked if `check_user_panics` is enabled.
+
+### Two-way implications
+
+Sometimes you want to prove a two-way implication: if condition X holds, then the function will exit
+normally, and if X doesn't hold, then it panics.
+For this, we'd need to write _two_ postconditions, one for the normal exit, and one for the panicking exit:
+
+```
+fn example()
+    ensures X,
+    ensures[panic] !X,
 ```
 
-That is, having a `requires[no_panic]` is not the same as an assertion that the condition
-only holds true. Rather, it just means that any path through the function that panics cannot
-hold true under that hypothesis.
-Formally speaking, `requires[no_panic] e` is just equivalent to `ensures[panic] !e`;
-the use of `requires[no_panic]` is primarily a matter of framing.
+Or equivalently:
 
-Which style should you use?
-Depending on the situation, one or the other might be more natural.
-Generally speaking, `requires[no_panic]` is more suitable for conditions that you expect a client
-to be able to uphold, while `ensures[panic]` is suitable for unexpected conditions that may not
-be easy to predict in advance (like OOM).
-
-Furthermore, the `requires[no_panic]` registers the condition as a "user panic", causing it to
-be checked if `check_user_panics` is enabled.
-
-### Even more precise specs
-
-The `requires[no_panic]` has an even stronger form, `requires[no_panic exact]`, which means
-that if the condition _doesn't_ hold, then the function _will_ panic (modulo nontermination).
-
-```rust
-fn checked_double(x: u8) -> (res: u8)
-    requires[no_panic exact] x < 128
-    ensures res == 2 * x,
+```
+fn example()
+    requires[no_panic] X,
+    ensures X,
 ```
 
-This implies that if `checked_double` exits normally, then the `x < 128` condition does hold.
-This may be useful if the fact wasn't known _a priori_.
+However, both of these forms require us to repeat the `X` condition, which is unwieldy.
+Thus, we have a shorthand:
 
-```rust
-fn client2(x: u8) {
-    // Not sure if this is going to panic ...
-    let d = double2(x);
-
-    // But if program reaches this point, then I know it didn't panic, and therefore:
-    assert(x < 128);
-}
 ```
-
-(In our example, the `no_panic exact` condition is technically redundant, because the postcondition `res == 2*x` where `res: u8` happens to imply that `x < 128` already.)
-
-## Specifying recovable panics
-
-When a panic occurs in Rust, the runtime first executes the "panic handler" and then either
-_aborts_ or _unwinds_. In the latter case, execution resumes by walking up the stack, invoking
-destructors within each stack frame. It is possible for an unwinding to be "caught", with the
-program resuming normal execution.
-
-To reason about this specific scenario, Verus also provides `ensures[unwind]`, which applies
-to the subset of panics that take the unwinding path. 
+fn example()
+    requires[no_panic exact] X,
+    ensures X,
+```
 
 ## Summary
 
 | Signature header          | Meaning                                                     | Considered "user panic"? |
 |---------------------------|-------------------------------------------------------------|--------------------------|
-| `ensures e`               | Condition must hold on any normal exit                      | 
-| `ensures[panic] e`        | Condition must hold on any panicking exit (unwind or abort) | 
+| `ensures e`               | Condition must hold on any normal exit                      |
+| `ensures[panic] e`        | Condition must hold on any panicking exit (unwind or abort) |
 | `ensures[unwind] e`       | Condition must hold on any unwinding panicking exit         |                          |
 | `no_panic`                | `ensures[panic] false`                                      |                          |
 | `no_unwind`               | `ensures[unwind] false`                                     |                          |

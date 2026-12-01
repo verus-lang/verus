@@ -26,6 +26,6 @@ fn test(a: Vec<u64>, i: u64) {
 > Furthermore, primitive operations like array/slice-indexing or arithmetic do not
 > presently recognize this attribute.
 
-> ![NOTE]
+> [!NOTE]
 > Even with `#![verifier::check_user_panics(false)]` you may still be required to reason about
 > unwinding paths. See [Recoverable panics](./recoverable_panics.md).
