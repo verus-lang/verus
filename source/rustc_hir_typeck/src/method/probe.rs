@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::{assert_matches, debug_assert_matches};
 
 use rustc_data_structures::fx::FxHashSet;
+use rustc_data_structures::smallvec::SmallVec; // verus
 use rustc_data_structures::sso::SsoHashSet;
 use rustc_errors::{Applicability, Diag, DiagCtxtHandle, Diagnostic, Level};
 use rustc_hir::attrs::lang_items::LangItem;
@@ -38,7 +39,6 @@ use rustc_trait_selection::traits::query::method_autoderef::{
     CandidateStep, MethodAutoderefBadTy, MethodAutoderefStepsResult,
 };
 use rustc_trait_selection::traits::{self, ObligationCause, ObligationCtxt};
-use rustc_data_structures::smallvec::SmallVec; // verus
 use tracing::{debug, instrument};
 
 use self::CandidateKind::*;
