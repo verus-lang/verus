@@ -51,6 +51,10 @@ the rest are for later.
    which now also requires `obeys_from_spec()`
    (`FromSpecImpl<TryReserveErrorKind> for TryReserveError`'s is `closed`; making it `open` or adding a lemma is a spec change, so propose it first).
    Details: `diff.md`, "Bring verify-rustlib in line with the opened PRs".
+   Also `pr-vstd-misc-lemmas`: its review (`f90e60a33`) renamed `utf8.rs`'s
+   `is_char_boundary_split` → `lemma_is_char_boundary_prefix` and `valid_utf8_subrange` → `lemma_valid_utf8_subrange`;
+   this branch's vstd still has the old names.
+   rustlib has no direct calls to either (as of 2026-12-01), but check its uses of `group_utf8_lib` and rebuild.
 8. **Large `usize` / `isize` enum discriminants** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; PR 7a in `diff.md`):
    main's #2770 rejects `enum as usize` casts with discriminants above `u32::MAX` (and `isize` ones outside the `i32` range);
    for the Rust 1.100 update this is allowed whenever `--is-core` is set (rustlib's 64-bit `AlignmentEnum`, `core/src/mem/alignment.rs`).
@@ -67,23 +71,27 @@ the rest are for later.
    which reads the target's width from `tcx.data_layout`. Cite these in the 7a PR description.
    `arch_word_bits` is set by `process_const_early` before any body is converted.
    Implemented with tests in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-discriminants`).
-   Separate gap: `global size_of usize == N` is checked against the target only with `--compile` (item 12).
+   Separate gap: `global size_of usize == N` is checked against the target only with `--compile` (item 13).
+9. **File a Verus issue for the closure-cast bug that `digit_to_int` works around** (`vstd/endian.rs`).
+   Since #2908, a closure that returns `d as int` for a generic `d: B` (`B: Integer`)
+   loses the fact that the result is an `int`, so `endian.rs` writes `|i, d| digit_to_int(d)` instead.
+   Link the issue from the TODO on `digit_to_int`, and remove `digit_to_int` once the bug is fixed.
 
 ### Later
 
-9. **`ptr_specs.rs` TODOs:**
-   - Remove `spec_ptr_addr`'s `rustc_diagnostic_item` once Travis's fix for the diagnostic item conflict is in.
-   - Merge `mut_ref_from_parts` and `mut_ref_from_parts_slice` into one axiom over `T: ?Sized`
-     (and `ref_from_parts` / `ref_to_parts` with their `_slice` versions, through a generic `pt_parts_wf`).
-     Blocked: Verus doesn't know that a `&mut [T]`'s final length equals its current length.
-10. **`SeqPointsTo` covariance:** `ptr: Ghost<*mut [T]>` makes it invariant in `T`.
+10. **`ptr_specs.rs` TODOs:**
+    - Remove `spec_ptr_addr`'s `rustc_diagnostic_item` once Travis's fix for the diagnostic item conflict is in.
+    - Merge `mut_ref_from_parts` and `mut_ref_from_parts_slice` into one axiom over `T: ?Sized`
+      (and `ref_from_parts` / `ref_to_parts` with their `_slice` versions, through a generic `pt_parts_wf`).
+      Blocked: Verus doesn't know that a `&mut [T]`'s final length equals its current length.
+11. **`SeqPointsTo` covariance:** `ptr: Ghost<*mut [T]>` makes it invariant in `T`.
     Options: a covariant ghost wrapper `CovariantPtr<T>` with two inverse axioms with `*mut T`,
     or separate ghost fields for the address, provenance and length.
     rustlib's `RawVec` / `Vec` covariance depends on this.
-11. **Merge `verify-rustlib` into `verify-rustlib-refactor`**:
+12. **Merge `verify-rustlib` into `verify-rustlib-refactor`**:
     take `verify-rustlib`'s side at the `TODO(verify-rustlib-transmute-v2)` spots,
     and drop the `SharedReference` parts of `TRUSTED_REVIEW.md` and `TODO.md` (`SharedReference` is deleted).
-12. **(Potential upstream PR or issue) Check `global size_of usize` / `isize` against the target during verification**
+13. **(Potential upstream PR or issue) Check `global size_of usize` / `isize` against the target during verification**
     (`rust_verify/src/rust_to_vir_global.rs`, `process_const_early`):
     the declared size is checked against the target only by the static assertion the macro emits with `--compile`
     (`builtin_macros/src/syntax.rs`), so plain verification trusts it.
@@ -94,7 +102,7 @@ the rest are for later.
     and would need a 32-bit `--target` (and that target's std).
     Ask main's maintainers whether declaring a width other than the host's without `--target` is intended.
     Not needed for item 8 or for rustlib, whose declaration is cfg'd by `target_pointer_width`.
-13. **(Potential upstream PR or issue) Call-graph ordering gap for trait method impls** (`vir/src/recursion.rs`, `expand_call_graph`):
+14. **(Potential upstream PR or issue) Call-graph ordering gap for trait method impls** (`vir/src/recursion.rs`, `expand_call_graph`):
     a proof or exec fn `f` in `impl T for D` gets its `requires` / `ensures` from `T`,
     and these can mention `D: T`'s own spec functions, including ones `D` inherits from `T`'s default bodies (`default%...`).
     `f` has an edge only to `TraitReqEns(D: T, false)`, which has no out-edges,
@@ -127,11 +135,18 @@ the rest are for later.
         proof fn lemma(x: int, s1: int, s2: int) {}
     }
     ```
-14. **(On hold) Trust core's embedded vstd by attribute instead of by name**:
+15. **(On hold) Trust core's embedded vstd by attribute instead of by name**:
     under `--is-core --no-cheating`, any top-level module named `vstd` or `verus_builtin` is trusted
     (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
     Marking rustlib core's `mod vstd` / `mod verus_builtin` `#[verus::trusted]` would let those special cases be deleted,
     but then a snapshot of rustlib's trusted code would include all of vstd, which is mostly noise.
+16. **Rename `utf8.rs`'s lemmas to vstd's `lemma_` convention**
+    (e.g. `valid_utf8_split`, `decode_utf8_split`, `encode_utf8_concat`, `char_is_scalar`, `is_char_boundary_iff_is_leading_byte`, `is_ascii_chars_concat`,
+    and the private `encode_decode_width_*` helpers),
+    as `pr-vstd-misc-lemmas` already did for `lemma_is_char_boundary_prefix` and `lemma_valid_utf8_subrange`.
+    `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
+    update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
+    and keep `group_utf8_lib`'s members in step.
 
 ## Rust 1.100 update: steps 4-5 (rustlib branch `update-1.100.0`)
 
@@ -160,13 +175,9 @@ Remove each item once it's done.
    - `Drop` for `Box` was restructured (still `Layout::for_value_raw` then `deallocate`);
    - check that the axiomatized `new_in`, `from_raw_in_untyped_with_typed_value` and
      `into_non_null_with_allocator_untyped_with_typed_value` still describe what 1.100's bodies do.
-5. **Review the `cfg(verus_verify_core)` declarations of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
-   in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5), which have no specs.
-   `__iterator_get_unchecked` is `unsafe` but has no `requires`,
-   so verified code could call it without proving its safety precondition (index in bounds);
-   its only callers today are unverified std adapters (e.g. `Zip`). Consider adding a `requires`.
-   Later, maybe: real specs (e.g. `count` returns `remaining().len()`, `last` its last element), which would be trusted specs
-   for rustlib's `external_body` impls; main might want `count` / `last` upstream.
+5. **Review the `cfg(verus_verify_core)` declarations and trusted specs of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
+   in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5).
+   Later, maybe: ungate `count` / `last` (stable methods) for main's vstd.
 
 ## rustlib side
 
@@ -228,7 +239,7 @@ Remove each item once it's done.
     Blocked on Verus treating `Box` specially.
 14. **Reorganize `specs/` and `proofs/`**: trusted items in `specs/`, helper proofs in `proofs/`.
 15. **Covariance:**
-    - `RawVec<T>` / `Vec<T>`, after verus item 10.
+    - `RawVec<T>` / `Vec<T>`, after verus item 11.
     - `LinkedList<T>` and its `IntoIter`:
       `LinkedListGhost::ptrs` is a `Seq<*mut Node<T>>`; use `*const Node<T>` or `NonNull<Node<T>>`,
       then restore std's `assert_covariance` check at the end of `linked_list.rs`.

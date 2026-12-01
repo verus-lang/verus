@@ -140,17 +140,25 @@ This is the only list of follow-ups; the sections below point here.
      (`no entry found for key`, `resolution_inference.rs` `is_move`) on `shadow_data(b)` for a non-`Copy` `b`
      (rustlib's `transmute_ptr_to_box`, `alloc/src/boxed.rs`).
      New test `shadow_data.rs` `test_shadow_data_of_non_copy`.
-   - `std_specs/iter.rs` `ExIterator`: declarations (no specs) of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`,
+   - `std_specs/iter.rs` `ExIterator`: declarations of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`,
      under `#[cfg(verus_verify_core)]`.
+     Trusted specs: `count` returns `remaining().len()` (when it's at most `usize::MAX`),
+     `last` returns `remaining()`'s last element,
+     and `__iterator_get_unchecked` has `requires false` (not callable from verified code);
+     `next_chunk` has no spec (its `Err` value is an opaque `array::IntoIter`).
      Main's Verus rejects a trait-impl method that the trait's spec doesn't declare
      (unless it has `assume_compatibility_with_trait_spec`, which `--no-cheating` rejects; 1.95's Verus demoted such methods silently),
      and rustlib's trusted `linked_list::Iter::last` and `vec::IntoIter::{count, last, next_chunk, __iterator_get_unchecked}` define them.
      They can't move outside `verus!`: Rust requires a trait impl's methods to be in one `impl` block,
      so that would leave `next` unverified too.
-     With no specs, callers learn nothing about the results, which is sound since the bodies are trusted.
      `count` / `last` leave out upstream's `[const] Destruct` bounds, which a non-const trait spec can't state.
-     rustlib core declares the types these need: `TrustedRandomAccessNoCoerce` (`iter/adapters/zip.rs`)
-     and `array::IntoIter` (`array/iter.rs`, moved there from alloc's `vec/into_iter.rs`).
+     rustlib core declares the types these need:
+     `array::IntoIter` (`array/iter.rs`) is inside `verus!` as an `external_body` struct with `external_derive`
+     (replacing alloc's `ExArrayIntoIter` in `vec/into_iter.rs`),
+     and `TrustedRandomAccessNoCoerce` (`iter/adapters/zip.rs`) has an `Ex` declaration with no items:
+     inside `verus!`, its `size` method's `Self: Iterator` bound forms a cycle with `__iterator_get_unchecked`'s bound,
+     and Verus can't mark a single trait item external.
+     The `count` / `last` specs pushed alloc's `linked_list::iter` over its rlimit; it now has `#[verifier::spinoff_prover]`.
      The `assume_compatibility_with_trait_spec` check in `well_formed.rs` is main's (ungated);
      the `well_formed.rs` section below says it was gated, but the code never had the gate.
 
