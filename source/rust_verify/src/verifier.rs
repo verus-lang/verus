@@ -2077,6 +2077,14 @@ impl Verifier {
             None
         };
 
+        // This must run before eliminate_trait_extensions, which removes the TSpecImpl impls.
+        // vstd's own specs for std are trusted, including when embedded in core.
+        if !matches!(self.args.vstd, crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore) {
+            vir::traits::check_assume_external_impls(
+                &krate,
+                self.crate_id.as_ref().expect("crate_id"),
+            )?;
+        }
         let mut warning_ctx = (*self.warning_ctx.clone().expect("warning_ctx")).clone();
         let krate = vir::trait_extensions::eliminate_trait_extensions(&krate, &mut warning_ctx)?;
         self.warning_ctx = Some(Arc::new(warning_ctx));
