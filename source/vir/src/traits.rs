@@ -1773,7 +1773,7 @@ pub(crate) fn find_trait_impl_from_extension(
 pub fn check_assume_external_impls(krate: &Krate, current_crate: &CrateId) -> Result<(), VirErr> {
     let mut extension_to_trait: HashMap<Path, Path> = HashMap::new();
     for t in krate.traits.iter() {
-        if let Some((extension, _)) = &t.x.external_trait_extension {
+        for (extension, _) in t.x.external_trait_extension.iter() {
             extension_to_trait.insert(extension.clone(), t.x.name.clone());
         }
     }
@@ -1784,7 +1784,8 @@ pub fn check_assume_external_impls(krate: &Krate, current_crate: &CrateId) -> Re
             continue;
         }
         let Some(t) = extension_to_trait.get(&trait_impl.x.trait_path) else { continue };
-        // (if there is no matching impl, the error is reported elsewhere; see Ctx::new)
+        // (if there is no matching impl, the error is reported elsewhere;
+        // see trait_extensions::eliminate_trait_extensions)
         if let Ok(origin) = find_trait_impl_from_extension(trait_impl, &trait_impl_map, t) {
             check_assume_external_impl(trait_impl, &origin, t)?;
         }
