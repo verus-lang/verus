@@ -228,19 +228,19 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] tuple_fails2 verus_code! {
         fn test(i: bool, j: bool) {
-            let ghost s: (bool, bool) = (i, j);
+            let ghost s = (i, j);
             let ii = s.0;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
+    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
 }
 
 test_verify_one_file! {
     #[test] tuple_fails3 verus_code! {
         fn test(i: bool, Ghost(j): Ghost<bool>) {
-            let ghost s: (bool, bool) = (i, j);
+            let ghost s = (i, j);
             let jj = s.0;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
+    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
 }
 
 test_verify_one_file! {
