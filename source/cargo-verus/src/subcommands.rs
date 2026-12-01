@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cargo_metadata::PackageId;
+use cargo_metadata::{Metadata, PackageId};
 use clap::ValueEnum;
 use colored::Colorize;
 use walkdir::WalkDir;
@@ -342,7 +342,12 @@ pub fn plan_cargo_run(cfg: VerusConfig) -> Result<CargoRunPlan> {
             &all_packages
         } else {
             // Remove `trusted_crates` from the set of packages to verify.
-            let trusted_packages = metadata_index.get_trusted(&root_packages, &all_packages)?;
+            let resolution_metadata = fetch_trust_resolution_metadata(&cfg, &metadata_index)?;
+            let trusted_packages = metadata_index.get_trusted(
+                Some(resolution_metadata.as_ref().unwrap_or(&metadata)),
+                &root_packages,
+                &all_packages,
+            )?;
             &all_packages.difference(&trusted_packages).cloned().collect()
         }
     } else {
@@ -462,6 +467,37 @@ WARNING: You asked for verification, but cargo did not find any crates that opte
     }
 
     Ok(plan)
+}
+
+/// Fetch the metadata used to match `trusted_crates` entries to packages: the same workspace with
+/// all features enabled (see `MetadataIndex::get_trusted`). Returns `None` if `metadata` can be
+/// used instead, because there are no entries or all features are already enabled.
+fn fetch_trust_resolution_metadata(
+    cfg: &VerusConfig,
+    metadata_index: &MetadataIndex,
+) -> Result<Option<Metadata>> {
+    if metadata_index.trusted_crates_policy()?.is_empty()
+        || cfg.options.cargo_opts.features.all_features
+    {
+        return Ok(None);
+    }
+    let mut opts = cfg.options.cargo_opts.clone();
+    opts.features.all_features = true;
+    opts.features.no_default_features = false;
+    opts.features.features.clear();
+    let args = make_cargo_args(&opts, true, cfg.options.verbosity);
+    match fetch_metadata(args, cfg.current_dir.clone()) {
+        Ok(all_features_metadata) => Ok(Some(all_features_metadata)),
+        Err(err) => {
+            eprintln!(
+                "warning: `cargo metadata --all-features` failed ({err}); matching \
+                 `trusted_crates` entries against the dependency graph of the current feature \
+                 selection only. A plain name may then select a different package than it would \
+                 with other features; use `name@version` entries to avoid this."
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn make_cargo_args(opts: &CargoOptions, for_cargo_metadata: bool, verbosity: u8) -> Vec<String> {

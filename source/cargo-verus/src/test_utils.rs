@@ -38,6 +38,7 @@ pub struct MockDep {
     package: String,
     version: Option<String>,
     source: DepSource,
+    optional: bool,
 }
 
 #[derive(Clone)]
@@ -62,6 +63,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: Some(version.to_owned()),
+            optional: false,
             source: DepSource::Registry,
         }
     }
@@ -71,6 +73,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Path(path.to_owned()),
         }
     }
@@ -80,6 +83,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Git { url: url.to_owned(), commit: GitCommit::Latest },
         }
     }
@@ -89,6 +93,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Git { url: url.to_owned(), commit: GitCommit::Rev(rev.to_owned()) },
         }
     }
@@ -98,6 +103,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Git { url: url.to_owned(), commit: GitCommit::Tag(tag.to_owned()) },
         }
     }
@@ -107,6 +113,7 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Git {
                 url: url.to_owned(),
                 commit: GitCommit::Branch(branch.to_owned()),
@@ -119,8 +126,14 @@ impl MockDep {
             alias: None,
             package: package.to_owned(),
             version: None,
+            optional: false,
             source: DepSource::Workspace,
         }
+    }
+
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
     }
 
     pub fn alias(mut self, alias: &str) -> Self {
@@ -348,11 +361,14 @@ impl MockPackage {
                 .map(|_| format!("package = {:?},", dep.package))
                 .unwrap_or(String::new());
 
-            let version_part = if let Some(version) = dep.version {
+            let mut version_part = if let Some(version) = dep.version {
                 format!("version = {version:?},")
             } else {
                 String::new()
             };
+            if dep.optional {
+                version_part.push_str(" optional = true,");
+            }
 
             let entry = match dep.source {
                 DepSource::Workspace => {

@@ -127,20 +127,32 @@ impl<'a> MetadataIndex<'a> {
     /// `trusted_crates` of packages outside the workspace (dependencies) is ignored.
     ///
     /// Each entry is either a package name (`"a"`) or a name with an exact version (`"a@0.1.0"`),
-    /// and must identify exactly one package in the resolved dependency graph of the workspace.
+    /// and must identify exactly one package in the dependency graph of the workspace with all
+    /// features enabled.
     ///
     /// Fails if an entry matches no package or several packages, or if a trusted package is one
     /// of `root_packages`.
+    ///
+    /// Entries are matched against `resolution_metadata`, which should be the
+    /// metadata of the same workspace fetched with `--all-features`.  Matching
+    /// against the all-features graph makes the result independent of feature
+    /// flags, and lets an entry name an optional dependency that this build
+    /// does not enable. Pass `None` to match against this build's graph instead.
     pub fn get_trusted(
         &self,
+        resolution_metadata: Option<&Metadata>,
         root_packages: &Set<PackageId>,
         all_packages: &Set<PackageId>,
     ) -> Result<Set<PackageId>> {
         let trusted_specs = self.trusted_crates_policy()?;
 
+        let candidates: Vec<&Package> = match resolution_metadata {
+            Some(metadata) => metadata.packages.iter().collect(),
+            None => self.entries.values().map(|entry| entry.package).collect(),
+        };
         let mut trusted_packages = Set::new();
         for spec in &trusted_specs {
-            trusted_packages.insert(self.resolve_trusted_spec(spec)?.clone());
+            trusted_packages.insert(resolve_trusted_spec(&candidates, spec)?.clone());
         }
 
         let trusted_roots: Vec<String> = trusted_packages
@@ -158,7 +170,7 @@ impl<'a> MetadataIndex<'a> {
     }
 
     /// The `trusted_crates` entries that apply to this workspace; see [`Self::get_trusted`].
-    fn trusted_crates_policy(&self) -> Result<Vec<String>> {
+    pub fn trusted_crates_policy(&self) -> Result<Vec<String>> {
         let workspace_manifest = self.metadata.workspace_root.join("Cargo.toml");
 
         let workspace_trusted = match self.metadata.workspace_metadata.get("verus") {
@@ -203,52 +215,6 @@ impl<'a> MetadataIndex<'a> {
         }
 
         Ok(workspace_trusted.or(standalone_trusted).unwrap_or_default())
-    }
-
-    /// Resolve a `trusted_crates` entry (`name` or `name@version`) to exactly one package.
-    fn resolve_trusted_spec(&self, spec: &str) -> Result<&'a PackageId> {
-        let (name, version) = match spec.split_once('@') {
-            Some((name, version)) => {
-                let version = Version::parse(version).with_context(|| {
-                    format!(
-                        "invalid version in `trusted_crates` entry `{spec}`: \
-                         expected `name` or `name@major.minor.patch`"
-                    )
-                })?;
-                (name, Some(version))
-            }
-            None => (spec, None),
-        };
-
-        let matches: Vec<&'a Package> = self
-            .entries
-            .values()
-            .map(|entry| entry.package)
-            .filter(|package| {
-                package.name.as_str() == name
-                    && version.as_ref().is_none_or(|version| &package.version == version)
-            })
-            .collect();
-
-        match matches.as_slice() {
-            [package] => Ok(&package.id),
-            [] => bail!(
-                "`trusted_crates` entry `{spec}` does not match any package in the dependency graph"
-            ),
-            _ => {
-                let candidates: Vec<String> =
-                    matches.iter().map(|package| format!("`{}`", package.id)).collect();
-                let hint = if version.is_none() {
-                    format!("; use `{name}@<version>` to select one")
-                } else {
-                    String::new()
-                };
-                bail!(
-                    "`trusted_crates` entry `{spec}` is ambiguous: it matches {}{hint}",
-                    candidates.join(", "),
-                )
-            }
-        }
     }
 
     /// Names to pass via `--import-dep-if-present` for every `verify=true`
@@ -331,6 +297,52 @@ impl<'a> MetadataIndex<'a> {
         );
 
         vstd_metadata
+    }
+}
+
+/// Resolve a `trusted_crates` entry (`name` or `name@version`) to exactly one package.
+fn resolve_trusted_spec<'p>(candidates: &[&'p Package], spec: &str) -> Result<&'p PackageId> {
+    let (name, version) = match spec.split_once('@') {
+        Some((name, version)) => {
+            let version = Version::parse(version).with_context(|| {
+                format!(
+                    "invalid version in `trusted_crates` entry `{spec}`: \
+                     expected `name` or `name@major.minor.patch`"
+                )
+            })?;
+            (name, Some(version))
+        }
+        None => (spec, None),
+    };
+
+    let matches: Vec<&'p Package> = candidates
+        .iter()
+        .copied()
+        .filter(|package| {
+            package.name.as_str() == name
+                && version.as_ref().is_none_or(|version| &package.version == version)
+        })
+        .collect();
+
+    match matches.as_slice() {
+        [package] => Ok(&package.id),
+        [] => bail!(
+            "`trusted_crates` entry `{spec}` does not match any package in the dependency graph \
+             (with all features enabled)"
+        ),
+        _ => {
+            let candidates: Vec<String> =
+                matches.iter().map(|package| format!("`{}`", package.id)).collect();
+            let hint = if version.is_none() {
+                format!("; use `{name}@<version>` to select one")
+            } else {
+                String::new()
+            };
+            bail!(
+                "`trusted_crates` entry `{spec}` is ambiguous: it matches {}{hint}",
+                candidates.join(", "),
+            )
+        }
     }
 }
 
@@ -501,7 +513,7 @@ mod tests {
         let index = MetadataIndex::new(&metadata).unwrap();
         let roots: Set<PackageId> = metadata.workspace_members.iter().cloned().collect();
         let all_packages = index.get_transitive_closure(roots.clone());
-        let err = index.get_trusted(&roots, &all_packages).unwrap_err();
+        let err = index.get_trusted(None, &roots, &all_packages).unwrap_err();
         assert!(format!("{err:#}").contains("set in both"), "{err:#}");
     }
 }

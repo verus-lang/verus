@@ -748,3 +748,57 @@ fn trusted_crates_in_standalone_package() {
     assert!(is_no_verify(&plan, "a", "0.1.0"));
     assert!(!is_no_verify(&plan, "r", "0.1.0"));
 }
+
+/// `r` has an optional dependency on `a 0.1.0` (feature `a`), and depends on `m`; `m` depends on
+/// `a 0.2.0` unless `with_m` is false. Packages present only under a disabled feature are absent
+/// from `cargo metadata`, so trust must be matched against the all-features graph.
+fn optional_dep_workspace(trust: &[&str], with_m: bool) -> tempfile::TempDir {
+    let mut r_deps = vec![MockDep::path("a", "../a1").optional()];
+    let mut workspace = MockWorkspace::new()
+        .trusted_crates(trust.iter().copied())
+        .non_member("a1", MockPackage::new("a").version("0.1.0").lib().verify(true));
+    if with_m {
+        r_deps.push(MockDep::workspace("m"));
+        workspace = workspace
+            .non_member("a2", MockPackage::new("a").version("0.2.0").lib().verify(true))
+            .members([MockPackage::new("m")
+                .lib()
+                .verify(true)
+                .deps([MockDep::path("a", "../a2")])]);
+    }
+    workspace.members([MockPackage::new("r").lib().verify(true).deps(r_deps)]).materialize()
+}
+
+#[test]
+fn trusted_crates_ambiguity_is_independent_of_features() {
+    // Without the feature, only `a 0.2.0` is in the build; `"a"` must not silently select it.
+    let workspace_dir = optional_dep_workspace(&["a"], true);
+    for extra in [&["-p", "r"][..], &["-p", "r", "--features", "r/a"]] {
+        let err = plan_verify(workspace_dir.path(), extra).err().expect("planning must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("`trusted_crates` entry `a` is ambiguous"), "{extra:?}: {msg}");
+    }
+}
+
+#[test]
+fn trusted_crates_optional_dep_with_version() {
+    let workspace_dir = optional_dep_workspace(&["a@0.1.0"], true);
+
+    let plan = plan_verify(workspace_dir.path(), &["-p", "r"]).expect("plan");
+    assert!(!is_no_verify(&plan, "a", "0.2.0"));
+
+    let plan = plan_verify(workspace_dir.path(), &["-p", "r", "--features", "r/a"]).expect("plan");
+    assert!(is_no_verify(&plan, "a", "0.1.0"));
+    assert!(!is_no_verify(&plan, "a", "0.2.0"));
+}
+
+#[test]
+fn trusted_crates_disabled_optional_dep_is_not_an_error() {
+    let workspace_dir = optional_dep_workspace(&["a"], false);
+
+    let plan = plan_verify(workspace_dir.path(), &["-p", "r"]).expect("plan");
+    assert!(!is_no_verify(&plan, "r", "0.1.0"));
+
+    let plan = plan_verify(workspace_dir.path(), &["-p", "r", "--features", "r/a"]).expect("plan");
+    assert!(is_no_verify(&plan, "a", "0.1.0"));
+}
