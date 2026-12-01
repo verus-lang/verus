@@ -1,0 +1,538 @@
+/*!
+Verus: delayed type-checking of ghost code.
+
+Verus type-checks and verifies a crate with its ghost (spec and proof) code present,
+but the compiled program has all ghost code erased. If ghost code were allowed to influence
+type inference for non-ghost code, the two could disagree; for example, in
+
+```ignore
+let a = 255;
+proof { let g: u8 = a; }
+(!a) as u32
+```
+
+the ghost code would make `a: u8` for verification, while the compiled program would
+have `a: i32`. (See https://github.com/verus-lang/verus/issues/3172.)
+
+To prevent this, the typeck fork type-checks each body in two phases:
+
+ 1. It type-checks all the non-ghost code, skipping over ghost code (which is recorded in
+    `VerusTypeckState::deferred`). It then performs inference fallback (e.g., an unconstrained
+    integer literal becomes `i32`) and ensures that all non-ghost code has fully resolved types,
+    reporting "type annotations needed" otherwise.
+ 2. It type-checks the ghost code.
+
+Ghost code is identified syntactically by the `identify_ghost_code` crate, using exactly the
+same criteria as the rustc_mir_build fork. Specifically, the following are delayed:
+
+ - Any expression with ghost attributes (e.g., a `proof { ... }` block).
+   In the first phase, its type is a fresh type variable.
+ - The arguments of a call to a ghost function (e.g., `requires`, `assert`,
+   or `ghost_exec`, which is used for `Ghost(...)`). In the first phase, the callee
+   (or the method receiver) is type-checked, so the call's type is known.
+ - Any `let` statement with ghost attributes (e.g., `let ghost x = ...;`).
+   In the first phase, its variables are declared, with type variables for their types.
+
+In addition, a method call whose receiver's type is only determined by ghost code
+(e.g., `x.borrow()` for a tracked variable `x`) is delayed, since the method can't be resolved
+until the ghost code is type-checked. (Such a call must be ghost code in a valid program.)
+
+During the first phase, the type variables introduced for ghost code (the type of a delayed
+expression, the type arguments of a ghost callee, and the types of ghost variables)
+may remain unresolved (and they don't participate in the first phase's inference fallback): for example, the `T` in a `let x = Ghost(e);` (`Ghost<T>`)
+might only be determined by `e`. (In the compiled program, this is
+`Ghost::assume_new_fallback(|| unreachable!())`, which needs no other constraints on `T`.)
+All other type variables in non-ghost code must be resolved.
+
+The body of a ghost item (e.g., a spec function) is entirely ghost code,
+so it is type-checked normally.
+*/
+
+use std::cell::{Cell, RefCell};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use identify_ghost_code::GhostDetectionCtxt;
+use rustc_data_structures::fx::FxHashSet;
+use rustc_errors::codes::*;
+use rustc_errors::{ErrorGuaranteed, struct_span_code_err};
+use rustc_hir as hir;
+use rustc_hir::def_id::LocalDefId;
+use rustc_hir::intravisit::{self, Visitor};
+use rustc_hir::{HirId, HirIdSet};
+use rustc_middle::hir::nested_filter;
+use rustc_middle::ty::adjustment::AllowTwoPhase;
+use rustc_middle::ty::{
+    self, GenericArg, Ty, TyCtxt, TyVid, TypeSuperVisitable, TypeVisitable, TypeVisitableExt,
+    TypeVisitor,
+};
+use rustc_span::Span;
+use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotationNeeded;
+
+use crate::TupleArgumentsFlag;
+use crate::callee::SplatLoweringInfo;
+use crate::coercion::CoerceMany;
+use crate::expectation::Expectation;
+use crate::fn_ctxt::FnCtxt;
+use crate::gather_locals::GatherLocalsVisitor;
+
+/// Per-typeck-root state (stored in the `TypeckRootCtxt`)
+pub(crate) struct VerusTypeckState<'tcx> {
+    /// None if there's no ghost code to delay (e.g., the entire body is ghost code)
+    ghost_detection: Option<Arc<GhostDetectionCtxt>>,
+    /// Set during the second phase, when we type-check the delayed ghost code.
+    /// (Ghost code nested in delayed ghost code is checked along with it.)
+    checking_ghost: Cell<bool>,
+    /// The ghost code delayed until the second phase, in the order it was encountered
+    deferred: RefCell<Vec<DeferredGhost<'tcx>>>,
+    /// The HirIds of all the delayed nodes (expressions, calls, and let statements)
+    ghost_nodes: RefCell<HirIdSet>,
+    /// Types introduced for ghost code, which may remain unresolved after the first phase
+    ghost_tys: RefCell<Vec<Ty<'tcx>>>,
+}
+
+struct DeferredGhost<'tcx> {
+    /// The body (function or closure) that the ghost code appears in
+    body_def_id: LocalDefId,
+    param_env: ty::ParamEnv<'tcx>,
+    /// The return type of the body, if any (so that `return` can be type-checked)
+    ret_ty: Option<Ty<'tcx>>,
+    kind: DeferredGhostKind<'tcx>,
+}
+
+enum DeferredGhostKind<'tcx> {
+    /// An expression with ghost attributes. `ty` is the type it was given in the first phase.
+    Expr { expr: &'tcx hir::Expr<'tcx>, expected: Expectation<'tcx>, ty: Ty<'tcx> },
+    /// The arguments of a call to a ghost function, along with the formal parameter types
+    CallArgs { args: Vec<(&'tcx hir::Expr<'tcx>, Ty<'tcx>)> },
+    /// A `let` statement with ghost attributes (whose variables are already declared)
+    Let { local: &'tcx hir::LetStmt<'tcx> },
+    /// A method call whose receiver (already type-checked) has a type determined by ghost code.
+    /// `ty` is the type the method call was given in the first phase.
+    MethodCall {
+        expr: &'tcx hir::Expr<'tcx>,
+        segment: &'tcx hir::PathSegment<'tcx>,
+        rcvr: &'tcx hir::Expr<'tcx>,
+        args: &'tcx [hir::Expr<'tcx>],
+        rcvr_ty: Ty<'tcx>,
+        expected: Expectation<'tcx>,
+        ty: Ty<'tcx>,
+    },
+}
+
+impl<'tcx> VerusTypeckState<'tcx> {
+    pub(crate) fn new(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> Self {
+        let ghost_detection = identify_ghost_code::get_ghost_detection_ctxt().filter(|gd| {
+            // Note: since this body is a typeck root (not a closure), it is ghost only if it
+            // belongs to a ghost item, or it is nested inside ghost code (e.g., an array length).
+            // Type-checking results aren't available, so we can only use the calls whose
+            // callee is known before type-checking (this doesn't matter for the
+            // bodies that this applies to, like array lengths).
+            !gd.body_is_ghost(tcx, def_id, identify_ghost_code::resolved_path_callee)
+        });
+        VerusTypeckState {
+            ghost_detection,
+            checking_ghost: Cell::new(false),
+            deferred: RefCell::new(Vec::new()),
+            ghost_nodes: RefCell::new(HirIdSet::default()),
+            ghost_tys: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+    /// Returns Some if we're in the first phase, and ghost code needs to be delayed
+    fn verus_ghost_detection(&self) -> Option<&'a GhostDetectionCtxt> {
+        let verus = &self.root_ctxt.verus;
+        if verus.checking_ghost.get() { None } else { verus.ghost_detection.as_deref() }
+    }
+
+    /// Are we type-checking delayed ghost code? (i.e., the second phase)
+    pub(crate) fn verus_checking_ghost(&self) -> bool {
+        self.root_ctxt.verus.checking_ghost.get()
+    }
+
+    /// Is this a node whose type-checking was delayed, and hasn't happened yet?
+    /// (For a call to a ghost function, this means its arguments haven't been type-checked.)
+    pub(crate) fn verus_is_unchecked_ghost(&self, hir_id: HirId) -> bool {
+        let verus = &self.root_ctxt.verus;
+        !verus.checking_ghost.get() && verus.ghost_nodes.borrow().contains(&hir_id)
+    }
+
+    fn verus_defer(
+        &self,
+        hir_id: HirId,
+        kind: DeferredGhostKind<'tcx>,
+        ghost_tys: impl IntoIterator<Item = Ty<'tcx>>,
+    ) {
+        let verus = &self.root_ctxt.verus;
+        let ret_ty = self.ret_coercion.as_ref().and_then(|ret_coercion| {
+            ret_coercion.try_borrow().ok().map(|ret_coercion| ret_coercion.expected_ty())
+        });
+        verus.deferred.borrow_mut().push(DeferredGhost {
+            body_def_id: self.body_def_id,
+            param_env: self.param_env,
+            ret_ty,
+            kind,
+        });
+        verus.ghost_nodes.borrow_mut().insert(hir_id);
+        verus.ghost_tys.borrow_mut().extend(ghost_tys);
+    }
+
+    /// If `expr` has ghost attributes, delay type-checking it, and return the type
+    /// it should have in the meantime.
+    pub(crate) fn verus_try_defer_ghost_expr(
+        &self,
+        expr: &'tcx hir::Expr<'tcx>,
+        expected: Expectation<'tcx>,
+    ) -> Option<Ty<'tcx>> {
+        let gd = self.verus_ghost_detection()?;
+        // We don't know the callee yet (that's handled by `verus_try_defer_ghost_call_args`)
+        if !gd.is_ghost_expr(self.tcx, expr, None) {
+            return None;
+        }
+        let ty = self.next_ty_var(expr.span);
+        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, expected, ty }, [ty]);
+        Some(ty)
+    }
+
+    /// If this is a call to a ghost function, delay type-checking the arguments,
+    /// and return true. (The callee has already been type-checked at this point.)
+    pub(crate) fn verus_try_defer_ghost_call_args(
+        &self,
+        call_expr: &'tcx hir::Expr<'tcx>,
+        fn_id: SplatLoweringInfo<'tcx>,
+        formal_input_tys: &[Ty<'tcx>],
+        formal_output: Ty<'tcx>,
+        provided_args: &'tcx [hir::Expr<'tcx>],
+        c_variadic: bool,
+        tuple_arguments: TupleArgumentsFlag,
+        callee_generic_args: Option<ty::GenericArgsRef<'tcx>>,
+    ) -> bool {
+        let Some(gd) = self.verus_ghost_detection() else {
+            return false;
+        };
+        let SplatLoweringInfo::FnDef(def_id) = fn_id else {
+            return false;
+        };
+        if !gd.is_ghost_expr(self.tcx, call_expr, Some(def_id)) {
+            return false;
+        }
+        if c_variadic
+            || tuple_arguments != TupleArgumentsFlag::DontTupleArguments
+            || formal_input_tys.len() != provided_args.len()
+        {
+            // This isn't expected for ghost functions; we let rustc report any errors
+            return false;
+        }
+        let args = provided_args.iter().zip(formal_input_tys.iter().copied()).collect();
+        // The whole call is ghost code, so its type may depend on the arguments
+        let ghost_tys = formal_input_tys
+            .iter()
+            .copied()
+            .chain([formal_output])
+            .chain(callee_generic_args.into_iter().flat_map(|args| args.types()));
+        self.verus_defer(call_expr.hir_id, DeferredGhostKind::CallArgs { args }, ghost_tys);
+        true
+    }
+
+    /// If the receiver of a method call has a type that is only determined by ghost code
+    /// (e.g., `x.borrow()` for a ghost variable `x`), we can't resolve the method yet,
+    /// so delay type-checking the rest of the method call, and return the type
+    /// it should have in the meantime. (In a valid program, such a call is ghost code.)
+    pub(crate) fn verus_try_defer_method_call(
+        &self,
+        expr: &'tcx hir::Expr<'tcx>,
+        segment: &'tcx hir::PathSegment<'tcx>,
+        rcvr: &'tcx hir::Expr<'tcx>,
+        args: &'tcx [hir::Expr<'tcx>],
+        rcvr_ty: Ty<'tcx>,
+        expected: Expectation<'tcx>,
+    ) -> Option<Ty<'tcx>> {
+        self.verus_ghost_detection()?;
+        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(rcvr_ty).kind() else {
+            return None;
+        };
+        if !self.verus_ghost_var_roots().contains(&self.verus_ghost_var_root(vid)) {
+            return None;
+        }
+        let ty = self.next_ty_var(expr.span);
+        let kind =
+            DeferredGhostKind::MethodCall { expr, segment, rcvr, args, rcvr_ty, expected, ty };
+        self.verus_defer(expr.hir_id, kind, [ty]);
+        Some(ty)
+    }
+
+    /// Is `vid` a type variable introduced for ghost code, during the first phase?
+    /// (Fallback for such variables is postponed until after the second phase.)
+    pub(crate) fn verus_is_ghost_ty_var(&self, vid: TyVid) -> bool {
+        !self.root_ctxt.verus.checking_ghost.get()
+            && self.verus_ghost_var_roots().contains(&self.verus_ghost_var_root(vid))
+    }
+
+    /// If `ty` must be known at this point, but it is a type variable introduced for
+    /// ghost code during the first phase, report an error explaining this.
+    pub(crate) fn verus_ghost_type_must_be_known(
+        &self,
+        sp: Span,
+        ty: Ty<'tcx>,
+    ) -> Option<ErrorGuaranteed> {
+        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(ty).kind() else {
+            return None;
+        };
+        if !self.verus_is_ghost_ty_var(vid) {
+            return None;
+        }
+        let mut err = struct_span_code_err!(
+            self.dcx(),
+            sp,
+            E0282,
+            "type annotations needed: this type is only determined by ghost code"
+        );
+        err.note(
+            "Verus type-checks ghost code after non-ghost code, \
+             so ghost code cannot determine the types of non-ghost code",
+        );
+        Some(err.emit_err())
+    }
+
+    /// If `local` has ghost attributes, declare its variables, delay type-checking the rest,
+    /// and return true.
+    pub(crate) fn verus_try_defer_ghost_let(&self, local: &'tcx hir::LetStmt<'tcx>) -> bool {
+        let Some(gd) = self.verus_ghost_detection() else {
+            return false;
+        };
+        if !gd.is_ghost_let(self.tcx, local) {
+            return false;
+        }
+        // Declare the variables now, in case non-ghost code refers to them
+        // (which Verus's mode checking would reject later).
+        GatherLocalsVisitor::gather_from_local(self, local);
+        let mut var_tys = vec![];
+        local.pat.each_binding(|_, hir_id, span, _| var_tys.push(self.local_ty(span, hir_id)));
+        self.verus_defer(local.hir_id, DeferredGhostKind::Let { local }, var_tys);
+        true
+    }
+
+    /// Called after the first phase (i.e., when all the non-ghost code has been type-checked).
+    /// Finishes type inference for the non-ghost code and then type-checks the ghost code.
+    pub(crate) fn verus_check_deferred_ghost_code(&mut self, body: &'tcx hir::Body<'tcx>) {
+        let verus = &self.root_ctxt.verus;
+        assert!(!verus.checking_ghost.get());
+        if verus.deferred.borrow().is_empty() {
+            // There's no ghost code, so we don't need to change anything
+            return;
+        }
+
+        // Finish type inference for the non-ghost code, following the steps performed
+        // at the end of type-checking (see `typeck_with_inspect`)
+        self.check_repeat_exprs();
+        self.type_inference_fallback();
+        self.check_casts();
+        self.select_obligations_where_possible(|_| {});
+
+        if self.tainted_by_errors().is_none() {
+            self.verus_check_non_ghost_types_resolved(body);
+        }
+
+        // Type-check the ghost code
+        verus.checking_ghost.set(true);
+        let deferred = std::mem::take(&mut *verus.deferred.borrow_mut());
+        for DeferredGhost { body_def_id, param_env, ret_ty, kind } in deferred {
+            let mut fcx = FnCtxt::new(self.root_ctxt, param_env, body_def_id);
+            fcx.ret_coercion = ret_ty.map(|ret_ty| RefCell::new(CoerceMany::new(ret_ty)));
+            match kind {
+                DeferredGhostKind::Expr { expr, expected, ty } => {
+                    let expr_ty = fcx.check_expr_with_expectation(expr, expected);
+                    fcx.demand_coerce(expr, expr_ty, ty, None, AllowTwoPhase::No);
+                }
+                DeferredGhostKind::CallArgs { args } => {
+                    // Following `check_argument_types`
+                    for (arg, formal_ty) in args {
+                        let checked_ty = fcx.check_expr_with_hint(arg, formal_ty);
+                        fcx.demand_coerce(arg, checked_ty, formal_ty, None, AllowTwoPhase::Yes);
+                    }
+                }
+                DeferredGhostKind::Let { local } => {
+                    // Following `check_decl_local`
+                    let ty = fcx.check_decl(local.into());
+                    fcx.write_ty(local.hir_id, ty);
+                }
+                DeferredGhostKind::MethodCall {
+                    expr,
+                    segment,
+                    rcvr,
+                    args,
+                    rcvr_ty,
+                    expected,
+                    ty,
+                } => {
+                    // (The type `ty` has already been recorded for `expr`)
+                    let rcvr_ty = fcx.deeply_resolve_ignoring_regions_with_obligations(rcvr_ty);
+                    let call_ty = fcx.check_expr_method_call_with_rcvr_ty(
+                        expr, segment, rcvr, args, rcvr_ty, expected,
+                    );
+                    fcx.demand_eqtype(expr.span, ty, call_ty);
+                }
+            }
+        }
+        assert!(verus.deferred.borrow().is_empty());
+    }
+
+    /// The representative of all type variables related to `vid` by equality or subtyping
+    /// (e.g., `let x = Ghost(e);` makes `x: Ghost<?T2>`, where `?T1 <: ?T2` for `e: ?T1`)
+    fn verus_ghost_var_root(&self, vid: TyVid) -> TyVid {
+        self.sub_unification_table_root_var(self.root_var(vid))
+    }
+
+    /// The roots (see `verus_ghost_var_root`) of all the unresolved type variables
+    /// in the types introduced for ghost code
+    fn verus_ghost_var_roots(&self) -> FxHashSet<TyVid> {
+        let mut ghost_vars = FxHashSet::default();
+        for ty in self.root_ctxt.verus.ghost_tys.borrow().iter() {
+            let ty = self.deeply_resolve_ignoring_regions(*ty);
+            for arg in ty.walk() {
+                if let Some(t) = arg.as_type()
+                    && let ty::Infer(ty::TyVar(vid)) = *t.kind()
+                {
+                    ghost_vars.insert(self.verus_ghost_var_root(vid));
+                }
+            }
+        }
+        ghost_vars
+    }
+
+    /// Check that all non-ghost code has fully resolved types,
+    /// except for type variables that were introduced for ghost code.
+    fn verus_check_non_ghost_types_resolved(&self, body: &'tcx hir::Body<'tcx>) {
+        let verus = &self.root_ctxt.verus;
+        let ghost_vars = self.verus_ghost_var_roots();
+        let ghost_nodes = verus.ghost_nodes.borrow();
+        let mut visitor =
+            NonGhostTypesVisitor { fcx: self, ghost_nodes: &ghost_nodes, ghost_vars, done: false };
+        visitor.visit_body(body);
+    }
+}
+
+/// Visits all the non-ghost code in a body, checking that the types are resolved.
+/// Stops at the first error.
+struct NonGhostTypesVisitor<'a, 'b, 'tcx> {
+    fcx: &'a FnCtxt<'b, 'tcx>,
+    ghost_nodes: &'a HirIdSet,
+    ghost_vars: FxHashSet<TyVid>,
+    done: bool,
+}
+
+impl<'a, 'b, 'tcx> NonGhostTypesVisitor<'a, 'b, 'tcx> {
+    fn check_node(&mut self, hir_id: HirId, span: Span) {
+        if self.done {
+            return;
+        }
+        let fcx = self.fcx;
+        let (ty, args) = {
+            let typeck_results = fcx.typeck_results.borrow();
+            (typeck_results.node_type_opt(hir_id), typeck_results.node_args_opt(hir_id))
+        };
+        let tys = ty.into_iter().map(GenericArg::from).chain(args.into_iter().flatten());
+        for arg in tys {
+            let arg = fcx.deeply_resolve_ignoring_regions(arg);
+            if !arg.has_non_region_infer() {
+                continue;
+            }
+            let mut finder = FindUnresolved { fcx, ghost_vars: &self.ghost_vars };
+            if let ControlFlow::Break(unresolved) = arg.visit_with(&mut finder) {
+                fcx.err_ctxt()
+                    .emit_inference_failure_err(
+                        fcx.body_def_id,
+                        span,
+                        unresolved,
+                        TypeAnnotationNeeded::E0282,
+                        true,
+                    )
+                    .emit();
+                self.done = true;
+                return;
+            }
+        }
+    }
+}
+
+impl<'a, 'b, 'tcx> Visitor<'tcx> for NonGhostTypesVisitor<'a, 'b, 'tcx> {
+    // Visit closure bodies (which are type-checked along with this body)
+    type NestedFilter = nested_filter::OnlyBodies;
+
+    fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+        self.fcx.tcx
+    }
+
+    fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+        if self.done || self.ghost_nodes.contains(&expr.hir_id) {
+            return;
+        }
+        // Check the subexpressions first, so that we report the innermost error
+        intravisit::walk_expr(self, expr);
+        self.check_node(expr.hir_id, expr.span);
+    }
+
+    fn visit_pat(&mut self, pat: &'tcx hir::Pat<'tcx>) {
+        if self.done {
+            return;
+        }
+        intravisit::walk_pat(self, pat);
+        self.check_node(pat.hir_id, pat.span);
+    }
+
+    fn visit_local(&mut self, local: &'tcx hir::LetStmt<'tcx>) {
+        if self.done || self.ghost_nodes.contains(&local.hir_id) {
+            return;
+        }
+        intravisit::walk_local(self, local);
+    }
+}
+
+/// Finds an unresolved inference variable that wasn't introduced for ghost code
+struct FindUnresolved<'a, 'b, 'tcx> {
+    fcx: &'a FnCtxt<'b, 'tcx>,
+    ghost_vars: &'a FxHashSet<TyVid>,
+}
+
+impl<'a, 'b, 'tcx> TypeVisitor<TyCtxt<'tcx>> for FindUnresolved<'a, 'b, 'tcx> {
+    type Result = ControlFlow<ty::Term<'tcx>>;
+
+    fn visit_ty(&mut self, t: Ty<'tcx>) -> Self::Result {
+        let t = self.fcx.shallow_resolve(t);
+        if !t.has_non_region_infer() {
+            return ControlFlow::Continue(());
+        }
+        match *t.kind() {
+            ty::Infer(ty::TyVar(vid)) => {
+                if self.ghost_vars.contains(&self.fcx.verus_ghost_var_root(vid)) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(t.into())
+                }
+            }
+            ty::Infer(_) => ControlFlow::Break(t.into()),
+            ty::Closure(_, args) => {
+                // The closure kind and the captures are only determined by closure analysis,
+                // after type-checking. The captures' types are checked separately.
+                let args = args.as_closure();
+                args.parent_args().visit_with(self)?;
+                args.sig_as_fn_ptr_ty().visit_with(self)
+            }
+            // Similarly, these contain information determined after type-checking
+            ty::CoroutineClosure(..) | ty::Coroutine(..) | ty::CoroutineWitness(..) => {
+                ControlFlow::Continue(())
+            }
+            _ => t.super_visit_with(self),
+        }
+    }
+
+    fn visit_const(&mut self, c: ty::Const<'tcx>) -> Self::Result {
+        let c = self.fcx.shallow_resolve_const(c);
+        match c.kind() {
+            ty::ConstKind::Infer(_) => ControlFlow::Break(c.into()),
+            _ => c.super_visit_with(self),
+        }
+    }
+}

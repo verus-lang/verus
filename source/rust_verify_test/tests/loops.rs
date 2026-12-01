@@ -118,7 +118,7 @@ test_verify_one_file! {
 
         fn test1() {
             let mut i = 0;
-            let mut x = 0;
+            let mut x: u64 = 0;
             while {
                 x = x + 1;
                 proof { check(x); }
@@ -146,7 +146,7 @@ test_verify_one_file! {
 
         fn test1() {
             let mut i = 0;
-            let mut x = 0;
+            let mut x: u64 = 0;
             while {
                 x = x + 1;
                 proof { check(x); } // FAILS

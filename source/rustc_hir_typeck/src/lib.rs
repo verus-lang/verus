@@ -59,6 +59,10 @@ mod typeck_root_ctxt;
 mod upvar;
 mod writeback;
 
+// verus: delayed type-checking of ghost code
+#[path = "../../rustc_hir_typeck_additional_files/verus.rs"]
+mod verus;
+
 pub use coercion::can_coerce;
 use fn_ctxt::FnCtxt;
 use rustc_data_structures::unord::UnordSet;
@@ -232,6 +236,10 @@ fn typeck_with_inspect<'tcx>(
 
         fcx.write_ty(id, expected_type);
     };
+
+    // verus: all the non-ghost code has now been type-checked; finish type inference for it,
+    // and then type-check the ghost code
+    fcx.verus_check_deferred_ghost_code(body);
 
     // Whether to check repeat exprs before/after inference fallback is somewhat
     // arbitrary of a decision as neither option is strictly more permissive than

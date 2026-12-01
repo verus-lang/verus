@@ -224,6 +224,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         expected: Expectation<'tcx>,
         call_expr_and_args: Option<(&'tcx hir::Expr<'tcx>, &'tcx [hir::Expr<'tcx>])>,
     ) -> Ty<'tcx> {
+        // verus: ghost code is type-checked later (see verus.rs).
+        // (The expression's type is recorded when it is type-checked.)
+        if let Some(ty) = self.verus_try_defer_ghost_expr(expr, expected) {
+            return ty;
+        }
+
         if self.tcx().sess.verbose_internals() {
             // make this code only run with -Zverbose-internals because it is probably slow
             if let Ok(lint_str) = self.tcx.sess.source_map().span_to_snippet(expr.span) {
@@ -714,6 +720,18 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         expr: &'tcx hir::Expr<'tcx>,
     ) -> Ty<'tcx> {
         let tcx = self.tcx;
+        // verus: when type-checking delayed ghost code, the enclosing non-ghost loops
+        // have already been type-checked. Verus's mode checking rejects
+        // a `break` from ghost code to non-ghost code, so we just skip it here.
+        if self.verus_checking_ghost()
+            && let Ok(target_id) = destination.target_id
+            && self.enclosing_breakables.borrow_mut().opt_find_breakable(target_id).is_none()
+        {
+            if let Some(e) = expr_opt {
+                self.check_expr(e);
+            }
+            return tcx.types.never;
+        }
         if let Ok(target_id) = destination.target_id {
             let (e_ty, cause);
             if let Some(e) = expr_opt {
@@ -1485,6 +1503,25 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let rcvr_t = self.check_expr(rcvr);
         let rcvr_t = self.deeply_resolve_ignoring_regions_with_obligations(rcvr_t);
 
+        // verus: if the receiver's type is determined by ghost code, delay the rest (see verus.rs)
+        if let Some(ty) =
+            self.verus_try_defer_method_call(expr, segment, rcvr, args, rcvr_t, expected)
+        {
+            return ty;
+        }
+        self.check_expr_method_call_with_rcvr_ty(expr, segment, rcvr, args, rcvr_t, expected)
+    }
+
+    /// verus: the rest of `check_expr_method_call`, after type-checking the receiver
+    pub(crate) fn check_expr_method_call_with_rcvr_ty(
+        &self,
+        expr: &'tcx hir::Expr<'tcx>,
+        segment: &'tcx hir::PathSegment<'tcx>,
+        rcvr: &'tcx hir::Expr<'tcx>,
+        args: &'tcx [hir::Expr<'tcx>],
+        rcvr_t: Ty<'tcx>,
+        expected: Expectation<'tcx>,
+    ) -> Ty<'tcx> {
         match self.lookup_method(rcvr_t, segment, segment.ident.span, expr, rcvr, args) {
             Ok(method) => {
                 self.write_method_call_and_enforce_effects(expr.hir_id, expr.span, method);

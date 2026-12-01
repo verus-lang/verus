@@ -85,7 +85,12 @@ impl<'tcx> FnCtxt<'_, 'tcx> {
         // whereas unresolved type variables might not use fallback.
         let mut fallback_occurred = !unresolved_int.is_empty() || !unresolved_float.is_empty();
 
-        for &vid in unresolved_ty.iter().filter(|&vid| diverging_fallback.contains(vid)) {
+        for &vid in unresolved_ty
+            .iter()
+            .filter(|&vid| diverging_fallback.contains(vid))
+            // verus: no fallback for ghost code's type variables yet (see verus.rs)
+            .filter(|&&vid| !self.verus_is_ghost_ty_var(vid))
+        {
             let span = self.type_var_origin(vid).span;
             self.demand_eqtype(span, Ty::new_var(self.tcx, vid), self.tcx.types.never);
 
@@ -527,7 +532,19 @@ fn compute_unsafe_infer_vars<'a, 'tcx>(
     }
 
     impl Visitor<'_> for UnsafeInferVarsVisitor<'_, '_> {
+        // verus: skip ghost code that hasn't been type-checked yet (see verus.rs)
+        fn visit_local(&mut self, local: &'_ hir::LetStmt<'_>) {
+            if !self.fcx.verus_is_unchecked_ghost(local.hir_id) {
+                hir::intravisit::walk_local(self, local);
+            }
+        }
+
         fn visit_expr(&mut self, ex: &'_ hir::Expr<'_>) {
+            // verus: skip ghost code that hasn't been type-checked yet (see verus.rs)
+            if self.fcx.verus_is_unchecked_ghost(ex.hir_id) {
+                return;
+            }
+
             let typeck_results = self.fcx.typeck_results.borrow();
 
             match ex.kind {

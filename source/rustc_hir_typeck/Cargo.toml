@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 # tidy-alphabetical-start
+identify_ghost_code = { path = "../identify_ghost_code" } # verus
 itertools = "0.15"
 tracing = "0.1"
 # tidy-alphabetical-end

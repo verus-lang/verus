@@ -2135,8 +2135,8 @@ test_verify_one_file! {
 
         fn test_tracked_type(x: Tracked<X>) {
             let tracked mut y = x;
-            let i = 22;
-            let j = 88;
+            let i: u8 = 22;
+            let j: u8 = 88;
             proof {
                 y@ = X { i, j }; // FAILS
             }

@@ -231,7 +231,7 @@ test_verify_one_file! {
             let ghost s = (i, j);
             let ii = s.0;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
+    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
 }
 
 test_verify_one_file! {
@@ -240,7 +240,7 @@ test_verify_one_file! {
             let ghost s = (i, j);
             let jj = s.0;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
+    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
 }
 
 test_verify_one_file! {
@@ -458,7 +458,7 @@ test_verify_one_file_with_options! {
             muts_exec(&mut s.a);
         }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot access proof-mode place in executable context")
+    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
 }
 
 const PROOF_FN_COMMON: &str = code_str! {
@@ -1278,7 +1278,7 @@ test_verify_one_file! {
         assert_eq!(err.errors.len(), 1);
         let error = &err.errors[0];
         assert_eq!(error.message, "mismatched types");
-        assert!(error.spans[0].label == Some("expected `Ghost<&mut int>`, found `Tracked<&mut _>`".to_string()));
+        assert!(error.spans[0].label == Some("expected `Ghost<&mut int>`, found `Tracked<_>`".to_string()));
     }
 }
 

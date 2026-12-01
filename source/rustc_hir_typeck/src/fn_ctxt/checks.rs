@@ -210,6 +210,20 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // The generics of the function being called. Only used for splatting
         callee_generic_args: Option<ty::GenericArgsRef<'tcx>>,
     ) {
+        // verus: the arguments of calls to ghost functions are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_call_args(
+            call_expr,
+            fn_id,
+            formal_input_tys,
+            formal_output,
+            provided_args,
+            c_variadic,
+            tuple_arguments,
+            callee_generic_args,
+        ) {
+            return;
+        }
+
         let tcx = self.tcx;
 
         // Conceptually, we've got some number of expected inputs, and some number of provided arguments
@@ -1207,6 +1221,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     /// Type check a `let` statement.
     fn check_decl_local(&self, local: &'tcx hir::LetStmt<'tcx>) {
+        // verus: ghost let statements are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_let(local) {
+            return;
+        }
+
         GatherLocalsVisitor::gather_from_local(self, local);
 
         let ty = self.check_decl(local.into());

@@ -2412,6 +2412,7 @@ dependencies = [
 name = "rustc_hir_typeck"
 version = "0.0.0"
 dependencies = [
+ "identify_ghost_code",
  "itertools",
  "tracing",
 ]
