@@ -12,6 +12,7 @@ cargo-verus-toolchains = { workspace = true }
 clap = { workspace = true }
 console = { workspace = true }
 hex = { workspace = true }
+identify_ghost_code = { workspace = true }
 indexmap = { workspace = true }
 indicatif = { workspace = true }
 internals_interface = { workspace = true }

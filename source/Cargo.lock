@@ -1229,6 +1229,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "identify_ghost_code"
+version = "0.1.0"
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2332,6 +2336,7 @@ dependencies = [
  "clap",
  "console",
  "hex",
+ "identify_ghost_code",
  "indexmap 2.14.0",
  "indicatif",
  "internals_interface",
@@ -2415,6 +2420,7 @@ dependencies = [
 name = "rustc_mir_build"
 version = "0.0.0"
 dependencies = [
+ "identify_ghost_code",
  "itertools",
  "tracing",
 ]

@@ -2,6 +2,7 @@ use crate::rustc_index::Idx;
 use crate::thir::cx::ThirBuildCx;
 // use crate::thir::pattern::pat_from_hir;
 use hir::HirId;
+use identify_ghost_code::expr_callee;
 use itertools::Itertools;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
@@ -182,16 +183,7 @@ pub struct FullErasureCtxt {
 /// Information used to identify ghost code syntactically (see `FullErasureCtxt`).
 /// This is used by full erasure, and by normal erasure to avoid emitting drops
 /// for ghost code (see `GhostDrops`).
-pub struct GhostDetectionCtxt {
-    pub erase_call_fns: HashSet<DefId>,
-    pub ghost_struct_def_id: DefId,
-    pub tracked_struct_def_id: DefId,
-    pub ghost_assume_new_fn_def_id: DefId,
-    pub tracked_assume_new_fn_def_id: DefId,
-    /// Returns true if the attributes (on an expression, let statement, or item)
-    /// indicate that the node is ghost code.
-    pub is_ghost_attrs: fn(&[rustc_hir::Attribute]) -> bool,
-}
+pub use identify_ghost_code::GhostDetectionCtxt;
 
 /// Used to communicate the FullErasureCtxt. This needs to be set before rustc's type-checking.
 static VERUS_FULL_ERASURE_CTXT: RwLock<Option<Arc<FullErasureCtxt>>> = RwLock::new(None);
@@ -2318,7 +2310,7 @@ pub(crate) fn full_erasure_erase_body<'tcx>(
 ) -> Option<ExprId> {
     let fe = cx.verus_ctxt.full_erasure.clone()?;
     let hir_id = cx.tcx.local_def_id_to_hir_id(local_def_id);
-    if !(fe.ghost_detection.is_ghost_attrs)(cx.tcx.hir_attrs(hir_id)) {
+    if !fe.ghost_detection.has_ghost_attrs(cx.tcx, hir_id) {
         return None;
     }
 
@@ -2337,7 +2329,7 @@ pub(crate) fn full_erasure_erase_let<'tcx>(
     stmt: &'tcx hir::Stmt<'tcx>,
 ) -> bool {
     match &cx.verus_ctxt.full_erasure {
-        Some(fe) => (fe.ghost_detection.is_ghost_attrs)(cx.tcx.hir_attrs(stmt.hir_id)),
+        Some(fe) => fe.ghost_detection.has_ghost_attrs(cx.tcx, stmt.hir_id),
         None => false,
     }
 }
@@ -2450,25 +2442,7 @@ fn is_ghost_expr<'tcx>(
     gd: &GhostDetectionCtxt,
     expr: &'tcx hir::Expr<'tcx>,
 ) -> bool {
-    if (gd.is_ghost_attrs)(tcx.hir_attrs(expr.hir_id)) {
-        return true;
-    }
-    matches!(expr_callee(typeck_results, expr), Some(def_id) if gd.erase_call_fns.contains(&def_id))
-}
-
-/// The function called by the given expression, if it is a call to a known function
-fn expr_callee<'tcx>(
-    typeck_results: &ty::TypeckResults<'tcx>,
-    expr: &'tcx hir::Expr<'tcx>,
-) -> Option<DefId> {
-    match &expr.kind {
-        hir::ExprKind::Call(fun, _args) => match typeck_results.expr_ty(fun).kind() {
-            TyKind::FnDef(def_id, _) => Some(*def_id),
-            _ => None,
-        },
-        hir::ExprKind::MethodCall(..) => typeck_results.type_dependent_def_id(expr.hir_id),
-        _ => None,
-    }
+    gd.is_ghost_expr(tcx, expr, expr_callee(typeck_results, expr))
 }
 
 /*////// Ghost drop elision (see GhostDrops) */
@@ -2480,31 +2454,8 @@ fn body_is_ghost<'tcx>(
     gd: &GhostDetectionCtxt,
     local_def_id: LocalDefId,
 ) -> bool {
-    let hir_id = tcx.local_def_id_to_hir_id(local_def_id);
     let typeck_results = tcx.typeck(local_def_id);
-    let nodes = std::iter::once((hir_id, tcx.hir_node(hir_id))).chain(tcx.hir_parent_iter(hir_id));
-    for (id, node) in nodes {
-        match node {
-            hir::Node::Expr(e) => {
-                if is_ghost_expr(tcx, typeck_results, gd, e) {
-                    return true;
-                }
-            }
-            hir::Node::LetStmt(_) => {
-                if (gd.is_ghost_attrs)(tcx.hir_attrs(id)) {
-                    return true;
-                }
-            }
-            hir::Node::Item(_)
-            | hir::Node::ImplItem(_)
-            | hir::Node::TraitItem(_)
-            | hir::Node::ForeignItem(_) => {
-                return (gd.is_ghost_attrs)(tcx.hir_attrs(id));
-            }
-            _ => {}
-        }
-    }
-    false
+    gd.body_is_ghost(tcx, local_def_id, |e| expr_callee(typeck_results, e))
 }
 
 /// Called when we start mirroring the given HIR expression.
@@ -2540,9 +2491,7 @@ pub(crate) fn ghost_enter_stmt<'tcx>(
     let Some(gd) = &cx.verus_ctxt.ghost_detection else {
         return false;
     };
-    if matches!(stmt.kind, hir::StmtKind::Let(_))
-        && (gd.is_ghost_attrs)(cx.tcx.hir_attrs(stmt.hir_id))
-    {
+    if gd.is_ghost_stmt(cx.tcx, stmt) {
         cx.verus_ctxt.ghost_expr_start = Some(cx.thir.exprs.len());
         true
     } else {

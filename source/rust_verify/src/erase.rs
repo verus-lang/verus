@@ -717,7 +717,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         .copied()
         .expect("proof_with_callee function");
 
-    let ghost_detection = rustc_mir_build_verus::verus::GhostDetectionCtxt {
+    let ghost_detection = identify_ghost_code::GhostDetectionCtxt {
         erase_call_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
@@ -725,9 +725,13 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         tracked_assume_new_fn_def_id: find_assume_new(*tracked),
         is_ghost_attrs: full_erasure_is_ghost_attrs,
     };
+    let ghost_detection = Arc::new(ghost_detection);
+    // Used by the rustc_hir_typeck fork (to delay type-checking ghost code)
+    // and by the rustc_mir_build fork
+    identify_ghost_code::set_ghost_detection_ctxt(ghost_detection.clone());
     rustc_mir_build_verus::verus::set_full_erasure_ctxt(Arc::new(
         rustc_mir_build_verus::verus::FullErasureCtxt {
-            ghost_detection: Arc::new(ghost_detection),
+            ghost_detection,
             proof_with_callee_fn_def_id,
         },
     ));
