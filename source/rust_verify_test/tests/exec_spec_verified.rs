@@ -2849,11 +2849,20 @@ fn assert_not_key(err: TestErr, ty: &str) {
     assert!(err.errors[0].rendered.contains(&bound), "{}", err.errors[0].rendered);
 }
 
-/// Impls for a lawful key `K(pub u64)`; each test declares `K` itself.
+/// Impls for a lawful key `K(pub u64)`; each test declares `K` itself (deriving only `Eq` and `Hash`).
 const LAWFUL_KEY_IMPLS: &str = verus_code_str! {
     impl DeepView for K {
         type V = u64;
         open spec fn deep_view(&self) -> u64 { self.0 }
+    }
+
+    // Hand-written (verified) rather than derived, so that the only assumption is the key model.
+    impl PartialEq for K {
+        fn eq(&self, other: &K) -> (b: bool)
+            ensures b == (self.0 == other.0),
+        {
+            self.0 == other.0
+        }
     }
 
     impl vstd::std_specs::cmp::PartialEqSpecImpl for K {
@@ -2936,7 +2945,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     /// A hand-written key can be used once it assumes the key model for its `Hash` impl.
     #[test] test_exec_spec_handwritten_key_assume IMPORTS.to_string() + LAWFUL_KEY_IMPLS + verus_code_str! {
-        #[derive(PartialEq, Eq, Hash)]
+        #[derive(Eq, Hash)]
         pub struct K(pub u64);
 
         impl ExecSpecKey for K {
@@ -2950,7 +2959,7 @@ test_verify_one_file! {
 test_verify_one_file_with_options! {
     /// Under `--no-cheating`, the `assume` in a hand-written key needs `#[verus::trusted]`.
     #[test] test_exec_spec_handwritten_key_no_cheating ["--no-cheating"] => IMPORTS.to_string() + LAWFUL_KEY_IMPLS + verus_code_str! {
-        #[derive(PartialEq, Eq, Hash)]
+        #[derive(Eq, Hash)]
         pub struct K(pub u64);
 
         impl ExecSpecKey for K {
@@ -2965,7 +2974,7 @@ test_verify_one_file_with_options! {
     /// ... and marking the impl and the type trusted is accepted.
     #[test] test_exec_spec_handwritten_key_no_cheating_trusted ["--no-cheating"] => IMPORTS.to_string() + LAWFUL_KEY_IMPLS + verus_code_str! {
         #[verus::trusted]
-        #[derive(PartialEq, Eq, Hash)]
+        #[derive(Eq, Hash)]
         pub struct K(pub u64);
 
         #[verus::trusted]
@@ -3138,7 +3147,7 @@ test_verify_one_file! {
     /// A hand-written key also makes `Vec`s of it keys; `Vec`'s `Hash` uses `K::hash_slice`,
     /// which `obeys_key_model::<K>` covers.
     #[test] test_exec_spec_handwritten_key_in_vec IMPORTS.to_string() + LAWFUL_KEY_IMPLS + verus_code_str! {
-        #[derive(PartialEq, Eq, Hash)]
+        #[derive(Eq, Hash)]
         pub struct K(pub u64);
 
         impl ExecSpecKey for K {
