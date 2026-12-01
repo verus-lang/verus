@@ -214,3 +214,12 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] method_call_on_ghost_var_in_exec_code verus_code! {
+        fn test(i: u8) {
+            let ghost s = i;
+            let n = s.clone();
+        }
+    } => Err(err) => assert_rust_error_msg(err, "receiver of exec-mode method call depends on the type of a ghost variable")
+}

@@ -1503,25 +1503,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let rcvr_t = self.check_expr(rcvr);
         let rcvr_t = self.deeply_resolve_ignoring_regions_with_obligations(rcvr_t);
 
-        // verus: if the receiver's type is determined by ghost code, delay the rest (see verus.rs)
-        if let Some(ty) =
-            self.verus_try_defer_method_call(expr, segment, rcvr, args, rcvr_t, expected)
-        {
-            return ty;
-        }
-        self.check_expr_method_call_with_rcvr_ty(expr, segment, rcvr, args, rcvr_t, expected)
-    }
+        // verus: report an error if the receiver's type is only determined by ghost code
+        // (see verus.rs)
+        let rcvr_t = self.verus_check_method_receiver(rcvr, rcvr_t);
 
-    /// verus: the rest of `check_expr_method_call`, after type-checking the receiver
-    pub(crate) fn check_expr_method_call_with_rcvr_ty(
-        &self,
-        expr: &'tcx hir::Expr<'tcx>,
-        segment: &'tcx hir::PathSegment<'tcx>,
-        rcvr: &'tcx hir::Expr<'tcx>,
-        args: &'tcx [hir::Expr<'tcx>],
-        rcvr_t: Ty<'tcx>,
-        expected: Expectation<'tcx>,
-    ) -> Ty<'tcx> {
         match self.lookup_method(rcvr_t, segment, segment.ident.span, expr, rcvr, args) {
             Ok(method) => {
                 self.write_method_call_and_enforce_effects(expr.hir_id, expr.span, method);

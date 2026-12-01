@@ -33,9 +33,9 @@ same criteria as the rustc_mir_build fork. Specifically, the following are delay
  - Any `let` statement with ghost attributes (e.g., `let ghost x = ...;`).
    In the first phase, its variables are declared, with type variables for their types.
 
-In addition, a method call whose receiver's type is only determined by ghost code
-(e.g., `x.borrow()` for a tracked variable `x`) is delayed, since the method can't be resolved
-until the ghost code is type-checked. (Such a call must be ghost code in a valid program.)
+A method call in non-ghost code whose receiver's type is only determined by ghost code
+(e.g., `x.clone()` for a ghost variable `x`) is reported as an error, since the method can't be
+resolved until the ghost code is type-checked. (Verus's mode checking would reject it anyway.)
 
 During the first phase, the type variables introduced for ghost code (the type of a delayed
 expression, the type arguments of a ghost callee, and the types of ghost variables)
@@ -107,17 +107,6 @@ enum DeferredGhostKind<'tcx> {
     CallArgs { args: Vec<(&'tcx hir::Expr<'tcx>, Ty<'tcx>)> },
     /// A `let` statement with ghost attributes (whose variables are already declared)
     Let { local: &'tcx hir::LetStmt<'tcx> },
-    /// A method call whose receiver (already type-checked) has a type determined by ghost code.
-    /// `ty` is the type the method call was given in the first phase.
-    MethodCall {
-        expr: &'tcx hir::Expr<'tcx>,
-        segment: &'tcx hir::PathSegment<'tcx>,
-        rcvr: &'tcx hir::Expr<'tcx>,
-        args: &'tcx [hir::Expr<'tcx>],
-        rcvr_ty: Ty<'tcx>,
-        expected: Expectation<'tcx>,
-        ty: Ty<'tcx>,
-    },
 }
 
 impl<'tcx> VerusTypeckState<'tcx> {
@@ -245,31 +234,38 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         true
     }
 
-    /// If the receiver of a method call has a type that is only determined by ghost code
-    /// (e.g., `x.borrow()` for a ghost variable `x`), we can't resolve the method yet,
-    /// so delay type-checking the rest of the method call, and return the type
-    /// it should have in the meantime. (In a valid program, such a call is ghost code.)
-    pub(crate) fn verus_try_defer_method_call(
+    /// The receiver of a method call in non-ghost code must have a type that isn't only
+    /// determined by ghost code (e.g., `x.clone()` for a ghost variable `x`), since the method
+    /// can't be resolved until the ghost code is type-checked. If it does, report an error
+    /// and return an error type for the receiver.
+    /// (Such a method call would be rejected by Verus's mode checking anyway.)
+    pub(crate) fn verus_check_method_receiver(
         &self,
-        expr: &'tcx hir::Expr<'tcx>,
-        segment: &'tcx hir::PathSegment<'tcx>,
         rcvr: &'tcx hir::Expr<'tcx>,
-        args: &'tcx [hir::Expr<'tcx>],
         rcvr_ty: Ty<'tcx>,
-        expected: Expectation<'tcx>,
-    ) -> Option<Ty<'tcx>> {
-        self.verus_ghost_detection()?;
-        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(rcvr_ty).kind() else {
-            return None;
-        };
-        if !self.verus_ghost_var_roots().contains(&self.verus_ghost_var_root(vid)) {
-            return None;
+    ) -> Ty<'tcx> {
+        if self.verus_ghost_detection().is_none() {
+            return rcvr_ty;
         }
-        let ty = self.next_ty_var(expr.span);
-        let kind =
-            DeferredGhostKind::MethodCall { expr, segment, rcvr, args, rcvr_ty, expected, ty };
-        self.verus_defer(expr.hir_id, kind, [ty]);
-        Some(ty)
+        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(rcvr_ty).kind() else {
+            return rcvr_ty;
+        };
+        if !self.verus_is_ghost_ty_var(vid) {
+            return rcvr_ty;
+        }
+        let mut err = struct_span_code_err!(
+            self.dcx(),
+            rcvr.span,
+            E0282,
+            "receiver of exec-mode method call depends on the type of a ghost variable"
+        );
+        err.span_label(rcvr.span, "the type of this receiver is only determined by ghost code");
+        err.note(
+            "Verus type-checks ghost code after non-ghost code, \
+             so ghost code cannot determine the types of non-ghost code",
+        );
+        let guar = err.emit_err();
+        Ty::new_error(self.tcx, guar)
     }
 
     /// Is `vid` a type variable introduced for ghost code, during the first phase?
@@ -376,22 +372,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     // Following `check_decl_local`
                     let ty = fcx.check_decl(local.into());
                     fcx.write_ty(local.hir_id, ty);
-                }
-                DeferredGhostKind::MethodCall {
-                    expr,
-                    segment,
-                    rcvr,
-                    args,
-                    rcvr_ty,
-                    expected,
-                    ty,
-                } => {
-                    // (The type `ty` has already been recorded for `expr`)
-                    let rcvr_ty = fcx.deeply_resolve_ignoring_regions_with_obligations(rcvr_ty);
-                    let call_ty = fcx.check_expr_method_call_with_rcvr_ty(
-                        expr, segment, rcvr, args, rcvr_ty, expected,
-                    );
-                    fcx.demand_eqtype(expr.span, ty, call_ty);
                 }
             }
         }
