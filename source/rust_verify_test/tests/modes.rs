@@ -228,19 +228,19 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] tuple_fails2 verus_code! {
         fn test(i: bool, j: bool) {
-            let ghost s = (i, j);
+            let ghost s: (bool, bool) = (i, j);
             let ii = s.0;
         }
-    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
 }
 
 test_verify_one_file! {
     #[test] tuple_fails3 verus_code! {
         fn test(i: bool, Ghost(j): Ghost<bool>) {
-            let ghost s = (i, j);
+            let ghost s: (bool, bool) = (i, j);
             let jj = s.0;
         }
-    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
 }
 
 test_verify_one_file! {
@@ -454,11 +454,11 @@ test_verify_one_file_with_options! {
 
         verus!{
         fn test() {
-            let tracked mut s = S { a: 5, b: false };
+            let tracked mut s: S = S { a: 5, b: false };
             muts_exec(&mut s.a);
         }
         }
-    } => Err(err) => assert_rust_error_msg(err, "this type is only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access proof-mode place in executable context")
 }
 
 const PROOF_FN_COMMON: &str = code_str! {

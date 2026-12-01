@@ -317,6 +317,16 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // Declare the variables now, in case non-ghost code refers to them
         // (which Verus's mode checking would reject later).
         GatherLocalsVisitor::gather_from_local(self, local);
+        // For `let x: T;`, the type of x is known from the annotation alone
+        // (otherwise it's only connected to T when the pattern is type-checked)
+        if local.ty.is_some()
+            && let hir::PatKind::Binding(hir::BindingMode(hir::ByRef::No, _), var_id, _, None) =
+                local.pat.kind
+        {
+            let decl_ty = self.local_ty(local.span, local.hir_id);
+            let var_ty = self.local_ty(local.pat.span, var_id);
+            self.demand_eqtype(local.pat.span, decl_ty, var_ty);
+        }
         let mut var_tys = vec![];
         local.pat.each_binding(|_, hir_id, span, _| var_tys.push(self.local_ty(span, hir_id)));
         self.verus_defer(local.hir_id, DeferredGhostKind::Let { local }, var_tys);

@@ -2,7 +2,7 @@ use crate::rustc_index::Idx;
 use crate::thir::cx::ThirBuildCx;
 // use crate::thir::pattern::pat_from_hir;
 use hir::HirId;
-use identify_ghost_code::expr_callee;
+use identify_ghost_code::{GhostDetectionCtxt, expr_callee};
 use itertools::Itertools;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
@@ -174,16 +174,12 @@ static SETUP_CALLBACK: RwLock<Option<SetupCallbackFn>> = RwLock::new(None);
 /// for bodies that are erased entirely, and for the tuple of `Ghost`/`Tracked` outputs
 /// of a `proof_with_callee` call, which is zero-sized).
 ///
-/// The ghost code criteria are described by the `GhostDetectionCtxt`.
+/// The ghost code criteria are described by the `GhostDetectionCtxt` (in identify_ghost_code),
+/// which is also used by normal erasure to avoid emitting drops for ghost code (see `GhostDrops`).
 pub struct FullErasureCtxt {
     pub ghost_detection: Arc<GhostDetectionCtxt>,
     pub proof_with_callee_fn_def_id: DefId,
 }
-
-/// Information used to identify ghost code syntactically (see `FullErasureCtxt`).
-/// This is used by full erasure, and by normal erasure to avoid emitting drops
-/// for ghost code (see `GhostDrops`).
-pub use identify_ghost_code::GhostDetectionCtxt;
 
 /// Used to communicate the FullErasureCtxt. This needs to be set before rustc's type-checking.
 static VERUS_FULL_ERASURE_CTXT: RwLock<Option<Arc<FullErasureCtxt>>> = RwLock::new(None);
