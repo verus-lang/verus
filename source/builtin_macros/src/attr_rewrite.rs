@@ -34,6 +34,7 @@
 ///
 /// Example:
 /// - Refer to `examples/syntax_attr.rs`.
+use crate::internal_attrs::VERUS_INTERNAL;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::parse::Parser;
@@ -200,7 +201,7 @@ pub(crate) fn rewrite_verus_attribute(
         ));
     }
     if !contains_external {
-        attributes.push(quote_spanned!(item.span() => #[verus::internal(verify)]));
+        attributes.push(quote_spanned!(item.span() => #[#VERUS_INTERNAL(verify)]));
     }
 
     // Inject #[verus_spec] where missing and stamp impl methods with the sentinel marker.

@@ -1,5 +1,6 @@
 #![allow(unused_macros)]
 use crate::EraseGhost;
+use crate::internal_attrs::VERUS_INTERNAL;
 use crate::rustdoc::env_rustdoc;
 use crate::{VstdKind, vstd_kind};
 use convert_case::{Case, Casing};
@@ -578,7 +579,7 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
             *pat = Pat::Ident(wrapped_pat_id);
             if erase_ghost.keep() {
                 unwrap_ghost_tracked.push(stmt_with_semi!(
-                    span => #[verus::internal(header_unwrap_parameter)] let #x));
+                    span => #[#VERUS_INTERNAL(header_unwrap_parameter)] let #x));
                 if tracked_wrapper {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
                         span => #[verifier::proof_block] { #x = #tmp_id.get() }));
@@ -1104,12 +1105,12 @@ impl Visitor {
                             match found {
                                 ExtractQuantTriggersFound::Auto => {
                                     exprs.exprs[0] = Expr::Verbatim(
-                                        quote_spanned!(span => #[verus::internal(auto_trigger)] (#e)),
+                                        quote_spanned!(span => #[#VERUS_INTERNAL(auto_trigger)] (#e)),
                                     );
                                 }
                                 ExtractQuantTriggersFound::AllTriggers => {
                                     exprs.exprs[0] = Expr::Verbatim(
-                                        quote_spanned!(span => #[verus::internal(all_triggers)] (#e)),
+                                        quote_spanned!(span => #[#VERUS_INTERNAL(all_triggers)] (#e)),
                                     );
                                 }
                                 ExtractQuantTriggersFound::Triggers(tuple) => {
@@ -1423,7 +1424,7 @@ impl Visitor {
                 let p = &o.path;
                 stmts.push(stmt_with_semi!(
                     o.path.span() =>
-                    #[verus::internal(open_visibility_qualifier)]
+                    #[#VERUS_INTERNAL(open_visibility_qualifier)]
                     pub(#in_token #p) use crate as _
                 ));
                 vec![mk_verus_attr(o.open_token.span, quote! { open })]
@@ -1696,19 +1697,19 @@ impl VisitMut for ExecGhostPatVisitor {
                     let span = id.span();
                     let decl = if path_is_ident(&pts.path, "Tracked") {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let mut #x;)
                         } else if id.mutability.is_some() {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let mut #x = #tmp_x.get();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let mut #x = #tmp_x.get();)
                         } else {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let #x = #tmp_x.get();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let #x = #tmp_x.get();)
                         }
                     } else {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(infer_proph)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let mut #x;)
                         } else if id.mutability.is_some() {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] let mut #x = #tmp_x.view();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let mut #x = #tmp_x.view();)
                         } else {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] let #x = #tmp_x.view();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let #x = #tmp_x.view();)
                         }
                     };
                     self.x_decls.push(decl);
@@ -1753,9 +1754,9 @@ impl VisitMut for ExecGhostPatVisitor {
                 x.mutability = None;
                 let span = id.span();
                 let decl = if self.ghost.is_some() {
-                    parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(infer_proph)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let mut #x;)
                 } else {
-                    parse_quote_spanned!(span => #[verus::internal(infer_mode)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(infer_mode)] let mut #x;)
                 };
                 let assign = quote_spanned!(span => #x = #tmp_x);
                 id.ident = tmp_x;
@@ -1849,9 +1850,9 @@ impl Visitor {
         } else {
             let tmp = Ident::new("verus_tmp", Span::mixed_site().located_at(local.span()));
             let tmp_decl = if local.tracked.is_some() {
-                parse_quote_spanned!(span => #[verus::internal(proof)] #[verus::internal(unwrapped_binding)] let #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] #[#VERUS_INTERNAL(unwrapped_binding)] let #tmp;)
             } else {
-                parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(unwrapped_binding)] #[verus::internal(infer_proph)] let mut #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(unwrapped_binding)] #[#VERUS_INTERNAL(infer_proph)] let mut #tmp;)
             };
             stmts.push(tmp_decl);
             let pat = take_pat(&mut local.pat);
@@ -1860,9 +1861,9 @@ impl Visitor {
             stmts.push(Stmt::Expr(mk_proof_block(block1), Some(Semi { spans: [span] })));
             stmts.extend(visit_pat.x_decls);
             let let_pat = if local.tracked.is_some() {
-                parse_quote_spanned!(span => #[verus::internal(proof)]  let #pat = #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)]  let #pat = #tmp;)
             } else {
-                parse_quote_spanned!(span => #[verus::internal(spec)] let #pat = #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let #pat = #tmp;)
             };
             let mut block_stmts = vec![let_pat];
             block_stmts.extend(visit_pat.x_assigns);
@@ -1907,7 +1908,7 @@ impl Visitor {
                     (true, vec![])
                 } else {
                     let stmts: Vec<Stmt> = paths.iter().map(|path| Stmt::Expr(Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[verus::internal(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
+                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[#VERUS_INTERNAL(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
                     ), None)).collect();
                     let mut attrs = attrs.clone();
                     if self.inside_ghost == 0 {
@@ -2139,7 +2140,7 @@ impl Visitor {
                             *item = Item::Verbatim(
                                 quote_spanned_builtin_builtin_macros_vstd! { verus_builtin, verus_builtin_macros, vstd, span =>
                                 #(#pass_through_attrs)*
-                                #[verus::internal(size_of)] const _: () = {
+                                #[#VERUS_INTERNAL(size_of)] const _: () = {
                                     #verus_builtin::global_size_of::<#type_>(#size_lit);
 
                                     #static_assert_size
@@ -2149,7 +2150,7 @@ impl Visitor {
                                 #(#pass_through_attrs)*
                                 #verus_builtin_macros::verus! {
                                     #(#trust_attrs)*
-                                    #[verus::internal(size_of_broadcast_proof)]
+                                    #[#VERUS_INTERNAL(size_of_broadcast_proof)]
                                     #[verifier::external_body]
                                     #[allow(non_snake_case)]
                                     broadcast proof fn #lemma_ident()
@@ -2181,13 +2182,13 @@ impl Visitor {
                         *item = Item::Verbatim(quote! { const _: () = (); });
                     } else {
                         let stmts: Vec<Stmt> = paths.iter().map(|path| Stmt::Expr(Expr::Verbatim(
-                            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[verus::internal(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
+                            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[#VERUS_INTERNAL(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
                         ), None)).collect();
                         let block =
                             Block { brace_token: token::Brace { span: into_spans(span) }, stmts };
                         *item = Item::Verbatim(quote_spanned! { span =>
-                            #[verus::internal(verus_macro)]
-                            #[verus::internal(item_broadcast_use)]
+                            #[#VERUS_INTERNAL(verus_macro)]
+                            #[#VERUS_INTERNAL(item_broadcast_use)]
                             const _: () = #block;
                         });
                     }
@@ -2418,7 +2419,7 @@ impl Visitor {
                         }
                     }
                     let block = Expr::Verbatim(quote_spanned_builtin!(verus_builtin, span => {
-                        #[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() {
+                        #[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() {
                             #verus_builtin::reveal_hide_internal_path_(#path)
                         } __VERUS_REVEAL_INTERNAL__
                     }));
@@ -2433,9 +2434,9 @@ impl Visitor {
                 .collect();
             let block = Block { brace_token: token::Brace { span: into_spans(span) }, stmts };
             let mut item_fn: ItemFn = parse_quote_spanned! { span =>
-                #[verus::internal(reveal_group)]
-                #[verus::internal(verus_macro)]
-                #[verus::internal(proof)]
+                #[#VERUS_INTERNAL(reveal_group)]
+                #[#VERUS_INTERNAL(verus_macro)]
+                #[#VERUS_INTERNAL(proof)]
                 #vis fn #ident() #block
             };
             item_fn.attrs.extend(attrs.into_iter().cloned());
@@ -2738,7 +2739,7 @@ impl Visitor {
                 Expr::Closure(closure) => {
                     let body = take_expr(&mut closure.body);
                     *closure.body = Expr::Verbatim(
-                        quote_spanned!(span => #[verus::internal(auto_trigger)] (#body)),
+                        quote_spanned!(span => #[#VERUS_INTERNAL(auto_trigger)] (#body)),
                     );
                 }
                 _ => panic!("expected closure for quantifier"),
@@ -2747,7 +2748,7 @@ impl Visitor {
                 Expr::Closure(closure) => {
                     let body = take_expr(&mut closure.body);
                     *closure.body = Expr::Verbatim(
-                        quote_spanned!(span => #[verus::internal(all_triggers)] (#body)),
+                        quote_spanned!(span => #[#VERUS_INTERNAL(all_triggers)] (#body)),
                     );
                 }
                 _ => panic!("expected closure for quantifier"),
@@ -3503,12 +3504,12 @@ impl Visitor {
         match self.extract_quant_triggers(assert.attrs, span) {
             Ok(ExtractQuantTriggersFound::Auto) => {
                 *arg = Expr::Verbatim(
-                    quote_spanned!(arg.span() => #[verus::internal(auto_trigger)] #arg),
+                    quote_spanned!(arg.span() => #[#VERUS_INTERNAL(auto_trigger)] #arg),
                 );
             }
             Ok(ExtractQuantTriggersFound::AllTriggers) => {
                 *arg = Expr::Verbatim(
-                    quote_spanned!(arg.span() => #[verus::internal(all_triggers)] #arg),
+                    quote_spanned!(arg.span() => #[#VERUS_INTERNAL(all_triggers)] #arg),
                 );
             }
             Ok(ExtractQuantTriggersFound::Triggers(tuple)) => {
@@ -3583,7 +3584,7 @@ impl Visitor {
             )
         } else {
             Expr::Verbatim(
-                quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } __VERUS_REVEAL_INTERNAL__}, #reveal_fuel) ),
+                quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } __VERUS_REVEAL_INTERNAL__}, #reveal_fuel) ),
             )
         };
         if is_hide {
@@ -3666,7 +3667,7 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Tracked #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[verus::internal(ghost_wrapper)] #verus_builtin::tracked_exec #turbofish (#[verus::internal(tracked_block_wrapped)] #inner))
+                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::tracked_exec #turbofish (#[#VERUS_INTERNAL(tracked_block_wrapped)] #inner))
                 });
             } else {
                 // Ghost(...)
@@ -3676,7 +3677,7 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Ghost #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[verus::internal(ghost_wrapper)] #verus_builtin::ghost_exec #turbofish (#[verus::internal(ghost_block_wrapped)] #inner))
+                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::ghost_exec #turbofish (#[#VERUS_INTERNAL(ghost_block_wrapped)] #inner))
                 });
             }
         } else if let Expr::Unary(unary) = expr {
@@ -3926,7 +3927,7 @@ impl Visitor {
         };
 
         attrs.push(parse_quote_spanned!(span =>
-            #[verus::internal(logatom_function_call)]
+            #[#VERUS_INTERNAL(logatom_function_call)]
         ));
 
         // handle loop invariants
@@ -4010,7 +4011,7 @@ impl Visitor {
 
         let inner = match loop_token {
             Some(loop_token) => quote_spanned!(span =>
-                #[verus::internal(proof)]
+                #[#VERUS_INTERNAL(proof)]
                 #[verifier::assume_termination]
                 #label #loop_token {
                     #loop_header
@@ -4020,7 +4021,7 @@ impl Visitor {
             ),
 
             None => quote_spanned!(span =>
-                #[verus::internal(proof)] { #body }
+                #[#VERUS_INTERNAL(proof)] { #body }
             ),
         };
 
@@ -4029,7 +4030,7 @@ impl Visitor {
                 let _verus_internal_identifier_for_closures = #vstd::prelude::dummy_capture_new();
                 |#update_fn_binder, _verus_internal_ghost_atomic_update| {
                     #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures);
-                    #[verus::internal(spec)]
+                    #[#VERUS_INTERNAL(spec)]
                     let #au_binder = #builtin::Ghost::view(_verus_internal_ghost_atomic_update);
                     #inner
                 }
@@ -4296,7 +4297,7 @@ impl Visitor {
         ));
         let some_inv: Expr = Expr::Verbatim(quote_spanned_vstd!(vstd, expr.span() =>
             #[verifier::custom_err(#decrease_is_some_msg)]
-            #[verus::internal(auto_decreases)]
+            #[#VERUS_INTERNAL(auto_decreases)]
             #vstd::prelude::is_variant(#vstd::std_specs::iter::IteratorSpec::decrease(#x_iter_decrease_arg), "Some")
         ));
         let invariant_for = if let Some(mut invariant) = invariant {
@@ -4359,10 +4360,10 @@ impl Visitor {
         let ensure = if no_loop_invariant.is_none() {
             let mut auto_ensures: Ensures = parse_quote_spanned_vstd!(vstd, span =>
                 ensures
-                    #[verus::internal(auto_loop_ensures)]
+                    #[#VERUS_INTERNAL(auto_loop_ensures)]
                     #vstd::std_specs::iter::IteratorSpec::produces(#x_iter_snapshot_arg)
                         .all(#vstd::prelude::closure_to_fn_spec(|p: bool| p)),
-                    #[verus::internal(auto_loop_ensures)]
+                    #[#VERUS_INTERNAL(auto_loop_ensures)]
                     #vstd::prelude::spec_eq(#x_iter_name.index.view(), #x_iter_name.seq().len()),
                     true,
             );
@@ -4380,8 +4381,8 @@ impl Visitor {
         };
         self.add_loop_specs(&mut stmts, inv_except_break, invariant_for, None, ensure, decreases);
         let body_exec = Expr::Verbatim(quote_spanned_vstd!(vstd, span => {
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_body_old;
             #[verifier::proof_block]
             {
@@ -4403,8 +4404,8 @@ impl Visitor {
                     #vstd::std_specs::iter::IteratorSpec::peek(#x_iter_body_old_snapshot_arg, #x_iter_body_old.index.view())
                 ));
             }
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_name;
             #[verifier::proof_block]
             {
@@ -4429,8 +4430,8 @@ impl Visitor {
             );
             // Hold on to the initial snapshot value so that after the loop, we know it didn't change
             #[allow(non_snake_case)]
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_snapshot;
             #[verifier::proof_block]
             {
@@ -4446,7 +4447,7 @@ impl Visitor {
             #x_loop_result
         }));
         let f = Expr::Verbatim(quote_spanned!(span => {
-            #[verus::internal(loop_isolation_boundary)]
+            #[#VERUS_INTERNAL(loop_isolation_boundary)]
             #f
         }));
         //eprintln!("{}", verus_prettyplease::unparse_expr(&f));
@@ -6395,14 +6396,23 @@ declare_mk_rust_attr!(mk_rust_attr_syn, syn);
 /// Constructs #[verus::internal(tokens)] and #[verifier::tokens]
 macro_rules! declare_mk_verus_attr {
     ($name:ident, $name2:ident, $s:ident) => {
+        /// Constructs `#[verus::internal(tokens)]`, with the path marked as generated by this
+        /// macro (see `internal_attrs`).
+        ///
+        /// rust_verify accepts this attribute because the macro generated its path, so it
+        /// trusts `tokens` as well. Never forward user tokens (e.g. a `Meta` or raw
+        /// `TokenStream`) into `tokens`: parse them into a fixed shape (an `Ident`, a path
+        /// checked against a list of allowed names, ...) and emit only what was parsed, so
+        /// the macro, not the user, determines the structure of the attribute.
         pub(crate) fn $name(span: Span, tokens: TokenStream) -> $s::Attribute {
+            let path_span = crate::internal_attrs::expansion_span(span);
             let mut path_segments = $s::punctuated::Punctuated::new();
             path_segments.push($s::PathSegment {
-                ident: $s::Ident::new("verus", span),
+                ident: $s::Ident::new("verus", path_span),
                 arguments: $s::PathArguments::None,
             });
             path_segments.push($s::PathSegment {
-                ident: $s::Ident::new("internal", span),
+                ident: $s::Ident::new("internal", path_span),
                 arguments: $s::PathArguments::None,
             });
             let path = $s::Path { leading_colon: None, segments: path_segments };
