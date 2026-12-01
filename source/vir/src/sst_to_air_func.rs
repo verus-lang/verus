@@ -874,13 +874,11 @@ pub fn func_axioms_to_air(
                 return Ok((Arc::new(decl_commands), check_commands));
             }
             if let FunctionKind::TraitMethodDecl { trait_path, .. } = &function.x.kind {
-                let orig_trait =
-                    ctx.global.extension_to_trait.get(trait_path).unwrap_or(trait_path);
-                if ctx.reached_dyn_traits.contains(orig_trait) {
+                if ctx.reached_dyn_traits.contains(trait_path) {
                     crate::traits::dyn_auto_trait_spec_fn_axioms(
                         ctx,
                         &mut decl_commands,
-                        orig_trait,
+                        trait_path,
                         &function,
                     );
                 }
