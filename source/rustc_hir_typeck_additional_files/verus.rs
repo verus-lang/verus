@@ -54,8 +54,7 @@ use std::sync::Arc;
 
 use identify_ghost_code::GhostDetectionCtxt;
 use rustc_data_structures::fx::FxHashSet;
-use rustc_errors::codes::*;
-use rustc_errors::{ErrorGuaranteed, struct_span_code_err};
+use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
 use rustc_hir::def_id::LocalDefId;
 use rustc_hir::intravisit::{self, Visitor};
@@ -253,11 +252,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if !self.verus_is_ghost_ty_var(vid) {
             return rcvr_ty;
         }
-        let mut err = struct_span_code_err!(
-            self.dcx(),
+        let mut err = self.dcx().struct_span_err(
             rcvr.span,
-            E0282,
-            "receiver of exec-mode method call depends on the type of a ghost variable"
+            "receiver of exec-mode method call depends on the type of a ghost variable",
         );
         err.span_label(rcvr.span, "the type of this receiver is only determined by ghost code");
         err.note(
@@ -288,11 +285,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if !self.verus_is_ghost_ty_var(vid) {
             return None;
         }
-        let mut err = struct_span_code_err!(
-            self.dcx(),
+        let mut err = self.dcx().struct_span_err(
             sp,
-            E0282,
-            "type annotations needed: this type is only determined by ghost code"
+            "type annotations needed: this type is only determined by ghost code",
         );
         err.note(
             "Verus type-checks ghost code after non-ghost code, \
