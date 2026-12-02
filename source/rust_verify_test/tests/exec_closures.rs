@@ -2273,3 +2273,75 @@ test_verify_one_file_with_options! {
         }
     } => Err(e) => assert_rust_error_msg(e, "use of moved value: `x`")
 }
+
+test_verify_one_file_with_options! {
+    #[test] spec_only_capture_issue3003_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        struct X {}
+
+        pub fn ghost_capture_panics2() {
+            let x = X {};
+
+            let closure = || -> (result: u64)
+                ensures x == x
+            { 1 };
+
+            let y = x;
+            closure();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] spec_only_capture_verus_spec_attr_issue3003_edition2018 ["--edition 2018"] => code! {
+        use vstd::prelude::*;
+        #[verus_verify]
+        struct X {}
+
+        #[verus_verify]
+        pub fn ghost_capture_panics2() {
+            let x = X {};
+
+            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1 };
+
+            let y = x;
+            closure();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] spec_only_capture_issue3003_edition2021 ["--edition 2021"] => verus_code! {
+        use vstd::prelude::*;
+        struct X {}
+
+        pub fn ghost_capture_panics2() {
+            let x = X {};
+
+            let closure = || -> (result: u64)
+                ensures x == x
+            { 1 };
+
+            let y = x;
+            closure();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] spec_only_capture_verus_spec_attr_issue3003_edition2021 ["--edition 2021"] => code! {
+        use vstd::prelude::*;
+        #[verus_verify]
+        struct X {}
+
+        #[verus_verify]
+        pub fn ghost_capture_panics2() {
+            let x = X {};
+
+            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1 };
+
+            let y = x;
+            closure();
+        }
+    } => Ok(())
+}

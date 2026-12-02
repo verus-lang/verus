@@ -398,18 +398,18 @@ impl<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>> ExprUseVisitor<'tcx
     #[instrument(skip(self), level = "debug")]
     pub fn walk_expr(&self, expr: &hir::Expr<'_>) -> Result<(), Cx::Error> {
         // verus: skip pure spec code, or visit only pure spec code (see verus.rs)
-        if let Some(mode) = &self.verus_pure_spec
-            && mode.is_pure_spec_call(&self.cx.typeck_results(), expr)
-        {
-            return match mode {
-                crate::verus::PureSpecMode::Skip(_) => Ok(()),
-                crate::verus::PureSpecMode::Only(_, depth) => {
+        if let Some(mode) = &self.verus_pure_spec {
+            match mode.action(&self.cx.typeck_results(), expr) {
+                crate::verus::PureSpecAction::Visit => {}
+                crate::verus::PureSpecAction::Skip => return Ok(()),
+                crate::verus::PureSpecAction::EnterPureSpec => {
+                    let crate::verus::PureSpecMode::Only(_, depth) = mode else { unreachable!() };
                     depth.set(depth.get() + 1);
                     let result = self.verus_walk_expr_inner(expr);
                     depth.set(depth.get() - 1);
-                    result
+                    return result;
                 }
-            };
+            }
         }
         self.verus_walk_expr_inner(expr)
     }

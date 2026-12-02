@@ -678,6 +678,7 @@ For time-travel prevention, the rustc_mir_build fork still needs the places used
 closure's pure spec code (the "spec captures"), which it checks against their shadow variables
 at the point where the closure is created. These are computed by a second pass of the
 ExprUseVisitor that only visits pure spec code (including the spec captures of nested closures),
+skipping uses that don't need time-travel checks (see `no_shadow_check_fns` in identify_ghost_code),
 minimized in the same way as captures, and recorded in `identify_ghost_code`'s side table.
 */
 
@@ -690,16 +691,31 @@ pub(crate) enum PureSpecMode {
     Only(Arc<GhostDetectionCtxt>, Rc<Cell<u32>>),
 }
 
+/// What the ExprUseVisitor should do with an expression (see `PureSpecMode`)
+pub(crate) enum PureSpecAction {
+    Visit,
+    Skip,
+    /// Visit the expression, counting it as an enclosing pure spec call
+    EnterPureSpec,
+}
+
 impl PureSpecMode {
-    pub(crate) fn is_pure_spec_call<'tcx>(
+    pub(crate) fn action<'tcx>(
         &self,
         typeck_results: &ty::TypeckResults<'tcx>,
         expr: &hir::Expr<'_>,
-    ) -> bool {
-        let gd = match self {
-            PureSpecMode::Skip(gd) | PureSpecMode::Only(gd, _) => gd,
-        };
-        gd.is_pure_spec_call(identify_ghost_code::expr_callee(typeck_results, expr))
+    ) -> PureSpecAction {
+        let callee = identify_ghost_code::expr_callee(typeck_results, expr);
+        match self {
+            PureSpecMode::Skip(gd) if gd.is_pure_spec_call(callee) => PureSpecAction::Skip,
+            PureSpecMode::Skip(_) => PureSpecAction::Visit,
+            // Uses in `old(...)` etc. don't need time-travel checks, so they aren't spec captures
+            PureSpecMode::Only(gd, _) if gd.is_no_shadow_check_call(callee) => PureSpecAction::Skip,
+            PureSpecMode::Only(gd, _) if gd.is_pure_spec_call(callee) => {
+                PureSpecAction::EnterPureSpec
+            }
+            PureSpecMode::Only(_, _) => PureSpecAction::Visit,
+        }
     }
 }
 
