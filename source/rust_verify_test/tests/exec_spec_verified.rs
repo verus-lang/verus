@@ -3252,3 +3252,45 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    /// The generated `Clone` impl names `::core::clone::Clone`, so a local trait named `Clone`
+    /// can't take its place and leave the real `Clone` free for a key-changing user impl.
+    #[test] test_exec_spec_shadowed_clone_trait IMPORTS.to_string() + verus_code_str! {
+        pub trait Clone: Sized {
+            fn clone(&self) -> Self;
+        }
+
+        exec_spec_verified! {
+            pub struct Inner { pub id: u8 }
+        }
+
+        impl ::core::clone::Clone for ExecInner {
+            fn clone(&self) -> Self {
+                ExecInner { id: if self.id == 0 { 1 } else { 0 } }
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "conflicting implementations of trait `std::clone::Clone`")
+}
+
+test_verify_one_file! {
+    /// Generated code names vstd by an absolute path, so a local module named `vstd` doesn't capture it.
+    #[test] test_exec_spec_local_vstd_module code! {
+        #[allow(unused_imports)] use ::vstd::prelude::*;
+        #[allow(unused_imports)] use ::vstd::contrib::exec_spec::*;
+        #[allow(unused_imports)] use std::collections::HashSet;
+
+        mod vstd {}
+
+        verus! {
+            exec_spec_verified! {
+                pub struct Inner { pub id: u8 }
+                pub enum E { A(Inner), B { s: Seq<Inner> } }
+            }
+
+            fn insert(s: &HashSet<ExecE>) -> HashSet<ExecE> {
+                (&s).exec_insert(ExecE::A(ExecInner { id: 0 }))
+            }
+        }
+    } => Ok(())
+}
