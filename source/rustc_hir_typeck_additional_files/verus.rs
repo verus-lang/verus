@@ -37,10 +37,6 @@ A use of a variable declared by a delayed ghost `let` in non-ghost code is repor
 error, since the variable's type isn't known until the ghost code is type-checked.
 (Verus's mode checking would reject it anyway.)
 
-A method call in non-ghost code whose receiver's type is only determined by ghost code
-(e.g., `x.clone()` for a ghost variable `x`) is reported as an error, since the method can't be
-resolved until the ghost code is type-checked. (Verus's mode checking would reject it anyway.)
-
 During the first phase, the type variables introduced for ghost code (the type of a delayed
 expression, the type arguments of a ghost callee, and the types of ghost variables)
 may remain unresolved (and they don't participate in the first phase's inference fallback): for example, the `T` in a `let x = Ghost(e);` (`Ghost<T>`)
@@ -315,38 +311,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             ty::Adt(adt, _) if adt.did() == gd.tracked_struct_def_id => Some(GhostVarMode::Proof),
             _ => None,
         }
-    }
-
-    /// The receiver of a method call in non-ghost code must have a type that isn't only
-    /// determined by ghost code (e.g., `x.clone()` for a ghost variable `x`), since the method
-    /// can't be resolved until the ghost code is type-checked. If it does, report an error
-    /// and return an error type for the receiver.
-    /// (Such a method call would be rejected by Verus's mode checking anyway.)
-    pub(crate) fn verus_check_method_receiver(
-        &self,
-        rcvr: &'tcx hir::Expr<'tcx>,
-        rcvr_ty: Ty<'tcx>,
-    ) -> Ty<'tcx> {
-        if self.verus_ghost_detection().is_none() {
-            return rcvr_ty;
-        }
-        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(rcvr_ty).kind() else {
-            return rcvr_ty;
-        };
-        if !self.verus_is_ghost_ty_var(vid) {
-            return rcvr_ty;
-        }
-        let mut err = self.dcx().struct_span_err(
-            rcvr.span,
-            "receiver of exec-mode method call depends on the type of a ghost variable",
-        );
-        err.span_label(rcvr.span, "the type of this receiver is only determined by ghost code");
-        err.note(
-            "Verus type-checks ghost code after non-ghost code, \
-             so ghost code cannot determine the types of non-ghost code",
-        );
-        let guar = err.emit_err();
-        Ty::new_error(self.tcx, guar)
     }
 
     /// Is `vid` a type variable introduced for ghost code, during the first phase?

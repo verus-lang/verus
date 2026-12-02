@@ -1508,10 +1508,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let rcvr_t = self.check_expr(rcvr);
         let rcvr_t = self.deeply_resolve_ignoring_regions_with_obligations(rcvr_t);
 
-        // verus: report an error if the receiver's type is only determined by ghost code
-        // (see verus.rs)
-        let rcvr_t = self.verus_check_method_receiver(rcvr, rcvr_t);
-
         match self.lookup_method(rcvr_t, segment, segment.ident.span, expr, rcvr, args) {
             Ok(method) => {
                 self.write_method_call_and_enforce_effects(expr.hir_id, expr.span, method);
