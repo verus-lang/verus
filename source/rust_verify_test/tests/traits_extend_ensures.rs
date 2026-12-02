@@ -1175,3 +1175,33 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`")
 }
+
+test_verify_one_file! {
+    // Without the check above, this verifies `assert(false)`: the `returns` clause refers to the
+    // method through `g` and `A::f`, and the call graph has no edge from the trait to the
+    // method, so the cycle is not found
+    #[test] test_impls_cannot_extend_spec_no_add_returns_cycle verus_code! {
+        trait T {
+            #[verifier::impls_cannot_extend_spec]
+            fn f<A: T>() -> bool;
+        }
+        #[verifier::prophetic]
+        spec fn g<A: T>() -> bool {
+            !call_ensures(A::f::<A>, (), true)
+        }
+        impl T for u8 {
+            #[verifier::external_body]
+            fn f<A: T>() -> bool
+                returns g::<A>()
+            {
+                true
+            }
+        }
+        fn test() {
+            let r = u8::f::<u8>();
+            assert(r == g::<u8>());
+            assert(call_ensures(u8::f::<u8>, (), r));
+            assert(false);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`")
+}
