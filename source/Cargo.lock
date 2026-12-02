@@ -2726,6 +2726,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "spec_infer"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "proc-macro2",
+ "quote",
+ "rust_verify_test_macros",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "verus_syn",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

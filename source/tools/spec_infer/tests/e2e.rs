@@ -1,0 +1,522 @@
+//! End-to-end tests: run the tool on a source file and check the edited source and the report.
+
+use rust_verify_test_macros::verus_code_str;
+use spec_infer_lib::{Check, Config, FunctionReport, Report, Status};
+use std::path::PathBuf;
+
+fn verus_path() -> PathBuf {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let target = manifest_dir.join("../../target-verus");
+    let release = target.join("release/verus");
+    if release.exists() { release } else { target.join("debug/verus") }
+}
+
+const VERUS_ARGS: &[&str] = &["--crate-type=lib"];
+
+/// Run the tool on `source` in a temporary directory. Returns the report and the edited source.
+fn infer(source: &str) -> (Report, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rs");
+    std::fs::write(&path, source).unwrap();
+    let config = Config {
+        verus: verus_path(),
+        file: path.clone(),
+        verus_args: VERUS_ARGS.iter().map(|s| s.to_string()).collect(),
+    };
+    let report = spec_infer_lib::run(&config).unwrap();
+    (report, std::fs::read_to_string(&path).unwrap())
+}
+
+fn get<'a>(report: &'a Report, name: &str) -> &'a FunctionReport {
+    report
+        .functions
+        .iter()
+        .find(|f| f.name == format!("crate::{}", name))
+        .unwrap_or_else(|| panic!("no report for {}", name))
+}
+
+fn assert_applied(report: &Report, name: &str, round: usize) {
+    let f = get(report, name);
+    assert_eq!(f.status, Status::Applied, "{}", name);
+    assert_eq!(f.round, Some(round), "{}", name);
+    assert_eq!(f.check, Some(Check::Verified), "{}: {:?}", name, f.errors);
+}
+
+const SINGLE_FUNCTION_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn f(a: u8, b: u8, v: &Vec<u8>) -> u8 {
+        let s = a + b;
+        if s < 10 { v[s as usize] } else { s }
+    }
+};
+
+const SINGLE_FUNCTION_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn f(a: u8, b: u8, v: &Vec<u8>) -> u8
+        requires
+            a + b <= u8::MAX,
+            a + b < 10 ==> a + b < v@.len(),
+        returns
+            (if a + b < 10 { v@[a + b] as int } else { a + b }) as u8,
+    {
+        let s = a + b;
+        if s < 10 { v[s as usize] } else { s }
+    }
+};
+
+#[test]
+fn single_function() {
+    let (report, source) = infer(SINGLE_FUNCTION_INPUT);
+    assert_eq!(report.rounds, 1);
+    assert_applied(&report, "f", 1);
+    assert_eq!(source, SINGLE_FUNCTION_EXPECTED);
+}
+
+const TWO_LEVELS_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn add_one(a: u8) -> u8 {
+        a + 1
+    }
+
+    fn twice(a: u8) -> u8 {
+        let x = add_one(a);
+        add_one(x)
+    }
+};
+
+const TWO_LEVELS_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn add_one(a: u8) -> u8
+        requires
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    {
+        a + 1
+    }
+
+    fn twice(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+            (a + 1) as u8 + 1 <= 255,
+        returns
+            ((a + 1) as u8 + 1) as u8,
+    {
+        let x = add_one(a);
+        add_one(x)
+    }
+};
+
+#[test]
+fn two_levels() {
+    let (report, source) = infer(TWO_LEVELS_INPUT);
+    assert_eq!(report.rounds, 2);
+    assert_applied(&report, "add_one", 1);
+    assert_applied(&report, "twice", 2);
+    assert_eq!(source, TWO_LEVELS_EXPECTED);
+}
+
+const THREE_LEVELS_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn inc(a: u8) -> u8 { a + 1 }
+
+    fn double(a: u8) -> u8 { a * 2 }
+
+    fn inc_then_double(a: u8) -> u8 {
+        let x = inc(a);
+        double(x)
+    }
+
+    fn top(a: u8, b: u8) -> u8 {
+        if a < b { inc_then_double(a) } else { inc(b) }
+    }
+};
+
+const THREE_LEVELS_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn inc(a: u8) -> u8
+        requires
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    { a + 1 }
+
+    fn double(a: u8) -> u8
+        requires
+            a * 2 <= u8::MAX,
+        returns
+            (a * 2) as u8,
+    { a * 2 }
+
+    fn inc_then_double(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+            (a + 1) as u8 * 2 <= 255,
+        returns
+            ((a + 1) as u8 * 2) as u8,
+    {
+        let x = inc(a);
+        double(x)
+    }
+
+    fn top(a: u8, b: u8) -> u8
+        requires
+            a < b ==> a + 1 <= 255 && (a + 1) as u8 * 2 <= 255,
+            a >= b ==> b + 1 <= 255,
+        returns
+            if a < b { ((a + 1) as u8 * 2) as u8 } else { (b + 1) as u8 },
+    {
+        if a < b { inc_then_double(a) } else { inc(b) }
+    }
+};
+
+#[test]
+fn three_levels_() {
+    let (report, source) = infer(THREE_LEVELS_INPUT);
+    assert_eq!(report.rounds, 3);
+    assert_applied(&report, "inc", 1);
+    assert_applied(&report, "double", 1);
+    assert_applied(&report, "inc_then_double", 2);
+    assert_applied(&report, "top", 3);
+    assert_eq!(source, THREE_LEVELS_EXPECTED);
+}
+
+const FOUR_LEVELS_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn level4(a: u8) -> u8 { level3(a) }
+
+    fn level3(a: u8) -> u8 { level2(a) }
+
+    fn level2(a: u8) -> u8 { level1(a) }
+
+    fn level1(a: u8) -> u8 { a + 1 }
+};
+
+const FOUR_LEVELS_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn level4(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+        returns
+            (a + 1) as u8,
+    { level3(a) }
+
+    fn level3(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+        returns
+            (a + 1) as u8,
+    { level2(a) }
+
+    fn level2(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+        returns
+            (a + 1) as u8,
+    { level1(a) }
+
+    fn level1(a: u8) -> u8
+        requires
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    { a + 1 }
+};
+
+#[test]
+fn four_levels() {
+    let (report, source) = infer(FOUR_LEVELS_INPUT);
+    assert_eq!(report.rounds, 4);
+    assert_applied(&report, "level1", 1);
+    assert_applied(&report, "level2", 2);
+    assert_applied(&report, "level3", 3);
+    assert_applied(&report, "level4", 4);
+    assert_eq!(source, FOUR_LEVELS_EXPECTED);
+}
+
+const UNSUPPORTED_CALLEE_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn count(n: u8) -> u8 {
+        let mut i = 0;
+        while i < n
+            invariant i <= n,
+            decreases n - i,
+        {
+            i = i + 1;
+        }
+        i
+    }
+
+    fn calls_count(n: u8) -> u8 { count(n) }
+
+    fn above(n: u8) -> u8 { calls_count(n) }
+};
+
+#[test]
+fn unsupported_callee() {
+    let (report, source) = infer(UNSUPPORTED_CALLEE_INPUT);
+    assert_eq!(report.rounds, 0);
+    assert_eq!(source, UNSUPPORTED_CALLEE_INPUT);
+    let count = get(&report, "count");
+    assert_eq!(count.status, Status::Unsupported);
+    assert_eq!(count.reason.as_deref(), Some("loop"));
+    let calls_count = get(&report, "calls_count");
+    assert_eq!(calls_count.status, Status::Blocked);
+    assert_eq!(calls_count.blocked_on, ["crate::count"]);
+    let above = get(&report, "above");
+    assert_eq!(above.status, Status::Blocked);
+    assert_eq!(above.blocked_on, ["crate::calls_count"]);
+}
+
+const ALREADY_SPECIFIED_CALLEE_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn helper(a: u8) -> (r: u8)
+        requires a < 100,
+        ensures r == a + 1,
+    { a + 1 }
+
+    fn caller(a: u8) -> u8 { helper(a) }
+};
+
+const ALREADY_SPECIFIED_CALLEE_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn helper(a: u8) -> (r: u8)
+        requires a < 100,
+        ensures r == a + 1,
+    { a + 1 }
+
+    fn caller(a: u8) -> u8
+        requires
+            a < 100,
+        ensures
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    { helper(a) }
+};
+
+#[test]
+fn already_specified_callee() {
+    let (report, source) = infer(ALREADY_SPECIFIED_CALLEE_INPUT);
+    assert_eq!(report.rounds, 1);
+    assert_eq!(get(&report, "helper").status, Status::AlreadySpecified);
+    assert_applied(&report, "caller", 1);
+    assert_eq!(source, ALREADY_SPECIFIED_CALLEE_EXPECTED);
+}
+
+const CALLEE_WITH_NO_CLAUSES_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn noop(a: u8) { }
+
+    fn calls_noop(a: u8) -> u8 { noop(a); a }
+};
+
+const CALLEE_WITH_NO_CLAUSES_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn noop(a: u8) { }
+
+    fn calls_noop(a: u8) -> u8
+        returns
+            a,
+    { noop(a); a }
+};
+
+#[test]
+fn callee_with_no_clauses() {
+    let (report, source) = infer(CALLEE_WITH_NO_CLAUSES_INPUT);
+    assert_eq!(report.rounds, 2);
+    assert_applied(&report, "noop", 1);
+    assert_applied(&report, "calls_noop", 2);
+    assert_eq!(source, CALLEE_WITH_NO_CLAUSES_EXPECTED);
+}
+
+const TRIGGER_REJECTED_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn bounded(a: u8) -> (r: u8)
+        ensures r <= a,
+    { a / 2 }
+
+    fn calls_bounded(a: u8) -> u8 {
+        let x = bounded(a);
+        255 - x
+    }
+
+    fn above(a: u8) -> u8 { calls_bounded(a) }
+
+    fn other(a: u8) -> u8 { a + 1 }
+};
+
+const TRIGGER_REJECTED_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn bounded(a: u8) -> (r: u8)
+        ensures r <= a,
+    { a / 2 }
+
+    fn calls_bounded(a: u8) -> (ret: u8)
+        requires
+            forall|r1: u8| r1 <= a ==> 0 <= 255 - r1 && 255 - r1 <= u8::MAX,
+        ensures
+            exists|r1: u8| r1 <= a && ret == 255 - r1,
+    {
+        let x = bounded(a);
+        255 - x
+    }
+
+    fn above(a: u8) -> u8 { calls_bounded(a) }
+
+    fn other(a: u8) -> u8
+        requires
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    { a + 1 }
+};
+
+#[test]
+fn trigger_rejected() {
+    let (report, source) = infer(TRIGGER_REJECTED_INPUT);
+    assert_eq!(report.rounds, 1);
+    let calls_bounded = get(&report, "calls_bounded");
+    assert_eq!(calls_bounded.status, Status::Applied);
+    assert_eq!(calls_bounded.check, Some(Check::Failed));
+    assert_eq!(calls_bounded.errors.len(), 1);
+    assert!(calls_bounded.errors[0].contains("could not automatically infer triggers"));
+    let above = get(&report, "above");
+    assert_eq!(above.status, Status::Blocked);
+    assert_eq!(above.blocked_on, ["crate::calls_bounded"]);
+    assert_applied(&report, "other", 1);
+    assert_eq!(source, TRIGGER_REJECTED_EXPECTED);
+}
+
+const CROSS_MODULE_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    struct S { x: u8 }
+
+    impl S {
+        fn get(&self) -> u8 { self.x }
+    }
+
+    mod m {
+        use vstd::prelude::*;
+
+        pub fn inc(a: u8) -> u8 { a + 1 }
+    }
+
+    fn uses_mod(a: u8) -> u8 { m::inc(a) }
+};
+
+const CROSS_MODULE_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    struct S { x: u8 }
+
+    impl S {
+        fn get(&self) -> u8
+            returns
+                self.x,
+        { self.x }
+    }
+
+    mod m {
+        use vstd::prelude::*;
+
+        pub fn inc(a: u8) -> u8
+            requires
+                a + 1 <= u8::MAX,
+            returns
+                (a + 1) as u8,
+        { a + 1 }
+    }
+
+    fn uses_mod(a: u8) -> u8
+        requires
+            a + 1 <= 255,
+        returns
+            (a + 1) as u8,
+    { m::inc(a) }
+};
+
+#[test]
+fn cross_module() {
+    let (report, source) = infer(CROSS_MODULE_INPUT);
+    assert_eq!(report.rounds, 2);
+    assert_applied(&report, "m::inc", 1);
+    assert_applied(&report, "uses_mod", 2);
+    let get_method = report.functions.iter().find(|f| f.name.ends_with("::get")).unwrap();
+    assert_eq!(get_method.status, Status::Applied);
+    assert_eq!(get_method.check, Some(Check::Verified));
+    assert_eq!(source, CROSS_MODULE_EXPECTED);
+}
+
+const RERUN_NO_CHANGE: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn inc(a: u8) -> u8 { a + 1 }
+
+    fn calls_inc(a: u8) -> u8 { inc(a) }
+};
+
+#[test]
+fn rerun_no_change() {
+    let (_, first) = infer(RERUN_NO_CHANGE);
+    let (report, second) = infer(&first);
+    assert_eq!(report.rounds, 0);
+    assert_eq!(second, first);
+    assert_eq!(get(&report, "inc").status, Status::AlreadySpecified);
+    assert_eq!(get(&report, "calls_inc").status, Status::AlreadySpecified);
+}
+
+const COMMAND_LINE_INPUT: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn inc(a: u8) -> u8 { a + 1 }
+};
+
+const COMMAND_LINE_EXPECTED: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    fn inc(a: u8) -> u8
+        requires
+            a + 1 <= u8::MAX,
+        returns
+            (a + 1) as u8,
+    { a + 1 }
+};
+
+#[test]
+fn command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.rs");
+    std::fs::write(&path, COMMAND_LINE_INPUT).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_spec_infer"))
+        .arg("--verus")
+        .arg(verus_path())
+        .arg(&path)
+        .arg("--")
+        .args(VERUS_ARGS)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["rounds"], 1);
+    assert_eq!(report["functions"][0]["name"], "crate::inc");
+    assert_eq!(report["functions"][0]["status"], "applied");
+    assert_eq!(report["functions"][0]["check"], "verified");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), COMMAND_LINE_EXPECTED);
+}

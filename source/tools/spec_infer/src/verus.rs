@@ -1,0 +1,104 @@
+//! Running Verus and reading its diagnostics.
+
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const SUMMARY_PREFIX: &str = "SPEC-INFER:";
+
+/// A callee of an analyzed function, as reported by the `spec-infer` observer.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Callee {
+    pub name: String,
+    pub has_requires: bool,
+    pub has_ensures: bool,
+}
+
+/// The `spec-infer` observer's report for one function.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Record {
+    pub name: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    /// "inferred", "skipped" (already has a specification), or "unsupported".
+    pub status: String,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub ensures: Vec<String>,
+    pub returns: Option<String>,
+    pub ret_name: Option<String>,
+    #[serde(default)]
+    pub callees: Vec<Callee>,
+}
+
+#[derive(Deserialize)]
+struct RawSpan {
+    file_name: String,
+    line_start: usize,
+    is_primary: bool,
+}
+
+#[derive(Deserialize)]
+struct RawDiagnostic {
+    message: String,
+    level: String,
+    #[serde(default)]
+    spans: Vec<RawSpan>,
+}
+
+/// An error Verus reported, with the places it points at.
+#[derive(Clone, Debug)]
+pub struct VerusError {
+    pub message: String,
+    /// (file, line) of each primary span.
+    pub locations: Vec<(PathBuf, usize)>,
+}
+
+pub struct VerusRun {
+    /// The observer's reports; empty if Verus stopped before the observer ran.
+    pub records: Vec<Record>,
+    pub errors: Vec<VerusError>,
+    /// Whether Verus got as far as verifying function bodies. False when an earlier error
+    /// (for example a quantifier with no trigger) stopped it.
+    pub completed: bool,
+}
+
+/// Run Verus on `file` with the `spec-infer` observer, verifying as usual.
+pub fn run_verus(verus: &Path, file: &Path, extra_args: &[String]) -> Result<VerusRun, String> {
+    let output = Command::new(verus)
+        .arg(file)
+        .args(["--error-format=json", "-V", "observer=spec-infer"])
+        .args(extra_args)
+        .output()
+        .map_err(|e| format!("could not run {}: {}", verus.display(), e))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let mut records = Vec::new();
+    let mut errors = Vec::new();
+    for line in stderr.lines() {
+        let Ok(diagnostic) = serde_json::from_str::<RawDiagnostic>(line) else {
+            continue;
+        };
+        if let Some(json) = diagnostic.message.strip_prefix(SUMMARY_PREFIX) {
+            let mut rs: Vec<Record> = serde_json::from_str(json)
+                .map_err(|e| format!("could not read the spec-infer report: {}", e))?;
+            records.append(&mut rs);
+        } else if diagnostic.level == "error" && !diagnostic.spans.is_empty() {
+            let locations = diagnostic
+                .spans
+                .iter()
+                .filter(|s| s.is_primary)
+                .map(|s| (PathBuf::from(&s.file_name), s.line_start))
+                .collect();
+            errors.push(VerusError { message: diagnostic.message, locations });
+        }
+    }
+    let completed = stdout.lines().any(|l| l.starts_with("verification results::"));
+    if !completed && errors.is_empty() {
+        return Err(format!("Verus failed without reporting an error:\n{}{}", stdout, stderr));
+    }
+    Ok(VerusRun { records, errors, completed })
+}
