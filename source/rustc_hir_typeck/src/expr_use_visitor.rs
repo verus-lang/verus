@@ -283,6 +283,8 @@ pub struct ExprUseVisitor<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>
     /// still have calls to our own helper functions.
     delegate: RefCell<D>,
     upvars: Option<&'tcx FxIndexMap<HirId, hir::Upvar>>,
+    /// verus: how to treat pure spec code (see verus.rs)
+    verus_pure_spec: Option<crate::verus::PureSpecMode>,
 }
 
 impl<'a, 'tcx, D: Delegate<'tcx>> ExprUseVisitor<'tcx, (&'a LateContext<'tcx>, LocalDefId), D> {
@@ -302,7 +304,14 @@ impl<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>> ExprUseVisitor<'tcx
             delegate: RefCell::new(delegate),
             upvars: cx.tcx().upvars_mentioned(cx.body_owner_def_id()),
             cx,
+            verus_pure_spec: None, // verus
         }
+    }
+
+    /// verus: set how to treat pure spec code (see verus.rs)
+    pub(crate) fn verus_pure_spec_mode(mut self, mode: Option<crate::verus::PureSpecMode>) -> Self {
+        self.verus_pure_spec = mode;
+        self
     }
 
     pub fn consume_body(&self, body: &hir::Body<'_>) -> Result<(), Cx::Error> {
@@ -388,6 +397,25 @@ impl<'tcx, Cx: TypeInformationCtxt<'tcx>, D: Delegate<'tcx>> ExprUseVisitor<'tcx
 
     #[instrument(skip(self), level = "debug")]
     pub fn walk_expr(&self, expr: &hir::Expr<'_>) -> Result<(), Cx::Error> {
+        // verus: skip pure spec code, or visit only pure spec code (see verus.rs)
+        if let Some(mode) = &self.verus_pure_spec
+            && mode.is_pure_spec_call(&self.cx.typeck_results(), expr)
+        {
+            return match mode {
+                crate::verus::PureSpecMode::Skip(_) => Ok(()),
+                crate::verus::PureSpecMode::Only(_, depth) => {
+                    depth.set(depth.get() + 1);
+                    let result = self.verus_walk_expr_inner(expr);
+                    depth.set(depth.get() - 1);
+                    result
+                }
+            };
+        }
+        self.verus_walk_expr_inner(expr)
+    }
+
+    /// verus: the original `walk_expr`
+    fn verus_walk_expr_inner(&self, expr: &hir::Expr<'_>) -> Result<(), Cx::Error> {
         self.walk_adjustment(expr)?;
 
         match expr.kind {

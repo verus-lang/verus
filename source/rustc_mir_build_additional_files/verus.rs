@@ -2,30 +2,27 @@ use crate::rustc_index::Idx;
 use crate::thir::cx::ThirBuildCx;
 // use crate::thir::pattern::pat_from_hir;
 use hir::HirId;
-use identify_ghost_code::{GhostDetectionCtxt, expr_callee};
-use itertools::Itertools;
+use identify_ghost_code::{GhostDetectionCtxt, SpecCapture, SpecCaptureProjection, expr_callee};
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
 use rustc_hir::QPath;
 use rustc_hir::def::Res;
 use rustc_hir::def_id::{DefId, LocalDefId};
-use rustc_middle::hir::place::{Place, Projection, ProjectionKind};
+use rustc_middle::hir::place::{Place, PlaceBase, Projection, ProjectionKind};
 use rustc_middle::middle::region;
-use rustc_middle::mir::FakeReadCause;
 use rustc_middle::thir::{
-    AdtExprBase, Arm, ArmId, Block, BlockId, BlockSafety, Expr, ExprId, ExprKind, LocalVarId, Pat,
-    PatKind, Stmt, StmtId, StmtKind,
+    AdtExprBase, Arm, ArmId, Block, BlockSafety, Expr, ExprId, ExprKind, LocalVarId, Pat, PatKind,
+    Stmt, StmtId, StmtKind,
 };
 use rustc_middle::ty;
 use rustc_middle::ty::{
     Binder, BoundRegion, BoundRegionKind, BoundVar, BoundVarIndexKind, BoundVariableKind,
-    CapturedPlace, FnSigKind, GenericArg, Mutability, Ty, TyCtxt, TyKind, TypeSuperFoldable,
-    UpvarCapture, adjustment::DerefAdjustKind,
+    FnSigKind, GenericArg, Mutability, Ty, TyCtxt, TyKind, TypeSuperFoldable,
+    adjustment::DerefAdjustKind,
 };
-use rustc_middle::ty::{TypeFoldable, TypeFolder, UpvarArgs};
+use rustc_middle::ty::{TypeFoldable, TypeFolder, Unnormalized};
 use rustc_span::Span;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -135,7 +132,6 @@ pub struct VerusErasureCtxt {
     /// Some DefIds from builtin that we'll need to handle directly
     pub erased_ghost_value_fn_def_id: DefId,
     pub shadow_ghost_value_fn_def_id: DefId,
-    pub dummy_capture_struct_def_id: DefId,
     pub mutable_reference_tie_fn_def_id: DefId,
     pub two_phase_mutable_reference_tie_fn_def_id: DefId,
     pub get_first_fn_def_id: DefId,
@@ -247,17 +243,6 @@ pub fn set_verus_erasure_ctxt(local_def_id: LocalDefId, erasure_ctxt: Arc<VerusE
     }
 }
 
-fn get_verus_erasure_ctxt(local_def_id: LocalDefId) -> Arc<VerusErasureCtxt> {
-    VERUS_ERASURE_CTXT
-        .read()
-        .unwrap()
-        .as_ref()
-        .expect("Expected VerusErasureCtxt for THIR modification pass")
-        .get(&local_def_id)
-        .expect("Expected VerusErasureCtxt for THIR modification pass")
-        .clone()
-}
-
 pub(crate) fn get_verus_erasure_ctxt_option(
     local_def_id: LocalDefId,
 ) -> Option<Arc<VerusErasureCtxt>> {
@@ -365,7 +350,6 @@ impl GhostDrops {
 /// Per-body context (i.e., one for each function or closure).
 pub(crate) struct VerusThirBuildCtxt {
     pub(crate) ctxt: Option<Arc<VerusErasureCtxt>>,
-    closure_overrides: HashMap<LocalDefId, ClosureOverrides>,
     pub(crate) do_time_travel_prevention: bool,
     pub(crate) guard_pattern_vars: Vec<Vec<LocalVarId>>,
     pub(crate) local_invariants: Vec<usize>,
@@ -390,7 +374,6 @@ impl VerusThirBuildCtxt {
         if full_erasure.is_some() {
             return VerusThirBuildCtxt {
                 ctxt: None,
-                closure_overrides: HashMap::new(),
                 do_time_travel_prevention: false,
                 guard_pattern_vars: vec![],
                 local_invariants: vec![],
@@ -430,7 +413,6 @@ impl VerusThirBuildCtxt {
 
         VerusThirBuildCtxt {
             ctxt: ctxt,
-            closure_overrides: HashMap::new(),
             do_time_travel_prevention,
             guard_pattern_vars: vec![],
             local_invariants: vec![],
@@ -939,46 +921,6 @@ pub(crate) fn erase_body<'tcx>(
     }
 }
 
-pub(crate) fn erase_closure_body_for_closure_captures<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    local_def_id: LocalDefId,
-) -> bool {
-    let fn_def_id = enclosing_fn_local_def_id(tcx, local_def_id);
-    let erasure_ctxt = get_verus_erasure_ctxt(fn_def_id);
-    match erasure_ctxt.bodies.get(&local_def_id) {
-        Some(BodyErasure { erase_body: _, erase_absolutely, ret_spec: _ }) => *erase_absolutely,
-        None => false,
-    }
-}
-
-pub(crate) static ATOMIC_CLOSURE_CAPTURE_SHADOW: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn erase_var_for_closure_captures<'tcx>(tcx: TyCtxt<'tcx>, hir_id: HirId) -> bool {
-    let parent_owner_id = tcx.hir_get_parent_item(hir_id);
-    let fn_def_id = parent_owner_id.def_id;
-
-    let erasure_ctxt = get_verus_erasure_ctxt(fn_def_id);
-    let capture_shadow = ATOMIC_CLOSURE_CAPTURE_SHADOW.load(Ordering::SeqCst);
-    if capture_shadow {
-        matches!(erasure_ctxt.locals.get(&hir_id), Some(VarErasure::Erase))
-    } else {
-        matches!(erasure_ctxt.locals.get(&hir_id), Some(VarErasure::Erase | VarErasure::Shadow))
-    }
-}
-
-pub(crate) fn erase_binder_for_closure_captures<'tcx>(tcx: TyCtxt<'tcx>, hir_id: HirId) -> bool {
-    let parent_owner_id = tcx.hir_get_parent_item(hir_id);
-    let fn_def_id = parent_owner_id.def_id;
-
-    let erasure_ctxt = get_verus_erasure_ctxt(fn_def_id);
-    let capture_shadow = ATOMIC_CLOSURE_CAPTURE_SHADOW.load(Ordering::SeqCst);
-    if capture_shadow {
-        matches!(erasure_ctxt.binders.get(&hir_id), Some(VarErasure::Erase))
-    } else {
-        matches!(erasure_ctxt.binders.get(&hir_id), Some(VarErasure::Erase | VarErasure::Shadow))
-    }
-}
-
 /// Remove all ghost-variable binders from the pattern
 pub(crate) fn erase_pat<'tcx>(cx: &mut ThirBuildCx<'tcx>, pat: Box<Pat<'tcx>>) -> Box<Pat<'tcx>> {
     let Some(erasure_ctxt) = cx.verus_ctxt.ctxt.clone() else {
@@ -1419,188 +1361,181 @@ fn erase_arm_for_pattern_checking<'tcx>(
 
 /*////// Closures
 
-Welcome to closure handling.
+The capture set of a closure is computed during type-checking (in rustc_hir_typeck), since it
+influences the closure's type. The rustc_hir_typeck fork computes the capture set without
+"pure spec code" (e.g., `assert(...)` or `requires(...)`; see `pure_spec_fns` in
+identify_ghost_code), so a variable that is only used in pure spec code isn't captured.
+Pure spec code is erased entirely (see `CallErasure::EraseTree`), so the closure body never
+refers to such a variable. (Variables used by other ghost code, e.g., `let ghost a = b;`,
+are still captured.)
 
-The tricky thing about closures is that erasure might change the *capture set* for the closure.
-For example, if we have:
-
-|| {
-    proof { assert(foo(x)); }
-    let y = &x.a;
-}
-
-then Rust would ordinarily infer a capture set of { MOVE x }. Whereas what we actually want,
-i.e., post-erasure, is the capture set of { REF x.a }.
-
-To make matters worse, Rust computes the capture set *during type checking*
-(i.e., in rustc_hir_typeck). This is because the capture set influences the types:
-the types of captured variables all go into the closure type, which then influences
-marker traits, FnOnce/FnMut/Fn, etc.
-
-See:
-
- - https://doc.rust-lang.org/beta/nightly-rustc/rustc_middle/ty/struct.ClosureArgs.html
-
-Now, we're going to just leave the types as-is since changing them at this point is basically
-impossible. That means if Rust decides the closure needs to capture a variable which is !Sync,
-and then Verus decides it doesn't really need to be captured, then ... oh well.
-
-However, we still want to make sure variables used in ghost code don't affect *lifetime checking*.
-So we need to do two things:
-
- 1. Compute the "post-erasure" capture set. (We'll call this the "Verus capture set" in contrast
-    to the "Rust capture set"
-
- 2. Generate well-formed THIR/MIR that uses the Verus capture set instead of the Rust capture set.
-
-Both of these things are somewhat nontrivial.
+However, for time-travel prevention (see verus_time_travel_prevention.rs), the places used by
+the closure's pure spec code (the "spec captures", computed by the typeck fork) still need to
+be checked against their shadow variables. Inside the closure, shadow uses of captured variables
+aren't emitted. Instead, for each spec capture that isn't covered by an actual capture,
+we emit a shadow use at the point where the closure is created.
 */
 
-// Step 1: Get the Verus capture set
-pub(crate) fn get_closure_captures_accounting_for_ghost<'tcx>(
+/// Add shadow uses for the spec captures of a closure (see above) after the closure expression
+pub(crate) fn closure_shadow_uses<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
     closure_expr: &'tcx hir::Expr<'tcx>,
     closure_def_id: LocalDefId,
-    capture_shadow: bool,
-) -> (
-    &'tcx rustc_middle::ty::List<&'tcx CapturedPlace<'tcx>>,
-    Vec<Ty<'tcx>>,
-    Vec<(rustc_middle::hir::place::Place<'tcx>, rustc_middle::mir::FakeReadCause, HirId)>,
-) {
+    kind: ExprKind<'tcx>,
+) -> ExprKind<'tcx> {
+    if !cx.verus_ctxt.do_time_travel_prevention {
+        return kind;
+    }
+    let Some(erasure_ctxt) = cx.verus_ctxt.ctxt.clone() else {
+        return kind;
+    };
+    let Some(spec_captures) = identify_ghost_code::get_closure_spec_captures(closure_def_id) else {
+        return kind;
+    };
     let tcx = cx.tcx;
-
-    ATOMIC_CLOSURE_CAPTURE_SHADOW.store(capture_shadow, Ordering::SeqCst);
-    let capture_results = crate::upvar::compute_captures_accounting_for_ghost(
-        tcx,
-        cx.typing_env.param_env,
+    let captures = tcx.closure_captures(closure_def_id);
+    let mut shadow_uses = vec![];
+    for spec_capture in spec_captures.iter() {
+        let var_hir_id = spec_capture.var_hir_id;
+        if cx.is_upvar(var_hir_id) || crate::verus_expr::is_bound_via_pattern_guard(cx, var_hir_id)
+        {
+            // (handled by the enclosing closure, or not applicable)
+            continue;
+        }
+        if matches!(erasure_ctxt.binders.get(&var_hir_id), Some(VarErasure::Erase)) {
+            // A spec variable has no shadow variable
+            continue;
+        }
+        if captures.iter().any(|captured| place_covers_spec_capture(&captured.place, spec_capture))
+        {
+            continue;
+        }
+        let place = spec_capture_to_place(cx, closure_def_id, spec_capture);
+        let place_expr = cx.convert_captured_hir_place(closure_expr, place);
+        let place_expr = cx.thir.exprs.push(place_expr);
+        if let Some(shadow_place) = crate::verus_time_travel_prevention::shadow_place(
+            cx,
+            closure_expr.hir_id,
+            closure_expr.span,
+            place_expr,
+        ) {
+            shadow_uses.push(crate::verus_time_travel_prevention::shadow_use_expr(
+                cx,
+                closure_expr,
+                shadow_place,
+            ));
+        }
+    }
+    let ty = cx.typeck_results.expr_ty(closure_expr);
+    crate::verus_time_travel_prevention::insert_exprs_after_kind(
+        cx,
+        kind,
+        ty,
+        shadow_uses,
         closure_expr,
-        closure_def_id,
-        cx.typeck_results,
-    );
-
-    let closure_min_captures = capture_results.closure_min_captures;
-    let closure_min_captures = Box::leak(Box::new(closure_min_captures));
-    let closure_min_captures = closure_min_captures.values().flat_map(|v| v.iter());
-
-    let captures = tcx.mk_captures_from_iter(closure_min_captures);
-
-    (captures, capture_results.upvar_tys, capture_results.fake_reads)
+    )
 }
 
-/*
-Generating the THIR using the Verus capture set:
-
-Normally what happens, is that we pass the captures as arguments to the closure expression.
-e.g., if the closure captures x.a by reference, then we'd pass &x.a as an argument.
-We're in the situation where the closure expression expects certain arguments (determined
-by its type, which is pre-determined by the Rust capture set), but the arguments we *want*
-to pass in are determined by the Verus capture set.
-
-We only want to lifetime-check this code, not run it, which simplifies our work greatly.
-This allows us to create nonsense conversions that aren't implementable as long as they have
-the right type signature.
-
-However, it's important that this coercion propagates lifetime variables correctly.
-So for example if the Rust capture set is { t: T<'a> }
-and the Verus capture set is { t: T<'a> }, we need to make
-sure these are actually hooked up to each other, and that we aren't just coercing from
-T<'a> to T<'b> for some other lifetime <'b>.
-
-This gets more complicated when we consider projections. Maybe Rust captures { t: T<'a> } while
-Verus captures something more precise, { t.a: S<'a> }. This isn't difficult to handle because
-we can substitute args to compute the type of the projections.
-
-Now, the gist of what we're going to do is:
- - Make a fake function with a synthesized type signature which
-   is quantified over some lifetime variables
- - Pass all the Verus-captures as input to the function
- - Take the output of that function call and pass it to the closure.
-
-Again, we don't need to implement the function, we just need the desired signature and
-then we can conjure the function out of nowhere.
-
-There are a few annoying corner cases. The main one is when the Verus capture set contains a reference
-that the Rust capture doesn't contain. For example:
-
-|| {
-    proof { assert(foo(x)); }
-    let y = &x;
+/// Is the spec capture covered by (i.e., inside of) the given captured place?
+fn place_covers_spec_capture<'tcx>(place: &Place<'tcx>, spec_capture: &SpecCapture) -> bool {
+    let PlaceBase::Upvar(upvar_id) = place.base else {
+        return false;
+    };
+    upvar_id.var_path.hir_id == spec_capture.var_hir_id
+        && place.projections.len() <= spec_capture.projections.len()
+        && place.projections.iter().zip(spec_capture.projections.iter()).all(|(p, q)| {
+            match (p.kind, q) {
+                (ProjectionKind::Deref, SpecCaptureProjection::Deref) => true,
+                (ProjectionKind::Field(f1, v1), SpecCaptureProjection::Field(f2, v2)) => {
+                    f1 == *f2 && v1 == *v2
+                }
+                _ => false,
+            }
+        })
 }
 
-Rust capture set: { MOVE x }
-Verus capture set: { REF x }
-
-Thus, we need to coerce &x of type &T to type T. The problem is that &x has a lifetime variable
-(&'a x) that has nowhere to go. To resolve this, we make sure every closure always captures
-at least one variable with a lifetime parameter. We call this the "dummy capture". Specifically,
-the syntax macro encodes the closure like this:
-
-```
-{
-    let _verus_internal_dummy_capture = ::builtin::dummy_capture_new();
-    || {
-        ::builtin::dummy_capture_consume(_verus_internal_dummy_capture);
-        // ...
-    }
-}
-```
-
-The _verus_internal_dummy_capture has type DummyCapture<'a>. Thus, we can always map the
-lifetime variable of the reference to some lifetime parameter that the closure is bounded by,
-which then makes sure the reference does actually outlive the closure.
-
-So if we take this example again:
-
-```
-{
-    let _verus_internal_dummy_capture = ::builtin::dummy_capture_new();
-    || {
-        ::builtin::dummy_capture_consume(_verus_internal_dummy_capture);
-        proof { assert(foo(x)); }
-        let y = &x;
-    }
-}
-```
-
-The Rust capture set will be [ MOVE _verus_internal_dummy_capture, MOVE x ] while
-the Verus capture set will be [ REF x ]. If x has type T<'b>, then we're going to synthesize
-a coercion function:
-
-MAGIC_COERCION: for<'a, 'b> (&'a T<'b>) -> (DummyCapture<'a>, T<'b>)
-
-It may seem a little dodgy that we lose the implict ('b: 'a) bound as a result of splitting up the
-&'a T<'b> type. However, this is actually fine, since there is no way to "destruct" the closure
-or access its innards except from within, and this requires all its type variables to be live
-(i.e., both 'a and 'b').
-
-Now, the resulting THIR looks like this:
-
-```
-{
-    let _tmp = MAGIC_COERCION(&x);
-    CLOSURE(_tmp.0, _tmp.1)
-}
-```
-
-(We reuse the _verus_internal_dummy_capture local ID in the _tmp variable for convenience,
-but of course this variable is going to have a different type than the original source.)
-*/
-
-type ClosureOverrides = (Box<[ExprId]>, Vec<(ExprId, FakeReadCause, HirId)>);
-
-pub(crate) fn set_override_closure_kind<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    local_def_id: LocalDefId,
-    overrides: ClosureOverrides,
-) {
-    cx.verus_ctxt.closure_overrides.insert(local_def_id, overrides);
-}
-
-pub(crate) fn get_override_closure_kind<'tcx>(
+/// The (typed) captured place for the given spec capture
+fn spec_capture_to_place<'tcx>(
     cx: &ThirBuildCx<'tcx>,
-    local_def_id: LocalDefId,
-) -> Option<ClosureOverrides> {
-    cx.verus_ctxt.closure_overrides.get(&local_def_id).cloned()
+    closure_def_id: LocalDefId,
+    spec_capture: &SpecCapture,
+) -> Place<'tcx> {
+    let tcx = cx.tcx;
+    let base_ty = cx.typeck_results.node_type(spec_capture.var_hir_id);
+    let mut ty = base_ty;
+    let mut projections = vec![];
+    for proj in spec_capture.projections.iter() {
+        let kind = match proj {
+            SpecCaptureProjection::Deref => ProjectionKind::Deref,
+            SpecCaptureProjection::Field(field, variant) => ProjectionKind::Field(*field, *variant),
+        };
+        let next_ty = apply_projection(tcx, &Projection { ty, kind }, ty);
+        ty = tcx
+            .try_normalize_erasing_regions(cx.typing_env, Unnormalized::new_wip(next_ty))
+            .unwrap_or(next_ty);
+        projections.push(Projection { ty, kind });
+    }
+    Place {
+        base_ty,
+        base: PlaceBase::Upvar(rustc_middle::ty::UpvarId::new(
+            spec_capture.var_hir_id,
+            closure_def_id,
+        )),
+        projections,
+    }
+}
+
+pub(crate) fn apply_projection<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    projection: &Projection<'tcx>,
+    ty: Ty<'tcx>,
+) -> Ty<'tcx> {
+    match &projection.kind {
+        ProjectionKind::Deref => match ty.kind() {
+            TyKind::Ref(_, ty, _) => *ty,
+            TyKind::Adt(adt, args) if Some(adt.did()) == tcx.lang_items().owned_box() => {
+                args[0].as_type().unwrap()
+            }
+            _ => {
+                panic!("apply_projection: unexpected type");
+            }
+        },
+        ProjectionKind::Field(field_idx, variant_idx) => match ty.kind() {
+            TyKind::Tuple(tys) => tys[field_idx.as_usize()],
+            TyKind::Adt(adt, args) =>
+            // TODO(1.97.1): do we need to normalize here?
+            {
+                adt.variant(*variant_idx).fields[*field_idx].ty(tcx, args).skip_normalization()
+            }
+            _ => {
+                panic!("apply_projection: unexpected type");
+            }
+        },
+        _ => {
+            panic!("apply_projection: unexpected projection");
+        }
+    }
+}
+
+/// Generate a fake function call by using 'erased_ghost_value' to create the *function*
+/// then call the function.
+pub(crate) fn make_fake_call_kind<'tcx>(
+    cx: &mut ThirBuildCx<'tcx>,
+    erasure_ctxt: &VerusErasureCtxt,
+    hir_id: HirId,
+    span: Span,
+    fn_ty: Ty<'tcx>,
+    args: Vec<ExprId>,
+) -> ExprKind<'tcx> {
+    let f = erased_ghost_value(cx, erasure_ctxt, hir_id, span, fn_ty);
+
+    ExprKind::Call {
+        ty: fn_ty,
+        fun: f,
+        args: args.into_boxed_slice(),
+        from_hir_call: false,
+        fn_span: span,
+    }
 }
 
 // Utilities to replace Region::ReErased with bound regions
@@ -1650,444 +1585,6 @@ impl<'tcx> TypeFolder<TyCtxt<'tcx>> for ReErasedReplacer<'tcx> {
             }
             _ => r,
         }
-    }
-}
-
-enum VerusCaptureKind<'tcx> {
-    DummyCapture,
-    ArgToMagicFn,
-    FakeRead((Place<'tcx>, FakeReadCause, HirId)),
-}
-
-/// Create the type signature of the 'magic coercion function' described above
-fn mk_closure_magic_coercion_fn<'tcx, 'a>(
-    tcx: TyCtxt<'tcx>,
-    rust_captured_places: &[&CapturedPlace<'tcx>],
-    verus_captured_places: &[&CapturedPlace<'tcx>],
-    rust_fake_reads: &Vec<(Place<'tcx>, FakeReadCause, HirId)>,
-    expected_tys: &[Ty<'tcx>],
-    upvar_dc_idx: usize,
-    ty_dc_idx: usize,
-) -> (Ty<'tcx>, Vec<VerusCaptureKind<'tcx>>) {
-    // The general form of the type signature is going to be
-    // for<'a, 'b, ...> fn(A, B, ...) -> (X, Y, ...)
-    // where the inputs corresponds to Verus captures (minus the DummyCapture)
-    // and the outputs correspond to Rust captures
-
-    // Go through the types of each Rust capture and replace free region variables
-    // with bound variables.
-    let mut replacer = ReErasedReplacer::new(tcx);
-    let mut output_tys = vec![];
-    for ty in expected_tys.iter() {
-        let t = ty.fold_with(&mut replacer);
-        output_tys.push(t);
-    }
-
-    // As explained above, we may need to use the lifetime variable of the dummy capture argument
-    let dc_default_region = match output_tys[ty_dc_idx].kind() {
-        TyKind::Ref(region, _, _) => *region,
-        TyKind::Adt(_, args) => args[0].as_region().unwrap(),
-        _ => panic!("ty_dc_idx should have given DummyCapture type"),
-    };
-
-    let mut input_tys = vec![];
-    let mut kinds = vec![];
-    for (i, verus_captured_place) in verus_captured_places.iter().enumerate() {
-        if i == upvar_dc_idx {
-            kinds.push(VerusCaptureKind::DummyCapture);
-            continue;
-        }
-
-        // For each input, find the corresponding output, which should be some ancestor.
-        // E.g., if the input is `x.a.b.c`, the corresponding output might be `x.a`.
-        //
-        // Since Verus captures can only be more precise than Rust captures, the corresponding
-        // Rust capture should always exist UNLESS it was a fake read in the Rust capture set.
-
-        let idx_opt = rust_captured_places.iter().position(|rust_captured_place| {
-            is_ancestor(&rust_captured_place.place, &verus_captured_place.place)
-        });
-        if let Some(idx) = idx_opt {
-            // Case: we found the ancestor in the capture set
-
-            let output_ty = output_tys[idx];
-            let rust_captured_place = &rust_captured_places[idx];
-
-            // Now apply the projections to get the input type.
-
-            let output_uses_ref = match rust_captured_place.info.capture_kind {
-                UpvarCapture::ByRef(_borrow_kind) => true,
-                _ => false,
-            };
-            let (output_ty_no_ref, region_opt) = if output_uses_ref {
-                match output_ty.kind() {
-                    TyKind::Ref(r, t, _mutability) => (*t, Some(*r)),
-                    _ => panic!("Expected type to be a reference"),
-                }
-            } else {
-                (output_ty, None)
-            };
-
-            let mut input_ty = output_ty_no_ref;
-            for proj in verus_captured_place.place.projections
-                [rust_captured_place.place.projections.len()..]
-                .iter()
-            {
-                input_ty = apply_projection(tcx, proj, input_ty);
-            }
-
-            let input_ty = match &verus_captured_place.info.capture_kind {
-                UpvarCapture::ByValue | UpvarCapture::ByUse => input_ty,
-                UpvarCapture::ByRef(kind) => {
-                    let region = match region_opt {
-                        Some(r) => r,
-                        None => dc_default_region,
-                    };
-                    Ty::new_ref(tcx, region, input_ty, kind.to_mutbl_lossy())
-                }
-            };
-
-            kinds.push(VerusCaptureKind::ArgToMagicFn);
-            input_tys.push(input_ty);
-        } else {
-            // Case: we didn't find any ancestor in the capture set.
-            // In this case there should be a fake read from the Rust capture set.
-
-            // Check this assumption:
-            let found_fake_read = rust_fake_reads
-                .iter()
-                .position(|(place, _, _)| is_ancestor(place, &verus_captured_place.place));
-            if found_fake_read.is_none() {
-                panic!(
-                    "Verus captured place doesn't correspond to Rust captured place or fake read"
-                );
-            }
-            let idx = found_fake_read.unwrap();
-            let (_, cause, hir_id) = rust_fake_reads[idx];
-
-            kinds.push(VerusCaptureKind::FakeRead((
-                verus_captured_place.place.clone(),
-                cause,
-                hir_id,
-            )));
-        }
-    }
-
-    // Wrap it all up into a FnPtr type
-
-    let output_ty = Ty::new_tup(tcx, &output_tys);
-    let inputs_and_output =
-        tcx.mk_type_list_from_iter(input_tys.iter().cloned().chain(std::iter::once(output_ty)));
-
-    let mut bound_var_kinds = vec![];
-    for _i in 0..replacer.current_var {
-        bound_var_kinds.push(BoundVariableKind::Region(BoundRegionKind::Anon));
-    }
-    let bound_var_kinds = tcx.mk_bound_variable_kinds(&bound_var_kinds);
-
-    let fnty = tcx.mk_ty_from_kind(TyKind::FnPtr(
-        Binder::bind_with_vars(rustc_middle::ty::FnSigTys { inputs_and_output }, bound_var_kinds),
-        rustc_middle::ty::FnHeader {
-            fn_sig_kind: FnSigKind::new(
-                rustc_abi::ExternAbi::Rust,
-                rustc_hir::Safety::Safe,
-                false,
-                None,
-                input_tys.len(),
-            )
-            .expect("valid signature"),
-        },
-    ));
-
-    (fnty, kinds)
-}
-
-pub(crate) fn apply_projection<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    projection: &Projection<'tcx>,
-    ty: Ty<'tcx>,
-) -> Ty<'tcx> {
-    match &projection.kind {
-        ProjectionKind::Deref => match ty.kind() {
-            TyKind::Ref(_, ty, _) => *ty,
-            TyKind::Adt(adt, args) if Some(adt.did()) == tcx.lang_items().owned_box() => {
-                args[0].as_type().unwrap()
-            }
-            _ => {
-                panic!("apply_projection: unexpected type");
-            }
-        },
-        ProjectionKind::Field(field_idx, variant_idx) => match ty.kind() {
-            TyKind::Tuple(tys) => tys[field_idx.as_usize()],
-            TyKind::Adt(adt, args) =>
-            // TODO(1.97.1): do we need to normalize here?
-            {
-                adt.variant(*variant_idx).fields[*field_idx].ty(tcx, args).skip_normalization()
-            }
-            _ => {
-                panic!("apply_projection: unexpected type");
-            }
-        },
-        _ => {
-            panic!("apply_projection: unexpected projection");
-        }
-    }
-}
-
-fn is_ancestor<'tcx>(p1: &Place<'tcx>, p2: &Place<'tcx>) -> bool {
-    let Place { base_ty: _, base: b1, projections: proj1 } = p1;
-    let Place { base_ty: _, base: b2, projections: proj2 } = p2;
-    b1 == b2 && proj1.len() <= proj2.len() && proj1[..] == proj2[..proj1.len()]
-}
-
-fn captures_subtract<'tcx>(
-    c1: &'tcx rustc_middle::ty::List<&'tcx CapturedPlace<'tcx>>,
-    c2: &'tcx rustc_middle::ty::List<&'tcx CapturedPlace<'tcx>>,
-) -> Vec<&'tcx CapturedPlace<'tcx>> {
-    let mut v = vec![];
-    for c in c1.iter() {
-        if !c2.iter().any(|d| is_ancestor(&d.place, &c.place)) {
-            v.push(c);
-        }
-    }
-    v
-}
-
-pub(crate) fn possibly_handle_complex_closure_block<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    block: &'tcx hir::Block<'tcx>,
-) -> Option<BlockId> {
-    // Check if this block has the form
-    // { let _verus_internal_dummy_capture = ::builtin::dummy_capture_new(); || { ... } }
-
-    let Some(erasure_ctxt) = cx.verus_ctxt.ctxt.clone() else {
-        return None;
-    };
-
-    if !(block.stmts.len() == 1 && block.expr.is_some()) {
-        return None;
-    }
-    let rustc_hir::StmtKind::Let(let_stmt) = &block.stmts[0].kind else {
-        return None;
-    };
-    let Some(let_stmt_init) = &let_stmt.init else {
-        return None;
-    };
-
-    let let_ty = cx.typeck_results.expr_ty(let_stmt_init);
-    if !ty_is_dummy_capture(&erasure_ctxt, let_ty) {
-        return None;
-    }
-
-    let expr = get_closure_expr(&block.expr.unwrap());
-    let rustc_hir::ExprKind::Closure(_closure) = &expr.kind else {
-        return None;
-    };
-
-    let tcx = cx.tcx;
-
-    let closure_ty = cx.typeck_results.expr_ty(expr);
-    let (def_id, args, _movability) = match *closure_ty.kind() {
-        ty::Closure(def_id, args) => (def_id, UpvarArgs::Closure(args), None),
-        ty::Coroutine(def_id, args) => {
-            (def_id, UpvarArgs::Coroutine(args), Some(tcx.coroutine_movability(def_id)))
-        }
-        ty::CoroutineClosure(def_id, args) => (def_id, UpvarArgs::CoroutineClosure(args), None),
-        _ => {
-            panic!("closure expr w/o closure type: {:?}", closure_ty);
-        }
-    };
-    let def_id = def_id.expect_local();
-
-    // generate the coercion
-
-    let rust_closure_captures = cx.tcx.closure_captures(def_id);
-    let emp = vec![];
-    let rust_fake_reads = cx.typeck_results.closure_fake_reads.get(&def_id).unwrap_or(&emp);
-    let rust_upvar_tys = args.upvar_tys();
-
-    let (verus_closure_captures, verus_upvar_tys, verus_fake_reads) =
-        crate::verus::get_closure_captures_accounting_for_ghost(cx, expr, def_id, false);
-
-    let mut stmts = vec![];
-
-    if cx.verus_ctxt.do_time_travel_prevention {
-        // Compute all captures *including* shadow captures. For any place which is
-        // shadow-captured but not actually captured, we emit an extra use here.
-        let (verus_closure_captures_shadow, _verus_upvar_tys_shadow, _verus_fake_reads_shadow) =
-            crate::verus::get_closure_captures_accounting_for_ghost(cx, expr, def_id, true);
-        let verus_closure_captures_shadow =
-            captures_subtract(&verus_closure_captures_shadow, &verus_closure_captures);
-        for capt in verus_closure_captures_shadow.iter() {
-            let var_hir_id = match capt.place.base {
-                crate::expr_use_visitor::PlaceBase::Upvar(upvar_id) => upvar_id.var_path.hir_id,
-                _ => panic!("Verus internal error: Expected an Upvar"),
-            };
-            if cx.is_upvar(var_hir_id) {
-                continue;
-            }
-            if crate::verus_expr::is_bound_via_pattern_guard(cx, var_hir_id) {
-                continue;
-            }
-            let place_expr = cx.convert_captured_hir_place(expr, capt.place.clone());
-            let place_expr = cx.thir.exprs.push(place_expr);
-            let shadow_place = crate::verus_time_travel_prevention::shadow_place(
-                cx,
-                expr.hir_id,
-                expr.span,
-                place_expr,
-            );
-            if let Some(shadow_place) = shadow_place {
-                stmts.push(crate::verus_time_travel_prevention::shadow_use_stmt(
-                    cx,
-                    &erasure_ctxt,
-                    expr,
-                    shadow_place,
-                ));
-            }
-        }
-    }
-
-    assert!(verus_fake_reads.len() == 0);
-
-    let verus_upvars = verus_closure_captures
-        .iter()
-        .zip_eq(verus_upvar_tys.iter())
-        .map(|(captured_place, ty)| {
-            let upvars = cx.capture_upvar(expr, captured_place, *ty);
-            cx.thir.exprs.push(upvars)
-        })
-        .collect::<Vec<_>>();
-
-    let upvar_dc_idx = get_upvar_dummy_capture_idx(cx, &erasure_ctxt, &verus_upvars);
-    let ty_dc_idx = get_ty_dummy_capture_idx(&erasure_ctxt, rust_upvar_tys);
-
-    let (coercion_fn_ty, verus_capture_kinds) = mk_closure_magic_coercion_fn(
-        cx.tcx,
-        rust_closure_captures,
-        verus_closure_captures,
-        rust_fake_reads,
-        &rust_upvar_tys,
-        upvar_dc_idx,
-        ty_dc_idx,
-    );
-
-    let mut magic_fn_args = vec![];
-    let mut verus_fake_reads_final = vec![];
-    for (i, k) in verus_capture_kinds.iter().enumerate() {
-        match k {
-            VerusCaptureKind::DummyCapture => {}
-            VerusCaptureKind::ArgToMagicFn => {
-                magic_fn_args.push(verus_upvars[i]);
-            }
-            VerusCaptureKind::FakeRead((place, cause, hir_id)) => {
-                let expr = cx.convert_captured_hir_place(expr, place.clone());
-                let fake_read = (cx.thir.exprs.push(expr), *cause, *hir_id);
-                verus_fake_reads_final.push(fake_read);
-            }
-        }
-    }
-
-    let rust_upvar_tys_tuple = Ty::new_tup(tcx, &rust_upvar_tys);
-    let call_result = make_fake_call(
-        cx,
-        &erasure_ctxt,
-        expr.hir_id,
-        expr.span,
-        coercion_fn_ty,
-        magic_fn_args,
-        rust_upvar_tys_tuple,
-    );
-    let (dc_id, stmt) = make_let(cx, &block.stmts[0], block.hir_id.local_id, call_result);
-
-    let mut forged_upvars = vec![];
-    for i in 0..rust_upvar_tys.len() {
-        forged_upvars.push(make_dc_tuple_index(
-            cx,
-            expr.span,
-            expr.hir_id,
-            rust_upvar_tys_tuple,
-            rust_upvar_tys[i],
-            dc_id,
-            i,
-        ));
-    }
-
-    // Store the computed ClosureKind in a map, then recurse.
-    // The walk will pick up the new ClosureKind when we get there
-    set_override_closure_kind(
-        cx,
-        def_id,
-        (forged_upvars.into_boxed_slice(), verus_fake_reads_final),
-    );
-    let expr = cx.mirror_expr(block.expr.unwrap());
-
-    stmts.push(stmt);
-    let block = Block {
-        targeted_by_break: false,
-        region_scope: region::Scope {
-            local_id: block.hir_id.local_id,
-            data: region::ScopeData::Node,
-        },
-        span: block.span,
-        stmts: stmts.into_boxed_slice(),
-        expr: Some(expr),
-        safety_mode: BlockSafety::Safe,
-    };
-
-    Some(cx.thir.blocks.push(block))
-}
-
-pub(crate) fn get_closure_expr<'tcx>(e: &'tcx hir::Expr<'tcx>) -> &'tcx hir::Expr<'tcx> {
-    // NOTE: We expect every closuse to have exactly this form:
-    //
-    // {
-    //     let _verus_internal_dummy_capture = ::builtin::dummy_capture_new();
-    //     || { ... }
-    // }
-    //
-    // This function is invoked when we detect the capture dummy, and tries
-    // to find the corresponding closure expression. If there are any other
-    // statements in the block, this function will fail.
-
-    match &e.kind {
-        hir::ExprKind::Closure(_) => e,
-        hir::ExprKind::Call(_f, args) => get_closure_expr(&args[0]),
-        _ => panic!("get_closure_expr failed"),
-    }
-}
-
-/// Generate a fake function call by using 'erased_ghost_value' to create the *function*
-/// then call the function.
-pub(crate) fn make_fake_call<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    erasure_ctxt: &VerusErasureCtxt,
-    hir_id: HirId,
-    span: Span,
-    fn_ty: Ty<'tcx>,
-    args: Vec<ExprId>,
-    result_ty: Ty<'tcx>,
-) -> ExprId {
-    let kind = make_fake_call_kind(cx, erasure_ctxt, hir_id, span, fn_ty, args);
-    expr_id_from_kind(cx, kind, hir_id, span, result_ty)
-}
-
-pub(crate) fn make_fake_call_kind<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    erasure_ctxt: &VerusErasureCtxt,
-    hir_id: HirId,
-    span: Span,
-    fn_ty: Ty<'tcx>,
-    args: Vec<ExprId>,
-) -> ExprKind<'tcx> {
-    let f = erased_ghost_value(cx, erasure_ctxt, hir_id, span, fn_ty);
-
-    ExprKind::Call {
-        ty: fn_ty,
-        fun: f,
-        args: args.into_boxed_slice(),
-        from_hir_call: false,
-        fn_span: span,
     }
 }
 
@@ -2176,123 +1673,6 @@ pub(crate) fn shr_ref_struct_wrap<'tcx>(
         erased_fn_ty,
     );
     call
-}
-
-pub(crate) fn make_let<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    stmt: &rustc_hir::Stmt,
-    block_id: hir::ItemLocalId,
-    e: ExprId,
-) -> (LocalVarId, StmtId) {
-    let hir::StmtKind::Let(let_stmt) = &stmt.kind else {
-        panic!("expected Let");
-    };
-    let ident = match &let_stmt.pat.kind {
-        hir::PatKind::Binding(_, _, ident, _) => ident,
-        _ => panic!("expected Binding"),
-    };
-
-    let ty = cx.thir.exprs[e].ty;
-    let var = LocalVarId(let_stmt.pat.hir_id);
-    let pattern = Box::new(Pat {
-        ty: ty,
-        span: stmt.span,
-        kind: PatKind::Binding {
-            name: ident.name,
-            mode: rustc_hir::BindingMode(rustc_hir::ByRef::No, Mutability::Not),
-            var,
-            ty,
-            subpattern: None,
-            is_primary: true,
-            is_shorthand: false,
-        },
-        extra: None,
-    });
-
-    let remainder_scope = region::Scope {
-        local_id: block_id,
-        data: region::ScopeData::Remainder(region::FirstStatementIndex::new(0)),
-    };
-    let stmt = Stmt {
-        kind: StmtKind::Let {
-            hir_id: let_stmt.hir_id,
-            remainder_scope,
-            init_scope: region::Scope {
-                local_id: stmt.hir_id.local_id,
-                data: region::ScopeData::Node,
-            },
-            pattern,
-            initializer: Some(e),
-            else_block: None,
-            span: stmt.span,
-        },
-    };
-    let stmt = cx.thir.stmts.push(stmt);
-    (var, stmt)
-}
-
-pub(crate) fn make_dc_tuple_index<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    span: Span,
-    hir_id: HirId,
-    tup_ty: Ty<'tcx>,
-    my_ty: Ty<'tcx>,
-    id: LocalVarId,
-    idx: usize,
-) -> ExprId {
-    let kind = ExprKind::VarRef { id };
-    let e = expr_id_from_kind(cx, kind, hir_id, span, tup_ty);
-
-    let kind = ExprKind::Field {
-        lhs: e,
-        variant_index: rustc_abi::VariantIdx::from_usize(0),
-        name: rustc_abi::FieldIdx::from_usize(idx),
-    };
-    expr_id_from_kind(cx, kind, hir_id, span, my_ty)
-}
-
-fn ty_is_dummy_capture<'tcx>(erasure_ctxt: &VerusErasureCtxt, ty: Ty<'tcx>) -> bool {
-    match ty.kind() {
-        TyKind::Adt(adt_def, _) => {
-            if adt_def.did() == erasure_ctxt.dummy_capture_struct_def_id {
-                return true;
-            }
-        }
-        _ => {}
-    }
-    false
-}
-
-fn ty_is_dummy_capture_or_ref<'tcx>(erasure_ctxt: &VerusErasureCtxt, ty: Ty<'tcx>) -> bool {
-    let ty = match ty.kind() {
-        TyKind::Ref(_region, ty, _mutability) => *ty,
-        _ => ty,
-    };
-    ty_is_dummy_capture(erasure_ctxt, ty)
-}
-
-fn get_upvar_dummy_capture_idx<'tcx>(
-    cx: &ThirBuildCx<'tcx>,
-    erasure_ctxt: &VerusErasureCtxt,
-    upvars: &Vec<ExprId>,
-) -> usize {
-    for i in 0..upvars.len() {
-        let ty = cx.thir.exprs[upvars[i]].ty;
-        if ty_is_dummy_capture_or_ref(erasure_ctxt, ty) {
-            return i;
-        }
-    }
-    panic!("MISSING DummyCapture (upvar)");
-}
-
-fn get_ty_dummy_capture_idx<'tcx>(erasure_ctxt: &VerusErasureCtxt, tys: &'tcx [Ty<'tcx>]) -> usize {
-    for i in 0..tys.len() {
-        let ty = tys[i];
-        if ty_is_dummy_capture_or_ref(erasure_ctxt, ty) {
-            return i;
-        }
-    }
-    panic!("MISSING DummyCapture (ty)");
 }
 
 /*////// Full erasure (see FullErasureCtxt) */

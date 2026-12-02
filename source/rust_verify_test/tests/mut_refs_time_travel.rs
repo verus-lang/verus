@@ -447,7 +447,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_spec_borrowed(err, "y")
+        // (y is captured, since `let ghost j = y;` isn't pure spec code)
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
 }
 
 test_verify_one_file_with_options! {
@@ -503,7 +504,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {
@@ -540,7 +542,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {
@@ -559,7 +562,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {

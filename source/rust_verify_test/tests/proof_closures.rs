@@ -1294,6 +1294,31 @@ test_verify_one_file_with_options! {
 
             consume_x(x);
         }
+        // The closures capture x, since `ghost_x(x)` isn't pure spec code
+        // (only pure spec code, like `assert`, is skipped when computing captures)
+    } => Err(err) => assert_rust_error_msgs(err, &[
+        "cannot move out of `x`, a captured variable in an `Fn` closure",
+        "use of moved value: `x`",
+    ])
+}
+
+test_verify_one_file_with_options! {
+    #[test] tracked_consume_pure_spec ["vstd"] => verus_code! {
+        tracked struct X { }
+
+        proof fn consume_x(tracked x: X) { }
+
+        proof fn test() {
+            let tracked x = X { };
+
+            let tracked clos = move proof_fn|| {
+                let tracked clos2 = move proof_fn|| {
+                    assert(x == x);
+                };
+            };
+
+            consume_x(x);
+        }
     } => Ok(())
 }
 
@@ -1335,7 +1360,7 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_rust_error_msgs(err, &[
         "borrowed data escapes outside of function",
-        "`x` does not live long enough",
+        "closure may outlive the current function, but it borrows `x`",
     ])
 }
 
