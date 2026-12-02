@@ -4026,11 +4026,6 @@ impl Visitor {
             let mut stmts: Vec<Stmt> = Vec::new();
             // TODO: wrap specs inside ghost blocks
             self.inside_ghost += 1;
-            if self.erase_ghost.keep() {
-                stmts.push(stmt_with_semi!(builtin, clos.span() =>
-                    #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures)
-                ));
-            }
             let span = clos.span();
             let output = match &clos.output {
                 ReturnType::Default => Type::Verbatim(quote_spanned!(span => _)),
@@ -4126,13 +4121,7 @@ impl Visitor {
                     ));
                 }
             }
-            *expr = if self.erase_ghost.keep() {
-                Expr::Verbatim(quote_spanned_builtin!(builtin, span =>
-                    { let _verus_internal_identifier_for_closures = #builtin::dummy_capture_new(); #new_expr }
-                ))
-            } else {
-                new_expr
-            }
+            *expr = new_expr
         }
 
         true
@@ -4270,15 +4259,13 @@ impl Visitor {
         };
 
         let extra_arg = quote_spanned_builtin_builtin_macros_vstd!(builtin, _m, vstd, span =>
-            #vstd::atomic::atomically({
-                let _verus_internal_identifier_for_closures = #vstd::prelude::dummy_capture_new();
+            #vstd::atomic::atomically(
                 |#update_fn_binder, _verus_internal_ghost_atomic_update| {
-                    #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures);
                     #[#VERUS_INTERNAL(spec)]
                     let #au_binder = #builtin::Ghost::view(_verus_internal_ghost_atomic_update);
                     #inner
                 }
-            })
+            )
         );
 
         args.push(Expr::Verbatim(extra_arg));

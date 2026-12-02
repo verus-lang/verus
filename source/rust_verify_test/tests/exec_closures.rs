@@ -1726,6 +1726,28 @@ test_verify_one_file! {
 
             proof { consume_x(x); }
         }
+        // The closures capture x, since `ghost_x(x)` isn't pure spec code
+        // (only pure spec code, like `assert`, is skipped when computing captures)
+    } => Err(err) => assert_rust_error_msg(err, "use of moved value: `x`")
+}
+
+test_verify_one_file! {
+    #[test] tracked_consume_pure_spec verus_code! {
+        tracked struct X { }
+
+        proof fn consume_x(tracked x: X) { }
+
+        fn test() {
+            let tracked x = X { };
+
+            let clos = move || {
+                let clos2 = move || {
+                    proof { assert(x == x); }
+                };
+            };
+
+            proof { consume_x(x); }
+        }
     } => Ok(())
 }
 
@@ -2001,7 +2023,7 @@ test_verify_one_file! {
             require_static(clos1);
         }
     } => Err(err) => assert_rust_error_msgs(err, &[
-        "`x.a.1.u` does not live long enough",
+        "closure may outlive the current function, but it borrows `x.a.1.u`",
         "borrowed data escapes outside of function",
     ])
 }
@@ -2057,7 +2079,7 @@ test_verify_one_file! {
             require_static(clos1);
         }
     } => Err(err) => assert_rust_error_msgs(err, &[
-        "`x.a.1.u` does not live long enough",
+        "closure may outlive the current function, but it borrows `x.a.1.u`",
         "borrowed data escapes outside of function",
     ])
 }
@@ -2250,15 +2272,4 @@ test_verify_one_file_with_options! {
             closure();
         }
     } => Err(e) => assert_rust_error_msg(e, "use of moved value: `x`")
-}
-
-test_verify_one_file! {
-    #[test] dummy_capture_consume_with_return_arg verus_code! {
-        fn f() -> (r: u64)
-            ensures r == 0,
-        {
-            dummy_capture_consume({ return 1; });
-            0
-        }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use `verus_builtin::dummy_capture_consume`")
 }

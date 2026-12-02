@@ -2602,25 +2602,6 @@ pub fn verus_erasure_get_first<S, T>(s: S, _: T) -> S {
 }
 
 #[cfg(verus_keep_ghost)]
-#[rustc_diagnostic_item = "verus::verus_builtin::DummyCapture"]
-#[derive(Clone, Copy)]
-pub struct DummyCapture<'a> {
-    _ph: core::marker::PhantomData<&'a ()>,
-}
-
-#[cfg(verus_keep_ghost)]
-#[rustc_diagnostic_item = "verus::verus_builtin::dummy_capture_new"]
-pub fn dummy_capture_new<'a>() -> DummyCapture<'a> {
-    unimplemented!()
-}
-
-#[cfg(verus_keep_ghost)]
-#[rustc_diagnostic_item = "verus::verus_builtin::dummy_capture_consume"]
-pub fn dummy_capture_consume<'a>(_dc: DummyCapture<'a>) {
-    unimplemented!()
-}
-
-#[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::verus_builtin::mutable_reference_tie"]
 pub fn mutable_reference_tie<'a, T: ?Sized, U: ?Sized>(_a: &'a mut T, _b: &'a mut U) -> &'a mut T {
     unimplemented!()

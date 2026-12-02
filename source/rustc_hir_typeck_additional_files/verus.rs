@@ -57,17 +57,21 @@ so it is type-checked normally.
 
 use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use identify_ghost_code::{GhostDetectionCtxt, GhostVarMode};
+use identify_ghost_code::{GhostDetectionCtxt, GhostVarMode, SpecCapture, SpecCaptureProjection};
 use rustc_data_structures::fx::FxHashSet;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
 use rustc_hir::def::Res;
 use rustc_hir::def_id::LocalDefId;
+use rustc_hir::def_id::LocalDefIdMap;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{HirId, HirIdMap, HirIdSet};
 use rustc_middle::hir::nested_filter;
+use rustc_middle::hir::place::{Place, PlaceBase, PlaceWithHirId, ProjectionKind};
+use rustc_middle::mir::FakeReadCause;
 use rustc_middle::ty::adjustment::AllowTwoPhase;
 use rustc_middle::ty::{
     self, GenericArg, Ty, TyCtxt, TyVid, TypeSuperVisitable, TypeVisitable, TypeVisitableExt,
@@ -79,6 +83,7 @@ use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotatio
 use crate::TupleArgumentsFlag;
 use crate::callee::SplatLoweringInfo;
 use crate::coercion::CoerceMany;
+use crate::expr_use_visitor::Delegate;
 use crate::fn_ctxt::FnCtxt;
 use crate::gather_locals::GatherLocalsVisitor;
 
@@ -86,6 +91,9 @@ use crate::gather_locals::GatherLocalsVisitor;
 pub(crate) struct VerusTypeckState<'tcx> {
     /// None if there's no ghost code to delay (e.g., the entire body is ghost code)
     ghost_detection: Option<Arc<GhostDetectionCtxt>>,
+    /// For identifying pure spec code in closures (even if the entire body is ghost code);
+    /// None if there's no ghost code to identify
+    pure_spec_detection: Option<Arc<GhostDetectionCtxt>>,
     /// Set during the second phase, when we type-check the delayed ghost code.
     /// (Ghost code nested in delayed ghost code is checked along with it.)
     checking_ghost: Cell<bool>,
@@ -97,6 +105,8 @@ pub(crate) struct VerusTypeckState<'tcx> {
     ghost_callee_args: RefCell<Vec<ty::GenericArgsRef<'tcx>>>,
     /// The variables declared by delayed ghost `let` statements, with their modes (if known)
     ghost_vars: RefCell<HirIdMap<Option<GhostVarMode>>>,
+    /// The spec captures of the closures analyzed so far (see `verus_set_closure_spec_captures`)
+    closure_spec_places: RefCell<LocalDefIdMap<Vec<Place<'tcx>>>>,
 }
 
 struct DeferredGhost<'tcx> {
@@ -120,7 +130,8 @@ enum DeferredGhostKind<'tcx> {
 
 impl<'tcx> VerusTypeckState<'tcx> {
     pub(crate) fn new(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> Self {
-        let ghost_detection = identify_ghost_code::get_ghost_detection_ctxt().filter(|gd| {
+        let pure_spec_detection = identify_ghost_code::get_ghost_detection_ctxt();
+        let ghost_detection = pure_spec_detection.clone().filter(|gd| {
             // Note: since this body is a typeck root (not a closure), it is ghost only if it
             // belongs to a ghost item, or it is nested inside ghost code (e.g., an array length).
             // Type-checking results aren't available, so we can only use the calls whose
@@ -130,11 +141,13 @@ impl<'tcx> VerusTypeckState<'tcx> {
         });
         VerusTypeckState {
             ghost_detection,
+            pure_spec_detection,
             checking_ghost: Cell::new(false),
             deferred: RefCell::new(Vec::new()),
             ghost_nodes: RefCell::new(HirIdSet::default()),
             ghost_callee_args: RefCell::new(Vec::new()),
             ghost_vars: RefCell::new(HirIdMap::default()),
+            closure_spec_places: RefCell::new(Default::default()),
         }
     }
 }
@@ -649,5 +662,236 @@ impl<'a, 'b, 'tcx> TypeVisitor<TyCtxt<'tcx>> for FindUnresolved<'a, 'b, 'tcx> {
             ty::ConstKind::Infer(_) => ControlFlow::Break(c.into()),
             _ => c.super_visit_with(self),
         }
+    }
+}
+
+/*////// Closure captures
+
+The capture set of a closure is computed during type-checking (in upvar.rs), since it influences
+the closure's type. Verus computes the capture set without pure spec code
+(see `pure_spec_fns` in identify_ghost_code), so that a variable that is only used in
+pure spec code (e.g., in an `assert`) isn't captured. Pure spec code is erased entirely
+for lifetime checking, so the closure body's MIR never refers to such a variable.
+(Variables used by other ghost code, e.g., `let ghost a = b;`, are still captured.)
+
+For time-travel prevention, the rustc_mir_build fork still needs the places used by the
+closure's pure spec code (the "spec captures"), which it checks against their shadow variables
+at the point where the closure is created. These are computed by a second pass of the
+ExprUseVisitor that only visits pure spec code (including the spec captures of nested closures),
+minimized in the same way as captures, and recorded in `identify_ghost_code`'s side table.
+*/
+
+/// How the ExprUseVisitor treats pure spec code
+pub(crate) enum PureSpecMode {
+    /// Don't visit pure spec code (to compute a closure's captures)
+    Skip(Arc<GhostDetectionCtxt>),
+    /// Visit only pure spec code (to compute a closure's spec captures). The counter is the number
+    /// of enclosing pure spec calls; `PureSpecOnlyDelegate` only forwards uses when it's nonzero.
+    Only(Arc<GhostDetectionCtxt>, Rc<Cell<u32>>),
+}
+
+impl PureSpecMode {
+    pub(crate) fn is_pure_spec_call<'tcx>(
+        &self,
+        typeck_results: &ty::TypeckResults<'tcx>,
+        expr: &hir::Expr<'_>,
+    ) -> bool {
+        let gd = match self {
+            PureSpecMode::Skip(gd) | PureSpecMode::Only(gd, _) => gd,
+        };
+        gd.is_pure_spec_call(identify_ghost_code::expr_callee(typeck_results, expr))
+    }
+}
+
+/// A delegate that only forwards uses inside pure spec code (see `PureSpecMode::Only`)
+pub(crate) struct PureSpecOnlyDelegate<D> {
+    pub(crate) inner: D,
+    pub(crate) depth: Rc<Cell<u32>>,
+}
+
+impl<D> PureSpecOnlyDelegate<D> {
+    fn active(&self) -> bool {
+        self.depth.get() > 0
+    }
+}
+
+impl<'tcx, D: Delegate<'tcx>> Delegate<'tcx> for PureSpecOnlyDelegate<D> {
+    fn consume(&mut self, place_with_id: &PlaceWithHirId<'tcx>, diag_expr_id: HirId) {
+        if self.active() {
+            self.inner.consume(place_with_id, diag_expr_id)
+        }
+    }
+
+    fn use_cloned(&mut self, place_with_id: &PlaceWithHirId<'tcx>, diag_expr_id: HirId) {
+        if self.active() {
+            self.inner.use_cloned(place_with_id, diag_expr_id)
+        }
+    }
+
+    fn borrow(
+        &mut self,
+        place_with_id: &PlaceWithHirId<'tcx>,
+        diag_expr_id: HirId,
+        bk: ty::BorrowKind,
+    ) {
+        if self.active() {
+            self.inner.borrow(place_with_id, diag_expr_id, bk)
+        }
+    }
+
+    fn copy(&mut self, place_with_id: &PlaceWithHirId<'tcx>, diag_expr_id: HirId) {
+        if self.active() {
+            self.inner.copy(place_with_id, diag_expr_id)
+        }
+    }
+
+    fn mutate(&mut self, assignee_place: &PlaceWithHirId<'tcx>, diag_expr_id: HirId) {
+        if self.active() {
+            self.inner.mutate(assignee_place, diag_expr_id)
+        }
+    }
+
+    fn bind(&mut self, binding_place: &PlaceWithHirId<'tcx>, diag_expr_id: HirId) {
+        if self.active() {
+            self.inner.bind(binding_place, diag_expr_id)
+        }
+    }
+
+    fn fake_read(
+        &mut self,
+        place_with_id: &PlaceWithHirId<'tcx>,
+        cause: FakeReadCause,
+        diag_expr_id: HirId,
+    ) {
+        if self.active() {
+            self.inner.fake_read(place_with_id, cause, diag_expr_id)
+        }
+    }
+}
+
+impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+    /// The mode for computing a closure's captures (None if there's no ghost code to skip)
+    pub(crate) fn verus_capture_pure_spec_mode(&self) -> Option<PureSpecMode> {
+        self.root_ctxt.verus.pure_spec_detection.clone().map(PureSpecMode::Skip)
+    }
+
+    /// The mode for computing a closure's spec captures, with the counter for
+    /// `PureSpecOnlyDelegate` (None if there's no ghost code)
+    pub(crate) fn verus_spec_capture_pure_spec_mode(
+        &self,
+    ) -> Option<(PureSpecMode, Rc<Cell<u32>>)> {
+        let gd = self.root_ctxt.verus.pure_spec_detection.clone()?;
+        let depth = Rc::new(Cell::new(0));
+        Some((PureSpecMode::Only(gd, depth.clone()), depth))
+    }
+
+    /// The variables used by a closure body (including nested closures) outside of pure spec code.
+    /// Returns None if pure spec code isn't skipped (see `verus_capture_pure_spec_mode`).
+    /// (This is used when precise captures are disabled, i.e., before edition 2021,
+    /// where every variable mentioned in the body is captured.)
+    pub(crate) fn verus_vars_used_outside_pure_spec(
+        &self,
+        body: &'tcx hir::Body<'tcx>,
+    ) -> Option<FxHashSet<HirId>> {
+        let gd = self.root_ctxt.verus.pure_spec_detection.clone()?;
+        struct VarsVisitor<'a, 'b, 'tcx> {
+            fcx: &'a FnCtxt<'b, 'tcx>,
+            gd: &'a GhostDetectionCtxt,
+            vars: FxHashSet<HirId>,
+        }
+        impl<'a, 'b, 'tcx> Visitor<'tcx> for VarsVisitor<'a, 'b, 'tcx> {
+            type NestedFilter = nested_filter::OnlyBodies;
+
+            fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+                self.fcx.tcx
+            }
+
+            fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+                let callee =
+                    identify_ghost_code::expr_callee(&self.fcx.typeck_results.borrow(), expr);
+                if self.gd.is_pure_spec_call(callee) {
+                    return;
+                }
+                if let hir::ExprKind::Path(hir::QPath::Resolved(None, path)) = expr.kind
+                    && let Res::Local(var_id) = path.res
+                {
+                    self.vars.insert(var_id);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let mut visitor = VarsVisitor { fcx: self, gd: &gd, vars: FxHashSet::default() };
+        visitor.visit_body(body);
+        Some(visitor.vars)
+    }
+
+    /// The spec captures of the closures directly nested in a closure body, restricted to
+    /// variables from outside the (outer) closure, as places relative to the outer closure
+    pub(crate) fn verus_nested_closure_spec_places(
+        &self,
+        closure_def_id: LocalDefId,
+        body: &'tcx hir::Body<'tcx>,
+    ) -> Vec<Place<'tcx>> {
+        struct ClosuresVisitor {
+            closures: Vec<LocalDefId>,
+        }
+        impl<'tcx> Visitor<'tcx> for ClosuresVisitor {
+            // (by default, nested bodies aren't visited)
+            fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+                if let hir::ExprKind::Closure(closure) = expr.kind {
+                    self.closures.push(closure.def_id);
+                }
+                intravisit::walk_expr(self, expr);
+            }
+        }
+        let mut visitor = ClosuresVisitor { closures: vec![] };
+        visitor.visit_body(body);
+        let Some(upvars) = self.tcx.upvars_mentioned(closure_def_id) else {
+            return vec![];
+        };
+        let spec_places = self.root_ctxt.verus.closure_spec_places.borrow();
+        let mut places = vec![];
+        for nested in visitor.closures {
+            for place in spec_places.get(&nested).into_iter().flatten() {
+                let PlaceBase::Upvar(upvar_id) = place.base else { continue };
+                let var_id = upvar_id.var_path.hir_id;
+                if upvars.contains_key(&var_id) {
+                    let base = PlaceBase::Upvar(ty::UpvarId::new(var_id, closure_def_id));
+                    places.push(Place { base, ..place.clone() });
+                }
+            }
+        }
+        places
+    }
+
+    /// Record the spec captures of a closure (see `identify_ghost_code::get_closure_spec_captures`)
+    pub(crate) fn verus_set_closure_spec_captures(
+        &self,
+        closure_def_id: LocalDefId,
+        min_captures: &ty::RootVariableMinCaptureList<'tcx>,
+    ) {
+        let places: Vec<Place<'tcx>> =
+            min_captures.values().flatten().map(|captured| captured.place.clone()).collect();
+        let captures = places
+            .iter()
+            .filter_map(|place| {
+                let PlaceBase::Upvar(upvar_id) = place.base else { return None };
+                let mut projections = vec![];
+                for proj in place.projections.iter() {
+                    match proj.kind {
+                        ProjectionKind::Deref => projections.push(SpecCaptureProjection::Deref),
+                        ProjectionKind::Field(field, variant) => {
+                            projections.push(SpecCaptureProjection::Field(field, variant))
+                        }
+                        // (Captures are truncated at other projections; to be conservative,
+                        // we truncate here too)
+                        _ => break,
+                    }
+                }
+                Some(SpecCapture { var_hir_id: upvar_id.var_path.hir_id, projections })
+            })
+            .collect();
+        identify_ghost_code::set_closure_spec_captures(closure_def_id, captures);
+        self.root_ctxt.verus.closure_spec_places.borrow_mut().insert(closure_def_id, places);
     }
 }
