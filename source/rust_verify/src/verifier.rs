@@ -3321,10 +3321,18 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         if !self.verifier.args.no_lifetime {
             self.run_lifetime_checks_on_verus_aware_items(tcx);
         }
+        if compiler.sess.dcx().has_errors().is_none() {
+            crate::auto_traits::collect(
+                tcx,
+                self.verifier.crate_items.as_ref().unwrap(),
+                !self.verifier.args.no_lifetime,
+            );
+        }
         // The global Query (pre-crate, unchecked and checked functions with their erasure
         // info and modes, exportable and merged crates) is only needed for the lifetime checks
-        // above (thir_body/mir_borrowck); verify_crate uses self.vir_crate. Drop it here so that
-        // these copies of the crate do not stay alive during verification and compilation.
+        // above (thir_body/mir_borrowck) and for auto_traits::collect; verify_crate uses
+        // self.vir_crate. Drop it here so that these copies of the crate do not stay alive
+        // during verification and compilation.
         crate::query::clear_global_query();
 
         if let Some(_guar) = compiler.sess.dcx().has_errors() {
@@ -3387,22 +3395,8 @@ impl VerifierCallbacksEraseMacro {
                 );
             }
 
-            if !tcx.is_typeck_child(def_id.to_def_id()) {
-                let owner_id = rustc_hir::OwnerId { def_id: def_id };
-                let crate_item = crate_items.map.get(&owner_id);
-                match &crate_item {
-                    Some(VerifOrExternal::VerusAware {
-                        module_path: _,
-                        const_directive: false,
-                        external_body: false,
-                        external_fn_specification: false,
-                    }) => {
-                        tcx.ensure_ok().mir_borrowck(def_id);
-                    }
-                    Some(VerifOrExternal::VerusAware { .. })
-                    | Some(VerifOrExternal::External { .. })
-                    | None => {}
-                }
+            if !tcx.is_typeck_child(def_id.to_def_id()) && crate_items.has_ghost_mir(def_id) {
+                tcx.ensure_ok().mir_borrowck(def_id);
             }
         });
     }
