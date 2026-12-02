@@ -884,12 +884,26 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             } else {
                 None
             };
-            let new_body = quote_spanned!(closure.body.span() =>
+            let body_span = closure.body.span();
+            let new_body = quote_spanned!(body_span =>
                 #dcc
                 #(#spec_stmts)*
                 {#body}
             );
-            *closure.body = Expr::Verbatim(new_body);
+            // Construct an explicit block (rather than leaving the body as Verbatim) so that
+            // syn does not wrap the body in braces with call_site spans when printing a closure
+            // with a return type. A call_site span at the end of the closure would cause rustc
+            // to give the whole closure the macro's span, and hence the edition of
+            // builtin_macros rather than the user's edition, which affects closure capture
+            // semantics (see https://github.com/verus-lang/verus/issues/2997).
+            *closure.body = Expr::Block(syn::ExprBlock {
+                attrs: vec![],
+                label: None,
+                block: syn::Block {
+                    brace_token: syn::token::Brace(body_span),
+                    stmts: vec![syn::Stmt::Expr(Expr::Verbatim(new_body), None)],
+                },
+            });
             let toks = closure.to_token_stream();
             let toks = if erase.keep() {
                 quote_spanned_builtin!(builtin, closure.span() =>

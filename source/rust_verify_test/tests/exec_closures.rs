@@ -2252,6 +2252,38 @@ test_verify_one_file_with_options! {
     } => Err(e) => assert_rust_error_msg(e, "use of moved value: `x`")
 }
 
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_edition2021 ["--edition 2021"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(result: () => requires true)] || {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_edition2018 ["--edition 2018"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(result: () => requires true)] || {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Err(e) => assert_rust_error_msg(e, "use of moved value: `p.1`")
+}
+
 test_verify_one_file! {
     #[test] dummy_capture_consume_with_return_arg verus_code! {
         fn f() -> (r: u64)
