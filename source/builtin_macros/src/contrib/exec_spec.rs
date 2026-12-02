@@ -429,7 +429,8 @@ fn clone_fn_path(span: Span) -> TokenStream2 {
     quote_spanned! { span => ::core::clone::Clone::clone }
 }
 
-/// Fully qualified path of `DeepViewClone::deep_clone`; see `clone_fn_path`.
+/// Fully qualified path of `DeepViewClone::deep_clone`, so that an inherent `deep_clone`
+/// method on a field type isn't called instead.
 fn deep_clone_fn_path(span: Span) -> TokenStream2 {
     let vstd = crate::syntax::Vstd(Span::call_site());
     quote_spanned! { span => #vstd::contrib::exec_spec::DeepViewClone::deep_clone }

@@ -188,11 +188,24 @@ To use your own exec type as a key (for example, as the exec type of a spec type
 Because Verus does not reason about `Hash`, `obeys_key_model` can't be proved for such a type,
 so it must be assumed. The assumption is sound only if equal values hash identically under the
 type's `Hash` impl, including `Hash::hash_slice`, which is used to hash a `Vec` (compiled from
-`Seq`) of the type. This holds automatically if the type doesn't override `hash_slice`
-(derived `Hash` impls don't):
+`Seq`) of the type:
 ```rust
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Eq, Hash)]
 pub struct K(pub u64);
+
+// Hand-written (verified) rather than derived, so that the key model is the only assumption.
+impl PartialEq for K {
+    fn eq(&self, other: &K) -> (b: bool)
+        ensures b == (self.0 == other.0),
+    {
+        self.0 == other.0
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for K {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &K) -> bool { self.0 == other.0 }
+}
 
 impl ExecSpecKey for K {
     proof fn lemma_obeys_key_model() {
@@ -201,8 +214,20 @@ impl ExecSpecKey for K {
         assume(vstd::std_specs::hash::obeys_key_model::<K>());
     }
 }
+
+impl DeepView for K {
+    type V = u64;
+    open spec fn deep_view(&self) -> u64 { self.0 }
+}
+
+impl ObeysDeepEq for K {
+    proof fn lemma_obeys_deep_eq() { reveal(vstd::laws_eq::obeys_deep_eq); }
+}
+
+impl DeepViewClone for K {
+    fn deep_clone(&self) -> (res: Self) { K(self.0) }
+}
 ```
-`K` must also implement `DeepView`, `DeepViewClone`, `PartialEqSpecImpl`, and `ObeysDeepEq`.
 Under `--no-cheating`, the `assume` must be in [trusted code](./tcb.md#marking-trusted-code):
 mark the `ExecSpecKey` impl `#[verus::trusted]`, and, because of the
 [trusted closure](./tcb.md#trusted-closure) rule, the type `K` as well.
