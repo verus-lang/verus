@@ -309,19 +309,16 @@ fn compile_partial_eq(exec_name: &Ident, eq_body: TokenStream2) -> TokenStream2 
     }
 }
 
-/// The distinct compiled types of the given fields, in order of first occurrence.
+/// The compiled types of the given fields, one per field, in order.
+///
+/// Deliberately not deduplicated: two types can print the same and still be different
+/// (e.g., `$crate::S` passed in from different crates, or def-site hygiene), and dropping
+/// one would leave a field's type out of the bounds and the premises of the key-model
+/// axiom in `compile_exec_spec_key`. Repeated bounds, premises and lemma calls are harmless.
 fn compile_field_types<'a>(
     fields: impl Iterator<Item = &'a verus_syn::Field>,
 ) -> Result<Vec<TokenStream2>, Error> {
-    let mut seen = std::collections::HashSet::new();
-    let mut types = Vec::new();
-    for field in fields {
-        let ty = compile_type(&field.ty, TypeKind::Owned)?;
-        if seen.insert(ty.to_string()) {
-            types.push(ty);
-        }
-    }
-    Ok(types)
+    fields.map(|field| compile_type(&field.ty, TypeKind::Owned)).collect()
 }
 
 /// Generates the `ExecSpecKey` impl for an exec type, so that it can be used as a
