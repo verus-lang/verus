@@ -33,6 +33,10 @@ same criteria as the rustc_mir_build fork. Specifically, the following are delay
  - Any `let` statement with ghost attributes (e.g., `let ghost x = ...;`).
    In the first phase, its variables are declared, with type variables for their types.
 
+A use of a variable declared by a delayed ghost `let` in non-ghost code is reported as a mode
+error, since the variable's type isn't known until the ghost code is type-checked.
+(Verus's mode checking would reject it anyway.)
+
 A method call in non-ghost code whose receiver's type is only determined by ghost code
 (e.g., `x.clone()` for a ghost variable `x`) is reported as an error, since the method can't be
 resolved until the ghost code is type-checked. (Verus's mode checking would reject it anyway.)
@@ -52,13 +56,14 @@ use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use identify_ghost_code::GhostDetectionCtxt;
+use identify_ghost_code::{GhostDetectionCtxt, GhostVarMode};
 use rustc_data_structures::fx::FxHashSet;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
+use rustc_hir::def::Res;
 use rustc_hir::def_id::LocalDefId;
 use rustc_hir::intravisit::{self, Visitor};
-use rustc_hir::{HirId, HirIdSet};
+use rustc_hir::{HirId, HirIdMap, HirIdSet};
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::adjustment::AllowTwoPhase;
 use rustc_middle::ty::{
@@ -88,6 +93,8 @@ pub(crate) struct VerusTypeckState<'tcx> {
     ghost_nodes: RefCell<HirIdSet>,
     /// Types introduced for ghost code, which may remain unresolved after the first phase
     ghost_tys: RefCell<Vec<Ty<'tcx>>>,
+    /// The variables declared by delayed ghost `let` statements, with their modes (if known)
+    ghost_vars: RefCell<HirIdMap<Option<GhostVarMode>>>,
 }
 
 struct DeferredGhost<'tcx> {
@@ -124,6 +131,7 @@ impl<'tcx> VerusTypeckState<'tcx> {
             deferred: RefCell::new(Vec::new()),
             ghost_nodes: RefCell::new(HirIdSet::default()),
             ghost_tys: RefCell::new(Vec::new()),
+            ghost_vars: RefCell::new(HirIdMap::default()),
         }
     }
 }
@@ -233,6 +241,82 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         true
     }
 
+    /// A variable declared by a delayed ghost `let` statement can't be used in non-ghost code.
+    /// (Its type isn't known until the ghost code is type-checked; Verus's mode checking
+    /// would reject this use anyway.) If `qpath` refers to such a variable, report an error.
+    pub(crate) fn verus_check_ghost_var_use(
+        &self,
+        qpath: &'tcx hir::QPath<'tcx>,
+        expr: &'tcx hir::Expr<'tcx>,
+    ) -> Option<ErrorGuaranteed> {
+        self.verus_ghost_detection()?;
+        let hir::QPath::Resolved(None, path) = qpath else {
+            return None;
+        };
+        let Res::Local(var_id) = path.res else {
+            return None;
+        };
+        let mode = *self.root_ctxt.verus.ghost_vars.borrow().get(&var_id)?;
+        let mode = mode.or_else(|| self.verus_unwrapped_param_mode(var_id));
+        let msg = match mode {
+            Some(GhostVarMode::Spec) => "cannot access spec-mode place in executable context",
+            Some(GhostVarMode::Proof) => "cannot access proof-mode place in executable context",
+            None => "cannot access spec-mode or proof-mode place in executable context",
+        };
+        Some(self.dcx().struct_span_err(expr.span, msg).emit_err())
+    }
+
+    /// The mode of a variable `x` declared for a `Ghost(x)` or `Tracked(x)` parameter.
+    /// The macro-generated encoding is (see `pre_header.rs` in rust_verify):
+    /// ```ignore
+    /// fn f(verus_tmp_x: Tracked<T>) {
+    ///     #[verus::internal(header_unwrap_parameter)] let x;
+    ///     #[verifier::proof_block] { x = verus_tmp_x.get() };
+    /// ```
+    /// so the mode is determined by the type of the parameter (`Ghost` or `Tracked`).
+    fn verus_unwrapped_param_mode(&self, var_id: HirId) -> Option<GhostVarMode> {
+        let tcx = self.tcx;
+        let gd = self.root_ctxt.verus.ghost_detection.as_deref()?;
+        let hir::Node::LetStmt(local) = tcx.parent_hir_node(var_id) else {
+            return None;
+        };
+        let hir::Node::Block(block) = tcx.parent_hir_node(tcx.parent_hir_id(local.hir_id)) else {
+            return None;
+        };
+        let idx = block.stmts.iter().position(
+            |stmt| matches!(stmt.kind, hir::StmtKind::Let(l) if l.hir_id == local.hir_id),
+        )?;
+        let next = block.stmts.get(idx + 1)?;
+        let (hir::StmtKind::Semi(e) | hir::StmtKind::Expr(e)) = next.kind else {
+            return None;
+        };
+        let hir::ExprKind::Block(proof_block, _) = e.kind else {
+            return None;
+        };
+        let assign = proof_block.expr.or_else(|| match proof_block.stmts.first()?.kind {
+            hir::StmtKind::Semi(e) | hir::StmtKind::Expr(e) => Some(e),
+            _ => None,
+        })?;
+        let hir::ExprKind::Assign(_, rhs, _) = assign.kind else {
+            return None;
+        };
+        let hir::ExprKind::MethodCall(_, rcvr, _, _) = rhs.kind else {
+            return None;
+        };
+        let hir::ExprKind::Path(hir::QPath::Resolved(None, path)) = rcvr.kind else {
+            return None;
+        };
+        let Res::Local(param_id) = path.res else {
+            return None;
+        };
+        let param_ty = self.deeply_resolve_ignoring_regions(self.local_ty(rcvr.span, param_id));
+        match param_ty.kind() {
+            ty::Adt(adt, _) if adt.did() == gd.ghost_struct_def_id => Some(GhostVarMode::Spec),
+            ty::Adt(adt, _) if adt.did() == gd.tracked_struct_def_id => Some(GhostVarMode::Proof),
+            _ => None,
+        }
+    }
+
     /// The receiver of a method call in non-ghost code must have a type that isn't only
     /// determined by ghost code (e.g., `x.clone()` for a ghost variable `x`), since the method
     /// can't be resolved until the ghost code is type-checked. If it does, report an error
@@ -308,18 +392,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // Declare the variables now, in case non-ghost code refers to them
         // (which Verus's mode checking would reject later).
         GatherLocalsVisitor::gather_from_local(self, local);
-        // For `let x: T;`, the type of x is known from the annotation alone
-        // (otherwise it's only connected to T when the pattern is type-checked)
-        if local.ty.is_some()
-            && let hir::PatKind::Binding(hir::BindingMode(hir::ByRef::No, _), var_id, _, None) =
-                local.pat.kind
-        {
-            let decl_ty = self.local_ty(local.span, local.hir_id);
-            let var_ty = self.local_ty(local.pat.span, var_id);
-            self.demand_eqtype(local.pat.span, decl_ty, var_ty);
-        }
+        let mode = (gd.ghost_var_mode)(self.tcx.hir_attrs(local.hir_id));
         let mut var_tys = vec![];
-        local.pat.each_binding(|_, hir_id, span, _| var_tys.push(self.local_ty(span, hir_id)));
+        local.pat.each_binding(|_, hir_id, span, _| {
+            var_tys.push(self.local_ty(span, hir_id));
+            self.root_ctxt.verus.ghost_vars.borrow_mut().insert(hir_id, mode);
+        });
         self.verus_defer(local.hir_id, DeferredGhostKind::Let { local }, var_tys);
         true
     }

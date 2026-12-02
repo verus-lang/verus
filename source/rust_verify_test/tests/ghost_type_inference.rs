@@ -221,5 +221,5 @@ test_verify_one_file! {
             let ghost s = i;
             let n = s.clone();
         }
-    } => Err(err) => assert_vir_error_msg(err, "receiver of exec-mode method call depends on the type of a ghost variable")
+    } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
 }

@@ -559,6 +559,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     ) -> Ty<'tcx> {
         let tcx = self.tcx;
 
+        // verus: ghost variables can't be used in non-ghost code (see verus.rs)
+        if let Some(guar) = self.verus_check_ghost_var_use(qpath, expr) {
+            return Ty::new_error(tcx, guar);
+        }
+
         if let Some((_, [arg])) = call_expr_and_args
             && let QPath::Resolved(_, path) = qpath
             && let Res::Def(_, def_id) = path.res

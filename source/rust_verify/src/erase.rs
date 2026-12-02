@@ -645,6 +645,25 @@ fn full_erasure_is_ghost_attrs(attrs: &[rustc_hir::Attribute]) -> bool {
     })
 }
 
+/// For a ghost `let` statement (see `full_erasure_is_ghost_attrs`), the mode of the variables
+/// it declares, if the attributes determine it.
+fn ghost_let_var_mode(attrs: &[rustc_hir::Attribute]) -> Option<identify_ghost_code::GhostVarMode> {
+    use crate::attributes::Attr;
+    use identify_ghost_code::GhostVarMode;
+    let attrs = crate::attributes::parse_attrs_opt(attrs, None);
+    if attrs.iter().any(|attr| matches!(attr, Attr::Mode(Mode::Spec))) {
+        Some(GhostVarMode::Spec)
+    } else if attrs.iter().any(|attr| matches!(attr, Attr::Mode(Mode::Proof))) {
+        Some(GhostVarMode::Proof)
+    } else if attrs.iter().any(|attr| matches!(attr, Attr::InferMode)) {
+        // `infer_mode` is used for the variables of `let tracked` in exec code
+        Some(GhostVarMode::Proof)
+    } else {
+        // e.g., `header_unwrap_parameter`, which is used for both `Ghost(x)` and `Tracked(x)`
+        None
+    }
+}
+
 /// Set up the information needed for full erasure, which is used for const evaluation.
 /// This needs to happen before rustc type-checking.
 pub(crate) fn setup_full_erasure_ctxt<'tcx>(
@@ -687,6 +706,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),
         tracked_assume_new_fn_def_id: find_assume_new(*tracked),
         is_ghost_attrs: full_erasure_is_ghost_attrs,
+        ghost_var_mode: ghost_let_var_mode,
     };
     let ghost_detection = Arc::new(ghost_detection);
     // Used by the rustc_hir_typeck fork (to delay type-checking ghost code)

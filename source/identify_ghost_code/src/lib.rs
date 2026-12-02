@@ -50,6 +50,16 @@ pub struct GhostDetectionCtxt {
     /// Returns true if the attributes (on an expression, let statement, or item)
     /// indicate that the node is ghost code.
     pub is_ghost_attrs: fn(&[rustc_hir::Attribute]) -> bool,
+    /// For a ghost `let` statement, the mode of the variables it declares,
+    /// if the attributes determine it
+    pub ghost_var_mode: fn(&[rustc_hir::Attribute]) -> Option<GhostVarMode>,
+}
+
+/// The mode of a variable declared by a ghost `let` statement
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GhostVarMode {
+    Spec,
+    Proof,
 }
 
 /// Used to communicate the GhostDetectionCtxt. This needs to be set before rustc's type-checking.

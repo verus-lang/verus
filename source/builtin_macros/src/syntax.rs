@@ -1727,34 +1727,6 @@ impl VisitMut for ExecGhostPatVisitor {
                     return;
                 }
             }
-            Pat::Type(pat_type)
-                if matches!(&*pat_type.pat, Pat::Ident(_))
-                    && !matches!(&*pat_type.ty, Type::Reference(_)) =>
-            {
-                // For `x: T`, keep the type annotation on the declaration of x
-                // (e.g., `let ghost x: T = e;` declares `let mut x: T;`),
-                // so that the type is available before type-checking the ghost code
-                // that initializes x.
-                // (We don't do this for reference types, because then rustc would insert
-                // a reborrow in the assignment `x = tmp_x`, which mode inference
-                // for `x` relies on being a plain read of `tmp_x`.)
-                let n = self.x_decls.len();
-                self.visit_pat_mut(&mut pat_type.pat);
-                if self.x_decls.len() == n + 1 {
-                    if let Stmt::Local(decl) = &mut self.x_decls[n] {
-                        if let Pat::Ident(_) = &decl.pat {
-                            let decl_pat = take_pat(&mut decl.pat);
-                            decl.pat = Pat::Type(verus_syn::PatType {
-                                attrs: vec![],
-                                pat: Box::new(decl_pat),
-                                colon_token: pat_type.colon_token,
-                                ty: pat_type.ty.clone(),
-                            });
-                        }
-                    }
-                }
-                return;
-            }
             Pat::Struct(pat_struct) => {
                 // When syn parses a struct pattern like `Foo { x }`,
                 // it results in an AST similar to `Foo { x: x }`,
