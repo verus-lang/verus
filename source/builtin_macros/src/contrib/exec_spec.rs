@@ -125,7 +125,7 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let param = compile_type(type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => Vec<#param> }),
+                        TypeKind::Owned => Ok(quote_spanned! { span => ::std::vec::Vec<#param> }),
                         TypeKind::Ref => Ok(quote_spanned! { span => &[#param] }),
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Multiset" {
@@ -134,15 +134,23 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let param = compile_type(type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => ExecMultiset<#param> }),
-                        TypeKind::Ref => Ok(quote_spanned! { span => &ExecMultiset<#param> }),
+                        TypeKind::Owned => Ok(
+                            quote_spanned! { span => #vstd::contrib::exec_spec::ExecMultiset<#param> },
+                        ),
+                        TypeKind::Ref => Ok(
+                            quote_spanned! { span => &#vstd::contrib::exec_spec::ExecMultiset<#param> },
+                        ),
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "MemContents" {
                     let type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let param = compile_type(type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => ExecMemContents<#param> }),
-                        TypeKind::Ref => Ok(quote_spanned! { span => &ExecMemContents<#param> }),
+                        TypeKind::Owned => Ok(
+                            quote_spanned! { span => #vstd::contrib::exec_spec::ExecMemContents<#param> },
+                        ),
+                        TypeKind::Ref => Ok(
+                            quote_spanned! { span => &#vstd::contrib::exec_spec::ExecMemContents<#param> },
+                        ),
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Map" {
                     // todo:
@@ -152,12 +160,12 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let val_type_arg = get_seg_type_arg(&type_path.path.segments[0], 1)?;
                     let val_param = compile_type(val_type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => {
-                            Ok(quote_spanned! { span => HashMap<#key_param, #val_param> })
-                        }
-                        TypeKind::Ref => {
-                            Ok(quote_spanned! { span => &HashMap<#key_param, #val_param> })
-                        }
+                        TypeKind::Owned => Ok(
+                            quote_spanned! { span => ::std::collections::HashMap<#key_param, #val_param> },
+                        ),
+                        TypeKind::Ref => Ok(
+                            quote_spanned! { span => &::std::collections::HashMap<#key_param, #val_param> },
+                        ),
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Set" {
                     // todo:
@@ -165,8 +173,12 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let key_type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let key_param = compile_type(key_type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => HashSet<#key_param> }),
-                        TypeKind::Ref => Ok(quote_spanned! { span => &HashSet<#key_param> }),
+                        TypeKind::Owned => {
+                            Ok(quote_spanned! { span => ::std::collections::HashSet<#key_param> })
+                        }
+                        TypeKind::Ref => {
+                            Ok(quote_spanned! { span => &::std::collections::HashSet<#key_param> })
+                        }
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Option" {
                     // TODO: implement ExecSpecType for Option<T> so that
@@ -174,8 +186,12 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let param = compile_type(type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => Option<#param> }),
-                        TypeKind::Ref => Ok(quote_spanned! { span => &Option<#param> }),
+                        TypeKind::Owned => {
+                            Ok(quote_spanned! { span => ::core::option::Option<#param> })
+                        }
+                        TypeKind::Ref => {
+                            Ok(quote_spanned! { span => &::core::option::Option<#param> })
+                        }
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Result" {
                     // TODO: implement ExecSpecType for Result<T, E> so that
@@ -185,10 +201,12 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                     let t_param = compile_type(t_arg, TypeKind::Owned)?;
                     let e_param = compile_type(e_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => {
-                            Ok(quote_spanned! { span => Result<#t_param, #e_param> })
-                        }
-                        TypeKind::Ref => Ok(quote_spanned! { span => &Result<#t_param, #e_param> }),
+                        TypeKind::Owned => Ok(
+                            quote_spanned! { span => ::core::result::Result<#t_param, #e_param> },
+                        ),
+                        TypeKind::Ref => Ok(
+                            quote_spanned! { span => &::core::result::Result<#t_param, #e_param> },
+                        ),
                     };
                 // Special cases for common types to throw more informative errors
                 } else if type_path.path.segments[0].ident.to_string() == "Vec"
