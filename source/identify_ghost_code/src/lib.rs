@@ -17,7 +17,8 @@
 //!  - Any expression with ghost attributes (e.g., a proof block) is ghost code.
 //!  - Any `let` statement with ghost attributes is ghost code.
 //!  - A statement `let PATTERN = f(...);` or `f(...);` is ghost code (the entire statement)
-//!    if `f` is in `ghost_stmt_fns` (the functions that begin and end an invariant block).
+//!    if `f` is in `ghost_stmt_fns` (the functions that begin and end an invariant block
+//!    or an atomic update block).
 //!  - Any function or const with ghost attributes (e.g., spec mode) has an entirely ghost body.
 //!  - Any subexpression of ghost code is ghost code.
 
@@ -48,7 +49,9 @@ pub struct GhostDetectionCtxt {
     /// A statement `let PATTERN = f(...);` or `f(...);` where `f` is one of these functions
     /// is ghost code (the entire statement, including the variables declared by the pattern).
     /// These are the functions that begin and end an invariant block
-    /// (`open_atomic_invariant_begin`, `open_local_invariant_begin`, and `open_invariant_end`).
+    /// (`open_atomic_invariant_begin`, `open_local_invariant_begin`, and `open_invariant_end`)
+    /// or an atomic update block (`try_open_atomic_update_begin`, `bind_lifetime_internal`,
+    /// and `try_open_atomic_update_end`).
     pub ghost_stmt_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
@@ -159,7 +162,7 @@ impl GhostDetectionCtxt {
         expr_callee: impl Fn(&'tcx hir::Expr<'tcx>) -> Option<DefId>,
     ) -> Option<GhostVarMode> {
         (self.ghost_var_mode)(tcx.hir_attrs(local.hir_id)).or_else(|| {
-            // The guard and the contents of an opened invariant are tracked
+            // The guard and the contents of an opened invariant or atomic update are tracked
             let call = local.init.is_some_and(|init| self.is_ghost_stmt_call(init, expr_callee));
             call.then_some(GhostVarMode::Proof)
         })

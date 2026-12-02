@@ -696,7 +696,9 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
     let ghost_stmt_fns = verus_items
         .id_to_name
         .iter()
-        .filter(|(_, verus_item)| matches!(verus_item, VerusItem::OpenInvariantBlock(_)))
+        .filter(|(_, verus_item)| {
+            matches!(verus_item, VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_))
+        })
         .map(|(def_id, _)| *def_id)
         .collect();
     let proof_with_callee_fn_def_id = verus_items

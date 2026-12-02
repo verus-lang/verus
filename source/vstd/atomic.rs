@@ -1032,6 +1032,7 @@ pub struct BlockGuard<T> {
 }
 
 #[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::vstd::atomic::bind_lifetime_internal"]
 #[doc(hidden)]
 #[verifier::external]  /* vattr */
 pub fn bind_lifetime_internal<'a, X: 'a, Y, P>(

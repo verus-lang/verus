@@ -31,9 +31,10 @@ same criteria as the rustc_mir_build fork. Specifically, the following are delay
    or `ghost_exec`, which is used for `Ghost(...)`). In the first phase, the callee
    (or the method receiver) is type-checked, so the call's type is known.
  - Any ghost `let` statement: one with ghost attributes (e.g., `let ghost x = ...;`),
-   or `let PATTERN = open_atomic_invariant_begin(...);` (or `open_local_invariant_begin`).
+   or `let PATTERN = f(...);` for a function `f` that begins an invariant block or atomic update
+   block (e.g., `open_atomic_invariant_begin`; see `ghost_stmt_fns` in identify_ghost_code).
    In the first phase, its variables are declared, with type variables for their types.
- - A statement `open_invariant_end(...);`.
+ - A statement `f(...);` for such a function (e.g., `open_invariant_end`).
 
 A use of a variable declared by a delayed ghost `let` in non-ghost code is reported as a mode
 error, since the variable's type isn't known until the ghost code is type-checked.
