@@ -1732,6 +1732,7 @@ test_verify_one_file! {
 
             impl Device {
                 pub fn new(size: usize) -> Self
+                    requires size <= 1_000_000,
                 {
                     Self {
                         dev: Vec::with_capacity(size),
