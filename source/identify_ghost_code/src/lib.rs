@@ -62,6 +62,10 @@ pub struct GhostDetectionCtxt {
     /// This is a subset of ghost code. The rustc_hir_typeck fork's closure capture analysis
     /// skips pure spec code, so that it doesn't cause variables to be captured.
     pub pure_spec_fns: HashSet<DefId>,
+    /// Uses of variables inside calls to these functions don't need time-travel checks
+    /// (`old`, `after_borrow`, and `has_resolved`; these correspond to `in_old` and
+    /// `in_explicit_prophecy_node` in rust_verify), so they don't count as spec captures.
+    pub no_shadow_check_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
     pub ghost_assume_new_fn_def_id: DefId,
@@ -113,6 +117,12 @@ impl GhostDetectionCtxt {
     /// `callee` should be the function called by `expr`, if any (see `expr_callee`).
     pub fn is_pure_spec_call(&self, callee: Option<DefId>) -> bool {
         callee.is_some_and(|c| self.pure_spec_fns.contains(&c))
+    }
+
+    /// Is the given expression a call to a function in `no_shadow_check_fns`?
+    /// `callee` should be the function called by `expr`, if any (see `expr_callee`).
+    pub fn is_no_shadow_check_call(&self, callee: Option<DefId>) -> bool {
+        callee.is_some_and(|c| self.no_shadow_check_fns.contains(&c))
     }
 
     /// Do the attributes of the given node (expression, let statement, or item) mark ghost code?
@@ -277,7 +287,8 @@ The rustc_hir_typeck fork's closure capture analysis skips pure spec code (see `
 so variables that are only used in pure spec code aren't captured.
 However, for time-travel prevention, the rustc_mir_build fork still needs to know which places
 the closure's pure spec code uses (the "spec captures"), so that it can check their shadow
-variables at the point where the closure is created. The typeck fork computes these (minimized in
+variables at the point where the closure is created. (Uses inside `no_shadow_check_fns`, e.g.,
+in `old(...)`, don't need these checks, so they don't count.) The typeck fork computes these (minimized in
 the same way as the captures) and communicates them via this table.
 */
 

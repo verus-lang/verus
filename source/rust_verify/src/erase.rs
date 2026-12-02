@@ -730,6 +730,22 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         .filter(|(_, verus_item)| is_pure_spec_fn(verus_item))
         .map(|(def_id, _)| *def_id)
         .collect();
+    let no_shadow_check_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| {
+            use crate::verus_items::ExprItem;
+            // (see `shadow_check` in rust_to_vir_expr.rs)
+            matches!(
+                verus_item,
+                VerusItem::Expr(ExprItem::Old)
+                    | VerusItem::AfterBorrow
+                    | VerusItem::HasResolved
+                    | VerusItem::HasResolvedUnsized
+            )
+        })
+        .map(|(def_id, _)| *def_id)
+        .collect();
     let proof_with_callee_fn_def_id = verus_items
         .name_to_id
         .get(&VerusItem::BuiltinFunction(BuiltinFunctionItem::ProofWithCallee))
@@ -740,6 +756,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         erase_call_fns,
         ghost_stmt_fns,
         pure_spec_fns,
+        no_shadow_check_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),
