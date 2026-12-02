@@ -2325,7 +2325,10 @@ pub(crate) fn full_erasure_erase_let<'tcx>(
     stmt: &'tcx hir::Stmt<'tcx>,
 ) -> bool {
     match &cx.verus_ctxt.full_erasure {
-        Some(fe) => fe.ghost_detection.has_ghost_attrs(cx.tcx, stmt.hir_id),
+        Some(fe) => {
+            let typeck_results = cx.typeck_results;
+            fe.ghost_detection.is_ghost_stmt(cx.tcx, stmt, |e| expr_callee(typeck_results, e))
+        }
         None => false,
     }
 }
@@ -2476,7 +2479,7 @@ pub(crate) fn ghost_enter_expr<'tcx>(
 
 /// Called when we start mirroring the given statement.
 /// Returns true if this statement begins a region of ghost code
-/// (i.e., a `let` statement that declares ghost variables)
+/// (e.g., a `let` statement that declares ghost variables)
 pub(crate) fn ghost_enter_stmt<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
     stmt: &'tcx hir::Stmt<'tcx>,
@@ -2487,7 +2490,8 @@ pub(crate) fn ghost_enter_stmt<'tcx>(
     let Some(gd) = &cx.verus_ctxt.ghost_detection else {
         return false;
     };
-    if gd.is_ghost_stmt(cx.tcx, stmt) {
+    let typeck_results = cx.typeck_results;
+    if gd.is_ghost_stmt(cx.tcx, stmt, |e| expr_callee(typeck_results, e)) {
         cx.verus_ctxt.ghost_expr_start = Some(cx.thir.exprs.len());
         true
     } else {

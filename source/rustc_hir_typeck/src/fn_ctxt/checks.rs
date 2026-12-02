@@ -1245,6 +1245,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             hir::StmtKind::Let(..) | hir::StmtKind::Expr(..) | hir::StmtKind::Semi(..) => {}
         }
 
+        // verus: ghost statements are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_expr_stmt(stmt) {
+            return;
+        }
+
         self.warn_if_unreachable(stmt.hir_id, stmt.span, "statement");
 
         // Hide the outer diverging flags.

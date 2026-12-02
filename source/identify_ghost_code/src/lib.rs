@@ -16,6 +16,8 @@
 //!  - A call to any function in `erase_call_fns` is ghost code, along with all its arguments.
 //!  - Any expression with ghost attributes (e.g., a proof block) is ghost code.
 //!  - Any `let` statement with ghost attributes is ghost code.
+//!  - A statement `let PATTERN = f(...);` or `f(...);` is ghost code (the entire statement)
+//!    if `f` is in `ghost_stmt_fns` (the functions that begin and end an invariant block).
 //!  - Any function or const with ghost attributes (e.g., spec mode) has an entirely ghost body.
 //!  - Any subexpression of ghost code is ghost code.
 
@@ -43,6 +45,11 @@ pub struct GhostDetectionCtxt {
     /// identify ghost code before type-checking it, but a method can only be resolved by
     /// type-checking its receiver. (The fork checks this.)
     pub erase_call_fns: HashSet<DefId>,
+    /// A statement `let PATTERN = f(...);` or `f(...);` where `f` is one of these functions
+    /// is ghost code (the entire statement, including the variables declared by the pattern).
+    /// These are the functions that begin and end an invariant block
+    /// (`open_atomic_invariant_begin`, `open_local_invariant_begin`, and `open_invariant_end`).
+    pub ghost_stmt_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
     pub ghost_assume_new_fn_def_id: DefId,
@@ -101,15 +108,61 @@ impl GhostDetectionCtxt {
         self.has_ghost_attrs(tcx, expr.hir_id) || callee.is_some_and(|c| self.is_ghost_callee(c))
     }
 
-    /// Is the given statement a ghost `let` statement (i.e., one that declares ghost variables)?
-    pub fn is_ghost_stmt<'tcx>(&self, tcx: TyCtxt<'tcx>, stmt: &'tcx hir::Stmt<'tcx>) -> bool {
-        matches!(stmt.kind, hir::StmtKind::Let(_)) && self.has_ghost_attrs(tcx, stmt.hir_id)
+    /// Is the given statement ghost code (the entire statement)?
+    /// This is true for a ghost `let` statement (see `is_ghost_let`), and for a statement `f(...);`
+    /// where `f` is in `ghost_stmt_fns`.
+    /// `expr_callee` determines the function called by a call expression (see `expr_callee`).
+    pub fn is_ghost_stmt<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        stmt: &'tcx hir::Stmt<'tcx>,
+        expr_callee: impl Fn(&'tcx hir::Expr<'tcx>) -> Option<DefId>,
+    ) -> bool {
+        match stmt.kind {
+            hir::StmtKind::Let(local) => self.is_ghost_let(tcx, local, expr_callee),
+            hir::StmtKind::Expr(e) | hir::StmtKind::Semi(e) => {
+                self.is_ghost_stmt_call(e, expr_callee)
+            }
+            hir::StmtKind::Item(_) => false,
+        }
     }
 
-    /// Is the given `let` statement ghost code? (Same as `is_ghost_stmt`, for the `LetStmt` node.
-    /// Attributes on a `let` statement are shared between the `Stmt` and the `LetStmt`.)
-    pub fn is_ghost_let<'tcx>(&self, tcx: TyCtxt<'tcx>, local: &'tcx hir::LetStmt<'tcx>) -> bool {
+    /// Is the given `let` statement ghost code (i.e., does it declare ghost variables)?
+    /// This is true if it has ghost attributes, or if it is `let PATTERN = f(...);`
+    /// where `f` is in `ghost_stmt_fns`.
+    /// (Attributes on a `let` statement are shared between the `Stmt` and the `LetStmt`.)
+    pub fn is_ghost_let<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        local: &'tcx hir::LetStmt<'tcx>,
+        expr_callee: impl Fn(&'tcx hir::Expr<'tcx>) -> Option<DefId>,
+    ) -> bool {
         self.has_ghost_attrs(tcx, local.hir_id)
+            || local.init.is_some_and(|init| self.is_ghost_stmt_call(init, expr_callee))
+    }
+
+    /// Is `expr` a call to a function in `ghost_stmt_fns`?
+    fn is_ghost_stmt_call<'tcx>(
+        &self,
+        expr: &'tcx hir::Expr<'tcx>,
+        expr_callee: impl Fn(&'tcx hir::Expr<'tcx>) -> Option<DefId>,
+    ) -> bool {
+        expr_callee(expr).is_some_and(|c| self.ghost_stmt_fns.contains(&c))
+    }
+
+    /// For a ghost `let` statement (see `is_ghost_let`), the mode of the variables it declares,
+    /// if it is determined by the attributes or by the function call.
+    pub fn ghost_let_var_mode<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        local: &'tcx hir::LetStmt<'tcx>,
+        expr_callee: impl Fn(&'tcx hir::Expr<'tcx>) -> Option<DefId>,
+    ) -> Option<GhostVarMode> {
+        (self.ghost_var_mode)(tcx.hir_attrs(local.hir_id)).or_else(|| {
+            // The guard and the contents of an opened invariant are tracked
+            let call = local.init.is_some_and(|init| self.is_ghost_stmt_call(init, expr_callee));
+            call.then_some(GhostVarMode::Proof)
+        })
     }
 
     /// Is the entire body ghost code? This is true for ghost items (e.g., proof fns)
@@ -131,8 +184,13 @@ impl GhostDetectionCtxt {
                         return true;
                     }
                 }
-                hir::Node::LetStmt(_) => {
-                    if self.has_ghost_attrs(tcx, id) {
+                hir::Node::LetStmt(local) => {
+                    if self.is_ghost_let(tcx, local, &expr_callee) {
+                        return true;
+                    }
+                }
+                hir::Node::Stmt(stmt) => {
+                    if self.is_ghost_stmt(tcx, stmt, &expr_callee) {
                         return true;
                     }
                 }

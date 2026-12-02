@@ -30,8 +30,10 @@ same criteria as the rustc_mir_build fork. Specifically, the following are delay
  - The arguments of a call to a ghost function (e.g., `requires`, `assert`,
    or `ghost_exec`, which is used for `Ghost(...)`). In the first phase, the callee
    (or the method receiver) is type-checked, so the call's type is known.
- - Any `let` statement with ghost attributes (e.g., `let ghost x = ...;`).
+ - Any ghost `let` statement: one with ghost attributes (e.g., `let ghost x = ...;`),
+   or `let PATTERN = open_atomic_invariant_begin(...);` (or `open_local_invariant_begin`).
    In the first phase, its variables are declared, with type variables for their types.
+ - A statement `open_invariant_end(...);`.
 
 A use of a variable declared by a delayed ghost `let` in non-ghost code is reported as a mode
 error, since the variable's type isn't known until the ghost code is type-checked.
@@ -344,25 +346,46 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         Some(err.emit_err())
     }
 
-    /// If `local` has ghost attributes, declare its variables, delay type-checking the rest,
+    /// If `local` is a ghost `let` statement, declare its variables, delay type-checking the rest,
     /// and return true.
     pub(crate) fn verus_try_defer_ghost_let(&self, local: &'tcx hir::LetStmt<'tcx>) -> bool {
         let Some(gd) = self.verus_ghost_detection() else {
             return false;
         };
-        if !gd.is_ghost_let(self.tcx, local) {
+        let callee = identify_ghost_code::resolved_path_callee;
+        if !gd.is_ghost_let(self.tcx, local, callee) {
             return false;
         }
         // Declare the variables now, in case non-ghost code refers to them
-        // (which Verus's mode checking would reject later).
+        // (which is reported by `verus_check_ghost_var_use`)
         GatherLocalsVisitor::gather_from_local(self, local);
-        let mode = (gd.ghost_var_mode)(self.tcx.hir_attrs(local.hir_id));
+        let mode = gd.ghost_let_var_mode(self.tcx, local, callee);
         let mut var_tys = vec![];
         local.pat.each_binding(|_, hir_id, span, _| {
             var_tys.push(self.local_ty(span, hir_id));
             self.root_ctxt.verus.ghost_vars.borrow_mut().insert(hir_id, mode);
         });
         self.verus_defer(local.hir_id, DeferredGhostKind::Let { local }, var_tys);
+        true
+    }
+
+    /// If `stmt` is a ghost statement `f(...);` (see `is_ghost_stmt`), delay type-checking it,
+    /// and return true. (Ghost `let` statements are handled by `verus_try_defer_ghost_let`.)
+    pub(crate) fn verus_try_defer_ghost_expr_stmt(&self, stmt: &'tcx hir::Stmt<'tcx>) -> bool {
+        let Some(gd) = self.verus_ghost_detection() else {
+            return false;
+        };
+        let (expr, expected, ty) = match stmt.kind {
+            hir::StmtKind::Semi(e) => (e, Expectation::NoExpectation, self.next_ty_var(e.span)),
+            hir::StmtKind::Expr(e) => {
+                (e, Expectation::ExpectHasType(self.tcx.types.unit), self.tcx.types.unit)
+            }
+            hir::StmtKind::Let(_) | hir::StmtKind::Item(_) => return false,
+        };
+        if !gd.is_ghost_stmt(self.tcx, stmt, identify_ghost_code::resolved_path_callee) {
+            return false;
+        }
+        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, expected, ty }, [ty]);
         true
     }
 

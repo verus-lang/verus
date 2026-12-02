@@ -693,6 +693,12 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         .filter(|(_, verus_item)| full_erasure_erases_call(verus_item))
         .map(|(def_id, _)| *def_id)
         .collect();
+    let ghost_stmt_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| matches!(verus_item, VerusItem::OpenInvariantBlock(_)))
+        .map(|(def_id, _)| *def_id)
+        .collect();
     let proof_with_callee_fn_def_id = verus_items
         .name_to_id
         .get(&VerusItem::BuiltinFunction(BuiltinFunctionItem::ProofWithCallee))
@@ -701,6 +707,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
 
     let ghost_detection = identify_ghost_code::GhostDetectionCtxt {
         erase_call_fns,
+        ghost_stmt_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),
