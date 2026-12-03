@@ -1445,6 +1445,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             is_external,
             assume_external_impl,
             is_unsafe,
+            auto_derived,
         } = &imp.x;
         let type_bounds = self.visit_generic_bounds(typ_bounds)?;
         let trait_typ_args = self.visit_typs(trait_typ_args)?;
@@ -1463,6 +1464,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 is_external: *is_external,
                 assume_external_impl: *assume_external_impl,
                 is_unsafe: *is_unsafe,
+                auto_derived: *auto_derived,
             })
         })
     }

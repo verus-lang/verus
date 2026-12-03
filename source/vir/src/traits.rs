@@ -632,12 +632,26 @@ pub fn inherit_default_bodies(
             extension_to_trait.insert(extension.clone(), tr.x.name.clone());
         }
     }
+
+    // PartialEqSpec::obeys_eq_spec has no default body in vstd,
+    // but it gets a default body of `false` for automatically derived impls of PartialEq.
+    let partial_eq_path = crate::def::partial_eq_trait_path();
+    let partial_eq_spec_path: Option<Path> = extension_to_trait
+        .iter()
+        .find(|(_, t)| **t == partial_eq_path)
+        .map(|(extension, _)| extension.clone());
+    let obeys_eq_spec_decl: Option<&Function> = krate.functions.iter().find(|f| {
+        matches!(&f.x.kind, FunctionKind::TraitMethodDecl { trait_path, has_default: false }
+            if Some(trait_path) == partial_eq_spec_path.as_ref())
+            && f.x.name.path.last_segment().name().is_some_and(|x| &**x == "obeys_eq_spec")
+    });
     let synthesized_impls = synthesize_extension_impls(
         krate,
         unpruned_krate,
         &trait_map,
         &default_methods,
         &extension_to_trait,
+        partial_eq_spec_path.as_ref(),
     );
     kratex.trait_impls.extend(synthesized_impls.iter().cloned());
 
@@ -657,7 +671,18 @@ pub fn inherit_default_bodies(
             // so the default bodies are valid even for external types)
             continue;
         }
-        for default_function in &default_methods[&trait_impl.x.trait_path] {
+        // Each method to inherit, along with an optional body that overrides
+        // the default method's body
+        let mut inherit_methods: Vec<(&Function, Option<Expr>)> =
+            default_methods[&trait_impl.x.trait_path].iter().map(|f| (*f, None)).collect();
+        if Some(&trait_impl.x.trait_path) == partial_eq_spec_path.as_ref()
+            && trait_impl.x.auto_derived
+        {
+            if let Some(decl) = obeys_eq_spec_decl {
+                inherit_methods.push((decl, Some(crate::ast_util::mk_bool(&decl.span, false))));
+            }
+        }
+        for (default_function, override_body) in inherit_methods {
             let impl_path = &trait_impl.x.impl_path;
             let method = &default_function.x.name;
             if !method_impls.contains(&(impl_path, method)) {
@@ -673,7 +698,12 @@ pub fn inherit_default_bodies(
                     tr,
                     default_function,
                     name,
-                    Some(default_function.x.name.clone()),
+                    if override_body.is_some() {
+                        None
+                    } else {
+                        Some(default_function.x.name.clone())
+                    },
+                    override_body,
                     origin_trait,
                     warning_ctx,
                 );
@@ -697,6 +727,7 @@ pub(crate) fn trait_method_impl_shell(
     method: &Function,
     name: Fun,
     inherit_body_from: Option<Fun>,
+    override_body: Option<Expr>,
     origin_trait: Option<&Path>,
     warning_ctx: &mut crate::context::WarningCtx,
 ) -> Function {
@@ -767,9 +798,18 @@ pub(crate) fn trait_method_impl_shell(
         proxy: None,
         kind,
         // TODO: we could try to use the impl visibility and owning module for better pruning:
-        visibility,
-        body_visibility: method.x.body_visibility.clone(),
-        opaqueness: method.x.opaqueness.clone(),
+        visibility: visibility.clone(),
+        body_visibility: if override_body.is_some() {
+            // like an `open` spec fn
+            crate::ast::BodyVisibility::Visibility(visibility.clone())
+        } else {
+            method.x.body_visibility.clone()
+        },
+        opaqueness: if override_body.is_some() {
+            crate::ast::Opaqueness::Revealed { visibility: visibility.clone() }
+        } else {
+            method.x.opaqueness.clone()
+        },
         owning_module: trait_impl.x.owning_module.clone(),
         mode: method.x.mode,
         typ_params: Arc::new(typ_params),
@@ -789,7 +829,7 @@ pub(crate) fn trait_method_impl_shell(
         unwind_spec: None,
         item_kind: method.x.item_kind,
         attrs: Arc::new(crate::ast::FunctionAttrsX::default()),
-        body: None,
+        body: override_body,
         return_opaque_type_eqs: Arc::new(vec![]),
         extra_dependencies: vec![],
         hidden: Arc::new(vec![]),
@@ -808,6 +848,10 @@ pub(crate) fn trait_method_impl_shell(
 /// as if the user had written an empty impl of `TSpecImpl`.
 /// inherit_default_bodies then fills in the synthesized impl with the default bodies.
 ///
+/// As a special case, `PartialEqSpec::obeys_eq_spec` has no default body,
+/// but automatically derived impls of `PartialEq` get the body `false`,
+/// so we also synthesize an impl of `PartialEqSpec` for each unpaired derived impl of `PartialEq`.
+///
 /// Note: to decide whether an impl of `T` is paired, we look at the unpruned crate,
 /// so that we never synthesize a default when a user-written `TSpecImpl` impl exists
 /// (e.g. in another crate) but has been pruned away.
@@ -820,12 +864,16 @@ fn synthesize_extension_impls(
     trait_map: &HashMap<Path, &Trait>,
     default_methods: &HashMap<Path, Vec<&Function>>,
     extension_to_trait: &HashMap<Path, Path>,
+    partial_eq_spec_path: Option<&Path>,
 ) -> Vec<TraitImpl> {
+    let has_default_methods =
+        |extension: &Path| default_methods.get(extension).is_some_and(|ms| !ms.is_empty());
     // map T to TSpec, for each extension trait TSpec that has at least one default method
+    // (or that is PartialEqSpec, which gets a default for automatically derived impls)
     let mut trait_to_extension: HashMap<Path, Path> = HashMap::new();
     for (extension, t) in extension_to_trait.iter() {
         if trait_map.contains_key(extension)
-            && default_methods.get(extension).is_some_and(|ms| !ms.is_empty())
+            && (has_default_methods(extension) || Some(extension) == partial_eq_spec_path)
         {
             trait_to_extension.insert(t.clone(), extension.clone());
         }
@@ -870,6 +918,10 @@ fn synthesize_extension_impls(
             continue;
         }
         let Some(extension) = trait_to_extension.get(&ti.x.trait_path) else { continue };
+        if !has_default_methods(extension) && !ti.x.auto_derived {
+            // Only automatically derived impls get a default (see inherit_default_bodies)
+            continue;
+        }
         // The bounds on TSpecImpl are the bounds on T plus T itself
         let mut trait_typ_arg_impls = vec![ImplPath::TraitImplPath(ti.x.impl_path.clone())];
         trait_typ_arg_impls.extend(ti.x.trait_typ_arg_impls.x.iter().cloned());
@@ -886,6 +938,7 @@ fn synthesize_extension_impls(
             is_external: ti.x.is_external,
             assume_external_impl: false,
             is_unsafe: false,
+            auto_derived: ti.x.auto_derived,
         };
         synthesized.push(ti.new_x(trait_implx));
     }
