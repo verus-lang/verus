@@ -1305,6 +1305,7 @@ test_verify_one_file_with_options! {
         use vstd::std_specs::iter::StepSpecImpl;
 
         // A StepSpecImpl does not prove anything about the executable Step methods.
+        #[verifier::assume_external_impl]
         impl StepSpecImpl for S {
             open spec fn spec_is_lt(self, other: Self) -> bool { self.0 < other.0 }
             open spec fn spec_steps_between(self, end: Self) -> Option<usize> { Some(1) }
@@ -1822,4 +1823,27 @@ test_verify_one_file! {
             it.len()
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] peek_on_concrete_type_uses_impl_propheticness verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        // Range's peek is not prophetic, even though IteratorSpec::peek is
+        spec fn f(r: core::ops::Range<u8>) -> Option<u8> {
+            IteratorSpec::peek(&r, 0)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] peek_on_generic_type_is_prophetic verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        spec fn f<I: Iterator>(i: I) -> Option<I::Item> {
+            IteratorSpec::peek(&i, 0)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for body of non-prophetic spec function")
 }

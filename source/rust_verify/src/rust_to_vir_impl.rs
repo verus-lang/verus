@@ -75,6 +75,8 @@ impl ExternalInfo {
     }
 }
 
+const ASSUME_EXTERNAL_IMPL_NOT_EXTENSION: &str = "`#[verifier::assume_external_impl]` is only allowed on impls of external trait extensions (e.g. `PartialEqSpecImpl`)";
+
 fn trait_impl_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
     span: rustc_span::Span,
@@ -85,7 +87,10 @@ fn trait_impl_to_vir<'tcx>(
     module_path: Path,
     auto_imported: bool,
     external_trait_blanket: bool,
+    is_external: bool,
+    assume_external_impl: bool,
     is_unsafe: bool,
+    auto_derived: bool,
 ) -> Result<Option<(Path, Typs, TraitImpl)>, VirErr> {
     let trait_polarity = ctxt.tcx.impl_polarity(impl_def_id);
     if trait_polarity == rustc_middle::ty::ImplPolarity::Negative {
@@ -133,6 +138,18 @@ fn trait_impl_to_vir<'tcx>(
     let mut trait_path = ctxt.def_id_to_vir_path(trait_did);
     if let Some(spec) = external_info.external_trait_extension_impl_map.get(&trait_path) {
         trait_path = spec.clone();
+    } else if assume_external_impl {
+        return err_span(span, ASSUME_EXTERNAL_IMPL_NOT_EXTENSION);
+    }
+    if assume_external_impl {
+        let assumptions_allowed = !ctxt.cmd_line_args.no_cheating
+            || crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions();
+        if !assumptions_allowed {
+            return err_span(
+                span,
+                "`#[verifier::assume_external_impl]` not allowed with `--no-cheating`",
+            );
+        }
     }
     let (typ_params, typ_bounds) = crate::rust_to_vir_base::check_generics_bounds_no_polarity(
         ctxt.tcx,
@@ -153,7 +170,10 @@ fn trait_impl_to_vir<'tcx>(
         owning_module: Some(module_path),
         auto_imported,
         external_trait_blanket,
+        is_external,
+        assume_external_impl,
         is_unsafe: is_unsafe,
+        auto_derived,
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))
@@ -575,7 +595,10 @@ pub(crate) fn translate_impl<'tcx>(
                 module_path.clone(),
                 false,
                 vattrs.external_trait_blanket,
+                false,
+                vattrs.assume_external_impl,
                 *safety != Safety::Safe,
+                is_automatically_derived(attrs),
             )
             .map_err(|e| vec![e])?
             {
@@ -586,6 +609,9 @@ pub(crate) fn translate_impl<'tcx>(
                 _ => None,
             }
         } else {
+            if vattrs.assume_external_impl {
+                return err_span_vec(item.span, ASSUME_EXTERNAL_IMPL_NOT_EXTENSION);
+            }
             None
         };
 
@@ -922,7 +948,10 @@ pub(crate) fn collect_external_trait_impls<'tcx>(
             module_path,
             true,
             false,
+            true,
+            false,
             tcx.trait_def(trait_ref.def_id()).safety != Safety::Safe,
+            false,
         );
         if let Ok(Some((trait_path, trait_typ_args, trait_impl))) = t_impl_opt {
             let mut assoc_type_impls: Vec<AssocTypeImpl> = Vec::new();
@@ -1066,7 +1095,10 @@ pub(crate) fn collect_external_trait_impls<'tcx>(
             module_path,
             false,
             false,
+            true,
+            false,
             tcx.trait_def(trait_did).safety != Safety::Safe,
+            false,
         )? {
             krate.trait_impls.push(trait_impl);
         }

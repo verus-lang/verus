@@ -31,14 +31,14 @@ pub enum AutomaticDeriveAction {
 
 pub fn get_action(rust_item: Option<RustItem>) -> AutomaticDeriveAction {
     match rust_item {
-        Some(RustItem::PartialEq | RustItem::Eq) => AutomaticDeriveAction::Ignore,
+        Some(RustItem::PartialEq | RustItem::Eq) => AutomaticDeriveAction::VerifyAsIs,
         Some(RustItem::Clone) => AutomaticDeriveAction::Special(SpecialTrait::Clone),
 
         Some(RustItem::Copy) => AutomaticDeriveAction::VerifyAsIs,
+        Some(RustItem::Debug) => AutomaticDeriveAction::VerifyAsIs,
 
         Some(RustItem::Hash)
         | Some(RustItem::Default)
-        | Some(RustItem::Debug)
         | Some(RustItem::Ord)
         | Some(RustItem::PartialOrd) => AutomaticDeriveAction::Ignore,
 
@@ -499,7 +499,8 @@ fn mk_spec_function_stub(
                 rlimit: None,
                 print_zero_args: false,
                 print_as_method: false,
-                prophecy_dependent: false,
+                // the body uses strictly_cloned, which is prophetic
+                prophecy_dependent: true,
                 size_of_broadcast_proof: false,
                 is_type_invariant_fn: false,
                 is_external_body: false,
@@ -514,6 +515,7 @@ fn mk_spec_function_stub(
                 is_drop: false,
                 create_open_invariant_credit: false,
                 has_trivial_clone: false,
+                is_pin_new_unchecked: false,
                 assume_compatibility_with_trait_spec: false,
             }),
         },

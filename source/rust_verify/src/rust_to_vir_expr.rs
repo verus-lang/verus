@@ -87,7 +87,7 @@ use rustc_middle::ty::adjustment::{
     PatAdjust, PatAdjustment, PointerCoercion,
 };
 use rustc_middle::ty::{
-    AdtDef, ClauseKind, GenericArg, IntTy, TraitClause, TraitRef, TyCtxt, TyKind, TypingEnv,
+    AdtDef, ClauseKind, GenericArg, IntTy, TraitClause, TraitRef, Ty, TyCtxt, TyKind, TypingEnv,
     UintTy, Upcast,
 };
 use rustc_mir_build_verus::verus::BodyErasure;
@@ -2186,6 +2186,27 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 }
                 _ => remove_decoration_typs_for_unsizing(bctx.ctxt.tcx, ty1, ty2),
             };
+            // A `dyn Trait + Send` to `dyn Trait` coercion drops only auto-trait bounds: the
+            // value is the same, and only the type changes (the auto-trait decorations, see
+            // `TypDecoration::AutoTrait`). Emitting `ToDyn` here would re-box an already-boxed
+            // value and lose every fact about it (cf. the no-op case above); the spec functions
+            // of `Trait` agree on the two types (`traits::dyn_auto_trait_spec_fn_axioms`).
+            if let (TyKind::Dynamic(_, _), TyKind::Dynamic(_, _)) = (tyr1.kind(), tyr2.kind()) {
+                let v1 = bctx.mid_ty_to_vir(expr.span, &tyr1)?;
+                let v2 = bctx.mid_ty_to_vir(expr.span, &tyr2)?;
+                if vir::ast_util::types_equal(
+                    &vir::ast_util::undecorate_auto_traits(&v1),
+                    &vir::ast_util::undecorate_auto_traits(&v2),
+                ) {
+                    let e = arg.consume(bctx, ty1);
+                    let typ = bctx.mid_ty_to_vir(expr.span, &ty2)?;
+                    return Ok(ExprOrPlace::Expr(vir::ast::SpannedTyped::new(
+                        &e.span,
+                        &typ,
+                        e.x.clone(),
+                    )));
+                }
+            }
             let op = match (tyr1.kind(), tyr2.kind()) {
                 (_, TyKind::Dynamic(preds, _)) => {
                     let vir_ty = bctx.mid_ty_to_vir(expr.span, &tyr1)?;
@@ -2367,9 +2388,9 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
     expr: &'tcx Expr<'tcx>,
     place_vir: vir::ast::Place,
     mk_expr: impl Fn(ExprX) -> Result<vir::ast::Expr, vir::messages::Message>,
+    ty: Ty<'tcx>,
 ) -> Result<vir::ast::Expr, VirErr> {
     let tcx = bctx.ctxt.tcx;
-    let ty = bctx.types.expr_ty_adjusted(expr);
     assert!(ty.is_enum());
 
     /*
@@ -2432,11 +2453,6 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
             _ => unsupported_err!(expr.span, format!("discriminants of an enum of type {:?}", ty)),
         };
         let cast_to = mk_expr(ExprX::Const(val))?;
-        unsupported_err_unless!(
-            vdef.fields.len() == 0,
-            expr.span,
-            "casting an enum whose variants have fields"
-        );
         let variant_name = vdef.name.to_string();
         let (adt_path, _) =
             crate::fn_call_to_vir::check_variant_field(bctx, expr.span, expr, &variant_name, None)?;
@@ -2872,7 +2888,8 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         move |x: ExprX| Ok(bctx.spanned_typed_new(expr.span, &expr_typ()?, x));
                     let place = source_vir.to_place(bctx, expr.span, source_ty)?;
                     let place = simplify_place_by_cancelling(&place);
-                    let cast_to = expr_cast_enum_int_to_vir(bctx, source, place, mk_expr)?;
+                    let ty = bctx.types.expr_ty_adjusted(source);
+                    let cast_to = expr_cast_enum_int_to_vir(bctx, source, place, mk_expr, ty)?;
                     Ok(ExprOrPlace::Expr(mk_ty_clip(
                         bctx,
                         &to_vir_ty,

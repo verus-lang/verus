@@ -8,8 +8,9 @@ use crate::rust_to_vir_base::{
     typ_of_expr_adjusted, typ_of_node_unadjusted,
 };
 use crate::rust_to_vir_expr::{
-    check_lit_int, closure_param_typs, closure_to_vir, expr_to_vir, expr_to_vir_consume,
-    expr_to_vir_place, extract_array, extract_tuple, get_fn_path, mk_ty_clip, pat_to_var,
+    ExprOrPlace, check_lit_int, closure_param_typs, closure_to_vir, expr_to_vir,
+    expr_to_vir_consume, expr_to_vir_place, extract_array, extract_tuple, get_fn_path, mk_ty_clip,
+    pat_to_var,
 };
 use crate::util::{err_span, vec_map, vec_map_result, vir_err_span_str};
 use crate::verus_items::{
@@ -21,7 +22,7 @@ use crate::{err_unless, internal_err_unless, unsupported_err};
 use air::ast_util::str_ident;
 use rustc_ast::LitKind;
 use rustc_hir::{Block, BlockCheckMode, Expr, ExprKind, QPath, StmtKind};
-use rustc_middle::ty::{GenericArg, GenericArgKind, TyKind, TypingEnv};
+use rustc_middle::ty::{GenericArg, GenericArgKind, Mutability, TyKind, TypingEnv};
 use rustc_mir_build_verus::verus::BodyErasure;
 use rustc_span::Span;
 use rustc_span::Spanned;
@@ -54,6 +55,7 @@ pub(crate) fn fn_call_to_vir<'tcx>(
     let tcx = bctx.ctxt.tcx;
 
     let expr_typ = || typ_of_node_unadjusted(bctx, expr.span, &expr.hir_id);
+    let mk_expr = |x: ExprX| Ok(bctx.spanned_typed_new(expr.span, &expr_typ()?, x));
 
     let rust_item = verus_items::get_rust_item(tcx, f);
     let verus_item = bctx.ctxt.get_verus_item(f);
@@ -91,6 +93,37 @@ pub(crate) fn fn_call_to_vir<'tcx>(
                 record_misc(bctx, expr, MiscCall::IdentityClone { is_method });
                 return Ok(arg);
             }
+        }
+        Some(RustItem::IntrinsicDiscriminantValue) => {
+            record_misc(bctx, expr, MiscCall::IntrinsicDiscriminantValue);
+
+            assert!(args.len() == 1);
+
+            let arg_ty = bctx.types.expr_ty_adjusted(args[0]);
+            let vir_arg = mk_one_vir_arg(bctx, expr.span, &args)?;
+            let vir_place = ExprOrPlace::Expr(vir_arg).to_place(bctx, expr.span, arg_ty)?;
+
+            let ty = match arg_ty.kind() {
+                TyKind::Ref(_, t, Mutability::Not) => t,
+                _ => crate::internal_err!(
+                    expr.span,
+                    "`core::intrinsics::discriminant_value` expected shared reference"
+                ),
+            };
+            // In principle, this intrinsic can be used on any type
+            // (it returns 0 for non-enums) and thus it can be used generically.
+            // However, we only support it for enums.
+            if !ty.is_enum() {
+                crate::unsupported_err!(
+                    expr.span,
+                    "using `core::intrinsics::discriminant_value` on non-enum type `{:?}`",
+                    ty
+                )
+            }
+
+            return crate::rust_to_vir_expr::expr_cast_enum_int_to_vir(
+                bctx, args[0], vir_place, mk_expr, *ty,
+            );
         }
         Some(RustItem::CloneFrom) => {
             return err_span(expr.span, "Verus does not currently support `clone_from`");
@@ -186,6 +219,8 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
     } else {
         let typing_env = TypingEnv::non_body_analysis(tcx, bctx.fun_id);
         let res = resolve_trait_item(expr.span, tcx, typing_env, f, node_substs)?;
+        let res =
+            resolve_through_extension_blanket(bctx, typing_env, f, node_substs, res, expr.span);
         match res {
             ResolutionResult::Resolved {
                 impl_def_id: _,
@@ -1759,6 +1794,7 @@ fn verus_item_to_vir<'tcx, 'a>(
                         args[0],
                         source_vir0.to_place(bctx, expr.span, source_vir0_ty)?,
                         mk_expr,
+                        bctx.types.expr_ty_adjusted(args[0]),
                     )?;
                     let expr_attrs = bctx.ctxt.tcx.hir_attrs(expr.hir_id);
                     let expr_vattrs = bctx.ctxt.get_verifier_attrs(expr_attrs)?;
@@ -2542,6 +2578,63 @@ fn is_place_ok_for_spec_after_borrow(place: &Place) -> bool {
         PlaceX::Index(..) => false,
         PlaceX::UserDefinedTypInvariantObligation(..) => false,
     }
+}
+
+/// For `verifier::external_trait_extension(TSpec via TSpecImpl)`, rustc resolves every call
+/// to a TSpec method to the (external) blanket impl `impl<A: T> TSpec for A`.
+/// If the call's types implement TSpecImpl and the impl provides the method,
+/// redirect the resolution to that impl's method instead,
+/// so that the call is resolved to the method that actually defines it.
+fn resolve_through_extension_blanket<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    f: DefId,
+    node_substs: &'tcx rustc_middle::ty::List<rustc_middle::ty::GenericArg<'tcx>>,
+    res: ResolutionResult<'tcx>,
+    span: Span,
+) -> ResolutionResult<'tcx> {
+    let tcx = bctx.ctxt.tcx;
+    let ResolutionResult::Resolved { resolved_item: ResolvedItem::FromImpl(..), .. } = &res else {
+        return res;
+    };
+    let Some(spec_trait) = tcx.trait_of_assoc(f) else {
+        return res;
+    };
+    let Some(impl_trait) = extension_impl_trait(bctx, spec_trait) else {
+        return res;
+    };
+    let name = tcx.item_name(f);
+    let Some(impl_trait_item) = tcx
+        .associated_items(impl_trait)
+        .filter_by_name_unhygienic(name)
+        .find(|item| matches!(item.kind, rustc_middle::ty::AssocKind::Fn { .. }))
+    else {
+        return res;
+    };
+    match resolve_trait_item(span, tcx, typing_env, impl_trait_item.def_id, node_substs) {
+        Ok(r @ ResolutionResult::Resolved { resolved_item: ResolvedItem::FromImpl(..), .. }) => r,
+        _ => res,
+    }
+}
+
+/// If spec_trait is TSpec for some `verifier::external_trait_extension(TSpec via TSpecImpl)`,
+/// return TSpecImpl
+fn extension_impl_trait<'tcx>(bctx: &BodyCtxt<'tcx>, spec_trait: DefId) -> Option<DefId> {
+    let ctxt = &bctx.ctxt;
+    if let Some(r) = ctxt.external_trait_extension_impl_def_ids.borrow().get(&spec_trait) {
+        return *r;
+    }
+    let spec_path = ctxt.def_id_to_vir_path(spec_trait);
+    let impl_path = ctxt.external_trait_extension_spec_to_impl.borrow().get(&spec_path).cloned();
+    let r = impl_path.and_then(|impl_path| {
+        ctxt.tcx
+            .traits(spec_trait.krate)
+            .iter()
+            .find(|t| ctxt.def_id_to_vir_path(**t) == impl_path)
+            .copied()
+    });
+    ctxt.external_trait_extension_impl_def_ids.borrow_mut().insert(spec_trait, r);
+    r
 }
 
 fn get_impl_paths<'tcx>(
