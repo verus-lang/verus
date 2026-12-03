@@ -3274,6 +3274,31 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    /// The generated `DeepView` impl names vstd's trait by path, so a local trait named
+    /// `DeepView` doesn't capture it (this used to crash rustc). The generated spec code still
+    /// calls `deep_view` with method syntax, which needs vstd's trait in scope, so it is a
+    /// clean error.
+    #[test] test_exec_spec_shadowed_deep_view_trait IMPORTS.to_string() + verus_code_str! {
+        pub trait DeepView {
+            type V;
+            spec fn deep_view(&self) -> Self::V;
+        }
+
+        exec_spec_verified! {
+            pub struct Inner { pub id: u8 }
+            pub enum E { A(Inner), B { s: Seq<Inner> } }
+        }
+
+        fn insert(s: &HashSet<ExecE>) -> HashSet<ExecE> {
+            (&s).exec_insert(ExecE::A(ExecInner { id: 0 }))
+        }
+    } => Err(err) => {
+        assert!(!err.errors.is_empty());
+        assert!(err.errors.iter().all(|e| e.message.contains("no method named `deep_view` found")));
+    }
+}
+
+test_verify_one_file! {
     /// Generated code names vstd by an absolute path, so a local module named `vstd` doesn't capture it.
     #[test] test_exec_spec_local_vstd_module code! {
         #[allow(unused_imports)] use ::vstd::prelude::*;

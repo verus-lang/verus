@@ -625,7 +625,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
             }
         }
 
-        impl DeepView for #exec_name {
+        impl #vstd::view::DeepView for #exec_name {
             type V = #spec_name;
 
             #open_or_close
@@ -1035,7 +1035,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
             }
         }
 
-        impl DeepView for #exec_name {
+        impl #vstd::view::DeepView for #exec_name {
             type V = #spec_name;
 
             #open_or_close
