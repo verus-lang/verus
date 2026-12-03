@@ -213,7 +213,8 @@ Out of this series:
   The workaround's replacement is PR 11.
 - Branch-only docs: `diff.md`, `MERGE_TODO.md`, `MERGE_DECISIONS.md`, `ITER_NO_UNWIND.md`, `IS_CORE_NO_CHEATING.md`, `UPSTREAM_REPORTS.md`.
 
-**Opened as PRs:** 1a, 1b, 1c, 3, 4, 5, 6a, 6b, 6c, 7a, 7b, 7c, 10 (all reviewable).
+**Merged:** 1a, 6a, 6c, 7a, 7b.
+**Opened as PRs:** 1b, 1c, 3, 4, 5, 6b, 7c, 10 (all reviewable).
 Still to open: 2, 8, 9, 11.
 3, 4, 5 and 6a–c stay as they are; differences with verify-rustlib are fixed on verify-rustlib and in rustlib
 (see "Bring verify-rustlib in line with the opened PRs" below).
