@@ -452,6 +452,68 @@ pub trait ExIterator {
         ensures
             self.obeys_prophetic_iter_laws() ==> zip_post(self, other, r),
     ;
+
+    fn count(self) -> (ret: usize)
+        where Self: Sized,
+        requires
+            // without the laws, `remaining()` doesn't bound how many elements are counted
+            self.obeys_prophetic_iter_laws(),
+            // counting more than `usize::MAX` elements overflows,
+            // which panics with overflow checks and otherwise wraps `ret` around.
+            self.remaining().len() <= usize::MAX,
+        ensures
+            ret == self.remaining().len(),
+    ;
+
+    fn last(self) -> (ret: Option<Self::Item>)
+        where Self: Sized,
+        ensures
+            self.obeys_prophetic_iter_laws() ==>
+                ret == if self.remaining().len() == 0 { None } else { Some(self.remaining().last()) },
+    ;
+
+    // Gated behind `verus_verify_core` bc this is unstable
+    #[cfg(verus_verify_core)]
+    fn next_chunk<const N: usize>(&mut self) -> (ret: Result<[Self::Item; N], core::array::IntoIter<Self::Item, N>>)
+        where Self: Sized,
+        ensures
+            iter_state_preserved!(old(self), final(self)),
+            old(self).obeys_prophetic_iter_laws() ==> match ret {
+                Ok(a) => {
+                    &&& old(self).remaining().len() >= N
+                    &&& a@ == old(self).remaining().take(N as int)
+                    &&& forall |k| 0 <= k < N ==> #[trigger] old(self).produces()[k]
+                    &&& final(self).remaining() == old(self).remaining().skip(N as int)
+                    &&& final(self).produces() == old(self).produces().skip(N as int)
+                },
+                // The `Err` value holds the rest of `old(self).remaining()`,
+                // but `array::IntoIter` is opaque, so this doesn't say so.
+                // Not currently necessary to specify, since this is not called in verified rustlib code.
+                Err(_) => {
+                    &&& old(self).remaining().len() < N
+                    &&& final(self).remaining() == Seq::<Self::Item>::empty()
+                },
+            },
+    ;
+
+    // Adding this fn to make Verus happy, but specifying actual safety preconditions is not needed and
+    // not supported by current iterator spec fns: whether a call is safe depends on which indices earlier calls used,
+    // which the iterator's spec state (`remaining()`) doesn't record.
+    #[cfg(verus_verify_core)]
+    unsafe fn __iterator_get_unchecked(&mut self, idx: usize) -> Self::Item
+        where Self: core::iter::TrustedRandomAccessNoCoerce,
+        requires false,
+    ;
+}
+
+// Only here to allow `Iterator::__iterator_get_unchecked`.
+// Note that this leaves out the `MAY_HAVE_SIDE_EFFECT` const and `size` method,
+// due to limited support for associated consts and due to trait bound cycles.
+// Gated behind `verus_verify_core` since this trait is unstable.
+#[cfg(verus_verify_core)]
+#[verifier::external_trait_specification]
+pub trait ExTrustedRandomAccessNoCoerce: Sized {
+    type ExternalTraitSpecificationFor: core::iter::TrustedRandomAccessNoCoerce;
 }
 
 #[verifier::external_trait_specification]
