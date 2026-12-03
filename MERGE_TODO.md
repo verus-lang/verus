@@ -21,8 +21,11 @@ the rest are for later.
    (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`);
    so the workaround allows only that one
    (`rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
-7. **Bring `verify-rustlib` and rustlib in line with the opened PRs** (3, 4, 5 and 6a–c stay as they are):
-   take each PR's version of its files, update the callers of 6b's and 6c's renamed and dropped functions
+   Its replacement for `main` is PR 11 in `diff.md`: allow the attribute only in specific circumstances.
+7. **Bring `verify-rustlib` and rustlib in line with the opened PRs** (3, 4, 5, 6a–c, 7a–c and 10 stay as they are):
+   take each PR's version of its files
+   (for 7a: large discriminants are allowed when the crate declares a 64-bit `usize`, not whenever `--is-core` is set,
+   so rustlib's `AlignmentEnum` relies on its `global size_of usize == 8`), update the callers of 6b's and 6c's renamed and dropped functions
    (both repos; listed in `diff.md` under PRs 8 and 9),
    and fix rustlib's `grow_amortized` (`alloc/src/raw_vec/mod.rs`) for 6b's weaker `spec_from_from_spec`,
    which now also requires `obeys_from_spec()`
@@ -32,23 +35,6 @@ the rest are for later.
    `is_char_boundary_split` → `lemma_is_char_boundary_prefix` and `valid_utf8_subrange` → `lemma_valid_utf8_subrange`;
    this branch's vstd still has the old names.
    rustlib has no direct calls to either (as of 2026-12-01), but check its uses of `group_utf8_lib` and rebuild.
-8. **Large `usize` / `isize` enum discriminants** (`rust_verify/src/rust_to_vir_expr.rs`, `expr_cast_enum_int_to_vir`; PR 7a in `diff.md`):
-   main's #2770 rejects `enum as usize` casts with discriminants above `u32::MAX` (and `isize` ones outside the `i32` range);
-   for the Rust 1.100 update this is allowed whenever `--is-core` is set (rustlib's 64-bit `AlignmentEnum`, `core/src/mem/alignment.rs`).
-   Decided (2026-11-25, revised 2026-12-01): allow them whenever the crate declares a 64-bit `usize`
-   (`global size_of usize == 8`, i.e. `ctxt.arch_word_bits == Some(Exactly(64))`), with or without `--is-core`,
-   for both `usize` and `isize`.
-   rustc truncates discriminants to the target's `usize` / `isize`,
-   so a `usize` value above `u32::MAX` (or an `isize` one outside the `i32` range) already implies a 64-bit target;
-   the declaration makes Verus's `usize` / `isize` model agree.
-   The declaration, not the target, is the check that matters:
-   a crate declaring 32 bits would get a value outside `usize` / `isize`'s range (a contradiction),
-   and an undeclared crate (`Either32Or64`) could prove `usize` is 64-bit in a proof meant to hold for both widths.
-   Background: #2767 → #2770; #2783 (the `isize` arm used the host's width) → #3373 (Daniel, merged),
-   which reads the target's width from `tcx.data_layout`. Cite these in the 7a PR description.
-   `arch_word_bits` is set by `process_const_early` before any body is converted.
-   Implemented with tests in worktree `/Users/estang/verus-pr7` (branch `pr-is-core-discriminants`).
-   Separate gap: `global size_of usize == N` is checked against the target only with `--compile` (item 13).
 9. **File a Verus issue for the closure-cast bug that `digit_to_int` works around** (`vstd/endian.rs`).
    Since #2908, a closure that returns `d as int` for a generic `d: B` (`B: Integer`)
    loses the fact that the result is an `int`, so `endian.rs` writes `|i, d| digit_to_int(d)` instead.
@@ -74,11 +60,11 @@ the rest are for later.
     (`builtin_macros/src/syntax.rs`), so plain verification trusts it.
     Fix: compare it with `tcx.data_layout.pointer_size()` and reject a mismatch.
     Precedent: #3373 (Daniel, merged) already reads the target's width this way for `isize` discriminants.
-    With this fix, item 8's condition would match the target exactly.
+    With this fix, PR 7a's condition (a declared 64-bit `usize`) would match the target exactly.
     This changes main's behavior: tests like `test_set_to_32` (`rust_verify_test/tests/layout.rs`) declare 32 bits on a 64-bit host,
     and would need a 32-bit `--target` (and that target's std).
     Ask main's maintainers whether declaring a width other than the host's without `--target` is intended.
-    Not needed for item 8 or for rustlib, whose declaration is cfg'd by `target_pointer_width`.
+    Not needed for PR 7a or for rustlib, whose declaration is cfg'd by `target_pointer_width`.
 14. **(Potential upstream PR or issue) Call-graph ordering gap for trait method impls** (`vir/src/recursion.rs`, `expand_call_graph`):
     a proof or exec fn `f` in `impl T for D` gets its `requires` / `ensures` from `T`,
     and these can mention `D: T`'s own spec functions, including ones `D` inherits from `T`'s default bodies (`default%...`).

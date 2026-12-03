@@ -179,7 +179,7 @@ Add cfg:
 
 `--is-core` compiler fixes (Rust 1.100 update, uncommitted):
 - `source/rust_verify/src/rust_to_vir.rs`: allow `extern crate self as core;` in core (main's #3279 reserves `core` as an `extern crate` alias)
-- `source/rust_verify/src/rust_to_vir_expr.rs`: allow `enum as usize` discriminants above `u32::MAX` (MERGE_TODO verus item 8)
+- `source/rust_verify/src/rust_to_vir_expr.rs`: allow `enum as usize` discriminants above `u32::MAX` (PR 7a)
 - `source/rust_verify/src/config.rs`: allow `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core` (disallowed by #3392)
 
 Layout axioms (`source/vstd/layout.rs`, beyond the cfgs):
@@ -209,17 +209,18 @@ Out of this series:
 - Cheat-checking: on main (#2568); the branch-only exemption is dropped at the next merge.
 - Iterator examples + `Option::into_iter` spec (37cd71da7): a small standalone PR, or drop (MERGE_TODO verus item 17).
   rustlib doesn't use the spec.
-- Workaround, delete-before-merge files, `Cargo.lock` (probably drop).
+- Delete-before-merge files, `Cargo.lock` (probably drop).
+  The workaround's replacement is PR 11.
 - Branch-only docs: `diff.md`, `MERGE_TODO.md`, `MERGE_DECISIONS.md`, `ITER_NO_UNWIND.md`, `IS_CORE_NO_CHEATING.md`, `UPSTREAM_REPORTS.md`.
 
-**Opened as PRs:** 1a, 1b, 1c, 3, 4, 5, 6a, 6b, 6c (all reviewable except 1b, a draft).
-Still to open: 2, 7a–c, 8, 9, 10.
+**Opened as PRs:** 1a, 1b, 1c, 3, 4, 5, 6a, 6b, 6c, 7a, 7b, 7c, 10 (all reviewable).
+Still to open: 2, 8, 9, 11.
 3, 4, 5 and 6a–c stay as they are; differences with verify-rustlib are fixed on verify-rustlib and in rustlib
 (see "Bring verify-rustlib in line with the opened PRs" below).
 
 1. Proved lemmas (three independent PRs):
    - 1a. Small lemmas (`pr-vstd-misc-lemmas`): `div_mod.rs`, `power2.rs`, `utf8.rs`, `map.rs`.
-   - 1b. Endian (`pr-vstd-endian`, draft): `endian.rs`.
+   - 1b. Endian (`pr-vstd-endian`): `endian.rs`.
    - 1c. `count_ones` (`pr-vstd-count-ones`): `nat_count_ones` moves to `bits.rs` (breaking path change), plus two lemmas.
      Also cfgs out `std_specs::bits` and `group_bits_axioms` under `verus_verify_core`,
      which the move makes possible, so PR 2 doesn't depend on 1c
@@ -247,7 +248,7 @@ Still to open: 2, 7a–c, 8, 9, 10.
    so each goes to the author of the rule it loosens.
    Worked on in branch `pr-is-core-fixes` (from main at 48ed2e8a3), worktree `/Users/estang/verus-pr7`;
    each PR's branch is from main, with that change's commit.
-   - 7a. Large `usize` / `isize` enum discriminants with `global size_of usize == 8` (MERGE_TODO verus item 8),
+   - 7a. Large `usize` / `isize` enum discriminants with `global size_of usize == 8`,
      loosens #2770 (Travis): `rust_to_vir_expr.rs`, tests in `integers.rs`.
      In the description, cite #2767, #2783 and #3373 (which reads the target's width for `isize`),
      and explain why the check is the declaration rather than the target:
@@ -260,6 +261,8 @@ Still to open: 2, 7a–c, 8, 9, 10.
      - Excludes `type_representation_implements_encode_decode` and the two
        "borrow `[T]` as one bigger integer" functions in `points_to_ops.rs` (move to 9),
        so `abstract_bytes_encode`/`decode` are uninterpreted here.
+       Also drop `points_to_ops.rs`'s `endian` imports (only those two functions use them),
+       so 8 doesn't depend on 1b.
      - Prerequisite on verify-rustlib: move `AbstractByte` (+ methods) from `type_representation.rs` to `raw_ptr/abstract_bytes.rs`,
        with `pub use` in `type_representation.rs` so rustlib imports keep working.
    - Commit 2: downstream updates (`MemContents` → `TypedValue` list above: cells, `simple_pptr`, `atomic.rs`,
@@ -273,15 +276,21 @@ Still to open: 2, 7a–c, 8, 9, 10.
      - `Seq::tracked_split_borrow_mut` → `tracked_borrow_mut_split` (matches `Map`/`IMap`):
        `raw_ptr/points_to_collections.rs` (3 calls), `raw_ptr/points_to_ops.rs` (1 call).
 9. Type representation + transmute: `type_representation.rs`, `transmute.rs` (+ their `vstd.rs` modules), the bridging axiom,
-   the two bigger-integer borrow functions (which also use `TrivialOwnership` from 5). After 8.
+   the two bigger-integer borrow functions (which also use `TrivialOwnership` from 5). After 8 and 1b:
+   these and `type_representation.rs`'s `lemma_bytes_to_endian_digits` use 1b's `to_endian_from_digits`,
+   `to_big_from_digits_single` and `digit_to_int`, which aren't on main.
    rustlib needs this before building against main.
    - Callers to update for 6b's renames and removals:
      - `tracked_slice_index` (dropped) → main's `slice::tracked_borrow`: `type_representation.rs` (1 call).
      - rustlib: `Option::tracked_mut_borrow` → `tracked_borrow_mut` in `alloc/src/raw_vec/mod.rs` (1 call).
 10. Iterator specs (`pr-vstd-iter-specs`): the "Iterator specs" list above. Independent.
-    New trusted specs: `count`, `last`, `next_chunk`, `__iterator_get_unchecked` (MERGE_TODO verus item 5 reviews them).
+    New trusted specs: `count`, `last`, `next_chunk`, `__iterator_get_unchecked`.
     `Iterator::next`'s `shadow_data` cfg_attr stays in 3;
     without it, the `VerusForLoopWrapper::next` clauses only repeat what `(I::next).ensures` gives.
+11. `rustc_nonnull_optimization_guaranteed` (compiler): replaces the workaround in `rust_verify/src/attributes.rs`,
+    which puts the attribute in `RUSTC_ATTRS_OK_TO_IGNORE` and so allows it everywhere.
+    Instead, special-case it so it's allowed only in specific circumstances
+    (rustlib uses it on `NonNull`, `NonZero` and the `std/src/os/` handle types). Independent.
 
 # Bring verify-rustlib in line with the opened PRs (not done yet)
 
