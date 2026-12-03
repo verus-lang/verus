@@ -5179,3 +5179,24 @@ test_verify_one_file! {
         };
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // items inside `const _` are verified like any other item
+    #[test] test_impl_open verus_code! {
+        mod m1 {
+            pub trait T {
+                const C: usize;
+            }
+
+            impl T for u8 {
+                open const C: usize = 3;
+            }
+        }
+
+        mod m2 {
+            fn test() {
+                assert(<u8 as super::m1::T>::C == 3);
+            }
+        }
+    } => Ok(())
+}
