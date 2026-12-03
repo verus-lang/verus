@@ -673,7 +673,7 @@ test_verify_one_file_with_options! {
             }
         }
 
-        // a hand-written #[automatically_derived] does not get the StructuralEq exemption
+        // #[automatically_derived] does not exempt an impl from --no-cheating
         #[automatically_derived]
         #[verifier::assume_external_impl]
         impl PartialEqSpecImpl for S {

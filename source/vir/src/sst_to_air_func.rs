@@ -873,6 +873,16 @@ pub fn func_axioms_to_air(
                 // for the existing trait method declaration function, so we can return here.
                 return Ok((Arc::new(decl_commands), check_commands));
             }
+            if let FunctionKind::TraitMethodDecl { trait_path, .. } = &function.x.kind {
+                if ctx.reached_dyn_traits.contains(trait_path) {
+                    crate::traits::dyn_auto_trait_spec_fn_axioms(
+                        ctx,
+                        &mut decl_commands,
+                        trait_path,
+                        &function,
+                    );
+                }
+            }
 
             let mk_inv = |decl_commands: &mut Vec<Command>, name: &Fun, qid: &str, is_rec: bool| {
                 let name = suffix_global_id(&fun_to_air_ident(&ctx.name_ctxt, name));
