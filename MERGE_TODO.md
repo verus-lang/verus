@@ -178,6 +178,8 @@ Remove each item once it's done.
 5. **Review the `cfg(verus_verify_core)` declarations and trusted specs of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
    in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5).
    Later, maybe: ungate `count` / `last` (stable methods) for main's vstd.
+   Like `next`, these specs don't mention panics (no `no_unwind`);
+   the design for adding sound `no_unwind when` clauses later is in `ITER_NO_UNWIND.md`.
 
 ## rustlib side
 
@@ -255,7 +257,15 @@ Remove each item once it's done.
     the last `k` entries for `next_code_point_reverse`, where `k` is the number of bytes consumed),
     as main's own `next` / `all` specs do.
     Needed only if `Chars::next` / `next_back` (`core/src/str/iter.rs`, outside `verus!`) get specs built on these.
-18. **(Last) Review the differences from the library** once the Rust 1.100 update (rustlib branch `update-1.100.0`) builds and verifies,
+18. **Specify `array::IntoIter`** (rustlib `core/src/array/iter.rs`, an opaque `external_body` type):
+    a trusted `spec fn view(&self) -> Seq<T>` and an `IteratorSpecImpl`
+    (`remaining() == self@`, `produces()` all true, `decrease() == Some(self@.len())`, `peek`),
+    plus `DoubleEndedIteratorSpecImpl` (and `ExactSizeIteratorSpecImpl` if needed).
+    Its `Iterator` impl stays outside `verus!`, trusted to meet the trait specs.
+    Then vstd's `Iterator::next_chunk` can state its `Err` value: `e@ == old(self).remaining()`,
+    as `advance_by` does for its `Err`.
+    Verifying `array::IntoIter`'s `next` / `next_back` (over `PolymorphicIter<[MaybeUninit<T>; N]>`) is a larger, separate task.
+19. **(Last) Review the differences from the library** once the Rust 1.100 update (rustlib branch `update-1.100.0`) builds and verifies,
     and after the other 1.100 items above:
     go through `diff -r library-1.100.0 verified-1.100.0`
     and undo changes that aren't needed (code that can match upstream again,
