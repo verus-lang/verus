@@ -11,39 +11,16 @@ the rest are for later.
 
 ### High priority (before the PRs into `main`)
 
-1. **Port the remaining specs from `raw_ptr_old.rs`**
-   (`main`'s `raw_ptr.rs` plus the rustlib-era additions)
-   to the new `raw_ptr/`.
-   Everything else has a counterpart in `raw_ptr/`,
-   or a migration path in `POINTS_TO_MIGRATION.md` / `POINTS_TO_RAW_MIGRATION.md`
-   (e.g. `PointsToRaw::into_typed` / `PointsTo::into_raw` go through `PointsToUntyped`).
-   The items with neither:
-   - `ptr_mut_write` and `ptr_mut_read` (exec).
-   - `PointsTo::leak_contents`.
-   - `IsExposed` (`view`, `provenance`, `null`), `expose_provenance` and `with_exposed_provenance`.
-
-   No `Dealloc` token:
-   `allocate` / `deallocate` stay over a `PointsToUntyped`,
-   and the facts `Dealloc` carried are on the provenance
-   (`orig_size()`, `start_addr()`, `alignment()`,
-   and, since `7bb6b930e`, `alloc_len() == orig_size()` for the `Global` allocator).
-   New trusted specs need approval before they're committed.
-2. **Restore `simple_pptr`** on the ported specs:
-   update it to the new API (`TypedValue`, `PointsToUntyped`, provenance in place of `Dealloc`),
-   and uncomment `pub mod simple_pptr` in `vstd.rs`.
-3. **Undo the doc changes in `9df34716`** once `simple_pptr` builds.
-   That commit turned the links to `simple_pptr::PPtr` into plain code text in
-   `vstd/cell.rs`, `vstd/cell/pcell.rs`, `vstd/invariant.rs` and `vstd/raw_ptr/ptr_model.rs`.
-4. **Update the tests to the new `raw_ptr`** (`diff.md`: "TODO: update tests to match new raw_ptr").
-   - `TypedValue` rename (`MemContents` → `TypedValue`, `Uninit` / `Init(v)` → `Empty` / `Valid(..)`) in
-     `examples/cells.rs`, `examples/doubly_linked.rs`, `examples/even_cell.rs`, `examples/rfmig_script.rs`,
-     `examples/state_machines/tutorial/pcell_example.rs` and `examples/statics.rs`.
-   - `rust_verify_test/tests/cell_lib.rs`: the `PCell` tests are done;
-     the 12 pointer tests need rewriting for `allocate` without `Dealloc`
-     and for the ported `ptr_mut_write` / `ptr_mut_read` (item 1).
-   - Sweep the rest of `rust_verify_test` for the old API.
-5. **`core_special_setup.rs`**: check that the `assume_specs` added for cfg'd-out definitions match rustlib's definitions.
-6. **Keep the unsafe-attributes workaround** (`rust_verify/src/attributes.rs`) **out of `main`.**
+4. **Port exec_spec's `mem_contents.rs` to `TypedValue`** (`vstd/contrib/exec_spec/`, commented out in `mod.rs`),
+   and re-enable its three `#[ignore]`d tests
+   (`exec_spec_verified.rs`'s `test_exec_spec_mem_contents` and `test_exec_spec_pptr_permissions`,
+   and `exec_spec_unverified.rs`'s `test_exec_spec_unverified_misc_forms`;
+   marked `TODO(raw-ptr-final)`).
+6. **Keep the unsafe-attributes workaround** (`rust_verify/src/attributes.rs`, `RUSTC_ATTRS_OK_TO_IGNORE`) **out of `main`.**
+   Since Rust 1.100, rustlib uses only `rustc_nonnull_optimization_guaranteed`
+   (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`);
+   so the workaround allows only that one
+   (`rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
 7. **Bring `verify-rustlib` and rustlib in line with the opened PRs** (3, 4, 5 and 6a–c stay as they are):
    take each PR's version of its files, update the callers of 6b's and 6c's renamed and dropped functions
    (both repos; listed in `diff.md` under PRs 8 and 9),
@@ -156,7 +133,7 @@ the rest are for later.
 
 ## rustlib side
 
-### Part of the port
+### Comprehensive review (not part of the version port)
 
 1. **Cfg out all of vstd's `assume_specification`s in the rustlib build**:
    get rustlib to the point where every `assume_specification` (and external type/trait spec) that vstd builds under `verus_verify_core`
@@ -165,36 +142,61 @@ the rest are for later.
    For each one still built, add the spec in rustlib (verify it, or mark it `#[verus::trusted]`) and gate vstd's.
    Already gated during the Rust 1.100 update: `std_specs::{nonzero, bits, char, ptr}` (whole modules)
    and the `core::cmp::{min, max, min_by, max_by, min_by_key, max_by_key}` specs in `std_specs/cmp.rs`.
-5. **See whether rustlib's `core/src/lib.rs` and `alloc/src/lib.rs` can differ less from the library**
-   (commented-out features and lints, added attributes and modules); many of the changes will probably have to stay.
-6. **Switch `count_ones` to vstd's `nat_count_ones`** once the rustlib port is done and rustlib's vstd includes PR 1c (`pr-vstd-count-ones`;
-   already applied on verify-rustlib-update-1.100.0),
-   then drop verify-rustlib's per-type `count_ones`, `lemma_count_ones_is_pow2` and `group_count_ones_is_pow2` from `wrapping.rs`
-   (main never had them, so 1c leaves `wrapping.rs` alone):
-   - `specs/intrinsics.rs`: `spec_count_ones::<$t>(x) as nat == $modname::count_ones(x)` → `nat_count_ones(x as nat)`;
-   - `core/src/num/uint_macros.rs` `is_power_of_two`: `broadcast use crate::vstd::wrapping::group_count_ones_is_pow2`
-     → `crate::vstd::bits::lemma_nat_count_ones_is_pow2`.
-7. **Port `str` indexing by `ops::Range<usize>` to 1.100's structure** (rustlib `core/src/str/traits.rs`; before item 18).
-   Upstream's `get` / `get_mut` / `index` / `index_mut` for `ops::Range<usize>` now delegate to `range::Range::from(self)`,
-   and the logic moved to `SliceIndex<str> for range::Range<usize>`, which uses a new helper, `check_range`.
-   rustlib still has the 1.95 bodies in the `ops::Range` impl (marked `CHANGED: original: range::Range::from(self)...`).
-   - Code: the four `ops::Range` bodies become upstream's delegations;
-     put the `range::Range<usize>` impl in `verus!` with the verified bodies (trusted `get_unchecked(_mut)`, a `SliceIndexVerus` impl);
-     a verified `check_range` (upstream's form, with `add_verus` / `read_verus`).
-   - Specs and proofs: `SliceIndexSpecImpl` for `range::Range<usize>`,
-     a spec for `From<ops::Range<T>> for range::Range<T>` (`core/src/range.rs`),
-     a spec for `check_range` (in bounds and both ends on char boundaries),
-     and the moved proofs.
-8. **`NonNull` in 1.100** (rustlib `core/src/ptr/non_null.rs`; before item 18):
-   - Upstream changed the field from `pointer: *const T` (with `#[rustc_layout_scalar_valid_range_start(1)]`, now removed from core)
-     to the pattern type `pointer: pattern_type!(*const T is !null)`, which Verus doesn't support.
-     For the port, rustlib keeps 1.100's struct as `#[verifier::external_body]` and axiomatizes it, like `niche_types.rs`
-     (the original lines are commented out next to the replacements):
-     trusted `uninterp` `view` and `from_inner`, axioms `as_inner_tracked` / `from_inner_tracked`,
-     `group_nonnull_axioms` (`from_inner` and `view` are inverses), and `nonnull_transmutable` is now trusted.
-     Replace this with real support for pattern types in Verus (map `pattern_type!(T is p)` to `T`,
-     plus a ghost conversion between the two for `NonNull { pointer: p }` / `self.pointer`), or keep the axioms.
-   - Then review this file's diff from the library on its own.
+20. **Fill the gaps left by the vstd specs gated out under `verus_verify_core`** (compared 2026-12-03, rustlib `update-1.100.0`).
+    Nothing in rustlib contradicts vstd, but many gated vstd specs have no rustlib replacement,
+    usually because the function is outside `verus!` in rustlib, so verified code can't call it.
+    - **No rustlib spec:**
+      - Integers: every signed `wrapping_*` / `rotate_*` / `checked_*`;
+        unsigned `wrapping_add_signed`, `wrapping_shl` / `_shr`, `rotate_*`, `checked_add_signed`, `checked_next_multiple_of`,
+        `checked_div` / `_rem` (and `_euclid`), `saturating_*`;
+        `leading` / `trailing_zeros`, `leading` / `trailing_ones`, `reverse_bits`, `group_bits_axioms`, `count_ones`' bound lemmas;
+        `from_le_bytes`.
+      - `char`: every method except `is_ascii_whitespace`, and vstd's `is_ascii_*` / `to_ascii_*` spec fns.
+      - `NonZero`: `new`, `new_unchecked`, `clone`, the cmp / bitor / from spec impls,
+        `nonzero_from_primitive` and its axioms, and `NonZero<char>`.
+      - Pointers: `ptr::null`, `null_mut`, `with_addr`;
+        `ptr_ref`, `ptr_mut_ref` and `mut_ref_to_shr_points_to` for `T` and `[T]` (rustlib has only the `str` versions).
+      - Slices: `first` / `last` (and `_mut`), every `split_*`, `contains`, `starts_with` / `ends_with`, `reverse`, `swap`, `rotate_*`,
+        `copy_from_slice` / `copy_within`, `chunks`, `sort_unstable*`, `get_unchecked(_mut)`, slice `==`, array indexing,
+        and indexing slices and `str` by `RangeFull`, `RangeInclusive`, `RangeToInclusive` (and `str` by `(Bound, Bound)`).
+      - `cmp`: `min`, `min_by`, `max_by`, `min_by_key`, `max_by_key`.
+      - `str`: `is_empty`, `is_ascii` (and its lemmas), `split_at` (only `split_at_checked` is specified), `==`, `DeepView`,
+        and the string-literal axioms (`strslice_*` counts chars; rustlib's view is bytes).
+      - alloc: none of vstd's alloc specs are built in rustlib (core builds vstd without `feature = "alloc"`),
+        and rustlib's alloc has no replacements:
+        `String` (all of it), `str::to_owned`, `to_string`, `VecDeque` indexing, `String`'s `Borrow`, `fmt::format`.
+      - `AllocatorClone` (outside `verus!` in `core/src/alloc/mod.rs`).
+    - **Weaker in rustlib:**
+      `<[T]>::get_mut` and `str`'s `get_mut` don't say the slice is unchanged on `None`;
+      `str`'s `index_mut` doesn't fix the substring's final length;
+      `NonNull::new` / `new_unchecked` also require `nonnull_transmutable`;
+      non-null and non-zero facts come only from `use_type_invariant`, not a broadcast axiom;
+      `Vec` indexing also requires `wf()`; `Deref` (item 21).
+    - **Same meaning, missing attributes:**
+      no `allow_in_spec` / `when_used_as_spec` on `checked_add` / `_sub` / `_mul`, `wrapping_*`, `is_multiple_of`, `count_ones`,
+      `<[T]>::len`, `str::len`, `is_char_boundary`, `size_of` / `align_of`, `NonNull::as_ptr`, `NonZero::get`, `Option::ok_or`;
+      no `opens_invariants none` on almost all of these and on `read_verus` / `write_verus`, and often no `no_unwind`.
+      `wrapping_*` and `count_ones` are opaque without `group_intrinsics_arith_axioms`, which isn't in vstd's default group.
+    - **Different API:** vstd's `allocate` / `deallocate` vs `Allocator for Global`
+      (vstd gives exactly `size` bytes and never fails; rustlib allows size 0 and has a looser `deallocate` precondition).
+    - Also: vstd's `arithmetic::overflow` seems to need only `checked_add` / `checked_mul`, which rustlib specifies,
+      so it may not need its gate.
+21. **`Deref` / `DerefMut` require `deref_req` / `deref_mut_req`** (rustlib `core/src/ops/deref.rs`, trusted):
+    rustlib's trait spec is an `external_trait_extension` (`DerefSpec via DerefSpecImpl`)
+    whose `deref` requires `self.deref_req()` and ensures `self.deref_ens(out)`; vstd's (gated out) has neither.
+    A type without a `DerefSpecImpl` impl gets an uninterpreted `deref_req`, so calls to its `deref` can't be verified,
+    and an `assume_specification` for an impl's `deref` can't drop the trait's requires.
+    Only `Vec` implements `DerefSpecImpl` (`alloc/src/vec/mod.rs:4164`, `deref_req` is `wf()`).
+    So vstd's ungated `<ManuallyDrop<T> as Deref>::deref` spec (`std_specs/manually_drop.rs`) is unusable in rustlib,
+    as are explicit and auto-deref calls through `ManuallyDrop` and other core `Deref` types (`Pin`, `cell::Ref` / `RefMut`, ...).
+    Built-in derefs of `&T`, `&mut T` and `Box` don't go through the trait and aren't affected.
+    Fix: give each such type a `DerefSpecImpl` (e.g. `ManuallyDrop`: `deref_req` true, `deref_ens` `out == self.view_ref()`),
+    or give the extension a default of `deref_req() == true` if Verus supports defaults there.
+    This blocks item 16 (`Vec::into_iter` reads through a `ManuallyDrop`).
+19. **Review the differences from the library** for the Rust 1.100 update (rustlib branch `update-1.100.0`):
+    go through `diff -r library-1.100.0 verified-1.100.0`
+    and undo changes that aren't needed (code that can match upstream again,
+    workarounds Verus no longer needs, comments that describe version history instead of a difference from the library).
 
 ### Lower priority (not part of the port)
 
@@ -241,8 +243,3 @@ the rest are for later.
     Then `Iterator::next_chunk`'s `Err(e)` case can state `IteratorSpec::remaining(&e) == old(self).remaining()`
     (through an uninterpreted `next_chunk_err_post` outside the trait if Verus reports a cyclic dependency, as with `map_post`).
     Verifying `array::IntoIter`'s `next` / `next_back` (over `PolymorphicIter<[MaybeUninit<T>; N]>`) is a larger, separate task.
-19. **(Last) Review the differences from the library** once the Rust 1.100 update (rustlib branch `update-1.100.0`) builds and verifies,
-    and after the other 1.100 items above:
-    go through `diff -r library-1.100.0 verified-1.100.0`
-    and undo changes that aren't needed (code that can match upstream again,
-    workarounds Verus no longer needs, comments that describe version history instead of a difference from the library).
