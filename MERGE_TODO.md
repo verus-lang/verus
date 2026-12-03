@@ -257,13 +257,18 @@ Remove each item once it's done.
     the last `k` entries for `next_code_point_reverse`, where `k` is the number of bytes consumed),
     as main's own `next` / `all` specs do.
     Needed only if `Chars::next` / `next_back` (`core/src/str/iter.rs`, outside `verus!`) get specs built on these.
-18. **Specify `array::IntoIter`** (rustlib `core/src/array/iter.rs`, an opaque `external_body` type):
-    a trusted `spec fn view(&self) -> Seq<T>` and an `IteratorSpecImpl`
-    (`remaining() == self@`, `produces()` all true, `decrease() == Some(self@.len())`, `peek`),
-    plus `DoubleEndedIteratorSpecImpl` (and `ExactSizeIteratorSpecImpl` if needed).
-    Its `Iterator` impl stays outside `verus!`, trusted to meet the trait specs.
-    Then vstd's `Iterator::next_chunk` can state its `Err` value: `e@ == old(self).remaining()`,
-    as `advance_by` does for its `Err`.
+18. **Specify `array::IntoIter`** (not urgent: no verified caller needs it yet;
+    rustlib `core/src/array/iter.rs` wraps the type in `verus!` as an opaque `external_body` type).
+    Preferred design: specify it in vstd's `std_specs/array.rs` instead, as vstd does for Vec's `IntoIter` (`std_specs/vec.rs`),
+    and remove rustlib's `verus!` wrapper
+    (vstd's `ExDuration` shows an external type spec of a core type works in the core build):
+    an `external_type_specification`, an uninterpreted `array_into_iter_elts` for `peek` / `peek_back`,
+    `IteratorSpecImpl` / `DoubleEndedIteratorSpecImpl` (laws true, `produces()` all true),
+    and an `assume_specification` for `<[T; N] as IntoIterator>::into_iter`
+    (`remaining() == a@`, `decrease() is Some`), which also gives main's vstd `for` loops over arrays.
+    These are new trusted specs in main's vstd, to call out in the PR.
+    Then `Iterator::next_chunk`'s `Err(e)` case can state `IteratorSpec::remaining(&e) == old(self).remaining()`
+    (through an uninterpreted `next_chunk_err_post` outside the trait if Verus reports a cyclic dependency, as with `map_post`).
     Verifying `array::IntoIter`'s `next` / `next_back` (over `PolymorphicIter<[MaybeUninit<T>; N]>`) is a larger, separate task.
 19. **(Last) Review the differences from the library** once the Rust 1.100 update (rustlib branch `update-1.100.0`) builds and verifies,
     and after the other 1.100 items above:
