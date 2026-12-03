@@ -2409,6 +2409,12 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
     let TyKind::Adt(adt, _) = ty.kind() else {
         unreachable!();
     };
+    // rustc truncates discriminants to the target's usize / isize,
+    // so a usize discriminant above u32::MAX, or an isize one outside the i32 range,
+    // means the target is 64-bit.
+    // Such a value is consistent with Verus's usize / isize only when the crate declares
+    // a 64-bit usize or isize (`global size_of usize == 8`).
+    let allow_64_bit = bctx.ctxt.arch_word_bits == Some(vir::ast::ArchWordBits::Exactly(64));
     let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
     for (idx, vdef) in adt.variants().iter_enumerated() {
         let rustc_middle::ty::util::Discr { val, ty } = adt.discriminant_for_variant(tcx, idx);
@@ -2418,7 +2424,7 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
                     vir::ast_util::const_int_from_u128(val)
                 }
                 UintTy::Usize => {
-                    if val > u32::MAX as u128 {
+                    if val > u32::MAX as u128 && !allow_64_bit {
                         unsupported_err!(
                             expr.span,
                             "discriminants that do not fit in 32 bits when usize is used"
@@ -2435,7 +2441,7 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
                 IntTy::I128 => vir::ast_util::const_int_from_i128(val as i128),
                 IntTy::Isize => {
                     let v = tcx.data_layout.pointer_size().sign_extend(val);
-                    if !(v >= i32::MIN as i128 && v <= i32::MAX as i128) {
+                    if !(v >= i32::MIN as i128 && v <= i32::MAX as i128) && !allow_64_bit {
                         unsupported_err!(
                             expr.span,
                             "discriminants that do not fit in 32 bits when isize is used"
