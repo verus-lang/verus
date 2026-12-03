@@ -25,7 +25,14 @@ New iterator examples/support (commit 37cd71da7; the rest of the iterator work i
 - `examples/hillel.rs`
 - `examples/iterator-clients.rs`
 - `examples/knights_tour.rs`
-- `source/vstd/std_specs/option.rs`: `ExIntoIter`, `into_iter_opt`, `Option::into_iter` spec
+- `source/vstd/std_specs/option.rs`: `ExIntoIter`, `into_iter_opt`, `Option::into_iter` spec (used by `iterator-clients.rs`)
+
+Iterator specs (`pr-vstd-iter-specs`; commits d6d7e5f5d and cd9411d0f's `VerusForLoopWrapper` part):
+- `source/vstd/std_specs/iter.rs`:
+  - `ExIterator`: trusted `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
+    (the last two under `cfg(verus_verify_core)`), and `ExTrustedRandomAccessNoCoerce` (under `cfg(verus_verify_core)`)
+  - `VerusForLoopWrapper::next`: two new `ensures` (`iter_state_preserved!`, `decreases_to!` on `iter.decrease()`)
+- `source/vstd/std_specs/array.rs`: `ExArrayIntoIter` (for `next_chunk`'s return type)
 
 Miscellaneous:
 - `source/builtin/src/lib.rs`:
@@ -151,6 +158,7 @@ Other proved lemmas:
 - `source/vstd/utf8.rs`: `is_char_boundary_split`, `valid_utf8_subrange`
 - `source/vstd/map.rs`: stronger ensures (`final(self).dom() == key_map.dom()`)
 - `source/vstd/resource/impls/map.rs`: two asserts in a proof (from `mut_ref_ptr`, #2518; in PR 4, not 1)
+- `source/vstd/resource/impls/seq.rs`: `GhostSubseq::agree_map` flaky-proof fix (main's code; in PR 4, not 1)
 
 Add cfg:
 - `source/vstd/atomic.rs`
@@ -199,11 +207,13 @@ and the `rustc_hir_typeck` fork, which may touch PRs 2 and 3.
 
 Out of this series:
 - Cheat-checking: on main (#2568); the branch-only exemption is dropped at the next merge.
-- Iterator examples + `Option::into_iter` spec (37cd71da7): a small standalone PR, or drop.
+- Iterator examples + `Option::into_iter` spec (37cd71da7): a small standalone PR, or drop (MERGE_TODO verus item 17).
+  rustlib doesn't use the spec.
 - Workaround, delete-before-merge files, `Cargo.lock` (probably drop).
+- Branch-only docs: `diff.md`, `MERGE_TODO.md`, `MERGE_DECISIONS.md`, `ITER_NO_UNWIND.md`, `IS_CORE_NO_CHEATING.md`, `UPSTREAM_REPORTS.md`.
 
 **Opened as PRs:** 1a, 1b, 1c, 3, 4, 5, 6a, 6b, 6c (all reviewable except 1b, a draft).
-Still to open: 2, 7a–c, 8, 9.
+Still to open: 2, 7a–c, 8, 9, 10.
 3, 4, 5 and 6a–c stay as they are; differences with verify-rustlib are fixed on verify-rustlib and in rustlib
 (see "Bring verify-rustlib in line with the opened PRs" below).
 
@@ -268,6 +278,10 @@ Still to open: 2, 7a–c, 8, 9.
    - Callers to update for 6b's renames and removals:
      - `tracked_slice_index` (dropped) → main's `slice::tracked_borrow`: `type_representation.rs` (1 call).
      - rustlib: `Option::tracked_mut_borrow` → `tracked_borrow_mut` in `alloc/src/raw_vec/mod.rs` (1 call).
+10. Iterator specs (`pr-vstd-iter-specs`): the "Iterator specs" list above. Independent.
+    New trusted specs: `count`, `last`, `next_chunk`, `__iterator_get_unchecked` (MERGE_TODO verus item 5 reviews them).
+    `Iterator::next`'s `shadow_data` cfg_attr stays in 3;
+    without it, the `VerusForLoopWrapper::next` clauses only repeat what `(I::next).ensures` gives.
 
 # Bring verify-rustlib in line with the opened PRs (not done yet)
 

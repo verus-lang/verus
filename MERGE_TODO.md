@@ -147,39 +147,12 @@ the rest are for later.
     `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
     update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
     and keep `group_utf8_lib`'s members in step.
-
-## Rust 1.100 update: steps 4-5 (rustlib branch `update-1.100.0`)
-
-Remove each item once it's done.
-
-3. **After the port errors** (approved):
-   - `dealloc_verus` takes `NonNull<u8>` and the runtime path calls `dealloc_nonnull` (send the spec text first);
-     then remove the last `CHANGED (1.100)` comment (`alloc/src/alloc.rs`, in `dealloc_verus`;
-     `CHANGED` marks only differences from the library, not version history).
-   - `LinkedList::front_mut` / `push_front_mut` / `push_back_mut` now bind `let ghost final_self = *final(self)`
-     before borrowing `self.ghost_state` for the result (main's Verus treats `final(self)` after that borrow as a conflicting read).
-     The earlier idea (move `front_mut`'s proof before the borrow and drop `res`) wasn't needed.
-4. **Re-check that the verified `Global` and `Box` code follows 1.100's call graph** (`alloc/src/alloc.rs`, `alloc/src/boxed.rs`;
-   `GLOBAL_ALLOC_PLAN.md` claims it does, checked against 1.95; nothing checks it automatically,
-   `--no-cheating` only checks that trusted code stays closed).
-   Upstream 1.100 changes (`diff -u library-1.95.0/alloc/src/alloc.rs library-1.100.0/alloc/src/alloc.rs`):
-   - `__rust_dealloc` / `__rust_realloc` take `NonNull<u8>`;
-   - `dealloc` / `realloc` now call new private `dealloc_nonnull` / `realloc_nonnull`;
-   - `deallocate_impl_runtime` calls `dealloc_nonnull(ptr, layout)` (ours: `dealloc_verus(ptr.as_ptr(), ...)`);
-   - `grow_impl_runtime` / `shrink_impl_runtime` call `realloc_nonnull` (rustlib dropped the realloc path);
-   - `NonNull::slice_from_raw_parts` → `cast_slice` (done in the verified code; `NonNull::cast_slice` now has a verified spec).
-   Update `GLOBAL_ALLOC_PLAN.md`'s call-graph description to match.
-   `Box` (`diff -u library-1.95.0/alloc/src/boxed.rs library-1.100.0/alloc/src/boxed.rs`; mostly docs and attributes):
-   - `new_in` / `try_new_in` / `new_uninit_in` dropped their `where A: Allocator` clauses (same calls);
-   - `into_unique` was removed;
-   - `Drop` for `Box` was restructured (still `Layout::for_value_raw` then `deallocate`);
-   - check that the axiomatized `new_in`, `from_raw_in_untyped_with_typed_value` and
-     `into_non_null_with_allocator_untyped_with_typed_value` still describe what 1.100's bodies do.
-5. **Review the `cfg(verus_verify_core)` declarations and trusted specs of `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
-   in vstd's `ExIterator`** (`std_specs/iter.rs`; `MERGE_DECISIONS.md` follow-up 5).
-   Later, maybe: ungate `count` / `last` (stable methods) for main's vstd.
-   Like `next`, these specs don't mention panics (no `no_unwind`);
-   the design for adding sound `no_unwind when` clauses later is in `ITER_NO_UNWIND.md`.
+17. **Decide on the iterator examples and `Option::into_iter` spec** (from 37cd71da7):
+    `examples/hillel.rs`, `examples/iterator-clients.rs`, `examples/knights_tour.rs`,
+    and `std_specs/option.rs`'s `ExIntoIter`, `into_iter_opt` and `Option::into_iter` spec (used by `iterator-clients.rs`'s `option_into_iter`; rustlib doesn't use it).
+    A small standalone PR, or drop.
+    `hillel.rs` and `iterator-clients.rs` don't verify (`MERGE_DECISIONS.md` follow-up 10);
+    `option_into_iter` still calls `axiom_spec_into_iter`, which this branch's `option.rs` no longer has.
 
 ## rustlib side
 
@@ -258,11 +231,9 @@ Remove each item once it's done.
     as main's own `next` / `all` specs do.
     Needed only if `Chars::next` / `next_back` (`core/src/str/iter.rs`, outside `verus!`) get specs built on these.
 18. **Specify `array::IntoIter`** (not urgent: no verified caller needs it yet;
-    rustlib `core/src/array/iter.rs` wraps the type in `verus!` as an opaque `external_body` type).
-    Preferred design: specify it in vstd's `std_specs/array.rs` instead, as vstd does for Vec's `IntoIter` (`std_specs/vec.rs`),
-    and remove rustlib's `verus!` wrapper
-    (vstd's `ExDuration` shows an external type spec of a core type works in the core build):
-    an `external_type_specification`, an uninterpreted `array_into_iter_elts` for `peek` / `peek_back`,
+    vstd's `std_specs/array.rs` declares it as the opaque `external_body` type `ExArrayIntoIter`, in main's vstd too).
+    Specify it there, as vstd does for Vec's `IntoIter` (`std_specs/vec.rs`):
+    an uninterpreted `array_into_iter_elts` for `peek` / `peek_back`,
     `IteratorSpecImpl` / `DoubleEndedIteratorSpecImpl` (laws true, `produces()` all true),
     and an `assume_specification` for `<[T; N] as IntoIterator>::into_iter`
     (`remaining() == a@`, `decrease() is Some`), which also gives main's vstd `for` loops over arrays.
