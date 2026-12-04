@@ -881,7 +881,9 @@ test_verify_one_file! {
 
 // A trait impl whose trait's bounds need the impl itself: with `trait T2: T3` and
 // `impl<X: T2> T3 for X`, the dictionary for `A: T2` contains the dictionary for `A: T3`,
-// which the blanket impl builds from the dictionary for `A: T2` itself
+// which the blanket impl builds from the dictionary for `A: T2` itself.
+// Since supertrait bounds are explicit in VIR, the blanket impl has an explicit `X: T3` bound,
+// and the trait-conflict checker rejects the cycle `A: T3 --> A: T3`.
 test_verify_one_file! {
     #[test] test_termination_supertrait_blanket_fail verus_code! {
         trait T3 { proof fn f(&self) ensures false; }
@@ -895,7 +897,7 @@ test_verify_one_file! {
         impl T2 for A {}
 
         proof fn bad() ensures false { g(A); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -913,7 +915,7 @@ test_verify_one_file! {
         impl T2 for A {}
 
         proof fn bad() ensures false { g(A); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -929,7 +931,7 @@ test_verify_one_file! {
         impl<Y> T2 for P<Y> {}
 
         proof fn bad() ensures false { g(P(0u8)); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -947,7 +949,7 @@ test_verify_one_file! {
         impl T2 for A {}
 
         proof fn bad() ensures false { A.p(); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -963,7 +965,7 @@ test_verify_one_file! {
         impl T2<u8> for A {}
 
         proof fn bad() ensures false { g(A); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -984,7 +986,7 @@ test_verify_one_file! {
         impl T2 for A {}
 
         proof fn bad() ensures false { g(A); }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -1003,7 +1005,7 @@ test_verify_one_file! {
             assert(A.f() == g(A) + 1);
             assert(g(A) == A.f());
         }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -1020,7 +1022,7 @@ test_verify_one_file! {
 
         // compiled and run, this does not return
         fn bad() -> (r: u8) ensures r == 1 { g(&A) }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
@@ -1035,7 +1037,7 @@ test_verify_one_file! {
 
         struct A;
         impl T2 for A {}
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
 }
 
 test_verify_one_file! {
