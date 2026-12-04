@@ -26,48 +26,17 @@ Tested with the built `source/target-verus/release/verus` (test files in the scr
    rustc 1.100 parses the attribute into `AttributeKind::RustcNonnullOptimizationGuaranteed`,
    so it reaches Verus as `Attribute::Parsed`.
    `RUSTC_ATTRS_OK_TO_IGNORE` is consulted only for `Attribute::Unparsed` (`attr_to_tree`).
-2. **Parsed `rustc_*` attributes skip Verus's check entirely.**
-   `attr_is_unsupported` lists every `Rustc*` `AttributeKind` as safe,
-   under the comment "rustc attrs are checked separately",
-   but the separate check (`attr_to_tree` → `Attr::UnsupportedRustcAttr`) only sees unparsed attributes.
-   Evidence: with no flags, Verus accepts
-   - `#[rustc_nonnull_optimization_guaranteed]` on a plain `struct Misuse { x: u32 }` (no `repr(transparent)`, no niche), and
-   - `#[rustc_nounwind]` on a function, though it is on the "require additional consideration" list and not in `RUSTC_ATTRS_OK_TO_IGNORE`.
+2. **Parsed `rustc_*` attributes skip Verus's check entirely,**
+   so today Verus accepts `#[rustc_nonnull_optimization_guaranteed]` on any struct.
+   This general gap, and the soundness bugs it causes, are written up in `RUSTC_ATTRS_SOUNDNESS.md`.
 3. **`rustc_layout_scalar_valid_range_start` / `_end` no longer exist in rustc 1.100**
    ("cannot find attribute"), and rustlib's `verified-1.100.0` doesn't use them, so they need no handling.
 4. Verus already enables `#![feature(rustc_attrs)]`, so tests must not enable it again (`duplicate_features` error).
 
-Open: is any `rustc_*` attribute still unparsed in 1.100?
-If not, the unparsed path, `RUSTC_ATTRS_OK_TO_IGNORE` and `Attr::UnsupportedRustcAttr` only matter for attributes rustc itself would reject.
-
-## Upstream status (checked 2026-12-04)
-
-- `main` (Rust 1.100.1) has the same gap: the same "rustc attrs are checked separately" arm,
-  with `RustcNounwind` and `RustcNonnullOptimizationGuaranteed` listed as safe.
-  Probably since the Rust 1.100 upgrade (#3470), when rustc started parsing these attributes (unconfirmed).
-- Not reported: no issue or PR mentions it.
-  Closest: #3184 (unsafe attributes accepted without a check), closed by #3379 (2026-11-16),
-  which covers Rust's unsafe attributes (`no_mangle`, `link_section`, ...) but not internal `rustc_*` ones;
-  and #3381 (the `assume_unsupported_attributes` escape hatch).
-- Soundness: **unsound** (found 2026-12-04, with the built binary; separate from PR 11).
-  - `#[rustc_allocator]` on an exec fn (no feature flag needed; passes `--no-cheating`):
-    LLVM treats the call as a removable allocation,
-    so at `-C opt-level=3` a call whose result is unused is deleted with its side effects,
-    which Verus proved happen.
-    Example: `fn my_alloc(c: &mut u32) -> *mut u8 ensures *final(c) == *old(c) + 1`,
-    then `runtime_assert(c == 1)` after an unused call verifies but fails at run time.
-    `rustc_deallocator`, `rustc_reallocator` and `rustc_allocator_zeroed` probably behave the same (untested).
-  - `#[rustc_intrinsic]` (needs `#![feature(intrinsics)]`, which Verus accepts even with `--no-cheating`):
-    rustc compiles calls to the built-in intrinsic, but Verus verifies the fallback body.
-  - Harmless: `rustc_nounwind` (rustc 1.100 aborts instead of unwinding),
-    `rustc_inherit_overflow_checks` (Verus still checks overflow),
-    `rustc_coinductive` and `rustc_specialization_trait` (Verus's trait-conflict check rejects the impls they'd allow).
-    `rustc_reservation_impl` and `rustc_unsafe_specialization_marker` no longer exist in rustc 1.100.
-
 ## Design
 
 PR 11 covers only this attribute.
-The general gap (other parsed `rustc_*` attributes) is handled separately (see "Upstream status").
+The general gap (other parsed `rustc_*` attributes) is handled separately (see `RUSTC_ATTRS_SOUNDNESS.md`).
 
 1. **Check it where the item and crate are known.**
    `forbid_unsafe_attributes` (`attributes.rs`) already runs on every Verus-aware item
@@ -89,13 +58,15 @@ The general gap (other parsed `rustc_*` attributes) is handled separately (see "
    std's uses (`std/src/os/`) are not covered: rustlib verifies only core and alloc,
    those files aren't in `verus!`, and `CrateId` has no `Std`.
 3. **Why gate it.**
-   The attribute promises that `Option<Self>` is the same size as `Self`, with `None` stored as 0 or null.
+   The attribute promises that a value of `Self` is never 0 (or null),
+   so `Option<Self>` can store `None` as 0 and be the same size as `Self`.
    A spec that assumes this promise should be able to rely on it,
    so the attribute is allowed only where the promise is true: core's `NonNull` and `NonZero`.
-4. **Tests** (`rust_verify_test`, new or in an existing attributes test file):
-   - rejected in an ordinary crate, on a `repr(transparent)` struct;
-   - rejected with `--is-core` in a phony core crate
-     (like `shadowed_names.rs`'s `extern_crate_self_as_core_is_core_phony`).
+4. **Tests** (`rust_verify_test/tests/unsafe.rs`, next to the `no_mangle` tests):
+   rejected in an ordinary crate, on a `repr(transparent)` struct.
+   No phony-core (`--is-core`) test:
+   its struct is checked only if it's Verus-aware, which needs the whole vstd in the test (as in `core_special_setup.rs`),
+   and the crate check is the same `CrateId::Core` test PR 7b already covers with a phony-core test.
    The accepted case needs the real core, so the rustlib core build covers it.
 5. **Cleanup:** remove the `RUSTC_ATTRS_OK_TO_IGNORE` entry and its TODO,
    and rustlib's `TODO: actually support this attribute` in `nonzero.rs`.
@@ -104,4 +75,8 @@ The general gap (other parsed `rustc_*` attributes) is handled separately (see "
 ## Decisions
 
 - Allowed only in `CrateId::Core`, and only on `NonNull` and `NonZero` (decided 2026-12-04).
-- Code changes wait until the user says to start.
+
+## Status
+
+- Implemented on `verify-rustlib-update-1.100.0` (2026-12-04);
+  next: copy onto a PR branch from `main` and run the Verus tests there.
