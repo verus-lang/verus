@@ -2209,7 +2209,7 @@ test_verify_one_file_with_options! {
                 ensures
                     result == expected,
             )]
-            || 1;
+            || 1u64;
         }
     } => Ok(())
 }
@@ -2227,7 +2227,7 @@ test_verify_one_file_with_options! {
                 ensures
                     result == expected,
             )]
-            || 1;
+            || 1u64;
         }
     } => Ok(())
 }

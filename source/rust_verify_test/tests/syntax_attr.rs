@@ -1167,6 +1167,57 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_closure_ret_type_not_used_for_exec_inference code! {
+        use vstd::prelude::*;
+
+        // The `r: u8` annotation must not fix the type of `255`,
+        // since the compiled program erases the annotation (where `255` becomes i32).
+        #[verus_spec(r => ensures r == 0)]
+        fn f() -> u64 {
+            let c = #[verus_spec(r: u8 => ensures r == 255u8)]
+            || 255;
+            let v = c();
+            proof!{ assert(!v == 0) by (bit_vector) requires v == 255u8; }
+            (!v) as u64
+        }
+    } => Err(e) => assert_vir_error_msg(e, "should match the actual closure return type (`ensures` clause type: `u8`, closure return type: `i32`)")
+}
+
+test_verify_one_file! {
+    #[test] test_closure_ret_type_annotations_ok code! {
+        use vstd::prelude::*;
+
+        #[verus_spec(r => ensures r == 255)]
+        fn typed_ok() -> u8 {
+            let c = #[verus_spec(r: u8 => ensures r == 255u8)]
+            || 255u8;
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 7)]
+        fn existing_ret() -> u8 {
+            let c = #[verus_spec(r => ensures r == 7u8)]
+            || -> u8 { 7 };
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 7)]
+        fn existing_ret_and_typed() -> u8 {
+            let c = #[verus_spec(r: u8 => ensures r == 7u8)]
+            || -> u8 { 7 };
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 3)]
+        fn with_arg() -> u8 {
+            let c = #[verus_spec(r: u8 => requires x < 100, ensures r == x + 1)]
+            |x: u8| x + 1;
+            c(2)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_const_fn_eval_via_proxy code!{
         use vstd::prelude::*;
         #[verus_spec(ret =>

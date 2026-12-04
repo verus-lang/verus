@@ -862,19 +862,23 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             if let Some(_) = &spec_attr.spec.with {
                 return quote_spanned! {spec_attr.span() => ::core::compile_error!("`with` does not support closure")}.into();
             }
+            let mut signature = closure_to_fn_sig(&closure);
+            // A type in `$ret: $type =>` is used only for the specification.
+            // We do not add it to the closure itself, because the compiled program
+            // (where this attribute is erased) would not see it,
+            // and the two programs could infer different types for the closure body.
             if let Some((verus_syn::Pat::Type(pat_ty), ar)) = spec_attr.ret_pat {
                 spec_attr.ret_pat = Some((*pat_ty.pat.clone(), ar));
-                closure.output = syn::ReturnType::Type(
+                signature.output = syn::ReturnType::Type(
                     syn::Token![->](pat_ty.span()),
                     Box::new(syn::Type::Verbatim(pat_ty.ty.to_token_stream())),
                 );
             }
-            if matches!(closure.output, syn::ReturnType::Default) {
+            if matches!(signature.output, syn::ReturnType::Default) {
                 return quote_spanned! {closure.span() =>
                     ::core::compile_error!("Closure must have a return type, or add `$ret: $type =>` in verus_spec");
                 }.into();
             }
-            let mut signature = closure_to_fn_sig(&closure);
             let spec_stmts = syntax::sig_specs_attr(erase, spec_attr, &mut signature, false, true);
             let body = &closure.body;
             let dcc = if erase.keep() {
@@ -889,6 +893,13 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
                 #(#spec_stmts)*
                 {#body}
             );
+            // syn adds braces around the body when the closure has a return type;
+            // otherwise, we need to add them ourselves.
+            let new_body = if matches!(closure.output, syn::ReturnType::Default) {
+                quote_spanned!(closure.body.span() => { #new_body })
+            } else {
+                new_body
+            };
             *closure.body = Expr::Verbatim(new_body);
             let toks = closure.to_token_stream();
             let toks = if erase.keep() {
