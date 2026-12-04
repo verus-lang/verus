@@ -2702,3 +2702,536 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cyclic")
 }
+
+// Function items of functions returning `impl Trait`, and closures returning `impl Trait` values,
+// whose `FnOnce::Output` is an opaque type (AIR used to see its uses before its declaration)
+
+test_verify_one_file! {
+    #[test] test_closure_returning_opaque_type_ok verus_code! {
+        use vstd::prelude::*;
+        trait Tr { spec fn val(&self) -> u8; }
+        impl Tr for u8 { spec fn val(&self) -> u8 { *self } }
+
+        fn mk(x: u8) -> (r: impl Tr)
+            ensures r.val() == x
+        {
+            x
+        }
+
+        fn apply<R, F: FnOnce(u8) -> R>(f: F) -> (r: R)
+            requires call_requires(f, (1u8,)),
+            ensures call_ensures(f, (1u8,), r),
+        {
+            f(1)
+        }
+
+        // A closure whose return type (its `FnOnce::Output`) is an opaque type
+        fn unused_closure() {
+            let _c = |x: u8| mk(x);
+        }
+
+        fn called_closure() {
+            let c = |x: u8| mk(x);
+            let _r = c(2);
+            let _s = apply(c);
+        }
+
+        // A closure that captures a value of an opaque type and returns it
+        fn capturing_closure() {
+            let o = mk(3);
+            let c = move || o;
+            let _r = c();
+        }
+
+        // The postcondition of `mk` holds where `mk` is called
+        fn direct_call() {
+            let r = mk(4);
+            assert(r.val() == 4);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_closure_returning_opaque_type_fail verus_code! {
+        use vstd::prelude::*;
+        trait Tr { spec fn val(&self) -> u8; }
+        impl Tr for u8 { spec fn val(&self) -> u8 { *self } }
+
+        fn mk(x: u8) -> (r: impl Tr)
+            ensures r.val() == x
+        {
+            x
+        }
+
+        fn apply<R, F: FnOnce(u8) -> R>(f: F) -> (r: R)
+            requires call_requires(f, (1u8,)),
+            ensures call_ensures(f, (1u8,), r),
+        {
+            f(1)
+        }
+
+        // The closures have no postconditions, so nothing is known about their results
+        fn called_closure() {
+            let c = |x: u8| mk(x);
+            let r = c(2);
+            assert(r.val() == 2); // FAILS
+        }
+
+        fn through_generic() {
+            let r = apply(|x: u8| mk(x));
+            assert(r.val() == 1); // FAILS
+        }
+
+        fn capturing_closure() {
+            let o = mk(3);
+            let c = move || o;
+            let r = c();
+            assert(r.val() == 3); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_file! {
+    #[test] test_fn_item_returning_opaque_type_ok verus_code! {
+        use vstd::prelude::*;
+        trait Tr { spec fn val(&self) -> u8; }
+        impl Tr for u8 { spec fn val(&self) -> u8 { *self } }
+
+        fn mk(x: u8) -> (r: impl Tr)
+            ensures r.val() == x
+        {
+            x
+        }
+
+        fn apply<R, F: FnOnce(u8) -> R>(f: F) -> (r: R)
+            requires call_requires(f, (1u8,)),
+            ensures call_ensures(f, (1u8,), r),
+        {
+            f(1)
+        }
+
+        // A function item whose return type (its `FnOnce::Output`) is an opaque type
+        fn unused_item() {
+            let _f = mk;
+        }
+
+        fn called_item() {
+            let f = mk;
+            let r = f(2);
+            assert(r.val() == 2);
+            let s = apply(mk);
+            assert(s.val() == 1);
+        }
+
+        proof fn item_ensures() {
+            let r = choose |r| call_ensures(mk, (5u8,), r);
+            assert(call_ensures(mk, (5u8,), r) ==> r.val() == 5);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_fn_item_returning_opaque_type_fail verus_code! {
+        use vstd::prelude::*;
+        trait Tr { spec fn val(&self) -> u8; }
+        impl Tr for u8 { spec fn val(&self) -> u8 { *self } }
+
+        fn mk(x: u8) -> (r: impl Tr)
+            ensures r.val() == x
+        {
+            x
+        }
+
+        fn called_item() {
+            let f = mk;
+            let r = f(2);
+            assert(r.val() == 3); // FAILS
+        }
+
+        proof fn item_ensures() {
+            let r = choose |r| call_ensures(mk, (5u8,), r);
+            assert(r.val() == 5); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+// Non-cyclic uses of opaque values from proof, spec and exec code
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        impl T1 for A {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        pub fn mk() -> (r: impl T1)
+            ensures
+                r.v() == 3,
+        {
+            A
+        }
+
+        pub proof fn g() {
+            let r = choose |r| call_ensures(mk, (), r);
+            r.f();
+            assert(r.v() >= 0);
+        }
+
+        #[verifier::prophetic]
+        pub open spec fn s() -> int {
+            (choose |r| call_ensures(mk, (), r)).v()
+        }
+
+        pub fn caller() -> (x: u8)
+            ensures
+                x == 3,
+        {
+            let r = mk();
+            proof {
+                r.f();
+                g();
+            }
+            assert(r.v() == 3);
+            3
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_other_fn_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        pub struct B;
+
+        impl T1 for B {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        pub fn mk() -> (r: impl T1)
+            ensures
+                r.v() == 3,
+        {
+            B
+        }
+
+        pub proof fn lemma() {
+            let r = choose |r| call_ensures(mk, (), r);
+            r.f();
+        }
+
+        // A's impl uses mk, whose hidden type is B, not A
+        impl T1 for A {
+            open spec fn v(&self) -> int {
+                0
+            }
+
+            proof fn f(&self) {
+                lemma();
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_generic_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        impl T1 for A {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            open spec fn v(&self) -> int {
+                self.0.v() + 1
+            }
+
+            proof fn f(&self) {
+                self.0.f();
+            }
+        }
+
+        pub fn wrap<X: T1>(x: X) -> (r: impl T1)
+            ensures
+                r.v() == x.v() + 1,
+        {
+            W(x)
+        }
+
+        pub proof fn use_bound<Y: T1>(y: Y)
+            ensures
+                y.v() >= 0,
+        {
+            y.f();
+        }
+
+        pub proof fn g() {
+            let r = choose |r| call_ensures(wrap::<A>, (A,), r);
+            use_bound(r);
+            r.f();
+        }
+
+        pub fn caller() {
+            let r = wrap(A);
+            let r2 = wrap(r);
+            proof {
+                use_bound(r2);
+            }
+            assert(r2.v() == 5);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_external_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        impl T1 for A {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        #[verifier::external_body]
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external]
+        pub fn mk_ext() -> impl T1 {
+            A
+        }
+
+        pub assume_specification[ mk_ext ]() -> impl T1;
+
+        pub proof fn g() {
+            let r = choose |r| call_ensures(mk, (), r);
+            r.f();
+            assert(r.v() >= 0);
+            let r2 = choose |r| call_ensures(mk_ext, (), r);
+            r2.f();
+            assert(r2.v() >= 0);
+        }
+
+        pub fn caller() {
+            let r = mk();
+            let r2 = mk_ext();
+            proof {
+                r.f();
+                r2.f();
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_lifetime_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        impl<'b> T1 for &'b A {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        pub fn mk<'a>(x: &'a A) -> impl T1 + 'a {
+            x
+        }
+
+        pub proof fn g(a: &A) {
+            let r = choose |r| call_ensures(mk, (a,), r);
+            r.f();
+            assert(r.v() >= 0);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_external_nested_ok verus_code! {
+        use vstd::prelude::*;
+        use vstd::future::FutureSpec;
+        pub trait T1 {
+            spec fn v(&self) -> int;
+
+            proof fn f(&self)
+                ensures
+                    self.v() >= 0;
+        }
+
+        pub struct A;
+
+        impl T1 for A {
+            open spec fn v(&self) -> int {
+                3
+            }
+
+            proof fn f(&self) {
+            }
+        }
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            open spec fn v(&self) -> int {
+                self.0.v()
+            }
+
+            proof fn f(&self) {
+                self.0.f();
+            }
+        }
+
+        pub fn wrap<X: T1>(x: X) -> impl T1 {
+            W(x)
+        }
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        #[verifier::external_body]
+        pub fn mk3() -> impl T1 {
+            wrap(A)
+        }
+
+        #[verifier::external_body]
+        pub fn mk4() -> impl T1 {
+            wrap(mk2())
+        }
+
+        #[verifier::external]
+        pub fn mk5() -> impl T1 {
+            wrap(mk())
+        }
+
+        pub assume_specification[ mk5 ]() -> impl T1;
+
+        #[verifier::external_body]
+        pub fn mk6() -> impl Iterator<Item = impl T1> {
+            std::iter::once(mk3())
+        }
+
+        #[verifier::external_body]
+        pub async fn mk7() -> impl T1 {
+            mk4()
+        }
+
+        pub uninterp spec fn item_of<I: Iterator>(i: I) -> I::Item;
+
+        pub proof fn g() {
+            let r2 = choose |r| call_ensures(mk2, (), r);
+            r2.f();
+            assert(r2.v() >= 0);
+            let r3 = choose |r| call_ensures(mk3, (), r);
+            r3.f();
+            let r4 = choose |r| call_ensures(mk4, (), r);
+            r4.f();
+            let r5 = choose |r| call_ensures(mk5, (), r);
+            r5.f();
+            assert(r5.v() >= 0);
+            let i6 = choose |i| call_ensures(mk6, (), i);
+            item_of(i6).f();
+            let f7 = choose |f| call_ensures(mk7, (), f);
+            f7@.f();
+        }
+
+        pub fn caller() {
+            let r2 = mk2();
+            let r3 = mk3();
+            let r4 = mk4();
+            let r5 = mk5();
+            proof {
+                r2.f();
+                r3.f();
+                r4.f();
+                r5.f();
+            }
+        }
+
+        // B's impl reaches mk2 .. mk7, whose hidden types do not use B's impl
+        pub struct B;
+
+        impl T1 for B {
+            open spec fn v(&self) -> int {
+                0
+            }
+
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Ok(())
+}

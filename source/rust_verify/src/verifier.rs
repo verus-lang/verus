@@ -1413,6 +1413,11 @@ impl Verifier {
                 "Associated-Type-Decls",
                 vir::assoc_types_to_air::assoc_type_decls_to_air(ctx, &krate.traits),
             ),
+            // Before any command that can name an opaque type, such as the associated-type impls
+            CommandBatch::new(
+                "Opaque-Type-Constructors",
+                vir::opaque_type_to_air::opaque_type_decls_to_air(ctx, &krate.opaque_types),
+            ),
             CommandBatch::new(
                 "Datatypes",
                 vir::datatype_to_air::datatypes_and_primitives_to_air(
@@ -1431,7 +1436,7 @@ impl Verifier {
                 vir::assoc_types_to_air::assoc_type_impls_to_air(ctx, &krate.assoc_type_impls),
             ),
             CommandBatch::new(
-                "Opaque-Type-Constructors",
+                "Opaque-Type-Bounds",
                 vir::opaque_type_to_air::opaque_types_to_air(ctx, &krate.opaque_types),
             ),
         ];

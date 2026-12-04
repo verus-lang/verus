@@ -14,11 +14,14 @@ use core::panic;
 use std::sync::Arc;
 
 /// Each OpaqueType is named using its VIR path (generated from DefId)
-/// For each OpaqueType (definition of opaque type), we generate the following air commands:
-/// First, we define two functions: DCR%path and TYPE%path:
-/// They can take arguments and return the decoration and type of the opaque type.
-/// Second, we define a range of axioms to encode the trait bounds and the associate types.
-pub fn opaque_types_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Commands {
+/// For each OpaqueType (definition of opaque type), we declare two functions, DCR%path and
+/// TYPE%path. They can take arguments and return the decoration and type of the opaque type.
+/// The declarations use only the Dcr and Type sorts, so they come before every other command
+/// that can name an opaque type, such as the associated-type impls `<F as FnOnce<..>>::Output`
+/// of a function item or closure `F` that returns an `impl Trait` value (e.g., an async fn's
+/// future). opaque_types_to_air states the bounds later, after the datatypes, traits and
+/// associated types that the bounds mention.
+pub fn opaque_type_decls_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Commands {
     let mut commands: Vec<Command> = Vec::new();
     for opaque_type in opaque_types {
         // The arguments needed to instantiate the OpaqueType
@@ -40,9 +43,17 @@ pub fn opaque_types_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Command
             str_typ(crate::def::TYPE),
         ));
 
-        commands.push(Arc::new(CommandX::Global(decl_dcr_id.clone())));
-        commands.push(Arc::new(CommandX::Global(decl_type_id.clone())));
+        commands.push(Arc::new(CommandX::Global(decl_dcr_id)));
+        commands.push(Arc::new(CommandX::Global(decl_type_id)));
+    }
+    Arc::new(commands)
+}
 
+/// For each OpaqueType (declared by opaque_type_decls_to_air), we generate a range of axioms
+/// to encode the trait bounds and the associate types.
+pub fn opaque_types_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Commands {
+    let mut commands: Vec<Command> = Vec::new();
+    for opaque_type in opaque_types {
         let mut type_params = Vec::new();
         let mut args = Vec::new();
         for param in opaque_type.x.typ_params.iter() {
