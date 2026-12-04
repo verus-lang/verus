@@ -4832,7 +4832,11 @@ pub(crate) fn closure_to_vir<'tcx>(
                     if !types_equal(&ensures_typ, &ret_typ) {
                         return err_span(
                             closure_expr.span,
-                            "return type given in `ensures` clause should match the actual closure return type",
+                            format!(
+                                "return type given in `ensures` clause should match the actual closure return type (`ensures` clause type: `{}`, closure return type: `{}`)",
+                                typ_to_diagnostic_str(&ensures_typ),
+                                typ_to_diagnostic_str(&ret_typ),
+                            ),
                         );
                     }
                     id
