@@ -1666,13 +1666,15 @@ proof fn slice_encoding_exists_prefix<T: TypeRepresentation>(tracked v: &[T], n:
             ),
     decreases n,
 {
+    broadcast use super::slice::group_slice_axioms;
+
     let s = size_of::<T>() as int;
     lemma_mul_basics(s);
     if n == 0 {
         Seq::empty()
     } else {
         let prev = slice_encoding_exists_prefix(v, n - 1);
-        let tracked e = super::slice::tracked_slice_index(v, n - 1);
+        let tracked e = super::slice::tracked_borrow(v, n - 1);
         let e_bytes = T::encoding_exists(e, arbitrary());
         T::encoding_size(e, arbitrary(), e_bytes);
         let b = prev + e_bytes;

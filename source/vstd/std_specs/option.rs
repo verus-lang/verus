@@ -51,12 +51,12 @@ pub trait OptionAdditionalFns<T>: Sized {
     ;
 
     #[allow(deprecated)]
-    proof fn tracked_mut_borrow(tracked &mut self) -> (tracked t: &mut T)
+    proof fn tracked_borrow_mut(tracked &mut self) -> (tracked t: &mut T)
         requires
             self.is_Some(),
         ensures
-            final(self).is_Some(),
             *t == old(self)->0,
+            final(self).is_Some(),
             final(self)->0 == *final(t),
     ;
 
@@ -118,9 +118,12 @@ impl<T> OptionAdditionalFns<T> for Option<T> {
         }
     }
 
-    // If in the future Verus supports a mut ref binding in a pattern in proof mode,
-    // we can prove this instead of axiomatizing it
-    axiom fn tracked_mut_borrow(tracked &mut self) -> (tracked t: &mut T);
+    proof fn tracked_borrow_mut(tracked &mut self) -> (tracked t: &mut T) {
+        match self {
+            Option::Some(t) => t,
+            Option::None => proof_from_false(),
+        }
+    }
 
     /// Similar to `Option::take`
     #[verifier::tracked_take_option_primitive]

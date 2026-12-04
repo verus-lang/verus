@@ -2160,11 +2160,13 @@ proof fn tracked_slice_elem_refs<'a, T>(tracked v: &'a [T], i: int, j: int) -> (
             0 <= k < j - i ==> out[k].is_valid() && out[k].value() == v@[i + k],
     decreases j - i,
 {
+    broadcast use crate::vstd::slice::group_slice_axioms;
+
     if i == j {
         Seq::tracked_empty()
     } else {
         let tracked mut out = tracked_slice_elem_refs(v, i, j - 1);
-        out.tracked_push(TypedValue::valid_ref(crate::vstd::slice::tracked_slice_index(v, j - 1)));
+        out.tracked_push(TypedValue::valid_ref(crate::vstd::slice::tracked_borrow(v, j - 1)));
         out
     }
 }
@@ -2210,7 +2212,7 @@ impl<T> PointsToUnaligned<[T]> {
             self.typed_value().is_empty() ==> out.typed_value().is_empty(),
             out.wf(),
     {
-        broadcast use abstract_bytes_decode_slice;
+        broadcast use abstract_bytes_decode_slice, crate::vstd::slice::group_slice_axioms;
 
         let s = size_of::<T>() as int;
         let n = self.len() as int;
@@ -2227,7 +2229,7 @@ impl<T> PointsToUnaligned<[T]> {
         let tracked typed_value: &TypedValue<T> = match self.tracked_typed_value() {
             TypedValue::Valid(b) => {
                 let tracked v: &[T] = b;
-                TypedValue::valid_ref(crate::vstd::slice::tracked_slice_index(v, i))
+                TypedValue::valid_ref(crate::vstd::slice::tracked_borrow(v, i))
             },
             TypedValue::Empty => &TypedValue::Empty,
         };
