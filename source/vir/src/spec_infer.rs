@@ -56,6 +56,8 @@ pub struct FunctionReport {
     pub name: String,
     pub span: Span,
     pub outcome: Outcome,
+    /// Every function the body calls, whatever the outcome.
+    pub all_callees: Vec<CalleeInfo>,
 }
 
 /// Infer a specification for each exec function of the current module that has a body and no
@@ -80,9 +82,65 @@ pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
             name: fun_source_path(ctx, &function.x.name),
             span: function.span.clone(),
             outcome,
+            all_callees: callees_of_body(ctx, &check.body),
         });
     }
     reports
+}
+
+fn callee_info(ctx: &Ctx, callee: &Fun) -> CalleeInfo {
+    let (has_requires, has_ensures) = match ctx.func_sst_map.get(callee) {
+        Some(f) => (f.x.has.has_requires, f.x.has.has_ensures),
+        None => (false, false),
+    };
+    CalleeInfo { name: fun_source_path(ctx, callee), has_requires, has_ensures }
+}
+
+/// The functions called by statements of `body`, in order of first appearance.
+fn callees_of_body(ctx: &Ctx, body: &Stm) -> Vec<CalleeInfo> {
+    let mut seen: HashSet<Fun> = HashSet::new();
+    let mut callees: Vec<CalleeInfo> = Vec::new();
+    let _ = crate::sst_visitor::stm_visitor_dfs::<(), _>(body, &mut |stm| {
+        if let StmX::Call { fun: CallTarget::Fun(fun), .. } = &stm.x {
+            if seen.insert(fun.clone()) {
+                callees.push(callee_info(ctx, fun));
+            }
+        }
+        crate::sst_visitor::VisitorControlFlow::Recurse
+    });
+    callees
+}
+
+/// The name of the variant of `x`, from its `Debug` form.
+fn variant_name<T: std::fmt::Debug>(x: &T) -> String {
+    let s = format!("{:?}", x);
+    s.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string()
+}
+
+/// A short description of a type the printer does not handle.
+fn describe_typ(typ: &Typ) -> String {
+    match &*undecorate_typ(typ) {
+        TypX::Datatype(Dt::Path(path), _, _) => {
+            format!("datatype {}", crate::ast_util::path_as_friendly_rust_name(path))
+        }
+        TypX::Datatype(Dt::Tuple(n), _, _) => format!("tuple of {}", n),
+        TypX::Primitive(p, _) => format!("{:?}", p),
+        t => variant_name(t),
+    }
+}
+
+/// A short description of an expression the printer does not handle.
+fn describe_exp(e: &Exp) -> String {
+    match &e.x {
+        ExpX::Unary(op, _) => format!("unary {}", variant_name(op)),
+        ExpX::UnaryOpr(op, _) => format!("unary {}", variant_name(op)),
+        ExpX::Call(f, _, _) => format!("call {}", variant_name(f)),
+        ExpX::Ctor(Dt::Path(path), _, _) => {
+            format!("constructor of {}", crate::ast_util::path_as_friendly_rust_name(path))
+        }
+        ExpX::Const(c) => format!("constant {}", variant_name(c)),
+        x => variant_name(x),
+    }
 }
 
 fn infer_function(
@@ -143,12 +201,7 @@ fn infer_function(
     let mut seen: HashSet<Fun> = HashSet::new();
     for callee in engine.callees.iter() {
         if seen.insert(callee.clone()) {
-            let has = &ctx.func_sst_map[callee].x.has;
-            callees.push(CalleeInfo {
-                name: fun_source_path(ctx, callee),
-                has_requires: has.has_requires,
-                has_ensures: has.has_ensures,
-            });
+            callees.push(callee_info(ctx, callee));
         }
     }
 
@@ -659,7 +712,14 @@ impl<'a> Engine<'a> {
                 } => {
                     return self.call(work, st, &stm.span, fun, typ_args, args, dest);
                 }
-                StmX::Call { .. } => return Err("unsupported form of call".to_string()),
+                StmX::Call { fun, split, body, .. } => {
+                    return Err(format!(
+                        "unsupported form of call: {}{}{}",
+                        variant_name(fun),
+                        if split.is_some() { ", split" } else { "" },
+                        if body.is_some() { ", with body" } else { "" }
+                    ));
+                }
                 StmX::Loop { .. } | StmX::BreakOrContinue { .. } => return Err("loop".to_string()),
                 StmX::AssertBitVector { .. }
                 | StmX::AssertQuery { .. }
@@ -903,7 +963,7 @@ impl<'a> Printer<'a> {
         match &*undecorate_typ(typ) {
             TypX::Bool => Ok("bool".to_string()),
             TypX::Int(range) => Ok(int_range_name(range)),
-            _ => Err("cannot print this type".to_string()),
+            _ => Err(format!("cannot print this type: {}", describe_typ(typ))),
         }
     }
 
@@ -1004,7 +1064,7 @@ impl<'a> Printer<'a> {
             }
             ExpX::UnaryOpr(UnaryOpr::HasType(typ), inner) => match &**typ {
                 TypX::Int(range) => self.has_int_range(inner, range),
-                _ => Err("cannot print a type condition".to_string()),
+                _ => Err(format!("cannot print a type condition: {}", describe_typ(typ))),
             },
             ExpX::UnaryOpr(UnaryOpr::Field(field), inner) => {
                 let is_enum = match self.ctx.datatype_map.get(&field.datatype) {
@@ -1043,7 +1103,7 @@ impl<'a> Printer<'a> {
                     ArithOp::EuclideanDiv => binary("/", P_MUL, P_MUL, P_MUL + 1, e1, e2),
                     ArithOp::EuclideanMod => binary("%", P_MUL, P_MUL, P_MUL + 1, e1, e2),
                 },
-                _ => Err("cannot print this operator".to_string()),
+                _ => Err(format!("cannot print this operator: {}", variant_name(op))),
             },
             ExpX::If(cond, e1, e2) => {
                 // Both branches must print with the same type.
@@ -1070,7 +1130,7 @@ impl<'a> Printer<'a> {
                         .collect();
                     Ok((format!("{}|{}| {}", q, binders?.join(", "), self.print(body, 0)?), 0))
                 }
-                _ => Err("cannot print this binder".to_string()),
+                _ => Err(format!("cannot print this binder: {}", variant_name(&bnd.x))),
             },
             ExpX::Ctor(Dt::Tuple(_), _, binders) => {
                 let fields: Result<Vec<String>, String> =
@@ -1079,7 +1139,7 @@ impl<'a> Printer<'a> {
                 let comma = if fields.len() == 1 { "," } else { "" };
                 Ok((format!("({}{})", fields.join(", "), comma), P_ATOM))
             }
-            _ => Err("cannot print this expression".to_string()),
+            _ => Err(format!("cannot print this expression: {}", describe_exp(e))),
         }
     }
 }

@@ -35,6 +35,8 @@ struct FunctionJson {
     ret_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     callees: Option<Vec<CalleeJson>>,
+    /// Every function the body calls, whatever the status.
+    all_callees: Vec<CalleeJson>,
 }
 
 #[derive(Default)]
@@ -65,6 +67,15 @@ impl SpecInferObserver {
                     returns: None,
                     ret_name: None,
                     callees: None,
+                    all_callees: report
+                        .all_callees
+                        .iter()
+                        .map(|c| CalleeJson {
+                            name: c.name.clone(),
+                            has_requires: c.has_requires,
+                            has_ensures: c.has_ensures,
+                        })
+                        .collect(),
                 };
                 match &report.outcome {
                     Outcome::Skipped => {}
