@@ -687,7 +687,7 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
         );
 
         let tracked mut seq_pt = self.into_seq();
-        let tracked other = seq_pt.tracked_skip(mid as int);
+        let tracked other = seq_pt.tracked_split_at(mid as int);
         let tracked first = Self::from_seq(seq_pt, p1);
         let tracked second = Self::from_seq(other, p2);
 
@@ -1070,7 +1070,7 @@ impl PointsToUntyped {
                 is_real: old_self.ptr()@.is_real,
             },
         );
-        let tracked (s1, s2) = self.tracked_seq_pt_mut().tracked_split_borrow_mut(mid as int);
+        let tracked (s1, s2) = self.tracked_seq_pt_mut().tracked_borrow_mut_split(mid as int);
         let tracked first = Self::from_seq_mut(s1, p1);
         let tracked second = Self::from_seq_mut(s2, p2);
         (first, second)

@@ -1197,17 +1197,16 @@ impl<A> Seq<A> {
     }
 
     /// Take a tracked subrange of a sequence.
-    #[verifier(external_body)]
-    pub proof fn tracked_borrow_subrange(tracked &self, i: int, j: int) -> (tracked ret: &Self)
+    pub axiom fn tracked_borrow_subrange(tracked &self, i: int, j: int) -> (tracked ret: &Self)
         requires
             0 <= i <= j <= self.len(),
         ensures
             *ret == self.subrange(i, j),
-    {
-        unimplemented!()
-    }
+    ;
 
-    #[verifier(external_body)]
+    /// Take a tracked mutable borrow of the subrange `[i, j)` of a sequence.
+    /// The sequence's final value is its original value
+    /// with that subrange replaced by the borrow's final value.
     pub proof fn tracked_borrow_subrange_mut(tracked &mut self, i: int, j: int) -> (tracked ret:
         &mut Self)
         requires
@@ -1219,12 +1218,15 @@ impl<A> Seq<A> {
                 old(self).len() as int,
             ),
     {
-        unimplemented!()
+        broadcast use group_seq_lemmas;
+
+        let tracked (prefix, rest) = self.tracked_borrow_mut_split(i);
+        let tracked (mid, suffix) = rest.tracked_borrow_mut_split(j - i);
+        mid
     }
 
     /// Split a tracked mutable borrow of a sequence into two at index `mid`.
-    #[verifier(external_body)]
-    pub proof fn tracked_split_borrow_mut(tracked &mut self, mid: int) -> (tracked (s1, s2): (
+    pub axiom fn tracked_borrow_mut_split(tracked &mut self, mid: int) -> (tracked (s1, s2): (
         &mut Self,
         &mut Self,
     ))
@@ -1234,9 +1236,7 @@ impl<A> Seq<A> {
             *s1 == old(self).take(mid),
             *s2 == old(self).skip(mid),
             *final(self) == *final(s1) + *final(s2),
-    {
-        unimplemented!()
-    }
+    ;
 
     /// Combine tracked borrows of two sequences into one borrow of their concatenation.
     pub axiom fn tracked_add_borrow<'a>(tracked &'a self, tracked other: &'a Self) -> (tracked ret:
@@ -1246,7 +1246,7 @@ impl<A> Seq<A> {
     ;
 
     /// Combine tracked mutable borrows of two sequences into one mutable borrow of their concatenation
-    /// (the inverse of `tracked_split_borrow_mut`).
+    /// (the inverse of `tracked_borrow_mut_split`).
     /// If the concatenation keeps its length,
     /// its final value splits back into `self`'s and `other`'s at `self`'s length.
     pub axiom fn tracked_add_borrow_mut<'a>(
@@ -1327,32 +1327,13 @@ impl<A> Seq<A> {
         Seq { inner: self.inner.tracked_split_at(i) }
     }
 
+    /// Append a tracked sequence to the end of a sequence.
     pub proof fn tracked_add(tracked &mut self, tracked b: Self)
         ensures
             *final(self) == old(self).add(b),
             final(self).len() == old(self).len() + b.len(),
     {
         self.inner.tracked_add(b.inner)
-    }
-
-    pub proof fn tracked_skip(tracked &mut self, n: int) -> (tracked ret: Self)
-        requires
-            0 <= n <= self.len(),
-        ensures
-            ret == old(self).skip(n),
-            *final(self) == old(self).take(n),
-        decreases self.len() - n,
-    {
-        broadcast use group_seq_axioms;
-
-        if n == self.len() {
-            Self::tracked_empty()
-        } else {
-            let tracked last = self.tracked_pop();
-            let tracked mut ret = self.tracked_skip(n);
-            ret.tracked_push(last);
-            ret
-        }
     }
 }
 

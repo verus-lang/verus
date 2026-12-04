@@ -1349,7 +1349,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             assert(old_perms[0].wf());
             assert(old_perms[0].is_valid());
-            let tracked (first, rest) = perms.tracked_split_borrow_mut(1);
+            let tracked (first, rest) = perms.tracked_borrow_mut_split(1);
             assert(first[0] == old_perms[0]);
             let tracked elt = first.tracked_borrow_mut(0);
             let elt_ref = elt;
@@ -1812,7 +1812,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             let i = perms.len() - 1;
             assert(old_perms[i].wf());
-            let tracked (init, last1) = perms.tracked_split_borrow_mut(i);
+            let tracked (init, last1) = perms.tracked_borrow_mut_split(i);
             let init_ref = init;
             assert forall|k: int| 0 <= k < init.len() implies {
                 &&& #[trigger] init[k].wf()
@@ -2014,7 +2014,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             let k = perms.len() - 1;
             assert(old_perms[k].wf());
-            let tracked (init, last) = perms.tracked_split_borrow_mut(k);
+            let tracked (init, last) = perms.tracked_borrow_mut_split(k);
             let init_ref = init;
             assert forall|i: int| 0 <= i < init.len() implies {
                 &&& #[trigger] init[i].wf()
