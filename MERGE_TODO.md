@@ -11,11 +11,6 @@ the rest are for later.
 
 ### High priority (before the PRs into `main`)
 
-4. **Port exec_spec's `mem_contents.rs` to `TypedValue`** (`vstd/contrib/exec_spec/`, commented out in `mod.rs`),
-   and re-enable its three `#[ignore]`d tests
-   (`exec_spec_verified.rs`'s `test_exec_spec_mem_contents` and `test_exec_spec_pptr_permissions`,
-   and `exec_spec_unverified.rs`'s `test_exec_spec_unverified_misc_forms`;
-   marked `TODO(raw-ptr-final)`).
 6. **Support `rustc_nonnull_optimization_guaranteed` safely** (PR 11 in `diff.md`),
    in place of the unsafe-attributes workaround (`rust_verify/src/attributes.rs`, `RUSTC_ATTRS_OK_TO_IGNORE`).
    Since Rust 1.100, rustlib uses only this attribute

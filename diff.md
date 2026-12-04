@@ -9,14 +9,14 @@ Update other vstd files from raw ptr overhaul (e.g., `MemContents` -> `TypedValu
 - `examples/state_machines/tutorial/pcell_example.rs`
 - `examples/statics.rs`
 - `source/rust_verify_test/tests/cell_lib.rs`
-- `source/rust_verify_test/tests/exec_spec_unverified.rs` (1 test `#[ignore]`d)
-- `source/rust_verify_test/tests/exec_spec_verified.rs` (2 tests `#[ignore]`d)
+- `source/rust_verify_test/tests/exec_spec_unverified.rs` (1 test `#[ignore]`d in PR 8's commit 2; ported in commit 3)
+- `source/rust_verify_test/tests/exec_spec_verified.rs` (2 tests `#[ignore]`d in PR 8's commit 2; ported in commit 3)
 - `source/rust_verify_test/tests/raw_ptrs.rs`
 - `source/rust_verify_test/tests/syntax_attr.rs`
 - `source/vstd/atomic.rs` (`from_ptr_*` specs: `is_init` -> `is_valid` + `wf()`; the cfgs go in "Add cfg")
 - `source/vstd/cell.rs`
 - `source/vstd/cell/pcell_maybe_uninit.rs`
-- `source/vstd/contrib/exec_spec/mod.rs` (`mem_contents.rs` commented out)
+- `source/vstd/contrib/exec_spec/mod.rs` (`mem_contents.rs` commented out in PR 8's commit 2; ported as `typed_value.rs` in commit 3)
 - `source/vstd/simple_pptr.rs`
 - `source/vstd/std_specs/alloc.rs`
 - `source/vstd/std_specs/maybe_uninit.rs`
@@ -128,7 +128,7 @@ Delete `SharedReference`:
 - `source/rust_verify/src/verus_items.rs`
 
 TODO: update tests to match new raw_ptr
-(mostly done in #3577; left: `mem_contents.rs` and the 3 ignored `exec_spec` tests)
+(mostly done in #3577; `mem_contents.rs` and the 3 ignored `exec_spec` tests are PR 8's commit 3)
 
 Already on main after the merge:
 - `source/rust_verify_test/tests/traits.rs`, `source/vir/src/traits.rs`
@@ -249,7 +249,7 @@ verify-rustlib-update-1.100.0 and rustlib match all of these PRs' current versio
    - 7b. `extern crate self as core;` in the actual core crate (`CrateId::Core`, identified by its `sized` lang item, as in #3574), loosens #3279 (Daniel Schoepe): `rust_to_vir.rs`, tests in `shadowed_names.rs`.
    - 7c. `--no-cheating` with `--is-core` / `--is-stdlib-outside-of-core`, loosens #3392 (Bryan): `config.rs`, tests in `no_cheating.rs`.
      State why rustlib needs it.
-8. Raw pointer overhaul, as one PR with two commits so tests never break (squash-merged, so commit 1 needn't build alone). After 3, 4, 5, 6a–c.
+8. Raw pointer overhaul, as one PR with three commits so tests never break (squash-merged, so commit 1 needn't build alone). After 3, 4, 5, 6a–c.
    - Commit 1 (the one reviewers look at): `raw_ptr/`, `SharedReference` deletion, `group_points_to_lemmas` in `vstd.rs`.
      - Excludes `type_representation_implements_encode_decode` and the two
        "borrow `[T]` as one bigger integer" functions in `points_to_ops.rs` (move to 9),
@@ -262,7 +262,13 @@ verify-rustlib-update-1.100.0 and rustlib match all of these PRs' current versio
      `std_specs`, `exec_spec`, examples, tests),
      including main's tests ported to the new API (`atomic_lib.rs`, `std.rs`, `raw_ptrs.rs` `ptr_ref2_lifetime`)
      and the `examples/state_machines/dist_rwlock.rs` proof fix (fragile with the new `group_raw_ptr_axioms`).
-     Port `exec_spec/mem_contents.rs` to `TypedValue` and un-ignore its 3 tests, or call them out in the PR description.
+     Leaves `exec_spec/mem_contents.rs` commented out in `mod.rs` and its 3 tests `#[ignore]`d (`TODO(raw-ptr-final)`).
+   - Commit 3: exec_spec mirror of `TypedValue`:
+     `vstd/contrib/exec_spec/mem_contents.rs` → `typed_value.rs` (`ExecMemContents` → `ExecTypedValue`) and its `mod.rs` entry,
+     `builtin_macros/src/contrib/exec_spec.rs` (`TypedValue` type mapping, `Tracked(e)` compiles to `e`, error message),
+     `docs/guide/src/exec_spec.md`, and the 3 tests un-ignored and ported
+     (`exec_spec_verified.rs`'s `test_exec_spec_mem_contents` → `test_exec_spec_typed_value` and `test_exec_spec_pptr_permissions`,
+     `exec_spec_unverified.rs`'s `test_exec_spec_unverified_misc_forms`).
    - Callers of 6b's and 6c's renames and removals (done on verify-rustlib-update-1.100.0;
      the `tracked_borrow` calls need `broadcast use group_slice_axioms`, since it requires `s.len()` rather than `s@.len()`):
      - `tracked_slice_index` (dropped) → main's `slice::tracked_borrow`: `raw_ptr/points_to_ops.rs` (2 calls).
