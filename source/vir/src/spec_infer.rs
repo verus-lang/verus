@@ -160,7 +160,12 @@ fn infer_function(
     let mut engine = Engine {
         ctx,
         span: function.span.clone(),
-        printer: Printer { ctx, ret: ret.clone(), ret_name: ret_name.clone() },
+        printer: Printer {
+            ctx,
+            ret: ret.clone(),
+            ret_name: ret_name.clone(),
+            renamed: Default::default(),
+        },
         ret: ret.as_ref().map(|x| (x.clone(), function.x.inner_ret.x.typ.clone())),
         used_names: param_names
             .iter()
@@ -239,11 +244,17 @@ fn is_source_ident(s: &str) -> bool {
 /// A function's path as written in source (`crate::m::f` for the current crate), if every
 /// segment of it can be named in source.
 fn fun_source_path_opt(ctx: &Ctx, fun: &Fun) -> Option<String> {
+    source_path(ctx, &fun.path)
+}
+
+/// A path as written in source (`crate::m::x` for the current crate), if every segment of it
+/// can be named in source.
+fn source_path(ctx: &Ctx, path: &crate::ast::Path) -> Option<String> {
     use crate::ast::CrateId;
-    let krate = if fun.path.krate == ctx.global.crate_name {
+    let krate = if path.krate == ctx.global.crate_name {
         "crate".to_string()
     } else {
-        match &fun.path.krate {
+        match &path.krate {
             CrateId::Internal => return None,
             CrateId::Core => "core".to_string(),
             CrateId::Alloc => "alloc".to_string(),
@@ -251,16 +262,26 @@ fn fun_source_path_opt(ctx: &Ctx, fun: &Fun) -> Option<String> {
             CrateId::Id(name, _) => (**name).clone(),
         }
     };
-    let mut path = krate;
-    for segment in fun.path.segments.iter() {
+    let mut text = krate;
+    for segment in path.segments.iter() {
         let name = segment.name()?;
         if !is_source_ident(name) {
             return None;
         }
-        path.push_str("::");
-        path.push_str(name);
+        text.push_str("::");
+        text.push_str(name);
     }
-    Some(path)
+    // Standard library items that are defined in a private module and exported by its parent.
+    for (private, public) in [
+        ("core::num::nonzero::", "core::num::"),
+        ("core::ops::range::", "core::ops::"),
+        ("core::mem::maybe_uninit::", "core::mem::"),
+    ] {
+        if let Some(rest) = text.strip_prefix(private) {
+            text = format!("{}{}", public, rest);
+        }
+    }
+    Some(text)
 }
 
 /// A function's path for reports: as written in source where possible.
@@ -437,6 +458,7 @@ fn typ_bounds_value(e: &Exp) -> bool {
             | ExpX::CallLambda(..)
             | ExpX::UnaryOpr(UnaryOpr::Field(_), _)
             | ExpX::Unary(UnaryOp::Clip { .. }, _)
+            | ExpX::Binary(BinaryOp::Index(..), _, _)
     )
 }
 
@@ -447,12 +469,16 @@ fn source_int_range(e: &Exp) -> Option<IntRange> {
     let e = strip(e);
     match &e.x {
         ExpX::Const(_) => None,
+        ExpX::UnaryOpr(UnaryOpr::IntegerTypeBound(kind), bits) => {
+            Printer::integer_type_bound(kind, bits).map(|(_, range)| range)
+        }
         ExpX::Binary(BinaryOp::Arith(_), _, _) => Some(IntRange::Int),
         ExpX::Unary(UnaryOp::Clip { range, .. }, _) => Some(*range),
         ExpX::If(_, e1, e2) => match (source_int_range(e1), source_int_range(e2)) {
             (Some(r1), Some(r2)) if r1 != r2 => Some(IntRange::Int),
             (Some(r), _) | (_, Some(r)) => Some(r),
-            (None, None) => None,
+            // Two literals: the first is printed with the expression's type as its suffix.
+            (None, None) => int_range_of_typ(&e.typ),
         },
         _ => int_range_of_typ(&e.typ),
     }
@@ -549,8 +575,139 @@ impl<'a> Engine<'a> {
             {
                 mk_not(inner)
             }
+            ExpX::Binary(BinaryOp::And, e1, e2)
+                if [e1, e2].iter().any(|x| matches!(&x.x, ExpX::Const(Constant::Bool(_)))) =>
+            {
+                mk_and(e1, e2)
+            }
+            // Comparisons that the operands' types or values decide.
+            ExpX::Binary(BinaryOp::Inequality(op), e1, e2) => {
+                match (op, &strip(e1).x, &strip(e2).x) {
+                    (_, ExpX::Const(Constant::Int(i1)), ExpX::Const(Constant::Int(i2))) => {
+                        let holds = match op {
+                            InequalityOp::Le => i1 <= i2,
+                            InequalityOp::Ge => i1 >= i2,
+                            InequalityOp::Lt => i1 < i2,
+                            InequalityOp::Gt => i1 > i2,
+                        };
+                        mk_bool(&e.span, holds)
+                    }
+                    (InequalityOp::Le, ExpX::Const(Constant::Int(i)), _)
+                        if *i == BigInt::from(0) && is_nonneg(e2) =>
+                    {
+                        mk_bool(&e.span, true)
+                    }
+                    _ => e.clone(),
+                }
+            }
+            ExpX::If(cond, e1, e2) => self.mk_if(st, e, cond, e1, e2),
+            ExpX::UnaryOpr(UnaryOpr::IsVariant { datatype, variant }, inner) => {
+                // A tuple or struct pattern asks whether the value is its only variant.
+                let single = match datatype {
+                    Dt::Tuple(_) => true,
+                    Dt::Path(_) => {
+                        self.ctx.datatype_map.get(datatype).is_some_and(|d| d.x.variants.len() == 1)
+                    }
+                };
+                if single {
+                    mk_bool(&e.span, true)
+                } else {
+                    self.is_variant(st, e, inner, variant).unwrap_or_else(|| e.clone())
+                }
+            }
+            ExpX::UnaryOpr(UnaryOpr::Field(field), inner) => {
+                self.project(st, e, inner, field).unwrap_or_else(|| e.clone())
+            }
+            // Only a value holding a mutable reference has anything to resolve, and those
+            // are not supported.
+            ExpX::UnaryOpr(UnaryOpr::HasResolved(_), _) => mk_bool(&e.span, true),
+            // `let x = v; body` is `body` with `v` for `x`.
+            ExpX::Bind(bnd, body) => match &bnd.x {
+                BndX::Let(binders) => {
+                    let substs: HashMap<VarIdent, Exp> =
+                        binders.iter().map(|b| (b.name.clone(), b.a.clone())).collect();
+                    subst_exp(&HashMap::new(), &substs, body)
+                }
+                _ => e.clone(),
+            },
             _ => e.clone(),
         })
+    }
+
+    /// `if cond { e1 } else { e2 }`, reduced where `cond` is decided on this path or the
+    /// branches are boolean constants. `like` gives the span and type.
+    fn mk_if(&self, st: &State, like: &Exp, cond: &Exp, e1: &Exp, e2: &Exp) -> Exp {
+        let known = |c: &Exp| self.key(c).is_some_and(|k| st.facts.contains(&k));
+        if is_bool_const(cond, true) || known(cond) {
+            e1.clone()
+        } else if is_bool_const(cond, false) || known(&mk_not(cond)) {
+            e2.clone()
+        } else if is_bool_const(e1, true) && is_bool_const(e2, false) {
+            cond.clone()
+        } else if is_bool_const(e1, false) && is_bool_const(e2, true) {
+            mk_not(cond)
+        } else if is_bool_const(e1, true) && is_bool_const(e2, true) {
+            e1.clone()
+        } else if is_bool_const(e1, false) && is_bool_const(e2, false) {
+            e1.clone()
+        } else {
+            // Inside each branch the condition is decided.
+            let e1 = self.assuming(cond, e1);
+            let e2 = self.assuming(&mk_not(cond), e2);
+            SpannedTyped::new(&like.span, &like.typ, ExpX::If(cond.clone(), e1, e2))
+        }
+    }
+
+    /// `e` where `fact` holds: conditionals in `e` on `fact` or its negation are reduced.
+    fn assuming(&self, fact: &Exp, e: &Exp) -> Exp {
+        let (Some(holds), Some(fails)) = (self.key(fact), self.key(&mk_not(fact))) else {
+            return e.clone();
+        };
+        crate::sst_visitor::map_exp_visitor(e, &mut |e| match &e.x {
+            ExpX::If(cond, e1, e2) => match self.key(cond) {
+                Some(k) if k == holds => e1.clone(),
+                Some(k) if k == fails => e2.clone(),
+                _ => e.clone(),
+            },
+            _ => e.clone(),
+        })
+    }
+
+    /// `inner is variant`, where constructors inside `inner` decide it.
+    fn is_variant(&self, st: &State, like: &Exp, inner: &Exp, variant: &Ident) -> Option<Exp> {
+        match &strip(inner).x {
+            ExpX::Ctor(_, v, _) => Some(mk_bool(&like.span, v == variant)),
+            ExpX::If(cond, e1, e2) => {
+                let b1 = self.is_variant(st, like, e1, variant)?;
+                let b2 = self.is_variant(st, like, e2, variant)?;
+                Some(self.mk_if(st, like, cond, &b1, &b2))
+            }
+            _ => None,
+        }
+    }
+
+    /// `inner.field`, where constructors inside `inner` give the field's value.
+    fn project(
+        &self,
+        st: &State,
+        like: &Exp,
+        inner: &Exp,
+        field: &crate::ast::FieldOpr,
+    ) -> Option<Exp> {
+        match &strip(inner).x {
+            ExpX::Ctor(_, v, binders) if *v == field.variant => {
+                binders.iter().find(|b| b.name == field.field).map(|b| b.a.clone())
+            }
+            ExpX::If(cond, e1, e2) => {
+                let on = |e: &Exp| {
+                    self.project(st, like, e, field).unwrap_or_else(|| {
+                        like.new_x(ExpX::UnaryOpr(UnaryOpr::Field(field.clone()), e.clone()))
+                    })
+                };
+                Some(self.mk_if(st, like, cond, &on(e1), &on(e2)))
+            }
+            _ => None,
+        }
     }
 
     fn check_supported_exp(&self, e: &Exp) -> Result<(), String> {
@@ -931,6 +1088,10 @@ const P_IMPLIES: u32 = 1;
 const P_OR: u32 = 3;
 const P_AND: u32 = 4;
 const P_CMP: u32 = 5;
+const P_BIT_OR: u32 = 6;
+const P_BIT_XOR: u32 = 7;
+const P_BIT_AND: u32 = 8;
+const P_SHIFT: u32 = 9;
 const P_ADD: u32 = 10;
 const P_MUL: u32 = 11;
 const P_AS: u32 = 12;
@@ -941,6 +1102,9 @@ struct Printer<'a> {
     ctx: &'a Ctx,
     ret: Option<VarIdent>,
     ret_name: String,
+    /// Bound variables that are printed under another name while their binder is printed,
+    /// because a different variable of the same name is free in the binder's body.
+    renamed: std::cell::RefCell<HashMap<VarIdent, String>>,
 }
 
 fn int_range_name(range: &IntRange) -> String {
@@ -952,6 +1116,9 @@ impl<'a> Printer<'a> {
         if Some(x) == self.ret.as_ref() {
             return Ok(self.ret_name.clone());
         }
+        if let Some(name) = self.renamed.borrow().get(x) {
+            return Ok(name.clone());
+        }
         if is_source_ident(&x.0) {
             Ok((*x.0).clone())
         } else {
@@ -960,11 +1127,142 @@ impl<'a> Printer<'a> {
     }
 
     fn typ(&self, typ: &Typ) -> Result<String, String> {
-        match &*undecorate_typ(typ) {
+        use crate::ast::{Primitive, TypDecoration};
+        let unsupported = || Err(format!("cannot print this type: {}", describe_typ(typ)));
+        // The default allocator is not written.
+        let is_global = |t: &Typ| match &**t {
+            TypX::Primitive(Primitive::Global, _) => true,
+            TypX::Datatype(Dt::Path(path), _, _) => {
+                source_path(self.ctx, path).as_deref() == Some("alloc::alloc::Global")
+            }
+            _ => false,
+        };
+        let args = |typs: &crate::ast::Typs| -> Result<Vec<String>, String> {
+            typs.iter().filter(|t| !is_global(t)).map(|t| self.typ(t)).collect()
+        };
+        match &**typ {
             TypX::Bool => Ok("bool".to_string()),
             TypX::Int(range) => Ok(int_range_name(range)),
-            _ => Err(format!("cannot print this type: {}", describe_typ(typ))),
+            TypX::ConstInt(i) => Ok(format!("{}", i)),
+            TypX::Decorate(decoration, _, inner) => {
+                let inner = self.typ(inner)?;
+                match decoration {
+                    TypDecoration::Ref => Ok(format!("&{}", inner)),
+                    _ => unsupported(),
+                }
+            }
+            TypX::Datatype(Dt::Tuple(_), typs, _) => {
+                let typs = args(typs)?;
+                let comma = if typs.len() == 1 { "," } else { "" };
+                Ok(format!("({}{})", typs.join(", "), comma))
+            }
+            TypX::Datatype(Dt::Path(path), typs, _) => {
+                let Some(name) = self.datatype_path(path) else {
+                    return unsupported();
+                };
+                let typs = args(typs)?;
+                Ok(if typs.is_empty() { name } else { format!("{}<{}>", name, typs.join(", ")) })
+            }
+            TypX::Primitive(Primitive::Array, typs) if typs.len() == 2 => {
+                Ok(format!("[{}; {}]", self.typ(&typs[0])?, self.typ(&typs[1])?))
+            }
+            TypX::Primitive(Primitive::Slice, typs) if typs.len() == 1 => {
+                Ok(format!("[{}]", self.typ(&typs[0])?))
+            }
+            TypX::Primitive(Primitive::StrSlice, _) => Ok("str".to_string()),
+            _ => unsupported(),
         }
+    }
+
+    /// A datatype's path as written in source. The standard types that every module has in
+    /// scope are written without a path.
+    fn datatype_path(&self, path: &crate::ast::Path) -> Option<String> {
+        let full = source_path(self.ctx, path)?;
+        Some(match full.as_str() {
+            "core::option::Option" => "Option".to_string(),
+            "core::result::Result" => "Result".to_string(),
+            "alloc::vec::Vec" => "Vec".to_string(),
+            "alloc::string::String" => "String".to_string(),
+            _ => full,
+        })
+    }
+
+    /// `Type { field: value }`, `Type(value)`, `Enum::Variant(value)` and so on.
+    fn ctor(
+        &self,
+        path: &crate::ast::Path,
+        variant: &Ident,
+        binders: &crate::ast::Binders<Exp>,
+    ) -> Result<(String, u32), String> {
+        use crate::ast::CtorPrintStyle;
+        let unsupported = || {
+            Err(format!(
+                "cannot print this expression: constructor of {}",
+                crate::ast_util::path_as_friendly_rust_name(path)
+            ))
+        };
+        let Some(datatype) = self.ctx.datatype_map.get(&Dt::Path(path.clone())) else {
+            return unsupported();
+        };
+        let Some(decl) = datatype.x.variants.iter().find(|v| v.name == *variant) else {
+            return unsupported();
+        };
+        let Some(type_name) = self.datatype_path(path) else {
+            return unsupported();
+        };
+        let is_struct = datatype.x.variants.len() == 1
+            && path.segments.last().and_then(|s| s.name()) == Some(variant);
+        let name = match (is_struct, type_name.as_str()) {
+            (true, _) => type_name,
+            // `Some`, `None`, `Ok` and `Err` are in scope everywhere.
+            (false, "Option" | "Result") => (**variant).clone(),
+            (false, _) => format!("{}::{}", type_name, variant),
+        };
+        // Fields in declaration order, each with the field's integer type.
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for field in decl.fields.iter() {
+            let Some(binder) = binders.iter().find(|b| b.name == field.name) else {
+                return unsupported();
+            };
+            let expected = int_range_of_typ(&field.a.0);
+            fields.push(((*field.name).clone(), self.print_as(&binder.a, expected, 0)?));
+        }
+        Ok(match decl.ctor_style {
+            CtorPrintStyle::Const => (name, P_ATOM),
+            CtorPrintStyle::Parens | CtorPrintStyle::Tuple => {
+                let values: Vec<String> = fields.into_iter().map(|(_, v)| v).collect();
+                (format!("{}({})", name, values.join(", ")), P_ATOM)
+            }
+            CtorPrintStyle::Braces => {
+                let fields: Vec<String> =
+                    fields.into_iter().map(|(f, v)| format!("{}: {}", f, v)).collect();
+                // In parentheses: a struct literal cannot be followed by the `{` of a function
+                // body or of an `if`.
+                (format!("({} {{ {} }})", name, fields.join(", ")), P_ATOM)
+            }
+        })
+    }
+
+    /// `u8::MAX`, `isize::MIN`, `usize::BITS` and so on, with the type the constant has.
+    fn integer_type_bound(
+        kind: &crate::ast::IntegerTypeBoundKind,
+        bits: &Exp,
+    ) -> Option<(String, IntRange)> {
+        use crate::ast::IntegerTypeBoundKind::*;
+        let width: Option<u32> = match &strip(bits).x {
+            ExpX::Const(Constant::Int(i)) => Some(u32::try_from(i).ok()?),
+            ExpX::UnaryOpr(UnaryOpr::IntegerTypeBound(ArchWordBits), _) => None,
+            _ => return None,
+        };
+        Some(match (kind, width) {
+            (UnsignedMax, Some(n)) => (format!("u{}::MAX", n), IntRange::U(n)),
+            (UnsignedMax, None) => ("usize::MAX".to_string(), IntRange::USize),
+            (SignedMax, Some(n)) => (format!("i{}::MAX", n), IntRange::I(n)),
+            (SignedMax, None) => ("isize::MAX".to_string(), IntRange::ISize),
+            (SignedMin, Some(n)) => (format!("i{}::MIN", n), IntRange::I(n)),
+            (SignedMin, None) => ("isize::MIN".to_string(), IntRange::ISize),
+            (ArchWordBits, _) => ("usize::BITS".to_string(), IntRange::U(32)),
+        })
     }
 
     /// `e` has integer type `range`, as bounds on `e`.
@@ -990,25 +1288,109 @@ impl<'a> Printer<'a> {
         })
     }
 
-    fn call(&self, fun: &Fun, args: &[Exp]) -> Result<(String, u32), String> {
+    fn call(
+        &self,
+        fun: &Fun,
+        typs: &crate::ast::Typs,
+        args: &[Exp],
+    ) -> Result<(String, u32), String> {
+        use crate::ast::{FunctionKind, TypDecoration};
+        let cannot_print =
+            |fun: &Fun| format!("cannot print a call to {}", fun_source_path(self.ctx, fun));
+        let Some(name) = fun.path.segments.last().and_then(|s| s.name()) else {
+            return Err(cannot_print(fun));
+        };
+        // In a specification, an exec function with a `returns` clause is written as itself;
+        // Verus resolves that to the function standing for the clause.
+        let exec_fun = name.strip_prefix(crate::def::AUTOSPEC_FUNC_PREFIX).map(|exec_name| {
+            let segment = fun.path.last_segment().map_name(|_| exec_name.to_string());
+            Arc::new(crate::ast::FunX { path: fun.path.replace_last(segment) })
+        });
+        let called = fun;
+        let fun = exec_fun.as_ref().unwrap_or(fun);
         let path = crate::ast_util::fun_as_friendly_rust_name(fun);
         let Some(name) = fun.path.segments.last().and_then(|s| s.name()) else {
-            return Err(format!("cannot print a call to {}", path));
+            return Err(cannot_print(fun));
         };
-        let params = self.ctx.func_map.get(fun).map(|f| f.x.params.clone());
+        // The clause's function has the exec function's parameters, if that one is not known.
+        let function = self.ctx.func_map.get(fun).or_else(|| self.ctx.func_map.get(called));
+        let params = function.map(|f| f.x.params.clone());
+        // A function in an `impl` of another crate cannot be named by path; such a function
+        // that appears in a specification is in practice a method, like the `len` of a slice.
         let is_method = match &params {
-            Some(params) => params.first().is_some_and(|p| p.x.name.0.as_str() == "self"),
-            None => false,
+            Some(params) if params.first().is_some_and(|p| p.x.name.0.as_str() == "self") => true,
+            _ => fun_source_path_opt(self.ctx, fun).is_none() && !args.is_empty(),
         };
-        // Arguments are cast where their printed type differs from the parameter's.
+        // The trait a trait function belongs to, with its number of type parameters. The
+        // call's type arguments are the implementing type, then the trait's, then the
+        // function's own.
+        let trait_decl = match function.map(|f| &f.x.kind) {
+            Some(FunctionKind::TraitMethodDecl { trait_path, .. }) => {
+                self.ctx.trait_map.get(trait_path)
+            }
+            _ => None,
+        };
+        let mut typ_args: HashMap<Ident, Typ> = HashMap::new();
+        if let Some(decl) = trait_decl {
+            let names = std::iter::once(crate::def::trait_self_type_param())
+                .chain(decl.x.typ_params.iter().map(|(x, _)| x.clone()));
+            typ_args.extend(names.zip(typs.iter().cloned()));
+        }
+        let trait_path = match function.map(|f| &f.x.kind) {
+            Some(FunctionKind::TraitMethodDecl { trait_path, .. }) => {
+                let params = trait_decl.map(|t| t.x.typ_params.len());
+                source_path(self.ctx, trait_path).map(|name| (name, params))
+            }
+            _ => None,
+        };
+        // A function declared with no parameters has a placeholder parameter and argument.
+        let no_params = params
+            .as_ref()
+            .is_some_and(|p| p.iter().all(|p| crate::def::is_dummy_param_name(&p.x.name)));
+        let args = if no_params { &[] } else { args };
+        // How many `&` a type starts with, where a type parameter of the trait stands for the
+        // call's type argument.
+        fn ref_depth(typ: &Typ, typ_args: &HashMap<Ident, Typ>) -> usize {
+            match &**typ {
+                TypX::Decorate(TypDecoration::Ref, _, inner) => 1 + ref_depth(inner, typ_args),
+                TypX::TypParam(x) => typ_args.get(x).map_or(0, |t| ref_depth(t, &HashMap::new())),
+                _ => 0,
+            }
+        }
+        // A trait method is called by path, `<T as Trait>::f(receiver, ..)`, so that the trait
+        // need not be in scope; `x@` is the exception.
+        let method_syntax = is_method && (trait_path.is_none() || path == "vstd::view::View::view");
+        // Arguments are cast where their printed type differs from the parameter's, and
+        // borrowed where the parameter takes more references than they have. Method-call
+        // syntax does that for the receiver.
         let print_arg = |i: usize, prec: u32| -> Result<String, String> {
-            let expected = match &params {
-                Some(params) if i < params.len() => int_range_of_typ(&params[i].x.typ),
+            let param_typ = match &params {
+                Some(params) if i < params.len() => Some(&params[i].x.typ),
                 _ => None,
             };
-            self.print_as(&args[i], expected, prec)
+            let borrows = match param_typ {
+                Some(typ) if !(method_syntax && i == 0) => ref_depth(typ, &typ_args)
+                    .saturating_sub(ref_depth(&args[i].typ, &HashMap::new())),
+                _ => 0,
+            };
+            let borrow = borrows > 0;
+            let expected = param_typ.and_then(|typ| int_range_of_typ(typ));
+            // A literal for a parameter of generic type is given its type as a suffix.
+            let literal = match (&strip(&args[i]).x, expected, int_range_of_typ(&args[i].typ)) {
+                (ExpX::Const(Constant::Int(i)), None, Some(range)) => {
+                    Some(format!("{}{}", i, int_range_name(&range)))
+                }
+                _ => None,
+            };
+            let inner_prec = if borrow { P_UNARY } else { prec };
+            let s = match literal {
+                Some(literal) => literal,
+                None => self.print_as(&args[i], expected, inner_prec)?,
+            };
+            let s = format!("{}{}", "&".repeat(borrows), s);
+            Ok(if borrow && P_UNARY < prec { format!("({})", s) } else { s })
         };
-        if is_method && args.len() >= 1 {
+        if method_syntax && args.len() >= 1 {
             let receiver = print_arg(0, P_ATOM)?;
             let rest: Result<Vec<String>, String> =
                 (1..args.len()).map(|i| print_arg(i, 0)).collect();
@@ -1019,11 +1401,31 @@ impl<'a> Printer<'a> {
                 _ => (format!("{}.{}({})", receiver, name, rest.join(", ")), P_ATOM),
             });
         }
+        let printed_args: Result<Vec<String>, String> =
+            (0..args.len()).map(|i| print_arg(i, 0)).collect();
+        let printed_args = printed_args?.join(", ");
+        if let Some((trait_name, trait_params)) = trait_path {
+            // `<T as Trait<..>>::f(..)` names the implementation, which the arguments alone
+            // may not determine.
+            let implementation = (|| {
+                let self_typ = self.typ(typs.first()?).ok()?;
+                let trait_args: Option<Vec<String>> =
+                    typs.iter().skip(1).take(trait_params?).map(|t| self.typ(t).ok()).collect();
+                let trait_args = trait_args?;
+                Some(if trait_args.is_empty() {
+                    format!("<{} as {}>", self_typ, trait_name)
+                } else {
+                    format!("<{} as {}<{}>>", self_typ, trait_name, trait_args.join(", "))
+                })
+            })();
+            // Where a type cannot be written, the trait alone is named.
+            let prefix = implementation.unwrap_or(trait_name);
+            return Ok((format!("{}::{}({})", prefix, name, printed_args), P_ATOM));
+        }
         let Some(source_path) = fun_source_path_opt(self.ctx, fun) else {
-            return Err(format!("cannot print a call to {}", path));
+            return Err(cannot_print(fun));
         };
-        let args: Result<Vec<String>, String> = (0..args.len()).map(|i| print_arg(i, 0)).collect();
-        Ok((format!("{}({})", source_path, args?.join(", ")), P_ATOM))
+        Ok((format!("{}({})", source_path, printed_args), P_ATOM))
     }
 
     /// Print `e` where source of integer type `expected` is needed, casting if `e` would
@@ -1038,6 +1440,14 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Print `e` as the left operand of `op`. A cast is parenthesized before `<` and `<<`:
+    /// `x as T < y` would parse `<` as the start of generic arguments of `T`.
+    fn print_left_of(&self, op: &str, e: &Exp, prec: u32) -> Result<String, String> {
+        let (s, inner) = self.print_prec(e)?;
+        let is_cast = inner == P_AS && (op == "<" || op == "<<");
+        Ok(if inner >= prec && !is_cast { s } else { format!("({})", s) })
+    }
+
     /// Print `e`, parenthesized if it binds more loosely than `prec`.
     fn print(&self, e: &Exp, prec: u32) -> Result<String, String> {
         let (s, inner) = self.print_prec(e)?;
@@ -1047,7 +1457,8 @@ impl<'a> Printer<'a> {
     fn print_prec(&self, e: &Exp) -> Result<(String, u32), String> {
         let e = strip(e);
         let binary = |op: &str, level: u32, left: u32, right: u32, e1: &Exp, e2: &Exp| {
-            let s = format!("{} {} {}", self.print(e1, left)?, op, self.print(e2, right)?);
+            let s =
+                format!("{} {} {}", self.print_left_of(op, e1, left)?, op, self.print(e2, right)?);
             Ok::<(String, u32), String>((s, level))
         };
         match &e.x {
@@ -1055,12 +1466,38 @@ impl<'a> Printer<'a> {
             ExpX::Const(Constant::Int(i)) => {
                 Ok((format!("{}", i), if *i < BigInt::from(0) { P_UNARY } else { P_ATOM }))
             }
+            ExpX::Const(Constant::ByteStr(bytes)) => {
+                let escaped: String = bytes.iter().map(|b| format!("\\x{:02x}", b)).collect();
+                Ok((format!("b\"{}\"", escaped), P_ATOM))
+            }
+            ExpX::ArrayLiteral(elements) => {
+                let expected = match &*undecorate_typ(&e.typ) {
+                    TypX::Primitive(_, typs) => typs.first().and_then(|t| int_range_of_typ(t)),
+                    _ => None,
+                };
+                let elements: Result<Vec<String>, String> =
+                    elements.iter().map(|x| self.print_as(x, expected, 0)).collect();
+                Ok((format!("[{}]", elements?.join(", ")), P_ATOM))
+            }
             ExpX::Var(x) => Ok((self.var(x)?, P_ATOM)),
             ExpX::Unary(UnaryOp::Not, inner) => {
                 Ok((format!("!{}", self.print(inner, P_UNARY)?), P_UNARY))
             }
             ExpX::Unary(UnaryOp::Clip { range, .. }, inner) => {
                 Ok((format!("{} as {}", self.print(inner, P_AS)?, int_range_name(range)), P_AS))
+            }
+            ExpX::Unary(UnaryOp::Length(_), inner) => {
+                Ok((format!("{}@.len()", self.print(inner, P_ATOM)?), P_ATOM))
+            }
+            ExpX::Unary(UnaryOp::BitNot(_), inner) => {
+                let expected = int_range_of_typ(&inner.typ);
+                Ok((format!("!{}", self.print_as(inner, expected, P_UNARY)?), P_UNARY))
+            }
+            ExpX::UnaryOpr(UnaryOpr::IntegerTypeBound(kind), bits) => {
+                match Self::integer_type_bound(kind, bits) {
+                    Some((s, _)) => Ok((s, P_ATOM)),
+                    None => Err(format!("cannot print this expression: {}", describe_exp(e))),
+                }
             }
             ExpX::UnaryOpr(UnaryOpr::HasType(typ), inner) => match &**typ {
                 TypX::Int(range) => self.has_int_range(inner, range),
@@ -1103,32 +1540,89 @@ impl<'a> Printer<'a> {
                     ArithOp::EuclideanDiv => binary("/", P_MUL, P_MUL, P_MUL + 1, e1, e2),
                     ArithOp::EuclideanMod => binary("%", P_MUL, P_MUL, P_MUL + 1, e1, e2),
                 },
+                BinaryOp::Bitwise(op) => {
+                    use crate::ast::BitwiseOp;
+                    let (op, level) = match op {
+                        BitwiseOp::BitOr => ("|", P_BIT_OR),
+                        BitwiseOp::BitXor => ("^", P_BIT_XOR),
+                        BitwiseOp::BitAnd => ("&", P_BIT_AND),
+                        BitwiseOp::Shr => (">>", P_SHIFT),
+                        BitwiseOp::Shl(..) => ("<<", P_SHIFT),
+                    };
+                    // The operands have the result's fixed-width type, except a shift amount,
+                    // which keeps its own.
+                    let typ = int_range_of_typ(&e.typ);
+                    let right_typ = if level == P_SHIFT { int_range_of_typ(&e2.typ) } else { typ };
+                    let left = match (typ, source_int_range(e1)) {
+                        (Some(typ), Some(actual)) if typ != actual => {
+                            let cast =
+                                format!("{} as {}", self.print(e1, P_AS)?, int_range_name(&typ));
+                            if op == "<<" { format!("({})", cast) } else { cast }
+                        }
+                        _ => self.print_left_of(op, e1, level)?,
+                    };
+                    let right = self.print_as(e2, right_typ, level + 1)?;
+                    Ok((format!("{} {} {}", left, op, right), level))
+                }
+                BinaryOp::Index(..) => {
+                    let index = self.print_as(e2, Some(IntRange::Int), 0)?;
+                    Ok((format!("{}[{}]", self.print(e1, P_ATOM)?, index), P_ATOM))
+                }
                 _ => Err(format!("cannot print this operator: {}", variant_name(op))),
             },
             ExpX::If(cond, e1, e2) => {
                 // Both branches must print with the same type.
                 let expected = source_int_range(e);
+                let first = match (&strip(e1).x, &strip(e2).x, expected) {
+                    // Between two literals, a suffix on the first gives the type.
+                    (ExpX::Const(Constant::Int(i)), ExpX::Const(Constant::Int(_)), Some(range)) => {
+                        format!("{}{}", i, int_range_name(&range))
+                    }
+                    _ => self.print_as(e1, expected, 0)?,
+                };
                 let s = format!(
                     "if {} {{ {} }} else {{ {} }}",
                     self.print(cond, 0)?,
-                    self.print_as(e1, expected, 0)?,
+                    first,
                     self.print_as(e2, expected, 0)?
                 );
                 // Parenthesized everywhere except as a whole clause.
                 Ok((s, 0))
             }
-            ExpX::Call(CallFun::Fun(fun, _), _, args) => self.call(fun, args),
+            ExpX::Call(CallFun::Fun(fun, _), typs, args) => self.call(fun, typs, args),
             ExpX::Bind(bnd, body) => match &bnd.x {
                 BndX::Quant(quant, binders, _, _) => {
                     let q = match quant.quant {
                         air::ast::Quant::Forall => "forall",
                         air::ast::Quant::Exists => "exists",
                     };
-                    let binders: Result<Vec<String>, String> = binders
-                        .iter()
-                        .map(|b| Ok(format!("{}: {}", self.var(&b.name)?, self.typ(&b.a)?)))
-                        .collect();
-                    Ok((format!("{}|{}| {}", q, binders?.join(", "), self.print(body, 0)?), 0))
+                    // Variables are told apart by more than their names, so a variable free
+                    // in the body can have a bound variable's name; rename the bound one.
+                    let free: HashSet<String> =
+                        free_vars_exp(e).keys().map(|x| self.var(x)).collect::<Result<_, _>>()?;
+                    let mut added: Vec<VarIdent> = Vec::new();
+                    for b in binders.iter() {
+                        let name = self.var(&b.name)?;
+                        if free.contains(&name) {
+                            let fresh = (1u64..)
+                                .map(|n| format!("{}_{}", name, n))
+                                .find(|fresh| !free.contains(fresh))
+                                .expect("a fresh name");
+                            self.renamed.borrow_mut().insert(b.name.clone(), fresh);
+                            added.push(b.name.clone());
+                        }
+                    }
+                    let printed: Result<String, String> = (|| {
+                        let binders: Result<Vec<String>, String> = binders
+                            .iter()
+                            .map(|b| Ok(format!("{}: {}", self.var(&b.name)?, self.typ(&b.a)?)))
+                            .collect();
+                        Ok(format!("{}|{}| {}", q, binders?.join(", "), self.print(body, 0)?))
+                    })();
+                    for x in added {
+                        self.renamed.borrow_mut().remove(&x);
+                    }
+                    Ok((printed?, 0))
                 }
                 _ => Err(format!("cannot print this binder: {}", variant_name(&bnd.x))),
             },
@@ -1139,6 +1633,7 @@ impl<'a> Printer<'a> {
                 let comma = if fields.len() == 1 { "," } else { "" };
                 Ok((format!("({}{})", fields.join(", "), comma), P_ATOM))
             }
+            ExpX::Ctor(Dt::Path(path), variant, binders) => self.ctor(path, variant, binders),
             _ => Err(format!("cannot print this expression: {}", describe_exp(e))),
         }
     }

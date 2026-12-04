@@ -344,6 +344,313 @@ fn quantified_variable_naming() {
 }
 
 #[test]
+fn callee_quantifier_renamed() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub open spec fn related(k: u8, a: u8, r: u8) -> bool { k <= a && a <= r }
+        fn pick(a: u8) -> (r: u8)
+            ensures exists|k: u8| related(k, a, r),
+        { assert(related(a, a, a)); a }
+        fn calls_pick(k: u8) -> u8 { pick(k) }
+    };
+    let fs = infer("callee_quantifier_renamed", &code);
+    // The callee's bound variable k is printed as k_1 because the caller's parameter k is
+    // free in the quantifier's body.
+    let c = get(&fs, "calls_pick");
+    assert_eq!(
+        strs(&c.ensures),
+        ["exists|r1: u8| (exists|k_1: u8| crate::related(k_1, k, r1)) && ret == r1"]
+    );
+}
+
+#[test]
+fn quantified_result_types() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        use core::num::NonZeroU32;
+        struct Point { x: u8 }
+        fn point(a: u8) -> (r: Point) ensures r.x <= a { Point { x: a } }
+        fn pair(a: u8) -> (r: (u8, bool)) ensures r.0 <= a { (a, true) }
+        fn array(a: u8) -> (r: [u8; 2]) ensures r[0] <= a { [a, a] }
+        fn slice(v: &[u8]) -> (r: &[u8]) ensures r@.len() <= v@.len() { v }
+        fn text(s: &str) -> (r: &str) ensures r@.len() <= s@.len() { s }
+        fn nonzero(n: NonZeroU32) -> (r: NonZeroU32) ensures r@ <= n@ { n }
+        fn vector(v: Vec<u8>) -> (r: Vec<u8>) ensures r@.len() <= v@.len() { v }
+        fn calls_point(a: u8) -> Point { point(a) }
+        fn calls_pair(a: u8) -> (u8, bool) { pair(a) }
+        fn calls_array(a: u8) -> [u8; 2] { array(a) }
+        fn calls_slice(v: &[u8]) -> &[u8] { slice(v) }
+        fn calls_text(s: &str) -> &str { text(s) }
+        fn calls_nonzero(n: NonZeroU32) -> NonZeroU32 { nonzero(n) }
+        fn calls_vector(v: Vec<u8>) -> Vec<u8> { vector(v) }
+    };
+    // Verus finds triggers for these quantifiers, so the pasted source verifies.
+    let fs = infer_and_round_trip("quantified_result_types", &code);
+    for (function, typ) in [
+        ("calls_point", "crate::Point"),
+        ("calls_pair", "(u8, bool)"),
+        ("calls_array", "[u8; 2]"),
+        ("calls_slice", "&[u8]"),
+        ("calls_text", "&str"),
+        // `NonZero` is defined in the private module `core::num::nonzero`.
+        ("calls_nonzero", "core::num::NonZero<u32>"),
+        // Written without its path, and without the default allocator argument.
+        ("calls_vector", "Vec<u8>"),
+    ] {
+        let ensures = &get(&fs, function).ensures;
+        assert!(ensures[0].starts_with(&format!("exists|r1: {}| ", typ)), "{}", ensures[0]);
+    }
+}
+
+#[test]
+fn constructors() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Point { x: u8, y: u8 }
+        struct Wrapper(u8);
+        enum Shape { Empty, Dot(u8) }
+        fn make_struct(a: u8) -> Point { Point { x: a + 1, y: 0 } }
+        fn make_tuple_struct(a: u8) -> Wrapper { Wrapper(a) }
+        fn make_enum(a: u8) -> Shape { if a == 0 { Shape::Empty } else { Shape::Dot(a) } }
+        fn make_array(a: u8) -> [u8; 2] { [a, 0] }
+        fn make_bytes() -> &'static [u8; 2] { b"\x00\xff" }
+    };
+    let fs = infer_and_round_trip("constructors", &code);
+    let returns = |name: &str| get(&fs, name).returns.clone().unwrap();
+    // A struct literal is parenthesized: `returns Point { .. } {` would not parse.
+    assert_eq!(returns("make_struct"), "(crate::Point { x: (a + 1) as u8, y: 0 })");
+    assert_eq!(returns("make_tuple_struct"), "crate::Wrapper(a)");
+    assert_eq!(
+        returns("make_enum"),
+        "if a == 0 { crate::Shape::Empty } else { crate::Shape::Dot(a) }"
+    );
+    assert_eq!(returns("make_array"), "[a, 0]");
+    assert_eq!(returns("make_bytes"), "b\"\\x00\\xff\"");
+}
+
+#[test]
+fn match_binding() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        enum Shape { Empty, Dot(u8), Rect { w: u8, h: u8 } }
+        struct Point { x: u8, y: u8 }
+        fn width(s: &Shape) -> u8 {
+            match s { Shape::Empty => 0, Shape::Dot(d) => *d, Shape::Rect { w, h } => *w }
+        }
+        fn or_zero(o: Option<u8>) -> u8 {
+            match o { Some(v) => v, None => 0 }
+        }
+        fn value_or_code(r: Result<u8, u8>) -> u8 {
+            match r { Ok(v) => v, Err(e) => e }
+        }
+        fn first_or_second(p: (Option<u8>, u8)) -> u8 {
+            match p { (Some(v), _) => v, (None, d) => d }
+        }
+        fn x_of(p: Point) -> u8 {
+            match p { Point { x, y } => x }
+        }
+    };
+    let fs = infer_and_round_trip("match_binding", &code);
+    let returns = |name: &str| get(&fs, name).returns.clone().unwrap();
+    // A variable bound by a pattern is replaced by the field it stands for.
+    assert_eq!(
+        returns("width"),
+        "if s is Empty { 0 } else { if s is Dot { s->Dot_0 } else { s->Rect_w } }"
+    );
+    assert_eq!(returns("or_zero"), "if o is Some { o->Some_0 } else { 0 }");
+    assert_eq!(returns("value_or_code"), "if r is Ok { r->Ok_0 } else { r->Err_0 }");
+    // A tuple or struct pattern always matches, so it adds no condition.
+    assert_eq!(returns("first_or_second"), "if p.0 is Some { p.0->Some_0 } else { p.1 }");
+    assert_eq!(returns("x_of"), "p.x");
+}
+
+#[test]
+fn match_on_callee_result() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn increment_or_zero(a: u8) -> u8 {
+            match a.checked_add(1) { Some(b) => b, None => 0 }
+        }
+    };
+    let fs = infer_and_round_trip("match_on_callee_result", &code);
+    // `checked_add` returns `if a + 1 > u8::MAX { None } else { Some((a + 1) as u8) }`.
+    // Matching on that reduces to its condition, and `b` to the value inside `Some`.
+    assert_eq!(
+        get(&fs, "increment_or_zero").returns.as_deref(),
+        Some("if a + 1 <= 255 { (a + 1) as u8 } else { 0 }")
+    );
+}
+
+#[test]
+fn usize_bound() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn quadruple(a: usize) -> Option<usize> { a.checked_mul(4) }
+    };
+    let fs = infer_and_round_trip("usize_bound", &code);
+    // `usize::MAX` comes from vstd's specification of `checked_mul`. Its value depends on the
+    // architecture, so Verus keeps it by name, where it replaces `u8::MAX` by 255.
+    assert_eq!(
+        get(&fs, "quadruple").returns.as_deref(),
+        Some("if a * 4 > usize::MAX { None } else { Some((a * 4) as usize) }")
+    );
+}
+
+#[test]
+fn literal_branches() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn flag(a: u8) -> u8 { if a > 3 { 1 } else { 0 } }
+    };
+    let fs = infer_and_round_trip("literal_branches", &code);
+    // The suffix gives the conditional a type, which two bare literals would leave open.
+    assert_eq!(get(&fs, "flag").returns.as_deref(), Some("if a > 3 { 1u8 } else { 0 }"));
+}
+
+#[test]
+fn array_index() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn get(a: &[u8; 4], i: usize) -> u8 { a[i] }
+    };
+    let fs = infer_and_round_trip("array_index", &code);
+    let g = get(&fs, "get");
+    assert_eq!(strs(&g.requires), ["i < a@.len()"]);
+    assert_eq!(g.returns.as_deref(), Some("a[i as int]"));
+}
+
+#[test]
+fn bitwise_operators() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn bits(a: u16, b: u16, n: u32) -> u16 { (a ^ b) & (a >> n) | !b }
+        fn widen(a: u8, b: u64) -> u64 { (a as u64) << 8 | b }
+    };
+    let fs = infer_and_round_trip("bitwise_operators", &code);
+    let bits = get(&fs, "bits");
+    assert_eq!(strs(&bits.requires), ["n < 16"]);
+    assert_eq!(bits.returns.as_deref(), Some("(a ^ b) & a >> n | !b"));
+    // The operand is cast to the result's type, and the cast is parenthesized:
+    // `a as u64 << 8` would parse `<<` as the start of generic arguments.
+    assert_eq!(get(&fs, "widen").returns.as_deref(), Some("(a as u64) << 8 | b"));
+}
+
+#[test]
+fn cast_before_less_than() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn truncated_less(x: u16, y: u8) -> bool { (x as u8) < y }
+    };
+    let fs = infer_and_round_trip("cast_before_less_than", &code);
+    // `x as u8 < y` would parse `<` as the start of generic arguments.
+    assert_eq!(get(&fs, "truncated_less").returns.as_deref(), Some("(x as u8) < y"));
+}
+
+#[test]
+fn moved_parameter() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Owner { n: u8, v: Vec<u8> }
+        fn consume(o: Owner) -> u8 { o.n }
+    };
+    // Verus assumes `has_resolved(o)` when `o` goes out of scope; that is not part of the
+    // specification.
+    let fs = infer_and_round_trip("moved_parameter", &code);
+    let c = get(&fs, "consume");
+    assert!(c.requires.is_empty() && c.ensures.is_empty());
+    assert_eq!(c.returns.as_deref(), Some("o.n"));
+}
+
+#[test]
+fn reference_argument() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Owner { v: Vec<u8> }
+        pub open spec fn total(v: &Vec<u8>) -> int { v@.len() as int }
+        fn count(v: &Vec<u8>) -> (r: usize)
+            ensures r == total(v),
+        { v.len() }
+        fn count_field(o: &Owner) -> usize { count(&o.v) }
+    };
+    let fs = infer_and_round_trip("reference_argument", &code);
+    // The field is borrowed again where `total` takes a reference.
+    assert_eq!(get(&fs, "count_field").returns.as_deref(), Some("crate::total(&o.v) as usize"));
+}
+
+#[test]
+fn spec_function_without_parameters() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub open spec fn limit() -> u8 { 10 }
+        fn get_limit() -> (r: u8)
+            ensures r == limit(),
+        { 10 }
+        fn calls_get_limit() -> u8 { get_limit() }
+    };
+    let fs = infer_and_round_trip("spec_function_without_parameters", &code);
+    assert_eq!(get(&fs, "calls_get_limit").returns.as_deref(), Some("crate::limit()"));
+}
+
+#[test]
+fn exec_function_in_callee_spec() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        // `v.len()` is the exec `len` of a slice, allowed here because vstd gives it a
+        // `returns` clause.
+        fn first(v: &[u8]) -> (r: u8)
+            requires v.len() > 0,
+            ensures r == v[0],
+        { v[0] }
+        fn calls_first(v: &[u8]) -> u8 { first(v) }
+    };
+    let fs = infer_and_round_trip("exec_function_in_callee_spec", &code);
+    assert_eq!(strs(&get(&fs, "calls_first").requires), ["v.len() > 0"]);
+}
+
+#[test]
+fn trait_spec_functions() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub trait Bound {
+            spec fn bound() -> u8;
+            spec fn within(&self) -> bool;
+        }
+        impl Bound for u8 {
+            open spec fn bound() -> u8 { 10 }
+            open spec fn within(&self) -> bool { *self < 10 }
+        }
+        pub trait Matches<T> {
+            spec fn matches(&self, other: &T) -> bool;
+        }
+        impl<T> Matches<T> for T {
+            open spec fn matches(&self, other: &T) -> bool { true }
+        }
+        fn get_bound() -> (r: u8)
+            ensures r == <u8 as Bound>::bound(),
+        { 10 }
+        fn is_within(x: u8) -> (r: bool)
+            ensures r == x.within(),
+        { x < 10 }
+        fn is_match(a: &u8, b: &u8) -> (r: bool)
+            ensures r == <&u8 as Matches<&u8>>::matches(&a, &b),
+        { true }
+        fn calls_get_bound() -> u8 { get_bound() }
+        fn calls_is_within() -> bool { is_within(3) }
+        fn calls_is_match(a: &u8, b: &u8) -> bool { is_match(a, b) }
+    };
+    let fs = infer_and_round_trip("trait_spec_functions", &code);
+    let returns = |name: &str| get(&fs, name).returns.clone().unwrap();
+    // A trait function is called as `<Type as Trait>::f(..)`: the trait need not be in scope,
+    // and the implementation is named even where the arguments would not determine it.
+    assert_eq!(returns("calls_get_bound"), "<u8 as crate::Bound>::bound()");
+    // The receiver is borrowed, as method syntax would do; the literal has its type as suffix.
+    assert_eq!(returns("calls_is_within"), "<u8 as crate::Bound>::within(&3u8)");
+    // The trait's type arguments are written. With `&u8` for `Self` and for `T`, the
+    // parameters `&self` and `other: &T` each take a reference to a reference.
+    assert_eq!(returns("calls_is_match"), "<&u8 as crate::Matches<&u8>>::matches(&a, &b)");
+}
+
+#[test]
 fn unsupported_functions() {
     let code = verus_code! {
         use vstd::prelude::*;
