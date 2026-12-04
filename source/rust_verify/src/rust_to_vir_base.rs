@@ -325,8 +325,32 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
     verus_items: &crate::verus_items::VerusItems,
     param_env_src: DefId,
     clauses: Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)>,
+    remove_self_trait_bound: Option<(DefId, &mut Option<vir::ast::ImplPath>)>,
+    span: Span,
+) -> Result<vir::ast::ImplPaths, VirErr> {
+    impl_paths_for_clauses(
+        tcx,
+        verus_items,
+        param_env_src,
+        clauses,
+        remove_self_trait_bound,
+        span,
+        false,
+    )
+}
+
+/// get_impl_paths_for_clauses, also for the bounds that a hidden type meets (`hidden_type`, see
+/// hidden_type_impl_paths), where auto-trait bounds are skipped, the builtin Clone impls of
+/// closures, function items and function pointers and the builtin Future impls of async fns'
+/// futures are accepted too, and a bound whose impl cannot be selected is an error
+fn impl_paths_for_clauses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
+    param_env_src: DefId,
+    clauses: Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)>,
     mut remove_self_trait_bound: Option<(DefId, &mut Option<vir::ast::ImplPath>)>,
     span: Span,
+    hidden_type: bool,
 ) -> Result<vir::ast::ImplPaths, VirErr> {
     let mut impl_paths = Vec::new();
     let typing_env = TypingEnv::non_body_analysis(tcx, param_env_src);
@@ -362,6 +386,14 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
             } else {
                 unreachable!()
             };
+
+            if hidden_type && tcx.trait_is_auto(trait_refs.def_id) {
+                // Auto traits have no items, so no code is reached through their impls (or
+                // through the impls that those impls' own bounds need). Selecting an auto-trait
+                // impl for a type that contains a coroutine (an async fn's future) would also
+                // need the coroutine's MIR, which needs Verus's erasure information.
+                continue;
+            }
 
             let candidate_query_input = typing_env.as_query_input(trait_refs);
             let candidate = tcx.codegen_select_candidate(candidate_query_input);
@@ -463,12 +495,41 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                             {
                                 // Sized, MetaSized, Tuple, Pointee, Thin are all ok to do nothing.
                                 // There can't be user impls of these traits, they can only be built-in.
+                            } else if hidden_type
+                                && Some(trait_def_id) == tcx.lang_items().future_trait()
+                                && matches!(
+                                    trait_args.into_type_list(tcx)[0].kind(),
+                                    TyKind::Coroutine(def_id, _)
+                                        if matches!(
+                                            tcx.coroutine_kind(*def_id),
+                                            Some(rustc_hir::CoroutineKind::Desugared(
+                                                rustc_hir::CoroutineDesugaring::Async,
+                                                _
+                                            ))
+                                        )
+                                )
+                            {
+                                // In a hidden type, an async fn's future: its builtin Future
+                                // impl runs the async fn's body, which is the async fn's own
+                                // in the call graph (as a closure's body, for the builtin Fn
+                                // impls of closures above, is the enclosing function's)
                             } else if Some(trait_def_id) == tcx.lang_items().clone_trait() {
                                 // tuple: Clone and closure: Clone are special cases
                                 // because they require handling (unlike the do-nothings above) but
                                 // they are not user defined like tuple: PartialEq or tuple: Hash.
-                                // TODO: closure: Clone
-                                match trait_args.into_type_list(tcx)[0].kind() {
+                                // In a hidden type, a closure's builtin impl, which clones each
+                                // value it captures, as the one for the tuple of their types
+                                // does, and the impls of function items and function pointers,
+                                // which copy them, are accepted too: there, the impls only give
+                                // the call graph its edges.
+                                let self_ty = match trait_args.into_type_list(tcx)[0].kind() {
+                                    TyKind::Closure(_, args) if hidden_type => {
+                                        args.as_closure().tupled_upvars_ty()
+                                    }
+                                    _ => trait_args.into_type_list(tcx)[0],
+                                };
+                                match self_ty.kind() {
+                                    TyKind::FnDef(..) | TyKind::FnPtr(..) if hidden_type => {}
                                     TyKind::Tuple(ts) => {
                                         // Turn (t1, ..., tn): Clone
                                         // into t1: Clone, ..., tn: Clone
@@ -522,6 +583,17 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                             );
                         }
                     }
+                }
+                Err(_) if hidden_type => {
+                    // The impls of a hidden type give the call graph its edges, which must not
+                    // be lost
+                    return err_span(
+                        span,
+                        format!(
+                            "Verus cannot find the trait implementation by which the hidden type of this `impl Trait` meets the bound {:?}",
+                            trait_refs
+                        ),
+                    );
                 }
                 Err(_) => {
                     // TODO this happens sometimes - why?
@@ -2323,9 +2395,9 @@ pub(crate) fn check_fn_opaque_ty<'tcx>(
     span: Span,
     assume_specification_def_id: Option<&DefId>,
     collect_hidden_type_eqs: bool,
-) -> Result<(HashMap<Path, Path>, Vec<(Typ, Typ)>), VirErr> {
+) -> Result<(HashMap<Path, Path>, HiddenTypes), VirErr> {
     let mut assume_specification_opaque_type_map = HashMap::new();
-    let mut hidden_type_eqs = Vec::new();
+    let mut hidden_type_eqs = HiddenTypes::default();
     if !ctxt.tcx.def_kind(*fn_def_id).is_fn_like() {
         return Ok((assume_specification_opaque_type_map, hidden_type_eqs));
     }
@@ -2351,6 +2423,54 @@ pub(crate) fn check_fn_opaque_ty<'tcx>(
     Ok((assume_specification_opaque_type_map, hidden_type_eqs))
 }
 
+/// What opaque_def_to_vir collects about the hidden types of a function's opaque types (with
+/// `collect_hidden_type_eqs`): each opaque type's equality with its hidden type, and the impls
+/// by which the hidden types satisfy the opaque types' bounds
+#[derive(Default)]
+pub(crate) struct HiddenTypes {
+    pub(crate) eqs: Vec<(Typ, Typ)>,
+    pub(crate) impl_paths: Vec<ImplPath>,
+}
+
+/// The impls by which `hidden_ty`, the hidden type of the opaque type `alias_def_id` defined by
+/// `fn_def_id`, satisfies the opaque type's `bounds` (instantiated as in the function's signature),
+/// selected in the function's typing environment (which does not reveal opaque types), as Rust's
+/// check_opaque_meets_bounds proves them. Bounds that hold through the function's own bounds
+/// (a type parameter's impl) add nothing here: the function's callers supply those impls.
+/// Auto-trait bounds are left out (see impl_paths_for_clauses).
+fn hidden_type_impl_paths<'tcx>(
+    ctxt: &Context<'tcx>,
+    fn_def_id: DefId,
+    alias_def_id: DefId,
+    bounds: rustc_middle::ty::Clauses<'tcx>,
+    hidden_ty: rustc_middle::ty::Ty<'tcx>,
+    span: Span,
+) -> Result<vir::ast::ImplPaths, VirErr> {
+    struct RevealOpaque<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        alias_def_id: DefId,
+        hidden_ty: rustc_middle::ty::Ty<'tcx>,
+    }
+    impl<'tcx> TypeFolder<TyCtxt<'tcx>> for RevealOpaque<'tcx> {
+        fn cx(&self) -> TyCtxt<'tcx> {
+            self.tcx
+        }
+        fn fold_ty(&mut self, ty: rustc_middle::ty::Ty<'tcx>) -> rustc_middle::ty::Ty<'tcx> {
+            match ty.kind() {
+                TyKind::Alias(_, al) if al.kind.try_to_opaque() == Some(self.alias_def_id) => {
+                    self.hidden_ty
+                }
+                _ => ty.super_fold_with(self),
+            }
+        }
+    }
+    let tcx = ctxt.tcx;
+    let hidden_ty = tcx.erase_and_anonymize_regions(hidden_ty);
+    let mut reveal = RevealOpaque { tcx, alias_def_id, hidden_ty };
+    let clauses = bounds.iter().map(|c| (None, c.fold_with(&mut reveal))).collect();
+    impl_paths_for_clauses(tcx, &ctxt.verus_items, fn_def_id, clauses, None, span, true)
+}
+
 pub(crate) fn opaque_def_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
     opaque_types: &mut OpaqueTypes,
@@ -2361,7 +2481,7 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
     is_assume_specification_ty: bool,
     assume_specification_opaque_type_map: &mut HashMap<Path, Path>,
     collect_hidden_type_eqs: bool,
-    hidden_type_eqs: &mut Vec<(Typ, Typ)>,
+    hidden_type_eqs: &mut HiddenTypes,
 ) -> Result<Option<OpaqueType>, VirErr> {
     let unmatch_err_msg = "`impl Trait` return type of `assume_specification` does not match the `impl Trait` return type of the original function";
     let unmatch_err = || crate::internal_err!(span, unmatch_err_msg);
@@ -2623,6 +2743,15 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                     .type_of_opaque_hir_typeck(alias_def_id.expect_local())
                     .instantiate(ctxt.tcx, al_ty.args)
                     .skip_norm_wip();
+                let impl_paths = hidden_type_impl_paths(
+                    ctxt,
+                    *fn_def_id,
+                    alias_def_id,
+                    instantiated_bounds,
+                    hidden_ty,
+                    span,
+                )?;
+                hidden_type_eqs.impl_paths.extend(impl_paths.iter().cloned());
                 if let Ok(hidden_typ) = mid_ty_to_vir(
                     ctxt.tcx,
                     &ctxt.verus_items,
@@ -2636,7 +2765,7 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                         def_path: opaque_type_path.clone(),
                         args: opaque_ty_vir.x.typ_params.clone(),
                     });
-                    hidden_type_eqs.push((opaque_typ, hidden_typ));
+                    hidden_type_eqs.eqs.push((opaque_typ, hidden_typ));
                 }
             }
             if let Some(assume_specification_opaque_ty_vir) = &assume_specification_opaque_ty_vir {

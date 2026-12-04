@@ -575,6 +575,7 @@ fn stub_to_spec_function(stub: &FunctionStub, body: Option<Expr>) -> Function {
             atomic_update: None,
             hidden: Arc::new(vec![]),
             return_opaque_type_eqs: Arc::new(vec![]),
+            opaque_type_impl_paths: Arc::new(vec![]),
         },
     )
 }

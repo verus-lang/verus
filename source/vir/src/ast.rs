@@ -1852,6 +1852,10 @@ pub struct FunctionX {
     pub body: Option<Expr>,
     /// Return-position opaque type equalities available while checking the body.
     pub return_opaque_type_eqs: Arc<Vec<(Typ, Typ)>>,
+    /// The impls by which the hidden types of the function's return-position opaque types
+    /// satisfy the opaque types' bounds (also for external_body functions), for the call graph:
+    /// a value of such an opaque type carries these impls (see recursion::expand_call_graph)
+    pub opaque_type_impl_paths: ImplPaths,
     /// Extra dependencies, only used for for the purposes of recursion-well-foundedness
     /// Useful only for trusted fns.
     pub extra_dependencies: Vec<Fun>,
