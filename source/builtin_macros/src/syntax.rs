@@ -1859,14 +1859,14 @@ impl Visitor {
 
         let publish_attrs = match (&mode, vis, &publish) {
             (FnMode::Exec(_) | FnMode::Proof(_) | FnMode::ProofAxiom(_), _, _) => vec![],
-            (_, Some(Visibility::Inherited), _) => vec![],
-            (_, _, Publish::Default) => vec![mk_verus_attr(span, quote! { open })],
             (_, _, Publish::Closed(o)) => vec![mk_verus_attr(o.token.span, quote! { closed })],
             (_, _, Publish::Open(o)) => vec![mk_verus_attr(o.token.span, quote! { open })],
             (_, _, Publish::Uninterp(o)) => vec![mk_verus_attr(o.token.span, quote! { uninterp })],
             (_, _, Publish::OpenRestricted(_)) => {
                 unimplemented!("TODO: support open(...)")
             }
+            (_, Some(Visibility::Inherited), _) => vec![],
+            (_, _, Publish::Default) => vec![mk_verus_attr(span, quote! { open })],
         };
 
         let (inside_ghost, mode_attrs): (u32, Vec<Attribute>) = match &mode {
@@ -1937,9 +1937,10 @@ impl VisitMut for ExecGhostPatVisitor {
                     let mut x = id.clone();
                     x.mutability = None;
                     let span = id.span();
+                    let mutability = id.mutability;
                     let decl = if path_is_ident(&pts.path, "Tracked") {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let #mutability #x;)
                         } else if id.mutability.is_some() {
                             parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let mut #x = #tmp_x.get();)
                         } else {
@@ -1947,7 +1948,7 @@ impl VisitMut for ExecGhostPatVisitor {
                         }
                     } else {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let #mutability #x;)
                         } else if id.mutability.is_some() {
                             parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let mut #x = #tmp_x.view();)
                         } else {
@@ -1993,12 +1994,13 @@ impl VisitMut for ExecGhostPatVisitor {
                 }
                 let tmp_x = mk_ident_tmp(&id.ident);
                 let mut x = id.clone();
+                let mutability = x.mutability;
                 x.mutability = None;
                 let span = id.span();
                 let decl = if self.ghost.is_some() {
-                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let #mutability #x;)
                 } else {
-                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(infer_mode)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(infer_mode)] let #mutability #x;)
                 };
                 let assign = quote_spanned!(span => #x = #tmp_x);
                 id.ident = tmp_x;

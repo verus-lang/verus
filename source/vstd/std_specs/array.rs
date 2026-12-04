@@ -1,4 +1,5 @@
 use super::super::prelude::*;
+use super::iter::IteratorSpec;
 
 verus! {
 
@@ -124,6 +125,48 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U]> for [T; N] where
                 &self@[i],
                 &other@[i],
             )
+    }
+}
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::accept_recursive_types(T)]
+pub struct ExArrayIntoIter<T, const N: usize>(core::array::IntoIter<T, N>);
+
+pub uninterp spec fn array_into_iter_elts<T, const N: usize>(
+    iter: core::array::IntoIter<T, N>,
+) -> Seq<T>;
+
+pub assume_specification<T, const N: usize>[ <[T; N] as IntoIterator>::into_iter ](
+    array: [T; N],
+) -> (iter: <[T; N] as IntoIterator>::IntoIter)
+    ensures
+        IteratorSpec::remaining(&iter) == array@,
+        IteratorSpec::remaining(&iter).len() == N,
+        array_into_iter_elts(iter) == IteratorSpec::remaining(&iter),
+        IteratorSpec::decrease(&iter) is Some,
+;
+
+impl<T, const N: usize> super::iter::IteratorSpecImpl for core::array::IntoIter<T, N> {
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+
+    #[verifier::prophetic]
+    open spec fn produces(&self) -> Seq<bool> {
+        Seq::new(IteratorSpec::remaining(self).len(), |i: int| true)
+    }
+
+    uninterp spec fn decrease(&self) -> Option<nat>;
+
+    open spec fn peek(&self, index: int) -> Option<Self::Item> {
+        if 0 <= index < array_into_iter_elts(*self).len() {
+            Some(array_into_iter_elts(*self)[index])
+        } else {
+            None
+        }
     }
 }
 

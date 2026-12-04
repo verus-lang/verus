@@ -87,7 +87,7 @@ use rustc_middle::ty::adjustment::{
     PatAdjust, PatAdjustment, PointerCoercion,
 };
 use rustc_middle::ty::{
-    AdtDef, ClauseKind, GenericArg, IntTy, TraitClause, TraitRef, TyCtxt, TyKind, TypingEnv,
+    AdtDef, ClauseKind, GenericArg, IntTy, TraitClause, TraitRef, Ty, TyCtxt, TyKind, TypingEnv,
     UintTy, Upcast,
 };
 use rustc_mir_build_verus::verus::BodyErasure;
@@ -2388,9 +2388,9 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
     expr: &'tcx Expr<'tcx>,
     place_vir: vir::ast::Place,
     mk_expr: impl Fn(ExprX) -> Result<vir::ast::Expr, vir::messages::Message>,
+    ty: Ty<'tcx>,
 ) -> Result<vir::ast::Expr, VirErr> {
     let tcx = bctx.ctxt.tcx;
-    let ty = bctx.types.expr_ty_adjusted(expr);
     assert!(ty.is_enum());
 
     /*
@@ -2409,6 +2409,12 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
     let TyKind::Adt(adt, _) = ty.kind() else {
         unreachable!();
     };
+    // rustc truncates discriminants to the target's usize / isize,
+    // so a usize discriminant above u32::MAX, or an isize one outside the i32 range,
+    // means the target is 64-bit.
+    // Such a value is consistent with Verus's usize / isize only when the crate declares
+    // a 64-bit usize or isize (`global size_of usize == 8`).
+    let allow_64_bit = bctx.ctxt.arch_word_bits == Some(vir::ast::ArchWordBits::Exactly(64));
     let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
     for (idx, vdef) in adt.variants().iter_enumerated() {
         let rustc_middle::ty::util::Discr { val, ty } = adt.discriminant_for_variant(tcx, idx);
@@ -2418,7 +2424,7 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
                     vir::ast_util::const_int_from_u128(val)
                 }
                 UintTy::Usize => {
-                    if val > u32::MAX as u128 {
+                    if val > u32::MAX as u128 && !allow_64_bit {
                         unsupported_err!(
                             expr.span,
                             "discriminants that do not fit in 32 bits when usize is used"
@@ -2435,7 +2441,7 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
                 IntTy::I128 => vir::ast_util::const_int_from_i128(val as i128),
                 IntTy::Isize => {
                     let v = tcx.data_layout.pointer_size().sign_extend(val);
-                    if !(v >= i32::MIN as i128 && v <= i32::MAX as i128) {
+                    if !(v >= i32::MIN as i128 && v <= i32::MAX as i128) && !allow_64_bit {
                         unsupported_err!(
                             expr.span,
                             "discriminants that do not fit in 32 bits when isize is used"
@@ -2447,11 +2453,6 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
             _ => unsupported_err!(expr.span, format!("discriminants of an enum of type {:?}", ty)),
         };
         let cast_to = mk_expr(ExprX::Const(val))?;
-        unsupported_err_unless!(
-            vdef.fields.len() == 0,
-            expr.span,
-            "casting an enum whose variants have fields"
-        );
         let variant_name = vdef.name.to_string();
         let (adt_path, _) =
             crate::fn_call_to_vir::check_variant_field(bctx, expr.span, expr, &variant_name, None)?;
@@ -2887,7 +2888,8 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         move |x: ExprX| Ok(bctx.spanned_typed_new(expr.span, &expr_typ()?, x));
                     let place = source_vir.to_place(bctx, expr.span, source_ty)?;
                     let place = simplify_place_by_cancelling(&place);
-                    let cast_to = expr_cast_enum_int_to_vir(bctx, source, place, mk_expr)?;
+                    let ty = bctx.types.expr_ty_adjusted(source);
+                    let cast_to = expr_cast_enum_int_to_vir(bctx, source, place, mk_expr, ty)?;
                     Ok(ExprOrPlace::Expr(mk_ty_clip(
                         bctx,
                         &to_vir_ty,

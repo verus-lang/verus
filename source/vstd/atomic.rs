@@ -1026,6 +1026,7 @@ pub struct BlockGuard<T> {
 }
 
 #[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::vstd::atomic::bind_lifetime_internal"]
 #[doc(hidden)]
 #[verifier::external]  /* vattr */
 pub fn bind_lifetime_internal<'a, X: 'a, Y, P>(
@@ -1177,11 +1178,16 @@ macro_rules! try_open_atomic_update_internal {
     };
 
     ($au:expr, $x:pat => $body:block) => {
-        #[cfg_attr(verus_keep_ghost, verifier::open_au_block)] /* vattr */ {
+        // The types of `res` and of the result are only determined by ghost code
+        // (`try_open_atomic_update_end`), and they are only used by ghost code
+        #[cfg_attr(verus_keep_ghost, verifier::open_au_block)] /* vattr */
+        #[cfg_attr(verus_keep_ghost, verus::internal(ghost_determined_type))]
+        {
             #[cfg(verus_keep_ghost_body)]
             let guard = $crate::atomic::try_open_atomic_update_begin($au);
             #[cfg(verus_keep_ghost_body)]
             let $x = $crate::atomic::bind_lifetime_internal(&guard);
+            #[cfg_attr(verus_keep_ghost, verus::internal(ghost_determined_type))]
             let res = $body;
 
             match res {
