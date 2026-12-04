@@ -24,16 +24,18 @@
 
 #![feature(rustc_private)]
 
+extern crate rustc_abi;
 extern crate rustc_hir;
 extern crate rustc_middle;
 extern crate rustc_span;
 
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_hir as hir;
 use rustc_hir::HirId;
 use rustc_hir::def::Res;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::ty::{self, TyCtxt, TyKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 /// Information used to identify ghost code syntactically (see the crate documentation).
@@ -53,6 +55,17 @@ pub struct GhostDetectionCtxt {
     /// or an atomic update block (`try_open_atomic_update_begin`, `bind_lifetime_internal`,
     /// and `try_open_atomic_update_end`).
     pub ghost_stmt_fns: HashSet<DefId>,
+    /// Calls to these functions are "pure spec code": the call and all its arguments are
+    /// spec code with no possible side effects, which is erased entirely for lifetime checking.
+    /// (These are the functions recorded with `record_spec_fn_pure_args_only` or
+    /// `record_loop_spec` in rust_verify, e.g., `assert`, `requires`, `forall`, or `invariant`.)
+    /// This is a subset of ghost code. The rustc_hir_typeck fork's closure capture analysis
+    /// skips pure spec code, so that it doesn't cause variables to be captured.
+    pub pure_spec_fns: HashSet<DefId>,
+    /// Uses of variables inside calls to these functions don't need time-travel checks
+    /// (`old`, `after_borrow`, and `has_resolved`; these correspond to `in_old` and
+    /// `in_explicit_prophecy_node` in rust_verify), so they don't count as spec captures.
+    pub no_shadow_check_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
     pub ghost_assume_new_fn_def_id: DefId,
@@ -98,6 +111,18 @@ impl GhostDetectionCtxt {
     /// Is a call to the given function ghost code?
     pub fn is_ghost_callee(&self, def_id: DefId) -> bool {
         self.erase_call_fns.contains(&def_id)
+    }
+
+    /// Is the given expression a call to a pure spec function (see `pure_spec_fns`)?
+    /// `callee` should be the function called by `expr`, if any (see `expr_callee`).
+    pub fn is_pure_spec_call(&self, callee: Option<DefId>) -> bool {
+        callee.is_some_and(|c| self.pure_spec_fns.contains(&c))
+    }
+
+    /// Is the given expression a call to a function in `no_shadow_check_fns`?
+    /// `callee` should be the function called by `expr`, if any (see `expr_callee`).
+    pub fn is_no_shadow_check_call(&self, callee: Option<DefId>) -> bool {
+        callee.is_some_and(|c| self.no_shadow_check_fns.contains(&c))
     }
 
     /// Do the attributes of the given node (expression, let statement, or item) mark ghost code?
@@ -225,13 +250,15 @@ impl GhostDetectionCtxt {
 /// The function called by the given expression, if it is a call to a known function
 pub fn expr_callee<'tcx>(
     typeck_results: &ty::TypeckResults<'tcx>,
-    expr: &'tcx hir::Expr<'tcx>,
+    expr: &hir::Expr<'_>,
 ) -> Option<DefId> {
     match &expr.kind {
-        hir::ExprKind::Call(fun, _args) => match typeck_results.expr_ty(fun).kind() {
-            TyKind::FnDef(def_id, _) => Some(*def_id),
-            _ => None,
-        },
+        hir::ExprKind::Call(fun, _args) => {
+            match typeck_results.node_type_opt(fun.hir_id).map(|ty| ty.kind()) {
+                Some(TyKind::FnDef(def_id, _)) => Some(*def_id),
+                _ => None,
+            }
+        }
         hir::ExprKind::MethodCall(..) => typeck_results.type_dependent_def_id(expr.hir_id),
         _ => None,
     }
@@ -252,4 +279,44 @@ pub fn resolved_path_callee<'tcx>(expr: &'tcx hir::Expr<'tcx>) -> Option<DefId> 
         },
         _ => None,
     }
+}
+
+/*////// Spec captures of closures
+
+The rustc_hir_typeck fork's closure capture analysis skips pure spec code (see `pure_spec_fns`),
+so variables that are only used in pure spec code aren't captured.
+However, for time-travel prevention, the rustc_mir_build fork still needs to know which places
+the closure's pure spec code uses (the "spec captures"), so that it can check their shadow
+variables at the point where the closure is created. (Uses inside `no_shadow_check_fns`, e.g.,
+in `old(...)`, don't need these checks, so they don't count.) The typeck fork computes these (minimized in
+the same way as the captures) and communicates them via this table.
+*/
+
+/// A projection in a spec capture
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecCaptureProjection {
+    Deref,
+    Field(FieldIdx, VariantIdx),
+}
+
+/// A place used by a closure's pure spec code, rooted at a variable from outside the closure
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecCapture {
+    pub var_hir_id: HirId,
+    pub projections: Vec<SpecCaptureProjection>,
+}
+
+static CLOSURE_SPEC_CAPTURES: RwLock<Option<HashMap<LocalDefId, Arc<Vec<SpecCapture>>>>> =
+    RwLock::new(None);
+
+pub fn set_closure_spec_captures(closure_def_id: LocalDefId, captures: Vec<SpecCapture>) {
+    let map: &mut Option<HashMap<LocalDefId, Arc<Vec<SpecCapture>>>> =
+        &mut CLOSURE_SPEC_CAPTURES.write().unwrap();
+    map.get_or_insert_with(HashMap::new).insert(closure_def_id, Arc::new(captures));
+}
+
+/// The spec captures of the given closure (None if they weren't computed,
+/// e.g., when there's no ghost code to identify)
+pub fn get_closure_spec_captures(closure_def_id: LocalDefId) -> Option<Arc<Vec<SpecCapture>>> {
+    CLOSURE_SPEC_CAPTURES.read().unwrap().as_ref()?.get(&closure_def_id).cloned()
 }

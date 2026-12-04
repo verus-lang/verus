@@ -491,15 +491,7 @@ pub(crate) enum VerusItem {
     MutableReferenceTie,
     TwoPhaseMutableReferenceTie,
     GetFirst,
-    DummyCapture(DummyCaptureItem),
     MutRefTracked,
-}
-
-#[derive(PartialEq, Eq, Debug, Clone, Hash)]
-pub(crate) enum DummyCaptureItem {
-    Struct,
-    New,
-    Consume,
 }
 
 #[rustfmt::skip]
@@ -674,9 +666,6 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
         ("verus::verus_builtin::mutable_reference_tie",   VerusItem::MutableReferenceTie),
         ("verus::verus_builtin::two_phase_mutable_reference_tie",   VerusItem::TwoPhaseMutableReferenceTie),
         ("verus::verus_builtin::verus_erasure_get_first", VerusItem::GetFirst),
-        ("verus::verus_builtin::DummyCapture",            VerusItem::DummyCapture(DummyCaptureItem::Struct)),
-        ("verus::verus_builtin::dummy_capture_new",       VerusItem::DummyCapture(DummyCaptureItem::New)),
-        ("verus::verus_builtin::dummy_capture_consume",   VerusItem::DummyCapture(DummyCaptureItem::Consume)),
 
         ("verus::vstd::invariant::open_atomic_invariant_begin", VerusItem::OpenInvariantBlock(OpenInvariantBlockItem::OpenAtomicInvariantBegin)),
         ("verus::vstd::invariant::open_local_invariant_begin",  VerusItem::OpenInvariantBlock(OpenInvariantBlockItem::OpenLocalInvariantBegin)),
