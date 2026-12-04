@@ -16,6 +16,20 @@ the rest are for later.
    (`exec_spec_verified.rs`'s `test_exec_spec_mem_contents` and `test_exec_spec_pptr_permissions`,
    and `exec_spec_unverified.rs`'s `test_exec_spec_unverified_misc_forms`;
    marked `TODO(raw-ptr-final)`).
+6. **Support `rustc_nonnull_optimization_guaranteed` safely** (PR 11 in `diff.md`),
+   in place of the unsafe-attributes workaround (`rust_verify/src/attributes.rs`, `RUSTC_ATTRS_OK_TO_IGNORE`).
+   Since Rust 1.100, rustlib uses only this attribute
+   (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`;
+   `rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
+   Allow it only on `repr(transparent)` structs in core / std crates.
+   Plan: `NONNULL_OPT_PLAN.md`. In 1.100 the workaround is dead code,
+   since rustc parses the attribute and parsed `rustc_*` attributes skip Verus's check entirely.
+15. **Revisit `--is-core` with `--no-cheating`: trust core's embedded vstd by attribute instead of by name**:
+    under `--is-core --no-cheating`, any top-level module named `vstd` or `verus_builtin` is trusted
+    (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
+    Marking rustlib core's `mod vstd` / `mod verus_builtin` `#[verus::trusted]` would let those special cases be deleted,
+    but then a snapshot of rustlib's trusted code would include all of vstd, which is mostly noise.
+- **Align vstd's specs with rustlib's**: rustlib side, high-priority items 1, 20 and 21.
 
 ### Later
 
@@ -75,11 +89,6 @@ the rest are for later.
         proof fn lemma(x: int, s1: int, s2: int) {}
     }
     ```
-15. **(On hold) Trust core's embedded vstd by attribute instead of by name**:
-    under `--is-core --no-cheating`, any top-level module named `vstd` or `verus_builtin` is trusted
-    (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
-    Marking rustlib core's `mod vstd` / `mod verus_builtin` `#[verus::trusted]` would let those special cases be deleted,
-    but then a snapshot of rustlib's trusted code would include all of vstd, which is mostly noise.
 16. **Rename `utf8.rs`'s lemmas to vstd's `lemma_` convention**
     (e.g. `valid_utf8_split`, `decode_utf8_split`, `encode_utf8_concat`, `char_is_scalar`, `is_char_boundary_iff_is_leading_byte`, `is_ascii_chars_concat`,
     and the private `encode_decode_width_*` helpers),
@@ -90,7 +99,7 @@ the rest are for later.
 
 ## rustlib side
 
-### Comprehensive review (not part of the version port)
+### High priority: align vstd's specs with rustlib's
 
 1. **Cfg out all of vstd's `assume_specification`s in the rustlib build**:
    get rustlib to the point where every `assume_specification` (and external type/trait spec) that vstd builds under `verus_verify_core`
@@ -154,6 +163,9 @@ the rest are for later.
     Fix: give each such type a `DerefSpecImpl` (e.g. `ManuallyDrop`: `deref_req` true, `deref_ens` `out == self.view_ref()`),
     or give the extension a default of `deref_req() == true` if Verus supports defaults there.
     This blocks item 16 (`Vec::into_iter` reads through a `ManuallyDrop`).
+
+### Comprehensive review (not part of the version port)
+
 19. **Review the differences from the library** for the Rust 1.100 update (rustlib branch `update-1.100.0`):
     go through `diff -r library-1.100.0 verified-1.100.0`
     and undo changes that aren't needed (code that can match upstream again,
