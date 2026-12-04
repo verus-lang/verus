@@ -45,6 +45,16 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+test_verify_one_file! {
+    #[test] nonnull_optimization_guaranteed_outside_core verus_code! {
+        #[repr(transparent)]
+        #[rustc_nonnull_optimization_guaranteed]
+        pub struct S {
+            x: u32,
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus supports the `rustc_nonnull_optimization_guaranteed` attribute only on `NonNull` and `NonZero` in the core crate")
+}
+
 test_verify_one_file_with_options! {
     #[test] unsafe_attr_assume_no_cheating ["--no-cheating"] => verus_code! {
         #[verifier::assume_unsupported_attributes]
