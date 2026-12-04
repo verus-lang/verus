@@ -5,11 +5,15 @@ verus! {
 #[cfg(verus_keep_ghost)]
 use super::super::arithmetic::power2::{pow2, lemma_pow2_unfold, lemma2_to64};
 #[cfg(verus_keep_ghost)]
-use super::super::bits::{lemma_unsigned_int_max_is_pow2_minus_1};
+use super::super::bits::{self, lemma_unsigned_int_max_is_pow2_minus_1};
 #[cfg(verus_keep_ghost)]
 use super::super::layout::unsigned_int_max_values;
+
 #[deprecated(note = "`nat_count_ones` has moved to `vstd::bits`")]
-pub use super::super::bits::nat_count_ones;
+#[verifier::inline]
+pub open spec fn nat_count_ones(n: nat) -> nat {
+    bits::nat_count_ones(n)
+}
 
 // TODO mark the lemmas as not external_body when it's supported
 // along with broadcast_forall
@@ -1022,8 +1026,8 @@ proof fn lemma_nat_count_ones_bound(n: nat, k: nat)
     requires
         n < pow2(k),
     ensures
-        nat_count_ones(n) <= k,
-        n == 0 <==> nat_count_ones(n) == 0,
+        bits::nat_count_ones(n) <= k,
+        n == 0 <==> bits::nat_count_ones(n) == 0,
     decreases n,
 {
     if n != 0 {
@@ -1038,7 +1042,7 @@ proof fn lemma_nat_count_ones_bound(n: nat, k: nat)
 #[verifier::allow_in_spec]
 pub assume_specification[ u8::count_ones ](i: u8) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
@@ -1047,7 +1051,7 @@ pub assume_specification[ u8::count_ones ](i: u8) -> u32
 #[verifier::allow_in_spec]
 pub assume_specification[ u16::count_ones ](i: u16) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
@@ -1056,7 +1060,7 @@ pub assume_specification[ u16::count_ones ](i: u16) -> u32
 #[verifier::allow_in_spec]
 pub assume_specification[ u32::count_ones ](i: u32) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
@@ -1065,7 +1069,7 @@ pub assume_specification[ u32::count_ones ](i: u32) -> u32
 #[verifier::allow_in_spec]
 pub assume_specification[ u64::count_ones ](i: u64) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
@@ -1074,7 +1078,7 @@ pub assume_specification[ u64::count_ones ](i: u64) -> u32
 #[verifier::allow_in_spec]
 pub assume_specification[ u128::count_ones ](i: u128) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
@@ -1083,14 +1087,14 @@ pub assume_specification[ u128::count_ones ](i: u128) -> u32
 #[verifier::allow_in_spec]
 pub assume_specification[ usize::count_ones ](i: usize) -> u32
     returns
-        nat_count_ones(i as nat) as u32,
+        bits::nat_count_ones(i as nat) as u32,
     opens_invariants none
     no_unwind
 ;
 
 pub broadcast proof fn axiom_u8_count_ones(i: u8)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= 8,
         i == 0 <==> i.count_ones() == 0,
 {
@@ -1100,7 +1104,7 @@ pub broadcast proof fn axiom_u8_count_ones(i: u8)
 
 pub broadcast proof fn axiom_u16_count_ones(i: u16)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= 16,
         i == 0 <==> i.count_ones() == 0,
 {
@@ -1110,7 +1114,7 @@ pub broadcast proof fn axiom_u16_count_ones(i: u16)
 
 pub broadcast proof fn axiom_u32_count_ones(i: u32)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= 32,
         i == 0 <==> i.count_ones() == 0,
 {
@@ -1120,7 +1124,7 @@ pub broadcast proof fn axiom_u32_count_ones(i: u32)
 
 pub broadcast proof fn axiom_u64_count_ones(i: u64)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= 64,
         i == 0 <==> i.count_ones() == 0,
 {
@@ -1130,7 +1134,7 @@ pub broadcast proof fn axiom_u64_count_ones(i: u64)
 
 pub broadcast proof fn axiom_u128_count_ones(i: u128)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= 128,
         i == 0 <==> i.count_ones() == 0,
 {
@@ -1140,7 +1144,7 @@ pub broadcast proof fn axiom_u128_count_ones(i: u128)
 
 pub broadcast proof fn axiom_usize_count_ones(i: usize)
     ensures
-        #![trigger nat_count_ones(i as nat)]
+        #![trigger bits::nat_count_ones(i as nat)]
         i.count_ones() <= usize::BITS,
         i == 0 <==> i.count_ones() == 0,
 {
