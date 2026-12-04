@@ -1272,7 +1272,7 @@ test_verify_one_file! {
         fn test2(Tracked(t1): Tracked<S>) {
             let tracked mut t2 = t1;
             let ghost mut i = 1000;
-            test1(Tracked(&mut i), Tracked(&mut t2));
+            test1(Tracked::<&mut _>(&mut i), Tracked(&mut t2));
         }
     } => Err(err) => {
         assert_eq!(err.errors.len(), 1);
@@ -1365,7 +1365,8 @@ test_verify_one_file! {
             let Tracked(x) = t;
             let t = Tracked::new(x);
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot perform operation with mode spec")
+        // (reported during type-checking, since x's type is only determined by ghost code)
+    } => Err(err) => assert_vir_error_msg(err, "cannot access proof-mode place in executable context")
 }
 
 test_verify_one_file! {
@@ -1520,8 +1521,8 @@ test_verify_one_file! {
         spec fn f() -> () { () }
 
         fn test() {
-            let x = Ghost(());
-            let y = Tracked(());
+            let x: Ghost<()> = Ghost(());
+            let y: Tracked<()> = Tracked(());
             assert(f() == ());
             assert(x@ == ());
         }
@@ -1668,7 +1669,7 @@ test_verify_one_file! {
     #[test] tracked_ctor_immediately_coerce_to_spec_fail verus_code! {
         fn test() {
             let ghost x = true;
-            let y = Tracked(x);
+            let y: Tracked<bool> = Tracked(x);
         }
     } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
 }
@@ -1940,7 +1941,7 @@ test_verify_one_file! {
         #[allow(unreachable_code)]
         fn f() {
             loop {
-                let x = Tracked(break);
+                let x: Tracked<()> = Tracked(break);
             }
         }
     } => Err(err) => assert_vir_error_msg(err, "`break`/`continue` is not allowed outside executable context")
@@ -1952,7 +1953,7 @@ test_verify_one_file! {
         #[allow(unreachable_code)]
         fn f() {
             loop {
-                let x = Ghost(break);
+                let x: Ghost<()> = Ghost(break);
             }
         }
     } => Err(err) => assert_vir_error_msg(err, "`break`/`continue` is not allowed outside executable context")

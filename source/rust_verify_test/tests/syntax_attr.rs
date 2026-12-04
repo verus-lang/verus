@@ -800,7 +800,9 @@ test_verify_one_file! {
             proof_with!{Ghost(5u64)}
             h(3)
         }
-    } => Err(err) => assert_vir_error_msg(err, "in the compiled program, this call to `h` has different type arguments than in the verified program")
+        // (ghost code is type-checked after non-ghost code, so the ghost argument
+        // doesn't determine T)
+    } => Err(err) => assert_rust_error_msg(err, "mismatched types")
 }
 
 test_verify_one_file! {
@@ -1287,12 +1289,13 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_proof_with_callee_in_const_fn_compiled_typing code!{
         use vstd::prelude::*;
-        // The proof block makes `v: u8` in `_VERUS_VERIFIED_f`, but `v: i32` in the compiled `f`
+        // The proof block would make `v: u8` in `_VERUS_VERIFIED_f`, but `v: i32` in the compiled `f`
+        // (this is prevented by type-checking ghost code after non-ghost code)
         #[verus_spec(r => with Ghost(g): Ghost<u8>)]
         pub const fn f() -> usize {
             let v = 0;
             proof!{
-                let x: u8 = v;
+                let x: i32 = v;
                 let _y: u8 = g@; // The executable copy must erase this ghost input reference
             }
             if !v > 0 { 1 } else { 2 }
