@@ -9,12 +9,6 @@ use super::super::bits::{self, lemma_unsigned_int_max_is_pow2_minus_1};
 #[cfg(verus_keep_ghost)]
 use super::super::layout::unsigned_int_max_values;
 
-#[deprecated(note = "`nat_count_ones` has moved to `vstd::bits`")]
-#[verifier::inline]
-pub open spec fn nat_count_ones(n: nat) -> nat {
-    bits::nat_count_ones(n)
-}
-
 // TODO mark the lemmas as not external_body when it's supported
 // along with broadcast_forall
 ///////////////////////////
@@ -1022,6 +1016,12 @@ pub broadcast proof fn axiom_usize_leading_zeros(i: usize)
 
 ///////////////////////////
 /////////////////////////// count_ones for all unsigned types
+#[deprecated(note = "`nat_count_ones` has moved to `vstd::bits`")]
+#[verifier::inline]
+pub open spec fn nat_count_ones(n: nat) -> nat {
+    bits::nat_count_ones(n)
+}
+
 proof fn lemma_nat_count_ones_bound(n: nat, k: nat)
     requires
         n < pow2(k),
