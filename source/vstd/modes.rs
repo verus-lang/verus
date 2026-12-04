@@ -12,7 +12,7 @@ pub axiom fn tracked_swap<V>(tracked a: &mut V, tracked b: &mut V)
         *final(b) == *old(a),
 ;
 
-/// Converts a borrowed value to a borrowed `Tracked` of that value.
+/// Converts a `tracked` borrowed value to a borrowed `Tracked` of that value.
 pub axiom fn tracked_ref<'a, T: ?Sized>(tracked t: &'a T) -> (tracked out: &'a Tracked<T>)
     ensures
         &**out == t,
@@ -42,7 +42,7 @@ pub axiom fn tracked_from_spec<T: Integer>(v: T) -> (tracked out: T)
 ;
 
 /// Makes a spec slice of integers tracked, since it owns no resources.
-// Returns `Tracked<[T]>` rather than `tracked [T]` since `[T]` is unsized.
+// Returns `Tracked<[T]>` rather than `tracked [T]`, since `[T]` is unsized and can't be returned by value.
 pub axiom fn tracked_from_spec_slice<T: Integer>(v: &[T]) -> (tracked out: Tracked<[T]>)
     ensures
         &*out == v,
