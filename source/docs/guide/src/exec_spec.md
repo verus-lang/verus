@@ -100,11 +100,12 @@ Currently, `exec_spec_verified!` supports these basic features:
     - Each spec method `T::method` is compiled to an exec method `ExecT::exec_method`, and method calls like `x.method(...)` inside the macro are compiled to `x.exec_method(...)`. 
     - Generic and trait implementations are not supported.
     - `Self` can be used as a constructor (e.g. `Self(self.0)`) and to call other methods (e.g. `Self::get(self)`).
-  - `MemContents<T>` (compiled to `ExecMemContents<T>`, an exec mirror type implemented in `vstd::contrib::exec_spec`), with `Init`/`Uninit` constructors, matching, `is`/`isnt`, and these functions:
-    - equality, `is_init`, `is_uninit`, `value`
+  - `TypedValue<T>` (compiled to `ExecTypedValue<T>`, an exec mirror type implemented in `vstd::contrib::exec_spec`), with `Valid`/`Empty` constructors, matching, `is`/`isnt`, and these functions:
+    - equality, `is_valid`, `is_empty`, `value`
+    - `Valid` holds a `Tracked<T>`, which the mirror stores as a plain `T`: construct one with `TypedValue::Valid(Tracked(e))`, and read the value with `@` (e.g. `TypedValue::Valid(v) => v@`, or `m->0@`).
   - `Result<T, E>` with `Ok`/`Err` constructors, matching, and equality.
   - Match guards (e.g. `Some(v) if v > 3 => ...`).
-    - Arrow expressions on enum fields: `x->Variant_field` (e.g. `e->B_q`, `o->Some_0`, `r->Ok_0`), and `x->field` when the field name occurs in only one variant (e.g. `e->z`, `o->0`). These work on user-defined enums, `Option`, `Result`, and `MemContents`. In `exec_spec_verified!`, the variant must be established at the use site (e.g. via `recommends e is A`).
+    - Arrow expressions on enum fields: `x->Variant_field` (e.g. `e->B_q`, `o->Some_0`, `r->Ok_0`), and `x->field` when the field name occurs in only one variant (e.g. `e->z`, `o->0`). These work on user-defined enums, `Option`, `Result`, and `TypedValue`. In `exec_spec_verified!`, the variant must be established at the use site (e.g. via `recommends e is A`).
   - `is_variant(x, "Variant")`, compiled the same way as `x is Variant`.
   - Spec and extensional equality (`===`, `=~=`, `=~~=`) and their negations (`!==`, `!~=`, `!~~=`), compiled the same way as `==`/`!=`.
   - The fixed-width arithmetic functions `add`, `sub`, and `mul` on primitive integers up to 64 bits. Unlike `+`, `-`, and `*`, these stay in the operand type and wrap on overflow.
@@ -266,7 +267,7 @@ The `exec_spec_unverified!` macro does not generate Verus proofs for termination
 
 ### Tracked and ghost state
 
-`tracked` parameters, `tracked struct`/`tracked enum` datatypes, `tracked`/`ghost` field markers, and `let tracked`/`let ghost` bindings are rejected, since permissions have no executable counterpart. `ghost struct`/`ghost enum` datatypes are allowed. To reason about a permission such as `PointsTo`, write the spec function over its view instead, such as the `MemContents<T>` returned by `mem_contents()`.
+`tracked` parameters, `tracked struct`/`tracked enum` datatypes, `tracked`/`ghost` field markers, and `let tracked`/`let ghost` bindings are rejected, since permissions have no executable counterpart. `ghost struct`/`ghost enum` datatypes are allowed. To reason about a permission such as `PointsTo`, write the spec function over its view instead, such as the `TypedValue<T>` returned by `mem_contents()`.
 
 ## Related
 

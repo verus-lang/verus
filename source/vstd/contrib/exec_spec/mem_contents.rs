@@ -1,114 +1,118 @@
-//! This module contains the exec mirror of [`crate::raw_ptr::MemContents`],
-//! the abstract memory-state view of the `PointsTo` permission family
-//! (`raw_ptr::PointsTo`, `simple_pptr::PointsTo`, `cell::PointsTo`).
+//! This module contains the exec mirror of [`crate::raw_ptr::TypedValue`],
+//! the typed memory contents behind a `PointsTo` permission
+//! (e.g. `raw_ptr::PointsTo::typed_value()`, `simple_pptr::PointsTo::mem_contents()`).
 //!
-//! Unlike `Option<T>` (whose exec mirror is itself), `MemContents` needs a
-//! distinct exec type: it is a `ghost enum`, so its constructors don't
+//! Unlike `Option<T>` (whose exec mirror is itself), `TypedValue` needs a
+//! distinct exec type: it is a `tracked enum`, so its constructors don't
 //! exist in exec code under `cargo verus verify`.
+//! Its `Valid` variant holds a `Tracked<T>`;
+//! the mirror holds the `T` itself,
+//! so `TypedValue::Valid(Tracked(e))` compiles to `ExecTypedValue::Valid(e)`,
+//! and a `v@` on a bound `Tracked<T>` compiles to `v`.
 use crate::contrib::exec_spec::*;
 use crate::prelude::*;
-use crate::raw_ptr::MemContents;
+use crate::raw_ptr::TypedValue;
 
 verus! {
 
-/// `MemContents<T>` is compiled to `ExecMemContents<T>`
+/// `TypedValue<T>` is compiled to `ExecTypedValue<T>`
 #[derive(Eq, Hash, PartialEq, Debug)]
-pub enum ExecMemContents<T> {
-    /// Mirror of [`MemContents::Uninit`]
-    Uninit,
-    /// Mirror of [`MemContents::Init`]
-    Init(T),
+pub enum ExecTypedValue<T> {
+    /// Mirror of [`TypedValue::Empty`]
+    Empty,
+    /// Mirror of [`TypedValue::Valid`]
+    Valid(T),
 }
 
 #[allow(non_snake_case)]
-impl<T: DeepView> ExecMemContents<T> {
+impl<T: DeepView> ExecTypedValue<T> {
     #[inline(always)]
-    pub fn exec_is_Init(&self) -> (res: bool)
+    pub fn exec_is_Valid(&self) -> (res: bool)
         ensures
-            res == self.deep_view() is Init,
+            res == self.deep_view() is Valid,
     {
         match self {
-            ExecMemContents::Init(_) => true,
-            ExecMemContents::Uninit => false,
+            ExecTypedValue::Valid(_) => true,
+            ExecTypedValue::Empty => false,
         }
     }
 
     #[inline(always)]
-    pub fn exec_is_Uninit(&self) -> (res: bool)
+    pub fn exec_is_Empty(&self) -> (res: bool)
         ensures
-            res == self.deep_view() is Uninit,
+            res == self.deep_view() is Empty,
     {
         match self {
-            ExecMemContents::Uninit => true,
-            ExecMemContents::Init(_) => false,
+            ExecTypedValue::Empty => true,
+            ExecTypedValue::Valid(_) => false,
         }
     }
 
     #[inline(always)]
-    pub fn exec_arrow_Init_0(&self) -> (res: &T)
+    pub fn exec_arrow_Valid_0(&self) -> (res: &T)
         requires
-            self.deep_view() is Init,
+            self.deep_view() is Valid,
         ensures
-            res.deep_view() == self.deep_view()->Init_0,
+            res.deep_view() == self.deep_view()->Valid_0@,
     {
         match self {
-            ExecMemContents::Init(t) => t,
-            ExecMemContents::Uninit => crate::pervasive::unreached(),
+            ExecTypedValue::Valid(t) => t,
+            ExecTypedValue::Empty => crate::pervasive::unreached(),
         }
     }
 
     #[inline(always)]
     pub fn exec_arrow_0(&self) -> (res: &T)
         requires
-            self.deep_view() is Init,
+            self.deep_view() is Valid,
         ensures
-            res.deep_view() == self.deep_view()->0,
+            res.deep_view() == self.deep_view()->0@,
     {
         match self {
-            ExecMemContents::Init(t) => t,
-            ExecMemContents::Uninit => crate::pervasive::unreached(),
+            ExecTypedValue::Valid(t) => t,
+            ExecTypedValue::Empty => crate::pervasive::unreached(),
         }
     }
 }
 
 /// Implementations for shared traits
-impl<T: DeepView> DeepView for ExecMemContents<T> {
-    type V = MemContents<<T as DeepView>::V>;
+impl<T: DeepView> DeepView for ExecTypedValue<T> {
+    type V = TypedValue<<T as DeepView>::V>;
 
     open spec fn deep_view(&self) -> Self::V {
         match self {
-            ExecMemContents::Uninit => MemContents::Uninit,
-            ExecMemContents::Init(t) => MemContents::Init(t.deep_view()),
+            ExecTypedValue::Empty => TypedValue::Empty,
+            ExecTypedValue::Valid(t) => TypedValue::Valid(Tracked(t.deep_view())),
         }
     }
 }
 
-impl<'a, T: DeepView> ToRef<&'a ExecMemContents<T>> for &'a ExecMemContents<T> {
+impl<'a, T: DeepView> ToRef<&'a ExecTypedValue<T>> for &'a ExecTypedValue<T> {
     #[inline(always)]
-    fn get_ref(self) -> &'a ExecMemContents<T> {
+    fn get_ref(self) -> &'a ExecTypedValue<T> {
         self
     }
 }
 
-impl<'a, T: DeepView + DeepViewClone> ToOwned<ExecMemContents<T>> for &'a ExecMemContents<T> {
+impl<'a, T: DeepView + DeepViewClone> ToOwned<ExecTypedValue<T>> for &'a ExecTypedValue<T> {
     #[inline(always)]
-    fn get_owned(self) -> ExecMemContents<T> {
+    fn get_owned(self) -> ExecTypedValue<T> {
         self.deep_clone()
     }
 }
 
-impl<T: DeepViewClone> DeepViewClone for ExecMemContents<T> {
+impl<T: DeepViewClone> DeepViewClone for ExecTypedValue<T> {
     #[inline(always)]
     fn deep_clone(&self) -> Self {
         match self {
-            ExecMemContents::Uninit => ExecMemContents::Uninit,
-            ExecMemContents::Init(t) => ExecMemContents::Init(t.deep_clone()),
+            ExecTypedValue::Empty => ExecTypedValue::Empty,
+            ExecTypedValue::Valid(t) => ExecTypedValue::Valid(t.deep_clone()),
         }
     }
 }
 
 #[cfg(verus_keep_ghost)]
-impl<T: ObeysDeepEq> crate::std_specs::cmp::PartialEqSpecImpl for ExecMemContents<T> {
+impl<T: ObeysDeepEq> crate::std_specs::cmp::PartialEqSpecImpl for ExecTypedValue<T> {
     open spec fn obeys_eq_spec() -> bool {
         true
     }
@@ -118,69 +122,69 @@ impl<T: ObeysDeepEq> crate::std_specs::cmp::PartialEqSpecImpl for ExecMemContent
     }
 }
 
-impl<T: ObeysDeepEq> ObeysDeepEq for ExecMemContents<T> {
+impl<T: ObeysDeepEq> ObeysDeepEq for ExecTypedValue<T> {
     proof fn lemma_obeys_deep_eq() {
         reveal(crate::laws_eq::obeys_deep_eq);
     }
 }
 
-/// Traits for MemContents methods
-/// Spec for executable versions of [`MemContents::is_init`],
-/// [`MemContents::is_uninit`], and [`MemContents::value`].
-pub trait ExecSpecMemContents<'a>: Sized + DeepView {
+/// Traits for TypedValue methods
+/// Spec for executable versions of [`TypedValue::is_valid`],
+/// [`TypedValue::is_empty`], and [`TypedValue::value`].
+pub trait ExecSpecTypedValue<'a>: Sized + DeepView {
     type Elem: DeepView + DeepViewClone;
 
-    spec fn is_init_spec(&self) -> bool;
+    spec fn is_valid_spec(&self) -> bool;
 
-    fn exec_is_init(self) -> bool;
+    fn exec_is_valid(self) -> bool;
 
-    fn exec_is_uninit(self) -> bool;
+    fn exec_is_empty(self) -> bool;
 
     fn exec_value(self) -> Self::Elem
         requires
-            self.is_init_spec(),
+            self.is_valid_spec(),
     ;
 }
 
-/// Impls for MemContents methods
-impl<'a, T> ExecSpecMemContents<'a> for &'a ExecMemContents<T> where T: DeepView + DeepViewClone {
+/// Impls for TypedValue methods
+impl<'a, T> ExecSpecTypedValue<'a> for &'a ExecTypedValue<T> where T: DeepView + DeepViewClone {
     type Elem = T;
 
-    open spec fn is_init_spec(&self) -> bool {
-        self.deep_view() is Init
+    open spec fn is_valid_spec(&self) -> bool {
+        self.deep_view() is Valid
     }
 
     #[inline(always)]
-    fn exec_is_init(self) -> (res: bool)
+    fn exec_is_valid(self) -> (res: bool)
         ensures
-            res == self.deep_view().is_init(),
+            res == self.deep_view().is_valid(),
     {
         match self {
-            ExecMemContents::Init(_) => true,
-            ExecMemContents::Uninit => false,
+            ExecTypedValue::Valid(_) => true,
+            ExecTypedValue::Empty => false,
         }
     }
 
     #[inline(always)]
-    fn exec_is_uninit(self) -> (res: bool)
+    fn exec_is_empty(self) -> (res: bool)
         ensures
-            res == self.deep_view().is_uninit(),
+            res == self.deep_view().is_empty(),
     {
         match self {
-            ExecMemContents::Uninit => true,
-            ExecMemContents::Init(_) => false,
+            ExecTypedValue::Empty => true,
+            ExecTypedValue::Valid(_) => false,
         }
     }
 
     #[inline(always)]
     fn exec_value(self) -> (res: Self::Elem)
         ensures
-            res.deep_view() == self.deep_view()->0,
+            res.deep_view() == self.deep_view().value(),
     {
         match self {
-            ExecMemContents::Init(t) => t.deep_clone(),
-            ExecMemContents::Uninit => {
-                // Unreachable under the `is_init_spec` requires.
+            ExecTypedValue::Valid(t) => t.deep_clone(),
+            ExecTypedValue::Empty => {
+                // Unreachable under the `is_valid_spec` requires.
                 crate::pervasive::unreached()
             },
         }

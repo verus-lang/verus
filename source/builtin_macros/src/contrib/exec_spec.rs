@@ -136,12 +136,12 @@ fn compile_type(typ: &Type, ctx: TypeKind) -> Result<TokenStream2, Error> {
                         TypeKind::Owned => Ok(quote_spanned! { span => ExecMultiset<#param> }),
                         TypeKind::Ref => Ok(quote_spanned! { span => &ExecMultiset<#param> }),
                     };
-                } else if type_path.path.segments[0].ident.to_string() == "MemContents" {
+                } else if type_path.path.segments[0].ident.to_string() == "TypedValue" {
                     let type_arg = get_seg_type_arg(&type_path.path.segments[0], 0)?;
                     let param = compile_type(type_arg, TypeKind::Owned)?;
                     return match ctx {
-                        TypeKind::Owned => Ok(quote_spanned! { span => ExecMemContents<#param> }),
-                        TypeKind::Ref => Ok(quote_spanned! { span => &ExecMemContents<#param> }),
+                        TypeKind::Owned => Ok(quote_spanned! { span => ExecTypedValue<#param> }),
+                        TypeKind::Ref => Ok(quote_spanned! { span => &ExecTypedValue<#param> }),
                     };
                 } else if type_path.path.segments[0].ident.to_string() == "Map" {
                     // todo:
@@ -987,7 +987,7 @@ fn compile_sig(
                 tracked_token,
                 "`tracked` parameters are not supported in exec_spec: permissions have \
                  no executable mirror. Spec fns should take the permission's *view* \
-                 (e.g. `MemContents<T>`) instead",
+                 (e.g. `TypedValue<T>`) instead",
             ));
         }
     }
@@ -2723,6 +2723,12 @@ fn compile_expr(
                     };
                     return Ok(result);
                 }
+            }
+
+            // `Tracked(e)` (e.g. in `TypedValue::Valid(Tracked(e))`) compiles to `e`,
+            // since exec mirrors such as `ExecTypedValue` hold the value itself.
+            if is_path_eq(&fn_path.path, &["Tracked"]) && expr_call.args.len() == 1 {
+                return compile_expr(ctx, expr_call.args.first().unwrap(), mode, unverified);
             }
 
             let (exec_fn_path, kind) = compile_expr_path(ctx, &fn_path.path, None)?;

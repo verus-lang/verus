@@ -2598,55 +2598,61 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "Type cannot be compiled from spec code to exec code")
 }
 
-// TODO(raw-ptr-final): MemContents is replaced by TypedValue; port mem_contents.rs and this test.
 test_verify_one_file! {
-    #[ignore] #[test] test_exec_spec_mem_contents IMPORTS.to_string() + verus_code_str! {
-        use vstd::raw_ptr::MemContents;
+    #[test] test_exec_spec_typed_value IMPORTS.to_string() + verus_code_str! {
+        use vstd::raw_ptr::TypedValue;
 
         exec_spec_verified! {
             struct Cell {
-                m: MemContents<u32>,
+                m: TypedValue<u32>,
             }
 
-            spec fn init_above(m: MemContents<u32>, k: u32) -> bool {
-                m.is_init() && m.value() > k
+            spec fn valid_above(m: TypedValue<u32>, k: u32) -> bool {
+                m.is_valid() && m.value() > k
             }
 
-            spec fn uninit(m: MemContents<u32>) -> bool {
-                m.is_uninit()
+            spec fn empty(m: TypedValue<u32>) -> bool {
+                m.is_empty()
             }
 
-            spec fn is_init(m: MemContents<u32>) -> bool {
-                m is Init
+            spec fn is_valid(m: TypedValue<u32>) -> bool {
+                m is Valid
             }
 
-            spec fn isnt_init(m: MemContents<u32>) -> bool {
-                m isnt Init
+            spec fn isnt_valid(m: TypedValue<u32>) -> bool {
+                m isnt Valid
             }
 
-            spec fn is_variant_init(m: MemContents<u32>) -> bool {
-                is_variant(m, "Init")
+            spec fn is_variant_valid(m: TypedValue<u32>) -> bool {
+                is_variant(m, "Valid")
             }
 
-            spec fn value_via_arrow(m: MemContents<u32>) -> u32
-                recommends m is Init,
+            spec fn value_via_arrow(m: TypedValue<u32>) -> u32
+                recommends m is Valid,
             {
-                m->0
+                m->0@
             }
 
-            spec fn rebuild(m: MemContents<u32>) -> MemContents<u32> {
+            spec fn rebuild(m: TypedValue<u32>) -> TypedValue<u32> {
                 match m {
-                    MemContents::Init(v) => MemContents::Init(v),
-                    MemContents::Uninit => MemContents::Uninit,
+                    TypedValue::Valid(v) => TypedValue::Valid(v),
+                    TypedValue::Empty => TypedValue::Empty,
                 }
             }
 
-            spec fn same(a: MemContents<u32>, b: MemContents<u32>) -> bool {
+            spec fn incr_or_zero(m: TypedValue<u32>) -> TypedValue<u32> {
+                match m {
+                    TypedValue::Valid(v) => TypedValue::Valid(Tracked(add(v@, 1))),
+                    TypedValue::Empty => TypedValue::Valid(Tracked(0)),
+                }
+            }
+
+            spec fn same(a: TypedValue<u32>, b: TypedValue<u32>) -> bool {
                 a == b
             }
 
-            spec fn cell_init(c: Cell) -> bool {
-                c.m.is_init()
+            spec fn cell_valid(c: Cell) -> bool {
+                c.m.is_valid()
             }
         }
     } => Ok(())
@@ -2734,34 +2740,33 @@ test_verify_one_file! {
 }
 
 //  Verifies `PointsTo` permission contracts via their
-// `MemContents` view alongside runtime evaluation of the `ExecMemContents` mirror
-// TODO(raw-ptr-final): MemContents is replaced by TypedValue; port mem_contents.rs and this test.
+// `TypedValue` view alongside runtime evaluation of the `ExecTypedValue` mirror
 test_verify_one_file! {
-    #[ignore] #[test] test_exec_spec_pptr_permissions IMPORTS.to_string() + verus_code_str! {
-        use vstd::raw_ptr::MemContents;
+    #[test] test_exec_spec_pptr_permissions IMPORTS.to_string() + verus_code_str! {
+        use vstd::raw_ptr::TypedValue;
         use vstd::simple_pptr::{PPtr, PointsTo};
 
         exec_spec_verified! {
             struct TwoSlotPermView {
-                slot_a: MemContents<u32>,
-                slot_b: MemContents<u32>,
+                slot_a: TypedValue<u32>,
+                slot_b: TypedValue<u32>,
             }
 
-            spec fn both_uninit(v: TwoSlotPermView) -> bool {
-                v.slot_a is Uninit && v.slot_b.is_uninit()
+            spec fn both_empty(v: TwoSlotPermView) -> bool {
+                v.slot_a is Empty && v.slot_b.is_empty()
             }
 
             spec fn sum_if_bounded(v: TwoSlotPermView, bound: u32) -> Result<u32, bool> {
                 match v.slot_a {
-                    MemContents::Init(a) if a <= bound => {
-                        if v.slot_b is Init && v.slot_b->0 <= bound {
-                            Ok(add(a, v.slot_b.value()))
+                    TypedValue::Valid(a) if a@ <= bound => {
+                        if v.slot_b is Valid && v.slot_b->0@ <= bound {
+                            Ok(add(a@, v.slot_b.value()))
                         } else {
                             Err(false)
                         }
                     }
-                    MemContents::Init(_) => Err(true),
-                    MemContents::Uninit => Err(false),
+                    TypedValue::Valid(_) => Err(true),
+                    TypedValue::Empty => Err(false),
                 }
             }
         }
@@ -2775,7 +2780,7 @@ test_verify_one_file! {
             requires
                 old(pa).pptr() == ptr_a,
                 old(pb).pptr() == ptr_b,
-                both_uninit(TwoSlotPermView {
+                both_empty(TwoSlotPermView {
                     slot_a: old(pa).mem_contents(),
                     slot_b: old(pb).mem_contents(),
                 }),
@@ -2793,8 +2798,8 @@ test_verify_one_file! {
 
         fn test_exec_mirror() {
             let init_view: exec_spec_type!(TwoSlotPermView) = ExecTwoSlotPermView {
-                slot_a: ExecMemContents::Init(10),
-                slot_b: ExecMemContents::Init(20),
+                slot_a: ExecTypedValue::Valid(10),
+                slot_b: ExecTypedValue::Valid(20),
             };
             let res: exec_spec_type!(Result<u32, bool>) = exec_sum_if_bounded(&init_view, 100);
             assert(res.deep_view() === Ok(30u32));
