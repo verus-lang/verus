@@ -87,12 +87,6 @@ the rest are for later.
     `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
     update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
     and keep `group_utf8_lib`'s members in step.
-17. **Decide on the iterator examples and `Option::into_iter` spec** (from 37cd71da7):
-    `examples/hillel.rs`, `examples/iterator-clients.rs`, `examples/knights_tour.rs`,
-    and `std_specs/option.rs`'s `ExIntoIter`, `into_iter_opt` and `Option::into_iter` spec (used by `iterator-clients.rs`'s `option_into_iter`; rustlib doesn't use it).
-    A small standalone PR, or drop.
-    `hillel.rs` and `iterator-clients.rs` don't verify (`MERGE_DECISIONS.md` follow-up 10);
-    `option_into_iter` still calls `axiom_spec_into_iter`, which this branch's `option.rs` no longer has.
 
 ## rustlib side
 

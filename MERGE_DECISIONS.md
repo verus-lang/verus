@@ -90,7 +90,7 @@ This is the only list of follow-ups; the sections below point here.
      no single axiom of the group is responsible, so the proof is just fragile.
      Fix (main's example, goes with the raw_ptr PR): an `assert forall` before `s` stating the `ref_counts` conjuncts of `wf()`
      in both forms (`constant() == (s.inst, j)` and `.0` / `.1`), and an assert of the `exc_locked` conjuncts.
-   - Left: `examples/hillel.rs`, `examples/iterator-clients.rs` (follow-up 10).
+   - Left: `examples/hillel.rs`, `examples/iterator-clients.rs` (follow-up 10; since dropped).
    - Environment only (not checked on main): `observer.rs` cvc5 tests (no cvc5 installed),
      `cargo.rs` `cargo_new_*` (no toolchain manifest for the local dev version).
 5. Build rustlib against the merged vstd, and port it:
@@ -180,14 +180,14 @@ This is the only list of follow-ups; the sections below point here.
 9. Port `contrib/exec_spec/mem_contents.rs` to `TypedValue`, and un-ignore its 3 tests
    (`test_exec_spec_mem_contents`, `test_exec_spec_pptr_permissions`, `test_exec_spec_unverified_misc_forms`).
    The `MemContents` case in `builtin_macros/src/contrib/exec_spec.rs` is left as is.
-10. Port the iterator examples `examples/hillel.rs` and `examples/iterator-clients.rs` (commit 37cd71da7) to main's iterator API
-    (they use `zip_iterators`, `group_slice_axioms` and `option::axiom_spec_into_iter`; they fail in `examples.rs`).
-    Port the 5 dropped iterator tests to main's API
+10. Dropped: the iterator examples `examples/hillel.rs`, `examples/iterator-clients.rs` and `examples/knights_tour.rs` (commit 37cd71da7),
+    with `option.rs`'s `Option::into_iter` spec, which only `iterator-clients.rs` used.
+    Still to do: port the 5 dropped iterator tests to main's API
     (`map_`, `filter_`, `take_`, `skip_`, `iter_mut_can_be_implemented`; `git show HEAD:source/rust_verify_test/tests/iterators.rs`).
 11. Reconcile vstd's SliceIndex spec with rustlib's, and decide which parts of our design to add back
     (ours is described in `source/vstd/SOUNDNESS_AUDIT.md`).
-12. `slice.rs`: our `tracked_slice_index` duplicates main's `tracked_borrow`; switch callers
-    (`type_representation.rs`, `raw_ptr/points_to_ops.rs`) and remove it.
+12. Done: `slice.rs`'s `tracked_slice_index` duplicated main's `tracked_borrow`;
+    its callers (`type_representation.rs`, `raw_ptr/points_to_ops.rs`) now use `tracked_borrow`, and it's removed (PR 6b).
 13. `SOUNDNESS_AUDIT_ITER.md`: the "Checked and believed fine" list still has
     "`Vec`'s `IterMut` specs and `iter_mut_next_postcondition`", which the merge removed (main's `IterMut` spec replaces them).
 14. The deprecated `.finite()` in `raw_ptr/points_to_collections.rs:42` (warning only).
@@ -906,6 +906,7 @@ The file itself stays deleted (`git rm`'d). `raw_ptr_popl.rs` (the unbuilt old c
   - Removed `spec_into_iter`, `axiom_spec_into_iter` and the `when_used_as_spec` (nothing used them; main dropped this pattern in #2739);
     the facts move into the `into_iter` `ensures`:
     `o is None ==> remaining.len() == 0`, `o matches Some(a) ==> remaining == seq![a]`, `into_iter_opt(iter) == o`, `decrease is Some`.
+  - Later dropped, with the iterator examples (follow-up 10).
 - `vstd/std_specs/vec.rs`: removed our `slice::IterMut` block (cherry-pick 3159ae581: `ExIterMut`, `IteratorSpecImpl`, `iter_mut_ensures`, `<[T]>::iter_mut`,
   `iter_mut_next_post` / `iter_mut_next_postcondition`, `IterMut::next` / `size_hint` specs) and `iter_mut_next_postcondition` from `group_vec_axioms`;
   main has its own `ExIterMut` + `<[T]>::iter_mut` spec in `std_specs/slice.rs`.

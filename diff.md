@@ -21,12 +21,6 @@ Update other vstd files from raw ptr overhaul (e.g., `MemContents` -> `TypedValu
 - `source/vstd/std_specs/alloc.rs`
 - `source/vstd/std_specs/maybe_uninit.rs`
 
-New iterator examples/support (commit 37cd71da7; the rest of the iterator work is on main):
-- `examples/hillel.rs`
-- `examples/iterator-clients.rs`
-- `examples/knights_tour.rs`
-- `source/vstd/std_specs/option.rs`: `ExIntoIter`, `into_iter_opt`, `Option::into_iter` spec (used by `iterator-clients.rs`)
-
 Iterator specs (`pr-vstd-iter-specs`; commits d6d7e5f5d and cd9411d0f's `VerusForLoopWrapper` part):
 - `source/vstd/std_specs/iter.rs`:
   - `ExIterator`: trusted `count`, `last`, `next_chunk` and `__iterator_get_unchecked`
@@ -216,7 +210,7 @@ Out of this series:
 **Merged:** 1a, 6a, 6c, 7a, 7b.
 **Opened as PRs:** 1b, 1c, 3, 4, 5, 6b, 7c, 10 (all reviewable).
 Still to open: 2, 8, 9, 11.
-3, 4, 5 and 6a–c stay as they are; differences with verify-rustlib are fixed on verify-rustlib and in rustlib
+verify-rustlib-update-1.100.0 and rustlib match all of these PRs' current versions as of 2026-12-04
 (see "Bring verify-rustlib in line with the opened PRs" below).
 
 1. Proved lemmas (three independent PRs):
@@ -224,9 +218,7 @@ Still to open: 2, 8, 9, 11.
    - 1b. Endian (`pr-vstd-endian`): `endian.rs`.
    - 1c. `count_ones` (`pr-vstd-count-ones`): `nat_count_ones` moves to `bits.rs` (breaking path change), plus two lemmas.
      Also cfgs out `std_specs::bits` and `group_bits_axioms` under `verus_verify_core`,
-     which the move makes possible, so PR 2 doesn't depend on 1c
-     (not committed yet).
-   - Delete the superseded `pr-vstd-arithmetic` remote branch.
+     which the move makes possible, so PR 2 doesn't depend on 1c.
 2. `verus_verify_core` cfgs: `builtin` crate-level feature cfg rearrangement and the "Add cfg" list,
    `core_special_setup.rs` (its `Option`/`Result`/`unwrap`/`len` specs, not its `Tracked` `Deref` impls).
    Also takes `option.rs`'s `#[cfg(not(verus_verify_core))]` on `Option::as_mut` (the other half of #2609; see 1a).
@@ -247,8 +239,8 @@ Still to open: 2, 8, 9, 11.
    Callers of 6b's and 6c's renamed and dropped functions are listed under 8 and 9.
 7. `--is-core` compiler fixes (the list above), as three independent PRs, each with its tests,
    so each goes to the author of the rule it loosens.
-   Worked on in branch `pr-is-core-fixes` (from main at 48ed2e8a3), worktree `/Users/estang/verus-pr7`;
-   each PR's branch is from main, with that change's commit.
+   Each PR's branch is from main, with that change's commit
+   (the combined working branch `pr-is-core-fixes` is deleted).
    - 7a. Large `usize` / `isize` enum discriminants with `global size_of usize == 8`,
      loosens #2770 (Travis): `rust_to_vir_expr.rs`, tests in `integers.rs`.
      In the description, cite #2767, #2783 and #3373 (which reads the target's width for `isize`),
@@ -271,7 +263,8 @@ Still to open: 2, 8, 9, 11.
      including main's tests ported to the new API (`atomic_lib.rs`, `std.rs`, `raw_ptrs.rs` `ptr_ref2_lifetime`)
      and the `examples/state_machines/dist_rwlock.rs` proof fix (fragile with the new `group_raw_ptr_axioms`).
      Port `exec_spec/mem_contents.rs` to `TypedValue` and un-ignore its 3 tests, or call them out in the PR description.
-   - Callers to update for 6b's and 6c's renames and removals (do this on verify-rustlib first):
+   - Callers of 6b's and 6c's renames and removals (done on verify-rustlib-update-1.100.0;
+     the `tracked_borrow` calls need `broadcast use group_slice_axioms`, since it requires `s.len()` rather than `s@.len()`):
      - `tracked_slice_index` (dropped) → main's `slice::tracked_borrow`: `raw_ptr/points_to_ops.rs` (2 calls).
      - `Seq::tracked_skip` (dropped; duplicates `tracked_split_at`) → `tracked_split_at`: `raw_ptr/points_to_ops.rs` (1 call).
      - `Seq::tracked_split_borrow_mut` → `tracked_borrow_mut_split` (matches `Map`/`IMap`):
@@ -281,11 +274,13 @@ Still to open: 2, 8, 9, 11.
    these and `type_representation.rs`'s `lemma_bytes_to_endian_digits` use 1b's `to_endian_from_digits`,
    `to_big_from_digits_single` and `digit_to_int`, which aren't on main.
    rustlib needs this before building against main.
-   - Callers to update for 6b's renames and removals:
+   - Callers of 6b's renames and removals (done on verify-rustlib-update-1.100.0 and in rustlib):
      - `tracked_slice_index` (dropped) → main's `slice::tracked_borrow`: `type_representation.rs` (1 call).
      - rustlib: `Option::tracked_mut_borrow` → `tracked_borrow_mut` in `alloc/src/raw_vec/mod.rs` (1 call).
 10. Iterator specs (`pr-vstd-iter-specs`): the "Iterator specs" list above. Independent.
     New trusted specs: `count`, `last`, `next_chunk`, `__iterator_get_unchecked`.
+    Conflicts with main's #3648, which also declares `ExArrayIntoIter` (`accept_recursive_types(T)` vs this PR's `reject_recursive_types(T)`):
+    merge main in and drop this PR's copy (`MERGE_TODO.md`, rustlib item 18).
     `Iterator::next`'s `shadow_data` cfg_attr stays in 3;
     without it, the `VerusForLoopWrapper::next` clauses only repeat what `(I::next).ensures` gives.
 11. `rustc_nonnull_optimization_guaranteed` (compiler): replaces the workaround in `rust_verify/src/attributes.rs`,
@@ -293,19 +288,11 @@ Still to open: 2, 8, 9, 11.
     Instead, special-case it so it's allowed only in specific circumstances
     (rustlib uses it on `NonNull`, `NonZero` and the `std/src/os/` handle types). Independent.
 
-# Bring verify-rustlib in line with the opened PRs (not done yet)
+# Bring verify-rustlib in line with the opened PRs (done 2026-12-04)
 
-Checked 2026-11-25 against verify-rustlib-update-1.100.0.
-1a and 1c match; 3, 4 and 5 differ only by each other's hunks, PR 2's and the workaround.
-Take each PR's version of its files, then:
-- 6b, `spec_from_from_spec` is weaker: it now also requires `<S as FromSpec<T>>::obeys_from_spec()`.
-  rustlib's `grow_amortized` (`alloc/src/raw_vec/mod.rs`) uses it,
-  and `obeys_from_spec` for `FromSpecImpl<TryReserveErrorKind> for TryReserveError` (`alloc/src/collections/mod.rs`) is `closed`,
-  so rustlib probably needs it `open` or a lemma (a rustlib spec change: propose it first).
-- 6b, `Option::tracked_borrow_mut` (renamed, now proved), `slice::tracked_borrow_subrange` (renamed, no callers),
-  `tracked_slice_index` dropped: callers under 8 and 9.
-- 6c, `seq.rs`: `tracked_borrow_subrange` becomes an axiom and `tracked_borrow_subrange_mut` is proved
-  (both `external_body` here), plus the renames and removal under 8.
-- 6a, `layout.rs`: the `StringSliceAdditionalSpecFns` import's cfg is `all(verus_keep_ghost, not(verus_verify_core))`,
-  and `layout_of_sized` and some comments moved. No callers affected.
-- Doc comments only: `endian.rs` (1b: `digit_to_int`, `to_big_from_digits_single`), `modes.rs` (5: `tracked_ref`).
+verify-rustlib-update-1.100.0 and rustlib now match every PR's current version (1a–c, 3, 4, 5, 6a–c, 7a–c, 10),
+one commit per PR; the merged ones (1a, 6a, 6c, 7a, 7b) come from their squash commits on main.
+Where a file still differs from the PR, it's only by this branch's `verus_verify_core` cfgs (PR 2) or other PRs' hunks.
+6b's weaker `spec_from_from_spec` (it also requires `obeys_from_spec()`) needed no rustlib change:
+`grow_amortized` still verifies, although `TryReserveError`'s `obeys_from_spec` is `closed`.
+When a PR changes in review, bring the change over the same way.
