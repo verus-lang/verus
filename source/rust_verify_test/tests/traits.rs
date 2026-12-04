@@ -879,6 +879,221 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
+// A trait impl whose trait's bounds need the impl itself: with `trait T2: T3` and
+// `impl<X: T2> T3 for X`, the dictionary for `A: T2` contains the dictionary for `A: T3`,
+// which the blanket impl builds from the dictionary for `A: T2` itself
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_deep_fail verus_code! {
+        trait T4 { proof fn f(&self) ensures false; }
+        trait T3: T4 {}
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {}
+        impl<X: T3 + T2> T4 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_generic_where_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2 where Self: T3 + Sized {}
+        impl<X> T3 for X where X: T2 {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B>(b: B) where B: T2 ensures false { b.f(); }
+
+        struct P<Y>(Y);
+        impl<Y> T2 for P<Y> {}
+
+        proof fn bad() ensures false { g(P(0u8)); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_default_method_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        // A's p is T2's default body, which calls f; the blanket impl's f calls p
+        trait T2: T3 + Sized {
+            proof fn p(&self) ensures false { self.f(); }
+        }
+        impl<X: T2> T3 for X {
+            proof fn f(&self) { self.p(); }
+        }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { A.p(); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_trait_param_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2<Z>: T3 + Sized {}
+        impl<X: T2<u8>> T3 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2<u8>>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2<u8> for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_indirect_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        trait T4 { proof fn q(&self) ensures false; }
+        // the blanket impl of T3 needs T4, whose blanket impl needs T2
+        impl<X: T4> T3 for X {
+            proof fn f(&self) { self.q(); }
+        }
+        impl<X: T2> T4 for X {
+            proof fn q(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_spec_fail verus_code! {
+        trait T3 { spec fn f(&self) -> int; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            spec fn f(&self) -> int { g::<X>(*self) + 1 }
+        }
+        spec fn g<B: T2>(b: B) -> int { b.f() }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false {
+            assert(A.f() == g(A) + 1);
+            assert(g(A) == A.f());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_exec_fail verus_code! {
+        trait T3 { fn f(&self) -> (r: u8) ensures r == 1; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            fn f(&self) -> (r: u8) { g::<X>(self) }
+        }
+        fn g<B: T2>(b: &B) -> (r: u8) ensures r == 1 { b.f() }
+
+        struct A;
+        impl T2 for A {}
+
+        // compiled and run, this does not return
+        fn bad() -> (r: u8) ensures r == 1 { g(&A) }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_no_recursion_fail verus_code! {
+        // No function calls back through the dictionary for `A: T2`,
+        // but the dictionary still contains itself, so this is conservatively rejected
+        trait T3 { spec fn f(&self) -> int; }
+        trait T2: T3 {}
+        impl<X: T2> T3 for X {
+            spec fn f(&self) -> int { 0 }
+        }
+
+        struct A;
+        impl T2 for A {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_impls_ok verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        // the supertrait implemented directly
+        struct A;
+        impl T3 for A {
+            proof fn f(&self) { assume(false); }
+        }
+        impl T2 for A {}
+
+        // the supertrait implemented by a blanket impl for an unrelated trait
+        trait T5 {}
+        impl<X: T5> T3 for X {
+            proof fn f(&self) { assume(false); }
+        }
+        struct B;
+        impl T5 for B {}
+        impl T2 for B {}
+
+        // a blanket impl of the subtrait for the supertrait's implementors (the other direction)
+        trait T6: T5 {}
+        impl<X: T5> T6 for X {}
+
+        proof fn ok() {
+            g(A);
+            g(B);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_wrapper_ok verus_code! {
+        trait T3 { proof fn f(&self) ensures true; }
+        trait T2: T3 + Sized {}
+        proof fn g<B: T2>(b: B) { b.f(); }
+
+        // the dictionary for `W<Y>: T2` is built from the one for `Y: T2`, not from itself
+        struct W<Y>(Y);
+        impl<Y: T2> T3 for W<Y> {
+            proof fn f(&self) { g::<Y>(self.0); }
+        }
+        impl<Y: T2> T2 for W<Y> {}
+
+        struct A;
+        impl T3 for A {
+            proof fn f(&self) {}
+        }
+        impl T2 for A {}
+
+        proof fn ok() { g(W(W(A))); }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[ignore] #[test] test_termination_bounds_1 verus_code! {
         trait T {

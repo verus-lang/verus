@@ -244,6 +244,18 @@ fn is_sizedness_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
         || Some(trait_def_id) == lang_items.pointee_sized_trait()
 }
 
+/// Minimal sanity check that id is not obviously public
+/// (it's hard to check whether id is really "effectively" non-public, because of re-exports)
+pub(crate) fn is_private_non_local<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
+    let mut is_public = true;
+    let mut ancestor = Some(id);
+    while let Some(a) = ancestor {
+        is_public = is_public && tcx.visibility(a).is_public();
+        ancestor = tcx.opt_parent(a);
+    }
+    !is_public && !id.is_local()
+}
+
 /// Add the clauses implied by the supertraits of each trait bound (transitively).
 /// For example, for `trait T: U` and a bound `A: T`, add the bound `A: U`.
 /// Rust considers `A: U` implied by `A: T`, but we make all such bounds explicit in VIR,
@@ -251,6 +263,9 @@ fn is_sizedness_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
 /// in its impl_paths, not just the implementation of `T` for `D`.
 /// The original clauses come first, in their original order, followed by the implied clauses.
 /// Implied clauses that are already in `exclude` are omitted.
+/// Implied clauses for private traits of other crates are also omitted,
+/// since such traits may be hidden from Verus by `external_trait_private_bound`
+/// (and this crate cannot name or implement such traits).
 fn elaborate_supertrait_clauses<'tcx>(
     tcx: TyCtxt<'tcx>,
     clauses: &[(Clause<'tcx>, Span)],
@@ -280,6 +295,16 @@ fn elaborate_supertrait_clauses<'tcx>(
             let child = super_clause.instantiate_supertrait(tcx, poly_trait_ref);
             if all.iter().any(|(c, _)| *c == child) {
                 continue;
+            }
+            let child_trait_id = match child.kind().skip_binder() {
+                ClauseKind::Trait(t) => Some(t.def_id()),
+                ClauseKind::Projection(p) => Some(p.projection_term.trait_def_id(tcx)),
+                _ => None,
+            };
+            if let Some(child_trait_id) = child_trait_id {
+                if is_private_non_local(tcx, child_trait_id) {
+                    continue;
+                }
             }
             // Point to the original bound if possible.
             // (Note: DUMMY_SP is used for the `Self: T` bound inside trait T)
