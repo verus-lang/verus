@@ -1,8 +1,7 @@
 #![allow(unused_imports)]
 use super::super::prelude::*;
 
-use super::iter::IteratorSpec;
-use core::option::{IntoIter, Option};
+use core::option::Option;
 
 verus! {
 
@@ -438,59 +437,6 @@ pub assume_specification<T>[ Option::get_or_insert ](option: &mut Option<T>, val
             None => value,
         }),
         *final(option) == Some(*final(res)),
-;
-
-// The `into_iter` method of an `Option` returns an iterator of type `IntoIter`,
-// so we specify that type here.
-#[verifier::external_type_specification]
-#[verifier::external_body]
-#[verifier::accept_recursive_types(A)]
-pub struct ExIntoIter<A>(IntoIter<A>);
-
-// To allow reasoning about the "contents" of the Option iterator, without using
-// a prophecy, we need a function that gives us the underlying value of the original Option.
-pub uninterp spec fn into_iter_opt<A>(i: IntoIter<A>) -> Option<A>;
-
-impl<A> super::iter::IteratorSpecImpl for IntoIter<A> {
-    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
-        true
-    }
-
-    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
-
-    #[verifier::prophetic]
-    open spec fn produces(&self) -> Seq<bool> {
-        Seq::new(IteratorSpec::remaining(self).len(), |i: int| true)
-    }
-
-    uninterp spec fn decrease(&self) -> Option<nat>;
-
-    open spec fn peek(&self, index: int) -> Option<Self::Item> {
-        if index == 0 && into_iter_opt(*self) is Some {
-            Some(into_iter_opt(*self)->0)
-        } else {
-            None
-        }
-    }
-}
-
-// impl <A> super::iter::DoubleEndedIteratorSpecImpl for IntoIter<A> {
-//     open spec fn peek_back(&self, index: int) -> Option<Self::Item> {
-//         let len = into_iter_elts(*self).len();
-//         if 0 <= index < len {
-//             Some(into_iter_elts(*self)[len - index - 1])
-//         } else {
-//             None
-//         }
-//     }
-// }
-pub assume_specification<A>[ Option::<A>::into_iter ](o: Option<A>) -> (iter:
-    core::option::IntoIter<A>)
-    ensures
-        o is None ==> IteratorSpec::remaining(&iter).len() == 0,
-        o matches Some(a) ==> IteratorSpec::remaining(&iter) == seq![a],
-        into_iter_opt(iter) == o,
-        IteratorSpec::decrease(&iter) is Some,
 ;
 
 } // verus!
