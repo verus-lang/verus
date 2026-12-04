@@ -889,7 +889,7 @@ impl<'a> Builder<'a> {
 
                 for e in es.iter() {
                     match &e.x {
-                        ExprX::TwoPhaseBorrowMut(p) => {
+                        ExprX::TwoPhaseBorrowMut(p, _) => {
                             let (p, bb1) = unwrap!(self.build_place_and_intern(p, bb, TypInv::Yes));
                             bb = bb1;
                             if let Some(p) = p.get_place_for_mutation() {
@@ -971,7 +971,7 @@ impl<'a> Builder<'a> {
                 for b in binders.iter() {
                     let e = &b.a;
                     match &e.x {
-                        ExprX::TwoPhaseBorrowMut(p) => {
+                        ExprX::TwoPhaseBorrowMut(p, _) => {
                             let (p, bb1) = unwrap!(self.build_place_and_intern(p, bb, TypInv::Yes));
                             bb = bb1;
                             if let Some(p) = p.get_place_for_mutation() {
@@ -1295,12 +1295,12 @@ impl<'a> Builder<'a> {
                 }
                 Maybe::Some(bb)
             }
-            ExprX::TwoPhaseBorrowMut(_p) => {
+            ExprX::TwoPhaseBorrowMut(_p, _) => {
                 // These must be handled contextually, so the recursion should skip over
                 // these nodes.
                 panic!("Verus Internal Error: unhandled TwoPhaseBorrowMut node");
             }
-            ExprX::BorrowMut(p) | ExprX::BorrowMutTracked(p) => {
+            ExprX::BorrowMut(p, _) | ExprX::BorrowMutTracked(p) => {
                 let (p, bb) = unwrap!(self.build_place_and_intern(p, bb, TypInv::Yes));
                 if let Some(p) = p.get_place_for_mutation() {
                     self.push_instruction_propagate(
