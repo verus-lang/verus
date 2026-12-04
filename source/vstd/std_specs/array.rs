@@ -3,6 +3,11 @@ use super::iter::IteratorSpec;
 
 verus! {
 
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct ExArrayIntoIter<T, const N: usize>(core::array::IntoIter<T, N>);
+
 // array == array
 pub assume_specification<T: PartialEq<U>, U, const N: usize>[ <[T; N] as PartialEq<[U; N]>>::eq ](
     left: &[T; N],
