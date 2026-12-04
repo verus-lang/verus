@@ -468,7 +468,7 @@ test_verify_one_file_with_options! {
         pub trait ExIterator1 {
             type ExternalTraitSpecificationFor: core::iter::Iterator;
             type Item;
-            fn count(self) -> usize where Self: Sized;
+            fn max(self) -> Option<<Self as core::iter::Iterator>::Item> where Self: core::iter::Iterator, <Self as core::iter::Iterator>::Item: Ord, Self: Sized;
             #[verifier::impls_cannot_extend_spec]
             fn cmp<I>(self, other: I) -> core::cmp::Ordering where Self: core::iter::Iterator, I: core::iter::IntoIterator<Item = <Self as core::iter::Iterator>::Item>, <Self as core::iter::Iterator>::Item: Ord, Self: Sized;
         }
@@ -480,8 +480,8 @@ test_verify_one_file_with_options! {
             fn peekable(self) -> core::iter::Peekable<Self> where Self: Sized, Self: core::iter::Iterator requires false;
         }
 
-        fn test2<A: Iterator>(a: A) {
-            let x = a.count();
+        fn test2<A: Iterator>(a: A) where A::Item: Ord {
+            let x = a.max();
         }
 
         fn test3<A: Iterator>(a: A) {

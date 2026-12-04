@@ -497,8 +497,8 @@ pub trait ExIterator {
             },
     ;
 
-    // Adding this fn to make Verus happy, but specifying actual safety preconditions is not needed and 
-    // not unsupported by current iterator spec fns: whether a call is safe depends on which indices earlier calls used,
+    // Adding this fn to make Verus happy, but specifying actual safety preconditions is not needed and
+    // not supported by current iterator spec fns: whether a call is safe depends on which indices earlier calls used,
     // which the iterator's spec state (`remaining()`) doesn't record.
     #[cfg(verus_verify_core)]
     unsafe fn __iterator_get_unchecked(&mut self, idx: usize) -> Self::Item
