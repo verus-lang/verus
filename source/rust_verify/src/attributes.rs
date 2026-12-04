@@ -444,6 +444,9 @@ pub(crate) enum Attr {
     ImplsCannotExtendSpec,
     // Assume that the function terminates
     AssumeTermination,
+    // Markers emitted by verus! before and after a macro call in item position
+    ItemMacroCallBegin,
+    ItemMacroCallEnd,
     // Allow a trait method impl even when the trait's spec (e.g., via
     // external_trait_specification) doesn't declare the method (unsound)
     AssumeCompatibilityWithTraitSpec,
@@ -972,6 +975,12 @@ pub(crate) fn parse_attrs(
                     AttrTree::Fun(_, arg, None) if arg == "open_visibility_qualifier" => {
                         v.push(Attr::OpenVisibilityQualifier)
                     }
+                    AttrTree::Fun(_, arg, None) if arg == "item_macro_call_begin" => {
+                        v.push(Attr::ItemMacroCallBegin)
+                    }
+                    AttrTree::Fun(_, arg, None) if arg == "item_macro_call_end" => {
+                        v.push(Attr::ItemMacroCallEnd)
+                    }
                     AttrTree::Fun(_, arg, None) if arg == "structural_const_wrapper" => {
                         v.push(Attr::StructuralConstWrapper)
                     }
@@ -1352,6 +1361,8 @@ pub(crate) struct ExternalAttrs {
     pub(crate) any_other_verus_specific_attribute: bool,
     pub(crate) internal_get_field_many_variants: bool,
     pub(crate) external_auto_derives: AutoDerivesAttr,
+    pub(crate) item_macro_call_begin: bool,
+    pub(crate) item_macro_call_end: bool,
     pub(crate) structural_const_wrapper: bool,
 }
 
@@ -1496,6 +1507,8 @@ pub(crate) fn get_external_attrs(
         any_other_verus_specific_attribute: false,
         internal_get_field_many_variants: false,
         external_auto_derives: AutoDerivesAttr::Regular,
+        item_macro_call_begin: false,
+        item_macro_call_end: false,
         structural_const_wrapper: false,
     };
 
@@ -1534,6 +1547,8 @@ pub(crate) fn get_external_attrs(
                         AutoDerivesAttr::AllExternal => AutoDerivesAttr::AllExternal,
                     }
             }
+            Attr::ItemMacroCallBegin => es.item_macro_call_begin = true,
+            Attr::ItemMacroCallEnd => es.item_macro_call_end = true,
             Attr::StructuralConstWrapper => es.structural_const_wrapper = true,
             Attr::MigratePostconditionsWithMutRefs(_) => {}
             Attr::UnsupportedRustcAttr(..) => {}
@@ -1717,6 +1732,8 @@ pub(crate) fn get_verifier_attrs_maybe_check(
                 vs.externals_available_without_declaration = Some(flag)
             }
             Attr::StructuralConstWrapper => vs.structural_const_wrapper = true,
+            Attr::ItemMacroCallBegin => {}
+            Attr::ItemMacroCallEnd => {}
             Attr::TrackedSwap => vs.tracked_swap = true,
             Attr::TrackedTakeOption => vs.tracked_take_option = true,
             Attr::CreateOpenInvariantCredit => vs.create_open_invariant_credit = true,
