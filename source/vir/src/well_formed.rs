@@ -1151,7 +1151,10 @@ fn check_function_inner(
         }
 
         if orig_decl.x.attrs.impls_cannot_extend_spec {
-            if function.x.ensure.0.len() + function.x.ensure.1.len() > 0 {
+            // (a `returns` clause becomes an `ensures` clause in ast_simplify)
+            if function.x.ensure.0.len() + function.x.ensure.1.len() > 0
+                || function.x.returns.is_some()
+            {
                 return Err(error(
                     &function.span,
                     "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`",
