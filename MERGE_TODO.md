@@ -16,7 +16,7 @@ the rest are for later.
    Since Rust 1.100, rustlib uses only this attribute
    (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`;
    `rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
-   Allow it only on `repr(transparent)` structs in core / std crates.
+   Allow it only on core's `NonNull` and `NonZero` (in `CrateId::Core`, identified by lang / diagnostic item).
    Plan: `NONNULL_OPT_PLAN.md`. In 1.100 the workaround is dead code,
    since rustc parses the attribute and parsed `rustc_*` attributes skip Verus's check entirely.
 15. **Revisit `--is-core` with `--no-cheating`: trust core's embedded vstd by attribute instead of by name**:
