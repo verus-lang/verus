@@ -3,20 +3,47 @@
 Found 2026-12-04, while planning PR 11 (`rustc_nonnull_optimization_guaranteed`, see `NONNULL_OPT_PLAN.md`).
 Toolchain: Rust 1.100.
 
+## Issue
+Verus currently allows all `rustc_*` attributes, including unsafe ones.
+```rust
+use vstd::prelude::*;
+verus! {
+// This verifies, even though `rustc_nounwind` is not in `RUSTC_ATTRS_OK_TO_IGNORE`
+#[rustc_nounwind]
+fn f() {}
+}
+```
+More details: all `rustc_*` attributes now have `AttributeKind` variants (as of 1.95),
+so rustc passes them to Verus as `Attribute::Parsed`.
+This means the check in `attr_to_tree` for unsupported `rustc_*` attributes (which looks only at `Attribute::Unparsed`) skips them.
+The check in `forbid_unsafe_attributes` over parsed attributes doesn't catch them either: it relies on `attr_is_unsupported`, which assumes the `attr_to_tree` check
+will catch `rustc_*` attributes and marks every `Rustc*` variant as safe.
+
+Claude found two concrete instances where the compiled program's behavior doesn't match its verified specs, using `rustc_allocator` and `rustc_intrinsic`.
+(I didn't include them here bc this seems like an obvious soundness issue
+without the concrete examples.)
+
 ## The gap
 
-Previously, `rustc_*` attributes were `Attribute::Unparsed` because they were raw tokens;
-now rustc has `AttributeKind` variants for them and Verus treats them as `Attribute::Parsed`.
-In the earlier iteration, all rustc `Attribute::Parsed` were marked as safe
-because Verus assumed that they were handled by a separate check.
-However, that separate check was only over `Unparsed` attributes.
-So Verus accepts parsed `rustc_*` attributes anywhere.
+Verus currently allows all `rustc_*` attributes, including unsafe ones.
+This is because all `rustc_*` attributes now have `AttributeKind` variants (as of 1.95),
+so rustc passes them to Verus as `Attribute::Parsed`,
+and the check in `attr_to_tree` for unsupported `rustc_*` attributes (which looks only at `Attribute::Unparsed`) skips them.
+
+### Details
 Evidence: Verus accepts
 - `#[rustc_nonnull_optimization_guaranteed]` on a plain `struct Misuse { x: u32 }` (no `repr(transparent)`, no niche), and
 - `#[rustc_nounwind]` on a function, though it is on the "require additional consideration" list and not in `RUSTC_ATTRS_OK_TO_IGNORE`.
 
-Open: is any `rustc_*` attribute still unparsed in 1.100?
-If not, the unparsed path, `RUSTC_ATTRS_OK_TO_IGNORE` and `Attr::UnsupportedRustcAttr` only matter for attributes rustc itself would reject.
+No `rustc_*` attribute is still unparsed in 1.100:
+rustc parses every `rustc_*` attribute it accepts
+(checked against rustc 1.100's built-in attribute list),
+and rustc rejects any other `rustc_*` attribute.
+Most become `Rustc*` variants,
+but a few become general ones (e.g. `rustc_force_inline` → `Inline`, `rustc_on_unimplemented` → `OnUnimplemented`),
+which Verus checks individually.
+So the check for unparsed `rustc_*` attributes, and `RUSTC_ATTRS_OK_TO_IGNORE`, no longer apply to any code rustc accepts.
+`RUSTC_ATTRS_OK_TO_IGNORE`'s `rustc_box` no longer exists in rustc.
 
 ## Why it's unsound
 
@@ -114,10 +141,17 @@ verus intrinsic_bug.rs --compile -o intrinsic_bug
 
 - `main` (Rust 1.100.1) has the same gap: the same "rustc attrs are checked separately" arm,
   with `RustcNounwind` and `RustcNonnullOptimizationGuaranteed` listed as safe.
-  Probably since the Rust 1.100 upgrade (#3470), when rustc started parsing these attributes (unconfirmed).
+- Since when: for each `rustc_*` attribute, since Verus moved to the first rustc that parses it.
+  rustc converted them over several releases (1.94 already parsed about half);
+  1.95 is the first that parses all of them.
+  Before #3362 (2026-10-28), Verus didn't check parsed attributes at all;
+  #3362 kept that for `rustc_*` ones by marking them safe.
+  `rustc_allocator` and `rustc_intrinsic` are parsed from rustc 1.95 (not in 1.94),
+  so both examples are unsound from the Rust 1.95 upgrade (#2340, 2026-04-19) on.
+  Before that, Verus rejected them as unsupported `rustc_*` attributes.
 - Not reported: no issue or PR mentions it.
   Closest: #3184 (unsafe attributes accepted without a check), closed by #3379 (2026-11-16),
   which covers Rust's unsafe attributes (`no_mangle`, `link_section`, ...) but not internal `rustc_*` ones;
   and #3381 (the `assume_unsupported_attributes` escape hatch).
 - The Verus playground can show that the examples verify, but probably not the panic (as far as we know it doesn't build or run code),
-  and only if it runs a Verus built on Rust 1.100.
+  and only if it runs a Verus built on Rust 1.95 or later.
