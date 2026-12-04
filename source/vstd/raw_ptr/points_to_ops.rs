@@ -2589,14 +2589,11 @@ impl<T> PointsTo<[T]> {
     ///
     /// (1) `T` and `V` are integer types whose bytes decode to the natural number which represents them (`DecodesToNat`),
     /// where the bit encoding of a `V` can be viewed as the bit encoding for multiple `T`s
-    /// (as defined precisely in the trait `CompatibleSmallerBaseFor<V>`),
-    /// and `V` carries trivial ownership data (`TrivialOwnership`).
+    /// (as defined precisely in the trait `CompatibleSmallerBaseFor<V>`).
     ///
     /// (2) The permission is well-formed and its memory is initialized.
     ///
     /// (3) `self.len() * size_of::<T>() == size_of::<V>()`.
-    ///
-    /// (4) Every `V` value satisfies its type invariant (`TrivialOwnership::type_inv`).
     ///
     /// The `V`'s value is the integer with the `T`s as its digits,
     /// in this platform's endianness (`to_big_from_digits`),
@@ -2608,13 +2605,12 @@ impl<T> PointsTo<[T]> {
     // which are `vstd`'s only `DecodesToNat` impls.
     pub proof fn as_big_unaligned<V>(tracked &self) -> (tracked out: &PointsToUnaligned<V>) where
         T: DecodesToNat + CompatibleSmallerBaseFor<V>,
-        V: crate::vstd::modes::TrivialOwnership + DecodesToNat + 'static,
+        V: DecodesToNat + 'static,
 
         requires
             self.wf(),
             self.is_valid(),
             self.len() * size_of::<T>() == size_of::<V>(),
-            forall|v: V| v.type_inv(),
         ensures
             out.ptr() == ptr_mut_from_data::<V>(
                 PtrData {
@@ -2674,7 +2670,7 @@ impl<T> PointsTo<[T]> {
         type_representation_implements_encode_decode::<V>(&v, self.bytes());
 
         let tracked typed_value: &TypedValue<V> = crate::vstd::modes::tracked_static_ref(
-            TypedValue::Valid(tracked_from_spec(&v)),
+            TypedValue::Valid(Tracked(tracked_from_spec(v))),
         );
         PointsToUnaligned::<V>::from_raw_parts_ref(self.as_untyped(), typed_value, ())
     }
@@ -2683,8 +2679,7 @@ impl<T> PointsTo<[T]> {
     ///
     /// (1) `T` and `V` are integer types whose bytes decode to the natural number which represents them (`DecodesToNat`),
     /// where the bit encoding of a `V` can be viewed as the bit encoding for multiple `T`s
-    /// (as defined precisely in the trait `CompatibleSmallerBaseFor<V>`),
-    /// and `V` carries trivial ownership data (`TrivialOwnership`).
+    /// (as defined precisely in the trait `CompatibleSmallerBaseFor<V>`).
     ///
     /// (2) The permission is well-formed and its memory is initialized.
     ///
@@ -2692,22 +2687,19 @@ impl<T> PointsTo<[T]> {
     ///
     /// (4) The pointer's address is aligned to `V`.
     ///
-    /// (5) Every `V` value satisfies its type invariant (`TrivialOwnership::type_inv`).
-    ///
     /// The `V`'s value is the integer with the `T`s as its digits,
     /// in this platform's endianness (`to_big_from_digits`),
     /// and the bytes are unchanged.
     // `V: 'static` for the same reason as `as_big_unaligned`.
     pub proof fn as_big_aligned<V>(tracked &self) -> (tracked out: &PointsTo<V>) where
         T: DecodesToNat + CompatibleSmallerBaseFor<V>,
-        V: crate::vstd::modes::TrivialOwnership + DecodesToNat + 'static,
+        V: DecodesToNat + 'static,
 
         requires
             self.wf(),
             self.is_valid(),
             self.len() * size_of::<T>() == size_of::<V>(),
             self.ptr()@.addr as int % align_of::<V>() as int == 0,
-            forall|v: V| v.type_inv(),
         ensures
             out.ptr() == ptr_mut_from_data::<V>(
                 PtrData {
