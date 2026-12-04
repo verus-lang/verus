@@ -547,6 +547,42 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] sum_works verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::{IteratorSpec, usize_sum};
+
+        fn test_sum<I: Iterator<Item = usize>>(iter: I) -> (sum: usize)
+            requires
+                iter.obeys_prophetic_iter_laws(),
+                usize_sum(iter.remaining()) <= usize::MAX,
+            ensures
+                sum as int == usize_sum(iter.remaining()),
+                iter.produces().len() == iter.remaining().len(),
+                iter.produces().all(|p: bool| p),
+        {
+            iter.sum()
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] sum_works_i64 verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::i64_sum;
+
+        fn test_sum(v: Vec<i64>) -> (sum: i64)
+            requires
+                forall |i: int| 0 <= i <= v@.len() ==>
+                    i64::MIN <= #[trigger] i64_sum(v@.take(i)) <= i64::MAX,
+            ensures
+                sum as int == i64_sum(v@),
+        {
+            <i64 as core::iter::Sum>::sum(v.into_iter())
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] collect_works verus_code! {
         use vstd::prelude::*;
 

@@ -3,7 +3,7 @@ use super::super::seq::{
     group_seq_lemmas, lemma_seq_empty, lemma_seq_subrange_index, lemma_seq_subrange_len,
 };
 use super::control_flow::{TrySpec, try_laws};
-use core::iter::{Enumerate, Filter, FromIterator, Iterator, Rev, Skip, Take, Zip};
+use core::iter::{Enumerate, Filter, FromIterator, Iterator, Rev, Skip, Sum, Take, Zip};
 use core::num::NonZero;
 use core::ops::{ControlFlow, Try};
 
@@ -420,6 +420,21 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> skip_post(self, n, s),
     ;
 
+    fn sum<S>(self) -> (sum: S)
+        where
+            Self: Sized,
+            S: Sum<Self::Item>,
+        requires
+            self.obeys_prophetic_iter_laws(),
+            <S as SumSpec<Self::Item>>::sum_requires(self.remaining(), self.produces()),
+        ensures
+            <S as SumSpec<Self::Item>>::sum_ensures(self.remaining(), sum),
+            <S as SumSpec<Self::Item>>::sum_consumes_all() ==> {
+                &&& self.produces().len() == self.remaining().len()
+                &&& self.produces().all(|p: bool| p)
+            },
+    ;
+
     fn take(self, n: usize) -> (t: Take<Self>)
         where Self: Sized,
         ensures
@@ -659,6 +674,37 @@ pub trait ExFromIterator<A>: Sized {
                 #[trigger] (T::into_iter).ensures((iter,), initial)
                 && (initial.obeys_prophetic_iter_laws() ==>
                     Self::from_iter_ensures(initial.remaining(), initial.produces(), s)),
+    ;
+}
+
+/********************************************************************************
+ * Definitions for `Sum`
+ ********************************************************************************/
+
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(SumSpec via SumSpecImpl)]
+pub trait ExSum<A>: Sized {
+    type ExternalTraitSpecificationFor: Sum<A>;
+
+    spec fn sum_requires(remaining: Seq<A>, produces: Seq<bool>) -> bool;
+
+    spec fn sum_ensures(remaining: Seq<A>, sum: Self) -> bool;
+
+    spec fn sum_consumes_all() -> bool;
+
+    #[verifier::impls_cannot_extend_spec]
+    fn sum<I>(iter: I) -> (sum: Self)
+        where
+            I: Iterator<Item = A>,
+        requires
+            iter.obeys_prophetic_iter_laws(),
+            Self::sum_requires(iter.remaining(), iter.produces()),
+        ensures
+            Self::sum_ensures(iter.remaining(), sum),
+            Self::sum_consumes_all() ==> {
+                &&& iter.produces().len() == iter.remaining().len()
+                &&& iter.produces().all(|p: bool| p)
+            },
     ;
 }
 
@@ -1433,3 +1479,74 @@ pub broadcast group group_iter_axioms {
 }
 
 } // verus!
+
+/********************************************************************************
+ * Concrete `Sum` models for the primitive integer types
+ ********************************************************************************/
+
+macro_rules! int_sum_spec {
+    ($t:ty, $sum_fn:ident, $max:expr) => {
+        verus_skip_verusfmt! {
+
+        pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
+            remaining.fold_left(0, |sum: int, value: $t| sum + value)
+        }
+
+        impl SumSpecImpl<$t> for $t {
+            open spec fn sum_requires(remaining: Seq<$t>, produces: Seq<bool>) -> bool {
+                // Callers with a bound on the unsigned total can skip the quantified prefix proof.
+                $sum_fn(remaining) <= $max || (forall |i: int|
+                    0 < i <= remaining.len() && produces.take(i).all(|p: bool| p) ==>
+                        #[trigger] $sum_fn(remaining.take(i)) <= $max)
+            }
+
+            open spec fn sum_ensures(remaining: Seq<$t>, sum: Self) -> bool {
+                sum as int == $sum_fn(remaining)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                true
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+
+    ($t:ty, $sum_fn:ident, $min:expr, $max:expr) => {
+        verus_skip_verusfmt! {
+
+        pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
+            remaining.fold_left(0, |sum: int, value: $t| sum + value)
+        }
+
+        impl SumSpecImpl<$t> for $t {
+            open spec fn sum_requires(remaining: Seq<$t>, produces: Seq<bool>) -> bool {
+                forall |i: int| 0 < i <= remaining.len() && produces.take(i).all(|p: bool| p) ==>
+                    $min <= #[trigger] $sum_fn(remaining.take(i)) <= $max
+            }
+
+            open spec fn sum_ensures(remaining: Seq<$t>, sum: Self) -> bool {
+                sum as int == $sum_fn(remaining)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                true
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+}
+
+int_sum_spec!(u8, u8_sum, u8::MAX);
+int_sum_spec!(u16, u16_sum, u16::MAX);
+int_sum_spec!(u32, u32_sum, u32::MAX);
+int_sum_spec!(u64, u64_sum, u64::MAX);
+int_sum_spec!(u128, u128_sum, u128::MAX);
+int_sum_spec!(usize, usize_sum, usize::MAX);
+int_sum_spec!(i8, i8_sum, i8::MIN, i8::MAX);
+int_sum_spec!(i16, i16_sum, i16::MIN, i16::MAX);
+int_sum_spec!(i32, i32_sum, i32::MIN, i32::MAX);
+int_sum_spec!(i64, i64_sum, i64::MIN, i64::MAX);
+int_sum_spec!(i128, i128_sum, i128::MIN, i128::MAX);
+int_sum_spec!(isize, isize_sum, isize::MIN, isize::MAX);
