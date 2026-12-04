@@ -85,7 +85,8 @@ fn place_root_local(place: &Place) -> Option<&VarIdent> {
         | PlaceX::Index(p, _, _, _)
         | PlaceX::WithExpr(_, p)
         | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_root_local(p),
-        PlaceX::Temporary(_) => None,
+        // The pointee of a raw pointer is not part of the local
+        PlaceX::Temporary(_) | PlaceX::DerefRaw(..) => None,
     }
 }
 
