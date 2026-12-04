@@ -2097,3 +2097,608 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
+
+// The hidden type of a function whose body is not in VIR may be another function's opaque type:
+// its impls are that function's hidden type's, and no call in VIR leads to them
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_chain_exec_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            fn f(&self) -> u8;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        // Runs forever: A::f calls itself through mk2's opaque value, whose hidden type is mk's
+        impl T1 for A {
+            fn f(&self) -> u8 {
+                let r = mk2();
+                r.f()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_generic_exec_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            fn f(&self) -> u8;
+        }
+
+        pub struct A;
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            fn f(&self) -> u8 {
+                self.0.f()
+            }
+        }
+
+        // W<X>: T1 needs X: T1, which wrap's callers supply
+        pub fn wrap<X: T1>(x: X) -> impl T1 {
+            W(x)
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            wrap(A)
+        }
+
+        impl T1 for A {
+            fn f(&self) -> u8 {
+                let r = mk2();
+                r.f()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_closure_clone_fail verus_code! {
+        use vstd::prelude::*;
+        pub struct U {
+            pub x: u8,
+        }
+
+        pub fn mk() -> impl Clone {
+            U { x: 3 }
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl Fn() -> u8 + Clone {
+            let u = mk();
+            move || {
+                let _v = &u;
+                3
+            }
+        }
+
+        // Runs forever: cloning the closure clones the U it captures
+        impl Clone for U {
+            fn clone(&self) -> (r: Self) {
+                let c = mk2();
+                let _d = c.clone();
+                U { x: self.x }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_no_cycle_external_body_exec_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            fn f(&self) -> u8;
+        }
+
+        pub struct A;
+
+        impl T1 for A {
+            fn f(&self) -> u8 {
+                3
+            }
+        }
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            fn f(&self) -> u8 {
+                self.0.f()
+            }
+        }
+
+        pub fn wrap<X: T1>(x: X) -> impl T1 {
+            W(x)
+        }
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        #[verifier::external_body]
+        pub fn mk3() -> impl T1 {
+            wrap(mk2())
+        }
+
+        #[verifier::external]
+        pub fn mk4() -> impl T1 {
+            wrap(mk())
+        }
+
+        pub assume_specification[ mk4 ]() -> impl T1;
+
+        #[verifier::external_body]
+        pub fn mk5() -> impl Iterator<Item = impl T1> {
+            std::iter::once(mk3())
+        }
+
+        #[verifier::external_body]
+        pub async fn mk6() -> impl T1 {
+            mk3()
+        }
+
+        pub struct B;
+
+        // B's impl uses mk2 .. mk6, whose hidden types do not use B's impl
+        impl T1 for B {
+            fn f(&self) -> u8 {
+                let _a = mk2().f();
+                let _b = mk3().f();
+                let _c = mk4().f();
+                let _i = mk5();
+                let _fut = mk6();
+                0
+            }
+        }
+    } => Ok(())
+}
+
+// The same in proof code, which gets the opaque value through the function item
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_chain_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_assume_specification_chain_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        pub assume_specification[ mk2 ]() -> impl T1;
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_generic_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            proof fn f(&self) {
+                self.0.f();
+            }
+        }
+
+        // W<X>: T1 needs X: T1, which wrap's callers supply
+        pub fn wrap<X: T1>(x: X) -> impl T1 {
+            W(x)
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            wrap(A)
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_external_fn_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        // not in VIR at all
+        #[verifier::external]
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_nested_arg_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub struct W<X>(pub X);
+
+        impl<X: T1> T1 for W<X> {
+            proof fn f(&self) {
+                self.0.f();
+            }
+        }
+
+        pub fn wrap<X: T1>(x: X) -> impl T1 {
+            W(x)
+        }
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        // wrap's opaque type, instantiated with mk's
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            wrap(mk())
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_two_level_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        #[verifier::external_body]
+        pub fn mk1() -> impl T1 {
+            mk()
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk1()
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_projection_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub struct Caller<F>(pub F);
+
+        impl<F, R> T1 for Caller<F> where F: Fn() -> R, R: T1 {
+            proof fn f(&self) {
+                let r: R = vstd::pervasive::arbitrary();
+                r.f();
+            }
+        }
+
+        #[verifier::external]
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        // Caller<mk>: T1 needs R: T1 for R = <mk as FnOnce<()>>::Output, mk's opaque type
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            Caller(mk)
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_async_fail verus_code! {
+        use vstd::prelude::*;
+        use vstd::future::FutureSpec;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        // the future's output is an opaque type, whose hidden type is mk's
+        #[verifier::external_body]
+        pub async fn mk2() -> impl T1 {
+            mk()
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let fut = choose |fut| call_ensures(mk2, (), fut);
+            let r = fut@;
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_assoc_binding_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        // the Item opaque type's hidden type, <Once<mk's opaque type> as Iterator>::Item, is mk's
+        #[verifier::external_body]
+        pub fn mk2() -> impl Iterator<Item = impl T1> {
+            std::iter::once(mk())
+        }
+
+        pub uninterp spec fn item_of<I: Iterator>(i: I) -> I::Item;
+
+        pub proof fn g()
+            ensures false,
+        {
+            let i = choose |i| call_ensures(mk2, (), i);
+            let r = item_of(i);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_external_body_generic_identity_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct A;
+
+        pub fn mk() -> impl T1 {
+            A
+        }
+
+        // id's hidden type is its type parameter, instantiated with mk's opaque type
+        pub fn id<X: T1>(x: X) -> impl T1 {
+            x
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            id(mk())
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+
+        impl T1 for A {
+            proof fn f(&self) {
+                g();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_opaque_type_impl_cycle_self_dictionary_fail verus_code! {
+        use vstd::prelude::*;
+        pub trait T1 {
+            proof fn f(&self)
+                ensures false;
+        }
+
+        pub struct Caller<F>(pub F);
+
+        impl<F, R> T1 for Caller<F> where F: Fn() -> R, R: T1 {
+            proof fn f(&self) {
+                let r: R = vstd::pervasive::arbitrary();
+                r.f();
+            }
+        }
+
+        // mk's T1 dictionary is Caller's impl applied to mk's T1 dictionary itself (R is mk's
+        // opaque type), so Caller<mk>::f calls itself
+        pub fn mk() -> impl T1 {
+            Caller(mk)
+        }
+
+        #[verifier::external_body]
+        pub fn mk2() -> impl T1 {
+            mk()
+        }
+
+        pub proof fn g()
+            ensures false,
+        {
+            let r = choose |r| call_ensures(mk2, (), r);
+            r.f();
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cyclic")
+}

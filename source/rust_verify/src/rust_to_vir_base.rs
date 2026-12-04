@@ -339,10 +339,78 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
     )
 }
 
+/// `value` with each opaque type replaced by its hidden type, recursively, and with projections
+/// normalized where they can be (a projection may normalize to an opaque type, e.g.,
+/// `<fn item as FnOnce<()>>::Output`), for the bounds that a hidden type meets: a value of
+/// another function's opaque type in it carries that function's hidden type's impls, also when
+/// the function is generic, of another crate, or not in VIR, or when the body that uses the
+/// function is not in VIR (see hidden_type_impl_paths). A local opaque type's hidden type is the
+/// one rustc's typeck fixes, as in opaque_def_to_vir (rustc's `type_of` would run mir_borrowck,
+/// which needs Verus's erasure); another crate's comes from its metadata.
+fn reveal_opaque_types<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    value: T,
+    span: Span,
+) -> Result<T, VirErr> {
+    struct Reveal<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        typing_env: TypingEnv<'tcx>,
+        depth: usize,
+    }
+    impl<'tcx> rustc_middle::ty::FallibleTypeFolder<TyCtxt<'tcx>> for Reveal<'tcx> {
+        type Error = ();
+        fn cx(&self) -> TyCtxt<'tcx> {
+            self.tcx
+        }
+        fn try_fold_ty(
+            &mut self,
+            ty: rustc_middle::ty::Ty<'tcx>,
+        ) -> Result<rustc_middle::ty::Ty<'tcx>, ()> {
+            let ty = ty.try_super_fold_with(self)?;
+            let TyKind::Alias(_, al) = ty.kind() else { return Ok(ty) };
+            let revealed = match al.kind {
+                AliasTyKind::Opaque { def_id } => {
+                    let hidden_ty = match def_id.as_local() {
+                        Some(local_id) => self.tcx.type_of_opaque_hir_typeck(local_id),
+                        None => self.tcx.type_of(def_id),
+                    };
+                    let hidden_ty = hidden_ty.instantiate(self.tcx, al.args).skip_norm_wip();
+                    self.tcx.erase_and_anonymize_regions(hidden_ty)
+                }
+                _ if ty.has_escaping_bound_vars() => return Ok(ty),
+                _ => match self.tcx.try_normalize_erasing_regions(
+                    self.typing_env,
+                    rustc_middle::ty::Unnormalized::new_wip(ty),
+                ) {
+                    Ok(normalized) if normalized != ty => normalized,
+                    _ => return Ok(ty),
+                },
+            };
+            // rustc rejects an opaque type whose hidden type contains it (E0720), but not one
+            // that reaches itself through a projection
+            if self.depth >= 64 {
+                return Err(());
+            }
+            self.depth += 1;
+            let revealed = revealed.try_fold_with(self);
+            self.depth -= 1;
+            revealed
+        }
+    }
+    value.try_fold_with(&mut Reveal { tcx, typing_env, depth: 0 }).map_err(|()| {
+        crate::util::err_span_bare(
+            span,
+            "Verus cannot expand the hidden type of this `impl Trait`: it does not terminate",
+        )
+    })
+}
+
 /// get_impl_paths_for_clauses, also for the bounds that a hidden type meets (`hidden_type`, see
-/// hidden_type_impl_paths), where auto-trait bounds are skipped, the builtin Clone impls of
-/// closures, function items and function pointers and the builtin Future impls of async fns'
-/// futures are accepted too, and a bound whose impl cannot be selected is an error
+/// hidden_type_impl_paths), where opaque types are revealed (reveal_opaque_types), auto-trait
+/// bounds are skipped, the builtin Clone impls of closures, function items and function pointers
+/// and the builtin Future impls of async fns' futures are accepted too, and a bound whose impl
+/// cannot be selected is an error
 fn impl_paths_for_clauses<'tcx>(
     tcx: TyCtxt<'tcx>,
     verus_items: &crate::verus_items::VerusItems,
@@ -380,6 +448,11 @@ fn impl_paths_for_clauses<'tcx>(
         if let ClauseKind::Trait(_) = inst_pred.kind().skip_binder() {
             let inst_pred_kind = inst_pred.kind().skip_binder();
             let inst_pred_kind = clean_all_escaping_bound_vars(tcx, inst_pred_kind, param_env_src);
+            let inst_pred_kind = if hidden_type {
+                reveal_opaque_types(tcx, typing_env, inst_pred_kind, span)?
+            } else {
+                inst_pred_kind
+            };
 
             let trait_refs = if let ClauseKind::Trait(tp) = &inst_pred_kind {
                 tp.trait_ref
@@ -2432,43 +2505,24 @@ pub(crate) struct HiddenTypes {
     pub(crate) impl_paths: Vec<ImplPath>,
 }
 
-/// The impls by which `hidden_ty`, the hidden type of the opaque type `alias_def_id` defined by
-/// `fn_def_id`, satisfies the opaque type's `bounds` (instantiated as in the function's signature),
-/// selected in the function's typing environment (which does not reveal opaque types), as Rust's
-/// check_opaque_meets_bounds proves them. Bounds that hold through the function's own bounds
-/// (a type parameter's impl) add nothing here: the function's callers supply those impls.
-/// Auto-trait bounds are left out (see impl_paths_for_clauses).
+/// The impls by which the hidden type of an opaque type defined by `fn_def_id` satisfies the
+/// opaque type's `bounds` (instantiated as in the function's signature), selected in the
+/// function's typing environment, as Rust's check_opaque_meets_bounds proves them, but with every
+/// opaque type in them (the opaque type itself, and another function's, also through generic
+/// arguments and nested impls' bounds) replaced by its hidden type, recursively
+/// (reveal_opaque_types): the impls of a value of another opaque type are the impls of its hidden
+/// type, and need not be reachable through any call in VIR (the function's body may be
+/// external_body, or external with an assume_specification). Bounds that hold through the
+/// function's own bounds (a type parameter's impl) add nothing here: the function's callers
+/// supply those impls. Auto-trait bounds are left out (see impl_paths_for_clauses).
 fn hidden_type_impl_paths<'tcx>(
     ctxt: &Context<'tcx>,
     fn_def_id: DefId,
-    alias_def_id: DefId,
     bounds: rustc_middle::ty::Clauses<'tcx>,
-    hidden_ty: rustc_middle::ty::Ty<'tcx>,
     span: Span,
 ) -> Result<vir::ast::ImplPaths, VirErr> {
-    struct RevealOpaque<'tcx> {
-        tcx: TyCtxt<'tcx>,
-        alias_def_id: DefId,
-        hidden_ty: rustc_middle::ty::Ty<'tcx>,
-    }
-    impl<'tcx> TypeFolder<TyCtxt<'tcx>> for RevealOpaque<'tcx> {
-        fn cx(&self) -> TyCtxt<'tcx> {
-            self.tcx
-        }
-        fn fold_ty(&mut self, ty: rustc_middle::ty::Ty<'tcx>) -> rustc_middle::ty::Ty<'tcx> {
-            match ty.kind() {
-                TyKind::Alias(_, al) if al.kind.try_to_opaque() == Some(self.alias_def_id) => {
-                    self.hidden_ty
-                }
-                _ => ty.super_fold_with(self),
-            }
-        }
-    }
-    let tcx = ctxt.tcx;
-    let hidden_ty = tcx.erase_and_anonymize_regions(hidden_ty);
-    let mut reveal = RevealOpaque { tcx, alias_def_id, hidden_ty };
-    let clauses = bounds.iter().map(|c| (None, c.fold_with(&mut reveal))).collect();
-    impl_paths_for_clauses(tcx, &ctxt.verus_items, fn_def_id, clauses, None, span, true)
+    let clauses = bounds.iter().map(|c| (None, c)).collect();
+    impl_paths_for_clauses(ctxt.tcx, &ctxt.verus_items, fn_def_id, clauses, None, span, true)
 }
 
 pub(crate) fn opaque_def_to_vir<'tcx>(
@@ -2743,14 +2797,8 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                     .type_of_opaque_hir_typeck(alias_def_id.expect_local())
                     .instantiate(ctxt.tcx, al_ty.args)
                     .skip_norm_wip();
-                let impl_paths = hidden_type_impl_paths(
-                    ctxt,
-                    *fn_def_id,
-                    alias_def_id,
-                    instantiated_bounds,
-                    hidden_ty,
-                    span,
-                )?;
+                let impl_paths =
+                    hidden_type_impl_paths(ctxt, *fn_def_id, instantiated_bounds, span)?;
                 hidden_type_eqs.impl_paths.extend(impl_paths.iter().cloned());
                 if let Ok(hidden_typ) = mid_ty_to_vir(
                     ctxt.tcx,
