@@ -108,15 +108,32 @@ fn trait_impl_to_vir<'tcx>(
 
     let trait_ref = ctxt.tcx.impl_trait_ref(impl_def_id);
     let trait_did = trait_ref.skip_binder().def_id;
-    let impl_paths = crate::rust_to_vir_base::get_impl_paths(
+    let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
+    // Collect the impls that satisfy the trait's bounds (its supertraits and the other bounds on
+    // Self and on the trait's type parameters) for this impl.
+    // Leave out the trait's implicit `Self: Trait` bound, which this impl itself satisfies:
+    // it is not part of the impl's dictionary (see vir::recursive_types::check_traits).
+    // Any other use of this impl stays in the list. For example, with `trait T: U`,
+    // `impl<A: T> U for A`, and `impl T for S`, the impl of `U` for `S` needs `S: T`, which is
+    // this impl, so the dictionary for `S: T` contains itself;
+    // vir::recursive_types::add_trait_impl_to_graph reports this as a cycle.
+    let mut self_bound_impl_path = None;
+    let mut impl_paths = crate::rust_to_vir_base::get_impl_paths(
         ctxt.tcx,
         &ctxt.verus_items,
         impl_def_id,
         trait_did,
         trait_ref.skip_binder().args,
-        None,
+        Some((trait_did, &mut self_bound_impl_path)),
         span,
     )?;
+    match self_bound_impl_path {
+        Some(vir::ast::ImplPath::TraitImplPath(p)) if p == impl_path => {}
+        // We don't expect the `Self: Trait` bound to resolve to another impl,
+        // but if it does, keep that dependency
+        Some(p) => Arc::make_mut(&mut impl_paths).push(p),
+        None => {}
+    }
 
     // If we have `impl X for Z<A, B, C>` then the list of types is [X, A, B, C].
     // We keep this full list, with the first element being the Self type X
@@ -159,7 +176,6 @@ fn trait_impl_to_vir<'tcx>(
         impl_def_id,
         Some(&mut *ctxt.diagnostics.borrow_mut()),
     )?;
-    let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,

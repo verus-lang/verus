@@ -830,10 +830,13 @@ pub(crate) fn add_trait_impl_to_graph(
     call_graph.add_edge(trait_impl_src_node.clone(), src_node.clone());
     for imp in t.x.trait_typ_arg_impls.x.iter() {
         let imp_node = Node::TraitImpl(imp.clone());
-        if trait_impl_src_node != imp_node {
-            call_graph.add_edge(src_node.clone(), imp_node);
-            call_graph.add_edge(req_ens_src_node.clone(), Node::TraitReqEns(imp.clone(), true));
-        }
+        // trait_typ_arg_impls leaves out the trait's own `Self: T` bound
+        // (see rust_verify's trait_impl_to_vir), so if imp is this impl itself,
+        // this impl's dictionary is built from itself
+        // (e.g., `trait T: U`, `impl<A: T> U for A`, `impl T for S`);
+        // keep the edge, so that the cycle is reported.
+        call_graph.add_edge(src_node.clone(), imp_node);
+        call_graph.add_edge(req_ens_src_node.clone(), Node::TraitReqEns(imp.clone(), true));
     }
     // Add impl_T_for_* --> T
     call_graph.add_edge(src_node, Node::Trait(t.x.trait_path.clone()));
@@ -990,6 +993,14 @@ pub fn check_traits(krate: &Krate, ctx: &GlobalCtx) -> Result<(), VirErr> {
     //   - T --> U
     // This also ensures that whenever Self is used in f and g,
     // the dictionary a: Dictionary_U<Self> is available.
+    // The impl that satisfies the bound may itself need the subtrait:
+    //   trait T: U { ... }
+    //   impl<A: T> U for A { ... }
+    //   impl T for D { ... }
+    // Here, the a: Dictionary_U<D> field of Dictionary_T<D> is built from Dictionary_T<D>,
+    // so the dictionary would contain itself.
+    // add_trait_impl_to_graph reports this as a cycle D: T --> D: T,
+    // even if no method calls back through the dictionary.
 
     // To handle associated types, we pass each associated type in a trait as a separate parameter:
     //   trait T {
