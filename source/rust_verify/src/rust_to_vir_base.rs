@@ -237,20 +237,85 @@ pub(crate) fn fn_def_args<'tcx>(
     }
 }
 
+fn is_sizedness_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
+    let lang_items = tcx.lang_items();
+    Some(trait_def_id) == lang_items.sized_trait()
+        || Some(trait_def_id) == lang_items.meta_sized_trait()
+        || Some(trait_def_id) == lang_items.pointee_sized_trait()
+}
+
+/// Add the clauses implied by the supertraits of each trait bound (transitively).
+/// For example, for `trait T: U` and a bound `A: T`, add the bound `A: U`.
+/// Rust considers `A: U` implied by `A: T`, but we make all such bounds explicit in VIR,
+/// so that, e.g., `S<D>` for `struct S<A: T>` records the implementation of `U` for `D`
+/// in its impl_paths, not just the implementation of `T` for `D`.
+/// The original clauses come first, in their original order, followed by the implied clauses.
+/// Implied clauses that are already in `exclude` are omitted.
+fn elaborate_supertrait_clauses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    clauses: &[(Clause<'tcx>, Span)],
+    exclude: &[(Clause<'tcx>, Span)],
+) -> Vec<(Clause<'tcx>, Span)> {
+    let mut all: Vec<(Clause<'tcx>, Span)> = exclude.to_vec();
+    let n_exclude = all.len();
+    all.extend(clauses.iter().copied());
+    let mut idx = n_exclude;
+    while idx < all.len() {
+        let (clause, span) = all[idx];
+        idx += 1;
+        let bound_clause = clause.kind();
+        let ClauseKind::Trait(data) = bound_clause.skip_binder() else {
+            continue;
+        };
+        if data.polarity != rustc_middle::ty::ClausePolarity::Positive {
+            continue;
+        }
+        if is_sizedness_trait(tcx, data.def_id()) {
+            // Like rustc, don't elaborate Sized into MetaSized, etc.
+            continue;
+        }
+        let poly_trait_ref = bound_clause.rebind(data.trait_ref);
+        for (super_clause, super_span) in tcx.explicit_super_clauses_of(data.def_id()).skip_binder()
+        {
+            let child = super_clause.instantiate_supertrait(tcx, poly_trait_ref);
+            if all.iter().any(|(c, _)| *c == child) {
+                continue;
+            }
+            // Point to the original bound if possible.
+            // (Note: DUMMY_SP is used for the `Self: T` bound inside trait T)
+            let child_span = if span == rustc_span::DUMMY_SP { *super_span } else { span };
+            all.push((child, child_span));
+        }
+    }
+    all.split_off(n_exclude)
+}
+
+/// All clauses of def_id's ancestors (parents) and def_id itself, with implied supertrait bounds.
+/// Returns (ancestor clauses, own clauses), where own clauses are not duplicated in
+/// ancestor clauses (except for clauses that were explicitly written in def_id).
+pub(crate) fn elaborated_clauses_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+) -> (Vec<(Clause<'tcx>, Span)>, Vec<(Clause<'tcx>, Span)>) {
+    let preds = tcx.clauses_of(def_id);
+    let parent_clauses = if let Some(parent_id) = preds.parent {
+        let (mut ps, own) = elaborated_clauses_of(tcx, parent_id);
+        ps.extend(own);
+        ps
+    } else {
+        vec![]
+    };
+    let own = elaborate_supertrait_clauses(tcx, preds.clauses, &parent_clauses);
+    (parent_clauses, own)
+}
+
 fn instantiate_pred_clauses<'tcx>(
     tcx: TyCtxt<'tcx>,
     mut def_id: DefId,
     args: rustc_middle::ty::GenericArgsRef<'tcx>,
 ) -> Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)> {
-    // We could get the information directly like this:
-    let direct_clauses: Vec<Clause<'tcx>> = tcx
-        .clauses_of(def_id)
-        .instantiate(tcx, args)
-        .clauses
-        .into_iter()
-        .map(|c| c.skip_norm_wip())
-        .collect();
-    // but we need a little more information, so we manually reimplement some of instantiate here:
+    // We manually reimplement some of instantiate here, because we need a little more information
+    // and because we want to include implied supertrait bounds:
     let mut ancestors: Vec<DefId> = Vec::new();
     loop {
         ancestors.push(def_id);
@@ -262,9 +327,11 @@ fn instantiate_pred_clauses<'tcx>(
         }
     }
     let mut clauses: Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)> = Vec::new();
+    let mut ancestor_clauses: Vec<(Clause<'tcx>, Span)> = Vec::new();
     for def_id in ancestors.iter().rev() {
         let preds = tcx.clauses_of(*def_id);
-        for (clause, span) in preds.clauses {
+        let own_clauses = elaborate_supertrait_clauses(tcx, preds.clauses, &ancestor_clauses);
+        for (clause, span) in own_clauses.iter() {
             // This is based on GenericClauses.instantiate_into, which is close to what
             // we need but doesn't track the relation between the uninstantiated and
             // instantiated clauses.
@@ -294,9 +361,8 @@ fn instantiate_pred_clauses<'tcx>(
             };
             clauses.push((Some(clause_from), inst));
         }
+        ancestor_clauses.extend(own_clauses);
     }
-    // just in case, check that the results mach the direct version of instantiate:
-    assert!(direct_clauses == clauses.iter().map(|(_, c)| *c).collect::<Vec<_>>());
     clauses
 }
 
@@ -2149,9 +2215,9 @@ fn check_generics_bounds_main<'tcx>(
     let mut typ_params: Vec<(vir::ast::Ident, vir::ast::AcceptRecursiveType)> = Vec::new();
 
     // Process all trait bounds.
-    let predicates = tcx.clauses_of(def_id);
-    let bounds =
-        process_predicate_bounds(tcx, def_id, verus_items, predicates.clauses.iter(), generics)?;
+    // Include implied supertrait bounds (e.g. `A: U` for `A: T` where `trait T: U`)
+    let (_, predicates) = elaborated_clauses_of(tcx, def_id);
+    let bounds = process_predicate_bounds(tcx, def_id, verus_items, predicates.iter(), generics)?;
 
     // In traits, the first type param is Self. This is handled specially,
     // so we skip it here.

@@ -731,11 +731,16 @@ fn make_trait_decl<'tcx>(
     while typ_bounds.len() > methodx.typ_bounds.len() {
         // The syntax macro may add Sized bounds to spec_method so that Rust accepts the function.
         // Remove these added Sized bounds so that we can match the remaining bounds.
+        // (These need not be the last bounds, since implied supertrait bounds come after
+        // all the explicitly written bounds.)
         use vir::ast::{GenericBoundX, TraitId};
-        if let GenericBoundX::Trait(TraitId::Sizedness(vir::ast::Sizedness::Sized), _) =
-            &**typ_bounds.last().unwrap()
-        {
-            Arc::make_mut(&mut typ_bounds).pop();
+        let sized_pos = typ_bounds.iter().rposition(|b| {
+            matches!(&**b, GenericBoundX::Trait(TraitId::Sizedness(vir::ast::Sizedness::Sized), _))
+        });
+        if let Some(pos) = sized_pos {
+            Arc::make_mut(&mut typ_bounds).remove(pos);
+        } else {
+            break;
         }
     }
     if methodx.typ_params.len() != typ_params.len() {
