@@ -1,12 +1,13 @@
 use crate::ast::{
     AcceptRecursiveType, Datatype, Dt, FunctionKind, GenericBound, GenericBoundX, Ident, Idents,
-    ImplPath, Krate, Path, Trait, TraitId, Typ, TypX, VirErr,
+    ImplPath, Krate, Path, Primitive, Trait, TraitId, Typ, TypX, VirErr,
 };
 use crate::ast_util::{dt_as_friendly_rust_name, path_as_friendly_rust_name};
-use crate::context::{GlobalCtx, GraphBuilder};
+use crate::context::GlobalCtx;
 use crate::messages::{Span, error};
 use crate::recursion::Node;
 use crate::scc::Graph;
+use num_traits::Zero;
 use std::collections::{HashMap, HashSet};
 
 // To enable decreases clauses on datatypes while treating the datatypes as inhabited in specs,
@@ -55,7 +56,22 @@ fn check_well_founded_typ(
 ) -> bool {
     match &**typ {
         TypX::Bool | TypX::Int(_) | TypX::Real | TypX::Float(_) => true,
-        TypX::ConstInt(_) | TypX::ConstBool(_) | TypX::Primitive(_, _) => true,
+        TypX::ConstInt(_) | TypX::ConstBool(_) => true,
+        TypX::Primitive(Primitive::Array, typs) => {
+            // Only an empty array can be a base case without a well-founded element type.
+            // An unknown length may be nonzero, so it also requires checking the element type.
+            matches!(&*typs[1], TypX::ConstInt(n) if n.is_zero())
+                || check_well_founded_typ(
+                    datatypes,
+                    datatypes_well_founded,
+                    typ_param_accept,
+                    &typs[0],
+                )
+        }
+        TypX::Primitive(
+            Primitive::Slice | Primitive::StrSlice | Primitive::Ptr | Primitive::Global,
+            _,
+        ) => true,
         TypX::Boxed(_) | TypX::TypeId | TypX::Air(_) => {
             panic!("internal error: unexpected type in check_well_founded_typ")
         }
@@ -246,7 +262,7 @@ fn check_positive_uses(
                         return Err(error(
                             &local.span,
                             format!(
-                                "Type {} recursively uses type {} in a non-positive position",
+                                "type {} recursively uses type {} in a non-positive position",
                                 path_as_friendly_rust_name(&local.my_datatype),
                                 path_as_friendly_rust_name(path)
                             ),
@@ -285,7 +301,14 @@ fn check_positive_uses(
             Ok(())
         }
         TypX::Decorate(_, _, t) => check_positive_uses(datatype, global, local, polarity, t),
-        TypX::Primitive(_, ts) => {
+        TypX::Primitive(
+            Primitive::Array
+            | Primitive::Slice
+            | Primitive::StrSlice
+            | Primitive::Ptr
+            | Primitive::Global,
+            ts,
+        ) => {
             for t in ts.iter() {
                 check_positive_uses(datatype, global, local, polarity, t)?;
             }
@@ -303,7 +326,7 @@ fn check_positive_uses(
                 (true, _) => Err(error(
                     &local.span,
                     format!(
-                        "Type parameter {} of {} must be declared #[verifier::reject_recursive_types] to be used in a non-positive position",
+                        "type parameter {} of {} must be declared `#[verifier::reject_recursive_types]` to be used in a non-positive position",
                         x,
                         dt_as_friendly_rust_name(&datatype.x.name),
                     ),
@@ -363,6 +386,11 @@ pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) ->
     for tr in &krate.traits {
         let src_node = TypNode::Trait(tr.x.name.clone());
         type_graph.add_node(src_node.clone());
+        for bound in tr.x.typ_bounds.iter().chain(tr.x.assoc_typs_bounds.iter()) {
+            if let GenericBoundX::Trait(TraitId::Path(u_path), _) = &**bound {
+                type_graph.add_edge(src_node.clone(), TypNode::Trait(u_path.clone()));
+            }
+        }
         let mut visitor = WalkTypVisitorEnv { env: &mut (&mut type_graph, src_node), ft };
         visitor.visit_trait(tr).unwrap();
     }
@@ -598,10 +626,6 @@ fn scc_error(krate: &Krate, span_infos: &Vec<Span>, nodes: &Vec<Node>) -> VirErr
         assert!(nodes.len() == len);
     }
 
-    // Message can't accumulate span-less "help" strings, so we accumulate them here and stuff them
-    // into the help field at the end of the loop.
-    let help_accum = &mut String::new();
-
     for (i, node) in nodes.iter().enumerate() {
         let mut push = |span: Option<Span>, text: &str| {
             let msg = format!(
@@ -618,10 +642,12 @@ fn scc_error(krate: &Krate, span_infos: &Vec<Span>, nodes: &Vec<Node>) -> VirErr
                     err = err.secondary_label(&span, msg);
                 }
                 None => {
-                    *help_accum += &format!(
-                        "{} (note: line number info is missing, maybe due to a Verus bug)\n",
+                    // We have no span for this node, so emit the text as a "help" string instead.
+                    // (These are probably internal errors that should get fixed.)
+                    err = err.help(format!(
+                        "{} (note: line number info is missing, maybe due to a Verus bug)",
                         msg,
-                    );
+                    ));
                 }
             }
         };
@@ -694,12 +720,6 @@ fn scc_error(krate: &Krate, span_infos: &Vec<Span>, nodes: &Vec<Node>) -> VirErr
     // to primary; otherwise most of the Message output gets entirely omitted.
     err = err.ensure_primary_label();
 
-    // Emit the extra text for objects we had no span info for. (These
-    // are probably internal errors that should get fixed.)
-    if help_accum.len() > 0 {
-        err = err.help(&*help_accum);
-    }
-
     err
 }
 
@@ -745,7 +765,7 @@ pub(crate) fn suppress_bound_in_trait_decl(
     }
 }
 
-pub(crate) fn add_trait_type_edges(call_graph: &mut GraphBuilder<Node>, src: &Node, typ: &Typ) {
+pub(crate) fn add_trait_type_edges(call_graph: &mut Graph<Node>, src: &Node, typ: &Typ) {
     match &**typ {
         TypX::Dyn(dyn_t_path, _, _) => {
             call_graph.add_edge(src.clone(), Node::Trait(dyn_t_path.clone()));
@@ -754,7 +774,7 @@ pub(crate) fn add_trait_type_edges(call_graph: &mut GraphBuilder<Node>, src: &No
     }
 }
 
-pub(crate) fn add_trait_to_graph(call_graph: &mut GraphBuilder<Node>, trt: &Trait) {
+pub(crate) fn add_trait_to_graph(call_graph: &mut Graph<Node>, trt: &Trait) {
     // For
     //   trait T<...> where ...: U1(...), ..., ...: Un(...)
     // Add T --> U1, ..., T --> Un edges (see comments below for more details.)
@@ -762,7 +782,7 @@ pub(crate) fn add_trait_to_graph(call_graph: &mut GraphBuilder<Node>, trt: &Trai
     let t_node = Node::Trait(t_path.clone());
     for bound in trt.x.typ_bounds.iter().chain(trt.x.assoc_typs_bounds.iter()) {
         use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
-        let ft = &|call_graph: &mut GraphBuilder<Node>, t: &Typ| {
+        let ft = &|call_graph: &mut Graph<Node>, t: &Typ| {
             add_trait_type_edges(call_graph, &t_node, t);
             Ok(())
         };
@@ -779,20 +799,13 @@ pub(crate) fn add_trait_to_graph(call_graph: &mut GraphBuilder<Node>, trt: &Trai
                 continue;
             }
         };
-        let u_node = Node::Trait(u_path.clone());
-        if call_graph.replace_with.get(&t_node) == Some(&u_node) {
-            // We're merging the extension trait t_node into u_node,
-            // replacing t_node with u_node,
-            // so don't add a self edge from u_node to itself.
-            continue;
-        }
-        call_graph.add_edge(t_node.clone(), u_node);
+        call_graph.add_edge(t_node.clone(), Node::Trait(u_path.clone()));
     }
 }
 
 pub(crate) fn add_trait_impl_to_graph(
     span_infos: &mut Vec<Span>,
-    call_graph: &mut GraphBuilder<Node>,
+    call_graph: &mut Graph<Node>,
     t: &crate::ast::TraitImpl,
 ) {
     // For
@@ -801,7 +814,6 @@ pub(crate) fn add_trait_impl_to_graph(
     // Add necessary impl_T_for_* --> impl_Ui_for_* edges
     // This corresponds to instantiating the a: Dictionary_U<A> field in the comments below
     let trait_impl_src_node = Node::TraitImpl(ImplPath::TraitImplPath(t.x.impl_path.clone()));
-    let origin_trait_impl_src_node = call_graph.replace(trait_impl_src_node.clone());
     let req_ens_src_node = Node::TraitReqEns(ImplPath::TraitImplPath(t.x.impl_path.clone()), false);
     let src_node = new_span_info_node(
         span_infos,
@@ -818,13 +830,36 @@ pub(crate) fn add_trait_impl_to_graph(
     call_graph.add_edge(trait_impl_src_node.clone(), src_node.clone());
     for imp in t.x.trait_typ_arg_impls.x.iter() {
         let imp_node = Node::TraitImpl(imp.clone());
-        if trait_impl_src_node != imp_node && origin_trait_impl_src_node != imp_node {
+        if trait_impl_src_node != imp_node {
             call_graph.add_edge(src_node.clone(), imp_node);
             call_graph.add_edge(req_ens_src_node.clone(), Node::TraitReqEns(imp.clone(), true));
         }
     }
     // Add impl_T_for_* --> T
     call_graph.add_edge(src_node, Node::Trait(t.x.trait_path.clone()));
+}
+
+pub(crate) fn add_assoc_type_impl_to_graph(
+    span_infos: &mut Vec<Span>,
+    call_graph: &mut Graph<Node>,
+    a: &crate::ast::AssocTypeImpl,
+) {
+    let impl_path = ImplPath::TraitImplPath(a.x.impl_path.clone());
+    let src_node = new_span_info_node(
+        span_infos,
+        a.span.clone(),
+        ": associated type definition, which may depend on other trait implementations \
+            to satisfy type bounds"
+            .to_string(),
+    );
+    call_graph.add_edge(Node::TraitImpl(impl_path.clone()), src_node.clone());
+    for imp in a.x.impl_paths.iter() {
+        call_graph.add_edge(src_node.clone(), Node::TraitImpl(imp.clone()));
+        call_graph.add_edge(
+            Node::TraitReqEns(impl_path.clone(), false),
+            Node::TraitReqEns(imp.clone(), true),
+        );
+    }
 }
 
 // Check for cycles in traits

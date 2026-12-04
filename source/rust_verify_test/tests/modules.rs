@@ -5,7 +5,6 @@ use common::*;
 
 const M1: &str = verus_code_str! {
     mod M1 {
-        #[derive(PartialEq, Eq)]
         pub struct Car {
             pub four_doors: bool,
         }
@@ -45,7 +44,6 @@ test_verify_one_file! {
 
 const M1_OPAQUE: &str = verus_code_str! {
     mod M1 {
-        #[derive(PartialEq, Eq)]
         pub struct Car {
             pub four_doors: bool,
         }
@@ -91,7 +89,6 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_mod_adt_no_verify verus_code! {
         #[verifier(external_body)] /* vattr */
-        #[derive(PartialEq, Eq)]
         pub struct Car {
             pub four_doors: bool,
         }
@@ -150,7 +147,7 @@ test_verify_one_file! {
                 crate::M1::g();
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "in 'requires' clause of public function, cannot refer to private function")
+    } => Err(err) => assert_vir_error_msg(err, "in `requires` clause of public function, cannot refer to private function")
 }
 
 test_verify_one_file! {
@@ -179,7 +176,7 @@ test_verify_one_file! {
     #[test] main_proof_fail verus_code! {
         pub proof fn main() {
         }
-    } => Err(err) => assert_vir_error_msg(err, "`main` function should be #[verifier::exec]")
+    } => Err(err) => assert_vir_error_msg(err, "`main` function must be `exec`")
 }
 
 test_verify_one_file! {
@@ -187,7 +184,7 @@ test_verify_one_file! {
         pub closed spec fn main() {
             ()
         }
-    } => Err(err) => assert_vir_error_msg(err, "`main` function should be #[verifier::exec]")
+    } => Err(err) => assert_vir_error_msg(err, "`main` function must be `exec`")
 }
 
 test_verify_one_file! {
@@ -313,7 +310,7 @@ test_verify_one_file! {
                 }
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "the function body is declared 'open' to a wider scope than the function itself")
+    } => Err(err) => assert_vir_error_msg(err, "the function body is declared `open` to a wider scope than the function itself")
 }
 
 test_verify_one_file! {

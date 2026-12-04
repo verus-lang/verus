@@ -128,7 +128,7 @@ test_verify_one_file! {
             #[verifier::prophetic]
             spec fn f(&self) -> bool { self.value() }
         }
-    } => Err(err) => assert_vir_error_msg(err, "implementation of trait function cannot be marked prophetic if the trait function is not")
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot be marked prophetic if the trait method is not")
 }
 
 test_verify_one_file! {
@@ -217,7 +217,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] calls_requires_ensures PROPH.to_string() + verus_code_str! {
+    #[test] calls_requires_is_prophetic PROPH.to_string() + verus_code_str! {
         fn freq(tracked t: Prophecy<bool>)
             requires t.value() == false,
         { }
@@ -230,12 +230,16 @@ test_verify_one_file! {
             let b = call_requires(freq, (t,));
             t.resolve(b);
 
-            assert(false); // FAILS
+            assert(false);
         }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for argument to proof-mode function with tracked parameters")
+}
 
-        fn fens(tracked t: Prophecy<bool>)
-            ensures t.value() == false,
-        { assume(false); }
+test_verify_one_file! {
+    #[test] calls_ensures_is_prophetic PROPH.to_string() + verus_code_str! {
+        fn freq(tracked t: Prophecy<bool>)
+            requires t.value() == false,
+        { }
 
         proof fn test_ens(tracked t: Prophecy<bool>)
             requires t.may_resolve(),
@@ -245,9 +249,13 @@ test_verify_one_file! {
             let b = call_ensures(freq, (t,), ());
             t.resolve(b);
 
-            assert(false); // FAILS
+            assert(false);
         }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for argument to proof-mode function with tracked parameters")
+}
 
+test_verify_one_file! {
+    #[test] calls_requires_closure_is_prophetic PROPH.to_string() + verus_code_str! {
         fn test_req_closure(Tracked(t): Tracked<Prophecy<bool>>)
             requires t.may_resolve(),
         {
@@ -261,10 +269,14 @@ test_verify_one_file! {
                 let b = call_requires(clos, (t,));
                 t.resolve(b);
 
-                assert(false); // FAILS
+                assert(false);
             }
         }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for argument to proof-mode function with tracked parameters")
+}
 
+test_verify_one_file! {
+    #[test] calls_ensures_closure_is_prophetic PROPH.to_string() + verus_code_str! {
         fn test_ens_closure(tracked t: Prophecy<bool>)
             requires t.may_resolve(),
         {
@@ -278,10 +290,10 @@ test_verify_one_file! {
                 let b = call_ensures(clos, (t,), ());
                 t.resolve(b);
 
-                assert(false); // FAILS
+                assert(false);
             }
         }
-    } => Err(err) => assert_fails(err, 4)
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for argument to proof-mode function with tracked parameters")
 }
 
 test_verify_one_file! {
@@ -294,7 +306,7 @@ test_verify_one_file! {
         {
             test();
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'decreases' clause")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `decreases` clause")
 }
 
 test_verify_one_file! {
@@ -307,7 +319,7 @@ test_verify_one_file! {
         {
             test();
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'decreases' clause")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `decreases` clause")
 }
 
 test_verify_one_file! {
@@ -322,7 +334,7 @@ test_verify_one_file! {
             {
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'decreases' clause")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `decreases` clause")
 }
 
 test_verify_one_file! {
@@ -346,7 +358,7 @@ test_verify_one_file! {
             let x = proph();
             let tracked y = Ghost(x);
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'Ghost' wrapper")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }
 
 test_verify_one_file! {
@@ -358,7 +370,7 @@ test_verify_one_file! {
             let ghost x = proph();
             let y = Ghost(x);
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'Ghost' wrapper")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }
 
 test_verify_one_file! {
@@ -371,7 +383,7 @@ test_verify_one_file! {
             let ghost x = false;
             let y = Ghost(x);
         }
-    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for 'Ghost' wrapper")
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }
 
 test_verify_one_file! {
@@ -548,8 +560,7 @@ test_verify_one_file! {
             while proph() {
             }
         }
-    //} => Err(err) => assert_vir_error_msg(err, "loop cannot occur in prophecy-conditional context")
-    } => Err(err) => assert_vir_error_msg(err, "cannot use while in proof or spec mode")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_verify_one_file! {
@@ -564,8 +575,7 @@ test_verify_one_file! {
                 if proph() { break; }
             }
         }
-    //} => Err(err) => assert_vir_error_msg(err, "loop cannot occur in prophecy-conditional context")
-    } => Err(err) => assert_vir_error_msg(err, "cannot use while in proof or spec mode")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_verify_one_file! {
@@ -580,8 +590,7 @@ test_verify_one_file! {
                 if proph() { continue; }
             }
         }
-    //} => Err(err) => assert_vir_error_msg(err, "loop cannot occur in prophecy-conditional context")
-    } => Err(err) => assert_vir_error_msg(err, "cannot use while in proof or spec mode")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_verify_one_file! {
@@ -600,7 +609,7 @@ test_verify_one_file! {
                 let A::B = a else { never(); };
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "The verifier does not yet support the following Rust feature: let-else in spec/proof")
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support let-else in spec or proof")
 }
 
 test_verify_one_file! {
@@ -622,7 +631,7 @@ test_verify_one_file! {
                 let A::B = a else { never(); };
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "let-else only work in exec mode")
+    } => Err(err) => assert_vir_error_msg(err, "let-else only works in exec mode")
 }
 
 test_verify_one_file! {
@@ -855,5 +864,79 @@ test_verify_one_file! {
             g() // returning g() should fail, because the result of calling g() is a prophetic int, not an unrestricted int
         }
     //} => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for body of non-prophetic spec function")
-    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it as mode 'exec'")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it has mode `exec`")
+}
+
+test_verify_one_file! {
+    #[test] proph_const verus_code! {
+        #[verifier::prophetic]
+        uninterp spec fn foo() -> int;
+
+        #[verifier::prophetic]
+        spec const FOO: int = foo();
+
+        proof fn pfn<A>(tracked a: A, s: int) { }
+
+        proof fn test() {
+            pfn(false, FOO);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for argument to proof-mode function with tracked parameters")
+}
+
+test_verify_one_file! {
+    #[test] proph_const2 verus_code! {
+        #[verifier::prophetic]
+        uninterp spec fn foo() -> int;
+
+        spec const FOO: int = foo();
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for body of non-prophetic spec function")
+}
+
+test_verify_one_file! {
+    #[test] proof_block_prophetic_condition_ok PROPH.to_string() + verus_code_str! {
+        fn test(Tracked(t): Tracked<Prophecy<bool>>) {
+            proof {
+                if t.value() {
+                    assert(t.value());
+                }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] proof_block_prophetic_condition_tracked_call_fail PROPH.to_string() + verus_code_str! {
+        fn test(Tracked(t): Tracked<Prophecy<bool>>, Tracked(u): Tracked<Prophecy<bool>>)
+            requires u.may_resolve(),
+        {
+            let tracked mut u = u;
+            proof {
+                if t.value() {
+                    u.resolve(true);
+                }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "call to proof-mode function with tracked parameters cannot occur in prophecy-conditional context")
+}
+
+test_verify_one_file! {
+    #[test] proof_block_prophetic_condition_assign_fail PROPH.to_string() + verus_code_str! {
+        fn test(Tracked(t): Tracked<Prophecy<bool>>) {
+            let ghost mut x: bool = false;
+            proof {
+                if t.value() {
+                    x = true;
+                }
+            }
+            let ghost y: bool = x;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "assignment to non-prophetic location cannot occur in prophecy-conditional context")
+}
+
+test_verify_one_file! {
+    #[test] ghost_wrapper_non_unit_prophetic_fail PROPH.to_string() + verus_code_str! {
+        fn test(Tracked(t): Tracked<Prophecy<bool>>) -> Ghost<bool> {
+            Ghost(t.value())
+        }
+    } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }

@@ -17,6 +17,36 @@ use super::super::prelude::*;
 
 verus! {
 
+#[verifier::inline]
+#[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_div")]
+pub open spec fn rust_div(a: int, b: int) -> int
+    recommends
+        b != 0,
+{
+    if a == 0 {
+        0
+    } else if a > 0 {
+        a / b
+    } else {
+        -((-a) / b)
+    }
+}
+
+#[verifier::inline]
+#[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_rem")]
+pub open spec fn rust_rem(a: int, b: int) -> int
+    recommends
+        b != 0,
+{
+    if a == 0 {
+        0
+    } else if a > 0 {
+        a % b
+    } else {
+        -((-a) % b)
+    }
+}
+
 #[allow(unused_imports)]
 #[cfg(verus_keep_ghost)]
 use super::super::arithmetic::internals::div_internals::{
@@ -499,6 +529,7 @@ pub broadcast proof fn lemma_fundamental_div_mod(x: int, d: int)
 
 /// Proof that dividing `x` by `c * d` is equivalent to first dividing
 /// `x` by `c` and then dividing the result by `d`.
+#[verifier::spinoff_prover]
 pub broadcast proof fn lemma_div_denominator(x: int, c: int, d: int)
     requires
         0 <= x,
@@ -719,6 +750,7 @@ pub broadcast proof fn lemma_div_multiples_vanish_quotient(x: int, a: int, d: in
 
 /// Proof that, since `a % d == 0` and `0 <= r < d`, we can conclude
 /// `a == d * (a + r) / d`.
+#[verifier::spinoff_prover]
 pub broadcast proof fn lemma_round_down(a: int, r: int, d: int)
     requires
         0 < d,
@@ -1415,6 +1447,26 @@ pub broadcast proof fn lemma_mul_mod_noop_general(x: int, y: int, m: int)
     lemma_mul_mod_noop_left(x, y, m);
     lemma_mul_mod_noop_right(x, y, m);
     lemma_mul_mod_noop_right(x % m, y, m);
+}
+
+/// Proof that if `x` is divisible by `m`, then `x * y` is divisible by `m`.
+pub broadcast proof fn lemma_mul_mod_equiv_zero(x: int, y: int, m: int)
+    requires
+        m > 0,
+        x % m == 0,
+    ensures
+        #[trigger] ((x * y) % m) == 0,
+{
+    assert((x % m) * y == 0);
+    calc! {
+        (==)
+        0; {}
+        ((x % m) * y) % m; {
+            broadcast use lemma_mul_mod_noop_left;
+
+        }
+        x * y % m;
+    }
 }
 
 /// Proof that modulo distributes over multiplication, provided you do
