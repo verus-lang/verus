@@ -1105,10 +1105,10 @@ impl<B: Base> EndianNat<B> {
 
 /***** Functions involving both little and big endian *****/
 
-/// The value of a digit `d` as an `int`.
+/// The value of a digit `d` satisfying the `Integer` trait bound as an `int`.
 // Used in closures instead of `d as int`:
 // since #2908, a closure returning `d as int` for a generic `d` loses the fact that the result is an `int`
-// (TODO: remove once fixed upstream).
+// (TODO: remove once fixed in verus).
 pub open spec fn digit_to_int<B: Integer>(d: B) -> int {
     d as int
 }
@@ -1126,6 +1126,8 @@ pub open spec fn to_big_from_digits<BIG, B>(n: Seq<B>) -> EndianNat<BIG> where
     EndianNat::<B>::to_big::<BIG>(EndianNat::<B>::new(endianness(), n.map(|i, d| digit_to_int(d))))
 }
 
+/// Proof that converting exactly one `BIG` digit's worth of `B` digits (`EndianNat::<B>::exp::<BIG>()` of them)
+/// gives a single `BIG` digit equal to the value of the `B` digits.
 pub proof fn to_big_from_digits_single<BIG, B>(n: Seq<B>) where
     BIG: BasePow2,
     B: CompatibleSmallerBaseFor<BIG> + Integer,
