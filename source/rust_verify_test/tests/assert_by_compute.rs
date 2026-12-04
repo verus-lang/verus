@@ -618,6 +618,31 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+// Opaque fns called through a spec const
+test_verify_one_file! {
+    #[test] fn_calls_cross_module_opaque_through_const verus_code! {
+        mod definitions {
+            use vstd::prelude::*;
+
+            #[verifier::opaque]
+            pub open spec fn double(i: int) -> int {
+                2 * i
+            }
+
+            pub spec const SIX: int = double(3);
+        }
+
+        mod caller {
+            use vstd::prelude::*;
+            use crate::definitions::SIX;
+
+            proof fn test() {
+                assert(SIX == 6) by (compute_only);
+            }
+        }
+    } => Ok(())
+}
+
 // A `by (compute_only)` assertion should only force-reveal the functions it actually
 // calls, not every spec fn in the module - an unrelated opaque fn stays opaque.
 test_verify_one_file! {
@@ -748,7 +773,6 @@ test_verify_one_file! {
             use vstd::prelude::*;
             use crate::definitions::{is_even, is_odd, unrelated};
 
-            #[verifier::exec_allows_no_decreases_clause]
             proof fn test_mutual_recursion_compute() {
                 assert(is_even(4)) by (compute_only);
                 assert(is_odd(7)) by (compute_only);

@@ -954,7 +954,7 @@ pub struct UsedBuiltins {
 //  - collect_monotyps: if true, return a Vec<MonoTyp>; otherwise, return None
 //    this should only be done post-simplification
 
-// Functions directly called (or fueled) by `e` - what the interpreter might need
+// Functions directly called by `e` - what the interpreter might need
 // bodies for if it evaluates `e` itself.
 fn direct_calls(e: &Expr, out: &mut HashSet<Fun>) {
     crate::ast_visitor::expr_visitor_check::<(), _>(e, &mut |_scope_map, e: &Expr| {
@@ -965,9 +965,6 @@ fn direct_calls(e: &Expr, out: &mut HashSet<Fun>) {
                     out.insert(resolved.clone());
                 }
             }
-            ExprX::Fuel(fueled_f, fuel, _) if *fuel > 0 => {
-                out.insert(fueled_f.clone());
-            }
             _ => {}
         }
         Ok(())
@@ -977,8 +974,11 @@ fn direct_calls(e: &Expr, out: &mut HashSet<Fun>) {
 
 // The interpreter ignores opaqueness entirely, so `assert(e) by (compute)` needs
 // the body of every function transitively called from `e`, regardless of reveal/fuel.
+// Bodies that pruning strips for other reasons (not visible, closed, not spec) are
+// never available to the interpreter, so the walk doesn't look inside them.
 fn functions_reachable_for_compute(
-    function_by_name: &HashMap<Fun, Function>,
+    function_by_name: &HashMap<&Fun, &Function>,
+    module: &Path,
     e: &Expr,
 ) -> HashSet<Fun> {
     let mut reached: HashSet<Fun> = HashSet::new();
@@ -989,7 +989,10 @@ fn functions_reachable_for_compute(
     while let Some(f) = worklist.pop() {
         if reached.insert(f.clone()) {
             if let Some(function) = function_by_name.get(&f) {
-                if let Some(body) = &function.x.body {
+                let keeps_body = is_visible_to(&function.x.visibility, module)
+                    && is_body_visible_to(&function.x.body_visibility, module)
+                    && function.x.mode == Mode::Spec;
+                if let (true, Some(body)) = (keeps_body, &function.x.body) {
                     let mut callees: HashSet<Fun> = HashSet::new();
                     direct_calls(body, &mut callees);
                     worklist.extend(callees);
@@ -1124,8 +1127,8 @@ pub fn prune_krate_for_module_or_krate(
         }
     }
 
-    let function_by_name: HashMap<Fun, Function> =
-        krate.functions.iter().map(|f| (f.x.name.clone(), f.clone())).collect();
+    // Built only when a root function contains `by (compute)`
+    let mut function_by_name: Option<HashMap<&Fun, &Function>> = None;
 
     // Collect all functions that our module reveals:
     let mut revealed_functions: HashSet<Fun> = HashSet::new();
@@ -1142,10 +1145,19 @@ pub fn prune_krate_for_module_or_krate(
                             }
                             ExprX::AssertCompute(computed, _) => {
                                 assert_by_compute = true;
-                                revealed_functions.extend(functions_reachable_for_compute(
-                                    &function_by_name,
-                                    computed,
-                                ));
+                                // Not just in the function's own bucket: its module's bucket
+                                // also lowers its body to SST, which runs the interpreter
+                                if let Some(module) = &module {
+                                    let function_by_name =
+                                        function_by_name.get_or_insert_with(|| {
+                                            krate.functions.iter().map(|f| (&f.x.name, f)).collect()
+                                        });
+                                    revealed_functions.extend(functions_reachable_for_compute(
+                                        function_by_name,
+                                        module,
+                                        computed,
+                                    ));
+                                }
                             }
                             _ => {}
                         }
