@@ -16,29 +16,6 @@ the rest are for later.
    (`exec_spec_verified.rs`'s `test_exec_spec_mem_contents` and `test_exec_spec_pptr_permissions`,
    and `exec_spec_unverified.rs`'s `test_exec_spec_unverified_misc_forms`;
    marked `TODO(raw-ptr-final)`).
-6. **Keep the unsafe-attributes workaround** (`rust_verify/src/attributes.rs`, `RUSTC_ATTRS_OK_TO_IGNORE`) **out of `main`.**
-   Since Rust 1.100, rustlib uses only `rustc_nonnull_optimization_guaranteed`
-   (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`);
-   so the workaround allows only that one
-   (`rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
-   Its replacement for `main` is PR 11 in `diff.md`: allow the attribute only in specific circumstances.
-7. **Bring `verify-rustlib` and rustlib in line with the opened PRs** (3, 4, 5, 6a–c, 7a–c and 10 stay as they are):
-   take each PR's version of its files
-   (for 7a: large discriminants are allowed when the crate declares a 64-bit `usize`, not whenever `--is-core` is set,
-   so rustlib's `AlignmentEnum` relies on its `global size_of usize == 8`), update the callers of 6b's and 6c's renamed and dropped functions
-   (both repos; listed in `diff.md` under PRs 8 and 9),
-   and fix rustlib's `grow_amortized` (`alloc/src/raw_vec/mod.rs`) for 6b's weaker `spec_from_from_spec`,
-   which now also requires `obeys_from_spec()`
-   (`FromSpecImpl<TryReserveErrorKind> for TryReserveError`'s is `closed`; making it `open` or adding a lemma is a spec change, so propose it first).
-   Details: `diff.md`, "Bring verify-rustlib in line with the opened PRs".
-   Also `pr-vstd-misc-lemmas`: its review (`f90e60a33`) renamed `utf8.rs`'s
-   `is_char_boundary_split` → `lemma_is_char_boundary_prefix` and `valid_utf8_subrange` → `lemma_valid_utf8_subrange`;
-   this branch's vstd still has the old names.
-   rustlib has no direct calls to either (as of 2026-12-01), but check its uses of `group_utf8_lib` and rebuild.
-9. **File a Verus issue for the closure-cast bug that `digit_to_int` works around** (`vstd/endian.rs`).
-   Since #2908, a closure that returns `d as int` for a generic `d: B` (`B: Integer`)
-   loses the fact that the result is an `int`, so `endian.rs` writes `|i, d| digit_to_int(d)` instead.
-   Link the issue from the TODO on `digit_to_int`, and remove `digit_to_int` once the bug is fixed.
 
 ### Later
 
@@ -60,7 +37,7 @@ the rest are for later.
     (`builtin_macros/src/syntax.rs`), so plain verification trusts it.
     Fix: compare it with `tcx.data_layout.pointer_size()` and reject a mismatch.
     Precedent: #3373 (Daniel, merged) already reads the target's width this way for `isize` discriminants.
-    With this fix, PR 7a's condition (a declared 64-bit `usize`) would match the target exactly.
+    With this fix, the condition of #3643 (PR 7a, merged) for large discriminants (a declared 64-bit `usize`) would match the target exactly.
     This changes main's behavior: tests like `test_set_to_32` (`rust_verify_test/tests/layout.rs`) declare 32 bits on a 64-bit host,
     and would need a 32-bit `--target` (and that target's std).
     Ask main's maintainers whether declaring a width other than the host's without `--target` is intended.
@@ -106,7 +83,7 @@ the rest are for later.
 16. **Rename `utf8.rs`'s lemmas to vstd's `lemma_` convention**
     (e.g. `valid_utf8_split`, `decode_utf8_split`, `encode_utf8_concat`, `char_is_scalar`, `is_char_boundary_iff_is_leading_byte`, `is_ascii_chars_concat`,
     and the private `encode_decode_width_*` helpers),
-    as `pr-vstd-misc-lemmas` already did for `lemma_is_char_boundary_prefix` and `lemma_valid_utf8_subrange`.
+    as #3614 (`pr-vstd-misc-lemmas`, merged) already did for `lemma_is_char_boundary_prefix` and `lemma_valid_utf8_subrange`.
     `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
     update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
     and keep `group_utf8_lib`'s members in step.
@@ -128,6 +105,10 @@ the rest are for later.
    For each one still built, add the spec in rustlib (verify it, or mark it `#[verus::trusted]`) and gate vstd's.
    Already gated during the Rust 1.100 update: `std_specs::{nonzero, bits, char, ptr}` (whole modules)
    and the `core::cmp::{min, max, min_by, max_by, min_by_key, max_by_key}` specs in `std_specs/cmp.rs`.
+   Gating `nonzero` broke `core_special_setup.rs`'s `test_is_core`:
+   `iter.rs`'s `advance_by` / `advance_back_by` specs use `NonZero`'s `View` (`e@`),
+   which only rustlib provides under `verus_verify_core`.
+   The test needs a `View for NonZero` (like its `Tracked` `Deref` impls), or the specs need another way to say it.
 20. **Fill the gaps left by the vstd specs gated out under `verus_verify_core`** (compared 2026-12-03, rustlib `update-1.100.0`).
     Nothing in rustlib contradicts vstd, but many gated vstd specs have no rustlib replacement,
     usually because the function is outside `verus!` in rustlib, so verified code can't call it.
@@ -218,14 +199,14 @@ the rest are for later.
     the last `k` entries for `next_code_point_reverse`, where `k` is the number of bytes consumed),
     as main's own `next` / `all` specs do.
     Needed only if `Chars::next` / `next_back` (`core/src/str/iter.rs`, outside `verus!`) get specs built on these.
-18. **Specify `array::IntoIter`** (not urgent: no verified caller needs it yet;
-    vstd's `std_specs/array.rs` declares it as the opaque `external_body` type `ExArrayIntoIter`, in main's vstd too).
-    Specify it there, as vstd does for Vec's `IntoIter` (`std_specs/vec.rs`):
-    an uninterpreted `array_into_iter_elts` for `peek` / `peek_back`,
-    `IteratorSpecImpl` / `DoubleEndedIteratorSpecImpl` (laws true, `produces()` all true),
-    and an `assume_specification` for `<[T; N] as IntoIterator>::into_iter`
-    (`remaining() == a@`, `decrease() is Some`), which also gives main's vstd `for` loops over arrays.
-    These are new trusted specs in main's vstd, to call out in the PR.
+18. **Finish specifying `array::IntoIter`** (not urgent: no verified caller needs it yet).
+    Main's #3648 (not yet on this branch) added most of it to `std_specs/array.rs`:
+    `ExArrayIntoIter`, an uninterpreted `array_into_iter_elts`, `IteratorSpecImpl` with `peek`,
+    and an `assume_specification` for `<[T; N] as IntoIterator>::into_iter`.
+    It conflicts with PR 10 (`pr-vstd-iter-specs`), which also declares `ExArrayIntoIter`
+    (with `reject_recursive_types(T)`; #3648 uses `accept_recursive_types(T)`):
+    merge main into PR 10 and drop PR 10's copy, then take #3648's version here.
+    Still missing: `DoubleEndedIteratorSpecImpl` (`peek_back`).
     Then `Iterator::next_chunk`'s `Err(e)` case can state `IteratorSpec::remaining(&e) == old(self).remaining()`
     (through an uninterpreted `next_chunk_err_post` outside the trait if Verus reports a cyclic dependency, as with `map_post`).
     Verifying `array::IntoIter`'s `next` / `next_back` (over `PolymorphicIter<[MaybeUninit<T>; N]>`) is a larger, separate task.
