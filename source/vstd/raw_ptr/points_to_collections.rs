@@ -35,12 +35,11 @@ pub tracked struct PointsToRaw {
 }
 
 impl PointsToRaw {
-    /// The domain is finite, and each byte permission is at its key's address,
+    /// Each byte permission is at its key's address,
     /// with this permission's provenance, and is `wf_basic`.
     #[verifier::type_invariant]
     spec fn inv(self) -> bool {
-        &&& self.bytes.dom().finite()
-        &&& forall|a: int| #[trigger]
+        forall|a: int| #[trigger]
             self.bytes.dom().contains(a) ==> {
                 &&& self.bytes[a].ptr()@.addr == a
                 &&& self.bytes[a].ptr()@.provenance == self.provenance@
