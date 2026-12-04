@@ -60,6 +60,24 @@ pub open spec fn nat_count_ones(n: nat) -> nat
     }
 }
 
+/// Proof that a number less than `2^k` has at most `k` 1 bits,
+/// and it has zero 1 bits if and only if it is 0.
+pub proof fn lemma_nat_count_ones_bound(n: nat, k: nat)
+    requires
+        n < pow2(k),
+    ensures
+        nat_count_ones(n) <= k,
+        n == 0 <==> nat_count_ones(n) == 0,
+    decreases n,
+{
+    if n != 0 {
+        lemma2_to64();
+        assert(k > 0);
+        lemma_pow2_unfold(k);
+        lemma_nat_count_ones_bound(n / 2, (k - 1) as nat);
+    }
+}
+
 /// Proof that a positive number has at least one 1 bit.
 pub proof fn lemma_nat_count_ones_pos(n: nat)
     requires
