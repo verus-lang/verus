@@ -53,12 +53,16 @@ fn strs(v: &[String]) -> Vec<&str> {
 }
 
 /// Insert each inferred specification into `code` at its function's signature. Handles
-/// only signatures of the form `fn name(...) -> T {` with no `{` before the body.
+/// only signatures of the form `fn name(...) -> T {` or `fn name<...>(...) -> T {` with no
+/// `{` before the body.
 fn paste(code: &str, functions: &[F]) -> String {
     let mut out = code.to_string();
     for f in functions.iter().filter(|f| f.status == "inferred") {
         let short = f.name.rsplit("::").next().unwrap();
-        let start = out.find(&format!("fn {}(", short)).expect("function in source");
+        let start = out
+            .find(&format!("fn {}(", short))
+            .or_else(|| out.find(&format!("fn {}<", short)))
+            .expect("function in source");
         let brace = start + out[start..].find('{').expect("function body");
         let mut sig = out[start..brace].trim_end().to_string();
         if let Some(ret_name) = &f.ret_name {
@@ -492,7 +496,7 @@ fn usize_bound() {
     // architecture, so Verus keeps it by name, where it replaces `u8::MAX` by 255.
     assert_eq!(
         get(&fs, "quadruple").returns.as_deref(),
-        Some("if a * 4 > usize::MAX { None } else { Some((a * 4) as usize) }")
+        Some("if a * 4 > usize::MAX { None::<usize> } else { Some::<usize>((a * 4) as usize) }")
     );
 }
 
@@ -651,6 +655,142 @@ fn trait_spec_functions() {
 }
 
 #[test]
+fn generic_functions() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Pair<A, B> { a: A, b: B }
+        enum Tree<T> { Leaf, Node(T) }
+        struct Buffer<T, const N: usize> { items: [T; N] }
+        fn pick<T>(a: T, b: T, first: bool) -> T { if first { a } else { b } }
+        impl<A, B> Pair<A, B> {
+            fn swap(self) -> Pair<B, A> { Pair { a: self.b, b: self.a } }
+            fn first(&self) -> &A { &self.a }
+        }
+        impl<T> Tree<T> {
+            fn value(&self) -> Option<&T> {
+                match self { Tree::Leaf => None, Tree::Node(t) => Some(t) }
+            }
+        }
+        impl<T, const N: usize> Buffer<T, N> {
+            fn capacity(&self) -> usize { N }
+        }
+    };
+    let fs = infer_and_round_trip("generic_functions", &code);
+    let returns = |name: &str| get(&fs, name).returns.clone().unwrap();
+    assert_eq!(returns("pick"), "if first { a } else { b }");
+    // A constructor of a generic type is written with its type arguments.
+    assert_eq!(returns("swap"), "(crate::Pair::<B, A> { a: self.b, b: self.a })");
+    // The field is borrowed where the function returns a reference.
+    assert_eq!(returns("first"), "&self.a");
+    assert_eq!(
+        returns("value"),
+        "if self is Leaf { None::<&T> } else { Some::<&T>(&self->Node_0) }"
+    );
+    // A const parameter used as a value.
+    assert_eq!(returns("capacity"), "N");
+}
+
+#[test]
+fn generic_result_types() {
+    let code = verus_code! {
+        extern crate alloc;
+        use vstd::prelude::*;
+        use alloc::rc::Rc;
+        struct Point { x: u8 }
+        pub open spec fn allowed<T>(t: T) -> bool { true }
+        fn any<T>(a: T) -> (r: T) ensures allowed(r) { a }
+        fn any_item<I: Iterator>(x: I::Item) -> (r: I::Item) ensures allowed(r) { x }
+        fn boxed(a: u8) -> (r: Box<Point>) ensures r.x <= a { Box::new(Point { x: a }) }
+        fn shared(a: u8) -> (r: Rc<Point>) ensures r.x <= a { Rc::new(Point { x: a }) }
+        fn calls_any<T>(a: T) -> T { any(a) }
+        fn calls_any_item<I: Iterator>(x: I::Item) -> I::Item { any_item::<I>(x) }
+        fn calls_boxed(a: u8) -> Box<Point> { boxed(a) }
+        fn calls_shared(a: u8) -> Rc<Point> { shared(a) }
+    };
+    let fs = infer_and_round_trip("generic_result_types", &code);
+    for (function, typ) in [
+        ("calls_any", "T"),
+        // An associated type names the trait, by its public path.
+        ("calls_any_item", "<I as core::iter::Iterator>::Item"),
+        ("calls_boxed", "Box<crate::Point>"),
+        ("calls_shared", "alloc::rc::Rc<crate::Point>"),
+    ] {
+        let ensures = &get(&fs, function).ensures;
+        assert!(ensures[0].starts_with(&format!("exists|r1: {}| ", typ)), "{}", ensures[0]);
+    }
+}
+
+#[test]
+fn tuple_elements() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Counter { len: u32 }
+        fn bounds(c: &Counter) -> (usize, Option<usize>) {
+            (c.len as usize, Some(c.len as usize))
+        }
+    };
+    let fs = infer_and_round_trip("tuple_elements", &code);
+    // Each element is cast to its type in the tuple, as is the argument of `Some`.
+    assert_eq!(
+        get(&fs, "bounds").returns.as_deref(),
+        Some("(c.len as usize, Some::<usize>(c.len as usize))")
+    );
+}
+
+#[test]
+fn function_values() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn apply<F: FnOnce() -> u8>(f: F) -> u8 { f() }
+        fn element(v: &[u8], i: usize) -> Option<&u8> { v.get(i) }
+    };
+    let fs = infer_and_round_trip("function_values", &code);
+    // Calling a function value is specified by the value's own precondition and postcondition.
+    let apply = get(&fs, "apply");
+    assert_eq!(strs(&apply.requires), ["call_requires(f, ())"]);
+    assert_eq!(strs(&apply.ensures), ["exists|r1: u8| call_ensures(f, (), r1) && ret == r1"]);
+    // vstd specifies `get` on a slice by the postcondition of the trait function it calls,
+    // which is written as a path.
+    assert_eq!(
+        strs(&get(&fs, "element").ensures),
+        [
+            "exists|r1: Option<&u8>| call_ensures(<usize as core::slice::SliceIndex<[u8]>>::get, (i, v), r1) && ret == r1"
+        ]
+    );
+}
+
+#[test]
+fn trait_bound_call() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn smaller<T: Ord>(a: T, b: T) -> bool { a < b }
+    };
+    // vstd specifies `<` on a type parameter through the trait's spec functions, without
+    // giving the result as one expression, so the inferred specification is quantified.
+    let (fs, pasted_result) = round_trip("trait_bound_call", &code);
+    let ensures = &get(&fs, "smaller").ensures[0];
+    assert!(
+        ensures
+            .contains("<T as vstd::std_specs::cmp::PartialOrdSpec<T>>::partial_cmp_spec(&a, &b)"),
+        "{}",
+        ensures
+    );
+    assert_rejected_only_for_triggers(pasted_result);
+}
+
+#[test]
+fn int_cast() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn tail(v: &[u8], n: usize) -> &[u8] { v.split_at(n).1 }
+    };
+    let fs = infer("int_cast", &code);
+    // vstd's specification of `split_at` casts its argument to `int`.
+    let ensures = &get(&fs, "tail").ensures[0];
+    assert!(ensures.contains("v@.subrange(n as int, v@.len() as int)"), "{}", ensures);
+}
+
+#[test]
 fn unsupported_functions() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -659,13 +799,21 @@ fn unsupported_functions() {
             while i < n invariant i <= n decreases n - i { i = i + 1; }
             i
         }
-        fn generic<T>(x: T) -> T { x }
+        pub trait Shape {
+            fn area(&self) -> u8;
+        }
+        struct Square { side: u8 }
+        impl Shape for Square {
+            fn area(&self) -> u8 { self.side * self.side }
+        }
     };
     let fs = infer("unsupported_functions", &code);
     let l = get(&fs, "looped");
     assert_eq!(l.status, "unsupported");
     assert_eq!(l.reason.as_deref(), Some("loop"));
-    let g = get(&fs, "generic");
-    assert_eq!(g.status, "unsupported");
-    assert_eq!(g.reason.as_deref(), Some("generic function"));
+    // `area` needs `self.side * self.side <= u8::MAX`, and Verus takes the preconditions of a
+    // trait method's implementation from the trait declaration only.
+    let a = get(&fs, "area");
+    assert_eq!(a.status, "unsupported");
+    assert_eq!(a.reason.as_deref(), Some("trait method implementation needs a precondition"));
 }
