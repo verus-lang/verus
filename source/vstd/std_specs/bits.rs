@@ -5,9 +5,11 @@ verus! {
 #[cfg(verus_keep_ghost)]
 use super::super::arithmetic::power2::{pow2, lemma_pow2_unfold, lemma2_to64};
 #[cfg(verus_keep_ghost)]
-use super::super::bits::{lemma_unsigned_int_max_is_pow2_minus_1, nat_count_ones};
+use super::super::bits::{lemma_unsigned_int_max_is_pow2_minus_1};
 #[cfg(verus_keep_ghost)]
 use super::super::layout::unsigned_int_max_values;
+#[deprecated(note = "`nat_count_ones` has moved to `vstd::bits`")]
+pub use super::super::bits::nat_count_ones;
 
 // TODO mark the lemmas as not external_body when it's supported
 // along with broadcast_forall
