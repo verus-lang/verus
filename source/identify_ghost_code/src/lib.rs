@@ -63,6 +63,12 @@ pub struct GhostDetectionCtxt {
     /// For a ghost `let` statement, the mode of the variables it declares,
     /// if the attributes determine it
     pub ghost_var_mode: fn(&[rustc_hir::Attribute]) -> Option<GhostVarMode>,
+    /// Returns true if the attributes (on an expression, or a non-ghost let statement) indicate
+    /// that the type of the expression (or of the variables declared by the let statement)
+    /// may be determined by ghost code. Such a value may only be used by ghost code.
+    /// (This is used by vstd's `try_open_atomic_update!` macro, whose result is only
+    /// related to the atomic update's type by ghost code.)
+    pub is_ghost_determined_type_attrs: fn(&[rustc_hir::Attribute]) -> bool,
 }
 
 /// The mode of a variable declared by a ghost `let` statement
@@ -97,6 +103,12 @@ impl GhostDetectionCtxt {
     /// Do the attributes of the given node (expression, let statement, or item) mark ghost code?
     pub fn has_ghost_attrs<'tcx>(&self, tcx: TyCtxt<'tcx>, hir_id: HirId) -> bool {
         (self.is_ghost_attrs)(tcx.hir_attrs(hir_id))
+    }
+
+    /// Do the attributes of the given node (expression or let statement) indicate that its type
+    /// may be determined by ghost code? (See `is_ghost_determined_type_attrs`.)
+    pub fn has_ghost_determined_type<'tcx>(&self, tcx: TyCtxt<'tcx>, hir_id: HirId) -> bool {
+        (self.is_ghost_determined_type_attrs)(tcx.hir_attrs(hir_id))
     }
 
     /// Is the given expression ghost code? `callee` should be the function called by `expr`,

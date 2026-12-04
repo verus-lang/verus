@@ -306,6 +306,10 @@ pub(crate) enum Attr {
     ExtEqual,
     // Rust ghost block
     GhostBlock(GhostBlockAttr),
+    // The type of this expression (or of the variables declared by this let statement)
+    // may be determined by ghost code; it may only be used by ghost code
+    // (see `ghost_determined_type_attrs` in identify_ghost_code)
+    GhostDeterminedType,
     // proof block inside spec-mode code
     ProofInSpec,
     // use for loop_isolation_boundary, should be in a block surrounding a loop
@@ -879,6 +883,9 @@ pub(crate) fn parse_attrs(
                     }
                     AttrTree::Fun(_, arg, None) if arg == "ghost_wrapper" => {
                         v.push(Attr::GhostBlock(GhostBlockAttr::Wrapper))
+                    }
+                    AttrTree::Fun(_, arg, None) if arg == "ghost_determined_type" => {
+                        v.push(Attr::GhostDeterminedType)
                     }
                     AttrTree::Fun(_, arg, None) if arg == "external_body" => {
                         v.push(Attr::ExternalBody)

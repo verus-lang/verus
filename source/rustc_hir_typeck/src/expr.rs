@@ -226,7 +226,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     ) -> Ty<'tcx> {
         // verus: ghost code is type-checked later (see verus.rs).
         // (The expression's type is recorded when it is type-checked.)
-        if let Some(ty) = self.verus_try_defer_ghost_expr(expr, expected) {
+        if let Some(ty) = self.verus_try_defer_ghost_expr(expr) {
             return ty;
         }
 

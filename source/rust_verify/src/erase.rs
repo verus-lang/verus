@@ -716,6 +716,10 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         tracked_assume_new_fn_def_id: find_assume_new(*tracked),
         is_ghost_attrs: full_erasure_is_ghost_attrs,
         ghost_var_mode: ghost_let_var_mode,
+        is_ghost_determined_type_attrs: |attrs| {
+            crate::attributes::parse_attrs_opt(attrs, None)
+                .contains(&crate::attributes::Attr::GhostDeterminedType)
+        },
     };
     let ghost_detection = Arc::new(ghost_detection);
     // Used by the rustc_hir_typeck fork (to delay type-checking ghost code)

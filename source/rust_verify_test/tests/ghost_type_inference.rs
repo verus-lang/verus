@@ -152,9 +152,9 @@ test_verify_one_file! {
                 let g: u8 = a;
                 assert(g == 255);
             }
-            let x = Ghost(a);
-            let y = Ghost(5int);
-            let t = Tracked(a);
+            let x: Ghost<u8> = Ghost(a);
+            let y: Ghost<int> = Ghost(5int);
+            let t: Tracked<u8> = Tracked(a);
             take_ghost::<int>(Ghost(n as int + 1));
             take_tracked::<Ghost<u8>>(Tracked(x));
             assert(x@ == 255);
@@ -242,7 +242,7 @@ test_verify_one_file! {
             // In the compiled program, A would be inferred as `()`
             sz(Ghost(5u8))
         }
-    } => Err(err) => assert_vir_error_msg(err, "type annotations needed: these type arguments are only determined by ghost code")
+    } => Err(err) => assert_vir_error_msg(err, "type annotations needed: this type is only determined by ghost code")
 }
 
 test_verify_one_file! {
@@ -267,6 +267,25 @@ test_verify_one_file! {
             ensures r == 1
         {
             sz(Ghost::<u8>(5u8))
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] ghost_wrapper_type_from_ghost_code verus_code! {
+        fn test(a: u8) {
+            // T in Ghost<T> is only determined by the (ghost) argument
+            let x = Ghost(a);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "type annotations needed: this type is only determined by ghost code")
+}
+
+test_verify_one_file! {
+    #[test] ghost_wrapper_type_from_annotation verus_code! {
+        fn test(a: u8) {
+            let x: Ghost<u8> = Ghost(a);
+            let y = Ghost::<u8>(a);
+            assert(x@ == y@);
         }
     } => Ok(())
 }

@@ -91,7 +91,7 @@ test_verify_one_file_with_options! {
         struct Y { }
         struct X { y: Y }
         fn test() {
-            let mut x = Tracked(X { y: Y{} });
+            let mut x: Tracked<X> = Tracked(X { y: Y{} });
             proof {
                 let tracked mut_ref1 = &mut x;
                 let tracked mut_ref2 = &mut x;
@@ -106,7 +106,7 @@ test_verify_one_file_with_options! {
         struct Y { }
         struct X { y: Y }
         fn test() {
-            let mut x = Tracked(X { y: Y{} });
+            let mut x: Tracked<X> = Tracked(X { y: Y{} });
             proof {
                 let tracked mut_ref1 = &mut x;
                 let ghost mut_ref2 = &mut x;
@@ -470,7 +470,7 @@ test_verify_one_file_with_options! {
         fn test() {
             let mut x = 30u64;
             let mut_ref = &mut x;
-            let mr = Ghost(mut_ref);
+            let mr: Ghost<&mut u64> = Ghost(mut_ref);
 
             proof {
                 **mr.borrow_mut() = 20u64;
@@ -484,9 +484,9 @@ test_verify_one_file_with_options! {
         struct X { }
 
         fn test() {
-            let mut x = Tracked(X {});
+            let mut x: Tracked<X> = Tracked(X {});
             let mut_ref = &mut x;
-            let mr = Ghost(mut_ref);
+            let mr: Ghost<&mut Tracked<X>> = Ghost(mut_ref);
 
             proof {
                 *mr.borrow_mut().borrow_mut() = X { };
@@ -514,7 +514,7 @@ test_verify_one_file_with_options! {
         fn test() {
             let mut x = 30u64;
             let mut_ref = &mut x;
-            let mr = Ghost(mut_ref);
+            let mr: Ghost<&mut u64> = Ghost(mut_ref);
 
             proof {
                 let tracked z = &mut **mr.borrow_mut();
@@ -528,9 +528,9 @@ test_verify_one_file_with_options! {
         struct X { }
 
         fn test() {
-            let mut x = Tracked(X {});
+            let mut x: Tracked<X> = Tracked(X {});
             let mut_ref = &mut x;
-            let mr = Ghost(mut_ref);
+            let mr: Ghost<&mut Tracked<X>> = Ghost(mut_ref);
 
             proof {
                 let tracked z = &mut *mr.borrow_mut().borrow_mut();
@@ -544,9 +544,9 @@ test_verify_one_file_with_options! {
         struct X { }
 
         fn test() {
-            let mut x = Tracked(X {});
+            let mut x: Tracked<X> = Tracked(X {});
             let mut_ref = &mut x;
-            let mut mr = Ghost(mut_ref);
+            let mut mr: Ghost<&mut Tracked<X>> = Ghost(mut_ref);
 
             proof {
                 let z = *mr.borrow_mut().borrow_mut();
@@ -796,7 +796,7 @@ test_verify_one_file_with_options! {
         axiom fn new_x_gho() -> (x: X);
 
         fn test<X>() {
-            let mut j = (Tracked(new_x()), Ghost(new_x_gho()));
+            let mut j: (Tracked<crate::X>, Ghost<crate::X>) = (Tracked(new_x()), Ghost(new_x_gho()));
 
             proof { let y = *j.1.borrow_mut(); }
 
@@ -804,7 +804,7 @@ test_verify_one_file_with_options! {
         }
 
         fn test2<X>() {
-            let mut j = (Tracked(new_x()), Ghost(new_x_gho()));
+            let mut j: (Tracked<crate::X>, Ghost<crate::X>) = (Tracked(new_x()), Ghost(new_x_gho()));
 
             // This is an ownership error ("cannot move out of a mutable reference"),
             // but I used --no-lifetime for this test because
@@ -890,7 +890,7 @@ test_verify_one_file_with_options! {
         fn consume<A>(a: A) { }
 
         fn test<X>(x: X) {
-            let y = (x, Ghost(0int));
+            let y = (x, Ghost::<int>(0int));
             consume(y.0);
             proof { *y.1.borrow_mut() = 5int; }
 
@@ -904,7 +904,7 @@ test_verify_one_file_with_options! {
         fn consume<A>(a: A) { }
 
         fn test<X>(x: X) {
-            let mut y = (x, Ghost(0int));
+            let mut y = (x, Ghost::<int>(0int));
             consume(y.0);
             proof { *y.1.borrow_mut() = 5int; }
 
@@ -1256,13 +1256,13 @@ test_verify_one_file_with_options! {
         }
 
         fn f4() {
-            let mut g = Ghost(3);
+            let mut g: Ghost<int> = Ghost(3);
             f(Tracked(&mut g));
             assert(g == 4);
         }
 
         fn f5() {
-            let mut g = Ghost(3);
+            let mut g: Ghost<int> = Ghost(3);
             let tg = Tracked(&mut g);
             f(tg);
             assert(g == 4);
@@ -1293,14 +1293,14 @@ test_verify_one_file_with_options! {
         }
 
         fn f4_fails() {
-            let mut g = Ghost(3);
+            let mut g: Ghost<int> = Ghost(3);
             f(Tracked(&mut g));
             assert(g == 4);
             assert(false); // FAILS
         }
 
         fn f5_fails() {
-            let mut g = Ghost(3);
+            let mut g: Ghost<int> = Ghost(3);
             let tg = Tracked(&mut g);
             f(tg);
             assert(g == 4);

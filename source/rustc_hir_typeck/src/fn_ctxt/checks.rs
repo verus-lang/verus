@@ -215,11 +215,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             call_expr,
             fn_id,
             formal_input_tys,
-            formal_output,
             provided_args,
             c_variadic,
             tuple_arguments,
-            callee_generic_args,
         ) {
             return;
         }

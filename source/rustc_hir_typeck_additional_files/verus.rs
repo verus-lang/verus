@@ -26,26 +26,30 @@ Ghost code is identified syntactically by the `identify_ghost_code` crate, using
 same criteria as the rustc_mir_build fork. Specifically, the following are delayed:
 
  - Any expression with ghost attributes (e.g., a `proof { ... }` block).
-   In the first phase, its type is a fresh type variable.
+   Its type must be `()`.
  - The arguments of a call to a ghost function (e.g., `requires`, `assert`,
    or `ghost_exec`, which is used for `Ghost(...)`). In the first phase, the callee
-   (or the method receiver) is type-checked, so the call's type is known.
+   is type-checked, so the call's type is known (e.g., `Ghost<T>` for `Ghost(e)`,
+   where `T` must be determined by the non-ghost code).
  - Any ghost `let` statement: one with ghost attributes (e.g., `let ghost x = ...;`),
    or `let PATTERN = f(...);` for a function `f` that begins an invariant block or atomic update
    block (e.g., `open_atomic_invariant_begin`; see `ghost_stmt_fns` in identify_ghost_code).
    In the first phase, its variables are declared, with type variables for their types.
  - A statement `f(...);` for such a function (e.g., `open_invariant_end`).
+   Delayed statements are skipped entirely in the first phase.
 
 A use of a variable declared by a delayed ghost `let` in non-ghost code is reported as a mode
 error, since the variable's type isn't known until the ghost code is type-checked.
 (Verus's mode checking would reject it anyway.)
 
-During the first phase, the type variables introduced for ghost code (the type of a delayed
-expression, the type arguments of a ghost callee, and the types of ghost variables)
-may remain unresolved (and they don't participate in the first phase's inference fallback): for example, the `T` in a `let x = Ghost(e);` (`Ghost<T>`)
-might only be determined by `e`. (In the compiled program, this is
-`Ghost::assume_new_fallback(|| unreachable!())`, which needs no other constraints on `T`.)
-All other type variables in non-ghost code must be resolved.
+All type variables in non-ghost code must be resolved after the first phase.
+(The one exception is a node marked with `#[verus::internal(ghost_determined_type)]`,
+see `is_ghost_determined_type_attrs` in identify_ghost_code: the type variables in its type
+may remain unresolved in the types of non-ghost expressions and variables, but not in the
+type arguments of non-ghost paths or method calls, which determine which code is run.)
+For example, in `let x = Ghost(e);`, the `T` in `x: Ghost<T>` must be determined by non-ghost code
+(e.g., by a type annotation), not by `e`. (In the compiled program, `Ghost(e)` is
+`Ghost::assume_new_fallback(|| unreachable!())`, so `e` doesn't determine `T` there either.)
 
 The body of a ghost item (e.g., a spec function) is entirely ghost code,
 so it is type-checked normally.
@@ -75,7 +79,6 @@ use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotatio
 use crate::TupleArgumentsFlag;
 use crate::callee::SplatLoweringInfo;
 use crate::coercion::CoerceMany;
-use crate::expectation::Expectation;
 use crate::fn_ctxt::FnCtxt;
 use crate::gather_locals::GatherLocalsVisitor;
 
@@ -90,8 +93,8 @@ pub(crate) struct VerusTypeckState<'tcx> {
     deferred: RefCell<Vec<DeferredGhost<'tcx>>>,
     /// The HirIds of all the delayed nodes (expressions, calls, and let statements)
     ghost_nodes: RefCell<HirIdSet>,
-    /// Types introduced for ghost code, which may remain unresolved after the first phase
-    ghost_tys: RefCell<Vec<Ty<'tcx>>>,
+    /// The type arguments of the delayed calls to ghost functions (only used for diagnostics)
+    ghost_callee_args: RefCell<Vec<ty::GenericArgsRef<'tcx>>>,
     /// The variables declared by delayed ghost `let` statements, with their modes (if known)
     ghost_vars: RefCell<HirIdMap<Option<GhostVarMode>>>,
 }
@@ -106,8 +109,9 @@ struct DeferredGhost<'tcx> {
 }
 
 enum DeferredGhostKind<'tcx> {
-    /// An expression with ghost attributes. `ty` is the type it was given in the first phase.
-    Expr { expr: &'tcx hir::Expr<'tcx>, expected: Expectation<'tcx>, ty: Ty<'tcx> },
+    /// An expression with ghost attributes, or a ghost statement's expression.
+    /// `ty` is the type it must have (if any).
+    Expr { expr: &'tcx hir::Expr<'tcx>, ty: Option<Ty<'tcx>> },
     /// The arguments of a call to a ghost function, along with the formal parameter types
     CallArgs { args: Vec<(&'tcx hir::Expr<'tcx>, Ty<'tcx>)> },
     /// A `let` statement with ghost attributes (whose variables are already declared)
@@ -129,7 +133,7 @@ impl<'tcx> VerusTypeckState<'tcx> {
             checking_ghost: Cell::new(false),
             deferred: RefCell::new(Vec::new()),
             ghost_nodes: RefCell::new(HirIdSet::default()),
-            ghost_tys: RefCell::new(Vec::new()),
+            ghost_callee_args: RefCell::new(Vec::new()),
             ghost_vars: RefCell::new(HirIdMap::default()),
         }
     }
@@ -154,12 +158,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         !verus.checking_ghost.get() && verus.ghost_nodes.borrow().contains(&hir_id)
     }
 
-    fn verus_defer(
-        &self,
-        hir_id: HirId,
-        kind: DeferredGhostKind<'tcx>,
-        ghost_tys: impl IntoIterator<Item = Ty<'tcx>>,
-    ) {
+    fn verus_defer(&self, hir_id: HirId, kind: DeferredGhostKind<'tcx>) {
         let verus = &self.root_ctxt.verus;
         let ret_ty = self.ret_coercion.as_ref().and_then(|ret_coercion| {
             ret_coercion.try_borrow().ok().map(|ret_coercion| ret_coercion.expected_ty())
@@ -171,23 +170,21 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             kind,
         });
         verus.ghost_nodes.borrow_mut().insert(hir_id);
-        verus.ghost_tys.borrow_mut().extend(ghost_tys);
     }
 
-    /// If `expr` has ghost attributes, delay type-checking it, and return the type
-    /// it should have in the meantime.
+    /// If `expr` has ghost attributes, delay type-checking it, and return its type,
+    /// which must be `()` (e.g., for a `proof { ... }` block).
     pub(crate) fn verus_try_defer_ghost_expr(
         &self,
         expr: &'tcx hir::Expr<'tcx>,
-        expected: Expectation<'tcx>,
     ) -> Option<Ty<'tcx>> {
         let gd = self.verus_ghost_detection()?;
         // We don't know the callee yet (that's handled by `verus_try_defer_ghost_call_args`)
         if !gd.is_ghost_expr(self.tcx, expr, None) {
             return None;
         }
-        let ty = self.next_ty_var(expr.span);
-        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, expected, ty }, [ty]);
+        let ty = self.tcx.types.unit;
+        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, ty: Some(ty) });
         Some(ty)
     }
 
@@ -198,11 +195,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         call_expr: &'tcx hir::Expr<'tcx>,
         fn_id: SplatLoweringInfo<'tcx>,
         formal_input_tys: &[Ty<'tcx>],
-        formal_output: Ty<'tcx>,
         provided_args: &'tcx [hir::Expr<'tcx>],
         c_variadic: bool,
         tuple_arguments: TupleArgumentsFlag,
-        callee_generic_args: Option<ty::GenericArgsRef<'tcx>>,
     ) -> bool {
         let Some(gd) = self.verus_ghost_detection() else {
             return false;
@@ -230,13 +225,13 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             return false;
         }
         let args = provided_args.iter().zip(formal_input_tys.iter().copied()).collect();
-        // The whole call is ghost code, so its type may depend on the arguments
-        let ghost_tys = formal_input_tys
-            .iter()
-            .copied()
-            .chain([formal_output])
-            .chain(callee_generic_args.into_iter().flat_map(|args| args.types()));
-        self.verus_defer(call_expr.hir_id, DeferredGhostKind::CallArgs { args }, ghost_tys);
+        self.verus_defer(call_expr.hir_id, DeferredGhostKind::CallArgs { args });
+        if let hir::ExprKind::Call(callee, _) = call_expr.kind
+            && let Some(callee_ty) = self.typeck_results.borrow().node_type_opt(callee.hir_id)
+            && let ty::FnDef(_, callee_args) = *callee_ty.kind()
+        {
+            self.root_ctxt.verus.ghost_callee_args.borrow_mut().push(callee_args.skip_binder());
+        }
         true
     }
 
@@ -316,24 +311,37 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
     }
 
-    /// Is `vid` a type variable introduced for ghost code, during the first phase?
-    /// (Fallback for such variables is postponed until after the second phase.)
-    pub(crate) fn verus_is_ghost_ty_var(&self, vid: TyVid) -> bool {
-        !self.root_ctxt.verus.checking_ghost.get()
-            && self.verus_ghost_var_roots().contains(&self.verus_ghost_var_root(vid))
+    /// Is `vid` related (by equality or subtyping) to a type argument of a delayed call to a
+    /// ghost function (e.g., the `A` of `ghost_exec<A>`, which is used for `Ghost(...)`)?
+    /// Such a type is only determined by ghost code (the call's arguments), unless the non-ghost
+    /// code determines it. (This is only used for diagnostics.)
+    fn verus_is_ghost_callee_ty_var(&self, vid: TyVid) -> bool {
+        if self.verus_ghost_detection().is_none() {
+            return false;
+        }
+        let root = |vid| self.verus_ty_var_root(vid);
+        let vid_root = root(vid);
+        self.root_ctxt.verus.ghost_callee_args.borrow().iter().any(|args| {
+            args.types().any(|ty| {
+                self.deeply_resolve_ignoring_regions(ty).walk().any(|arg| {
+                    matches!(arg.as_type().map(|t| *t.kind()),
+                        Some(ty::Infer(ty::TyVar(v))) if root(v) == vid_root)
+                })
+            })
+        })
     }
 
-    /// If `ty` must be known at this point, but it is a type variable introduced for
-    /// ghost code during the first phase, report an error explaining this.
-    pub(crate) fn verus_ghost_type_must_be_known(
+    /// Report an error for a type that must be known, but is only determined by ghost code
+    /// (see `verus_is_ghost_callee_ty_var`). Returns None if this doesn't apply to `ty`.
+    fn verus_report_ghost_determined_type(
         &self,
         sp: Span,
-        ty: Ty<'tcx>,
+        ty: ty::Term<'tcx>,
     ) -> Option<ErrorGuaranteed> {
-        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(ty).kind() else {
+        let ty::Infer(ty::TyVar(vid)) = *self.shallow_resolve(ty.as_type()?).kind() else {
             return None;
         };
-        if !self.verus_is_ghost_ty_var(vid) {
+        if !self.verus_is_ghost_callee_ty_var(vid) {
             return None;
         }
         let mut err = self.dcx().struct_span_err(
@@ -345,6 +353,16 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
              so ghost code cannot determine the types of non-ghost code",
         );
         Some(err.emit_err())
+    }
+
+    /// If `ty` must be known at this point, but it is only determined by ghost code,
+    /// report an error explaining this.
+    pub(crate) fn verus_ghost_type_must_be_known(
+        &self,
+        sp: Span,
+        ty: Ty<'tcx>,
+    ) -> Option<ErrorGuaranteed> {
+        self.verus_report_ghost_determined_type(sp, ty.into())
     }
 
     /// If `local` is a ghost `let` statement, declare its variables, delay type-checking the rest,
@@ -361,12 +379,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // (which is reported by `verus_check_ghost_var_use`)
         GatherLocalsVisitor::gather_from_local(self, local);
         let mode = gd.ghost_let_var_mode(self.tcx, local, callee);
-        let mut var_tys = vec![];
-        local.pat.each_binding(|_, hir_id, span, _| {
-            var_tys.push(self.local_ty(span, hir_id));
+        local.pat.each_binding(|_, hir_id, _, _| {
             self.root_ctxt.verus.ghost_vars.borrow_mut().insert(hir_id, mode);
         });
-        self.verus_defer(local.hir_id, DeferredGhostKind::Let { local }, var_tys);
+        self.verus_defer(local.hir_id, DeferredGhostKind::Let { local });
         true
     }
 
@@ -376,17 +392,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let Some(gd) = self.verus_ghost_detection() else {
             return false;
         };
-        let (expr, expected, ty) = match stmt.kind {
-            hir::StmtKind::Semi(e) => (e, Expectation::NoExpectation, self.next_ty_var(e.span)),
-            hir::StmtKind::Expr(e) => {
-                (e, Expectation::ExpectHasType(self.tcx.types.unit), self.tcx.types.unit)
-            }
+        let (expr, ty) = match stmt.kind {
+            hir::StmtKind::Semi(e) => (e, None),
+            hir::StmtKind::Expr(e) => (e, Some(self.tcx.types.unit)),
             hir::StmtKind::Let(_) | hir::StmtKind::Item(_) => return false,
         };
         if !gd.is_ghost_stmt(self.tcx, stmt, identify_ghost_code::resolved_path_callee) {
             return false;
         }
-        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, expected, ty }, [ty]);
+        self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, ty });
         true
     }
 
@@ -418,9 +432,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             let mut fcx = FnCtxt::new(self.root_ctxt, param_env, body_def_id);
             fcx.ret_coercion = ret_ty.map(|ret_ty| RefCell::new(CoerceMany::new(ret_ty)));
             match kind {
-                DeferredGhostKind::Expr { expr, expected, ty } => {
-                    let expr_ty = fcx.check_expr_with_expectation(expr, expected);
+                DeferredGhostKind::Expr { expr, ty: Some(ty) } => {
+                    let expr_ty = fcx.check_expr_with_hint(expr, ty);
                     fcx.demand_coerce(expr, expr_ty, ty, None, AllowTwoPhase::No);
+                }
+                DeferredGhostKind::Expr { expr, ty: None } => {
+                    fcx.check_expr(expr);
                 }
                 DeferredGhostKind::CallArgs { args } => {
                     // Following `check_argument_types`
@@ -440,36 +457,68 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     }
 
     /// The representative of all type variables related to `vid` by equality or subtyping
-    /// (e.g., `let x = Ghost(e);` makes `x: Ghost<?T2>`, where `?T1 <: ?T2` for `e: ?T1`)
-    fn verus_ghost_var_root(&self, vid: TyVid) -> TyVid {
+    /// (e.g., `let x = e;` makes `x: ?T2`, where `?T1 <: ?T2` for `e: ?T1`)
+    fn verus_ty_var_root(&self, vid: TyVid) -> TyVid {
         self.sub_unification_table_root_var(self.root_var(vid))
     }
 
-    /// The roots (see `verus_ghost_var_root`) of all the unresolved type variables
-    /// in the types introduced for ghost code
-    fn verus_ghost_var_roots(&self) -> FxHashSet<TyVid> {
-        let mut ghost_vars = FxHashSet::default();
-        for ty in self.root_ctxt.verus.ghost_tys.borrow().iter() {
-            let ty = self.deeply_resolve_ignoring_regions(*ty);
-            for arg in ty.walk() {
+    /// The roots (see `verus_ty_var_root`) of the unresolved type variables in the types of
+    /// nodes marked with `ghost_determined_type` (see `is_ghost_determined_type_attrs`)
+    fn verus_ghost_determined_type_vars(&self, body: &'tcx hir::Body<'tcx>) -> FxHashSet<TyVid> {
+        let Some(gd) = self.verus_ghost_detection() else {
+            return FxHashSet::default();
+        };
+        struct MarkedVisitor<'a, 'b, 'tcx> {
+            fcx: &'a FnCtxt<'b, 'tcx>,
+            gd: &'a GhostDetectionCtxt,
+            tys: Vec<Ty<'tcx>>,
+        }
+        impl<'a, 'b, 'tcx> Visitor<'tcx> for MarkedVisitor<'a, 'b, 'tcx> {
+            type NestedFilter = nested_filter::OnlyBodies;
+
+            fn maybe_tcx(&mut self) -> Self::MaybeTyCtxt {
+                self.fcx.tcx
+            }
+
+            fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
+                if self.gd.has_ghost_determined_type(self.fcx.tcx, expr.hir_id) {
+                    self.tys.extend(self.fcx.node_ty_opt(expr.hir_id));
+                }
+                intravisit::walk_expr(self, expr);
+            }
+
+            fn visit_local(&mut self, local: &'tcx hir::LetStmt<'tcx>) {
+                if self.gd.has_ghost_determined_type(self.fcx.tcx, local.hir_id) {
+                    local.pat.each_binding(|_, hir_id, _, _| {
+                        self.tys.extend(self.fcx.node_ty_opt(hir_id));
+                    });
+                }
+                intravisit::walk_local(self, local);
+            }
+        }
+        let mut visitor = MarkedVisitor { fcx: self, gd, tys: vec![] };
+        visitor.visit_body(body);
+        let mut vars = FxHashSet::default();
+        for ty in visitor.tys {
+            for arg in self.deeply_resolve_ignoring_regions(ty).walk() {
                 if let Some(t) = arg.as_type()
                     && let ty::Infer(ty::TyVar(vid)) = *t.kind()
                 {
-                    ghost_vars.insert(self.verus_ghost_var_root(vid));
+                    vars.insert(self.verus_ty_var_root(vid));
                 }
             }
         }
-        ghost_vars
+        vars
     }
 
-    /// Check that all non-ghost code has fully resolved types,
-    /// except for type variables that were introduced for ghost code.
+    /// Check that all non-ghost code has fully resolved types
+    /// (except as allowed by `verus_ghost_determined_type_vars`)
     fn verus_check_non_ghost_types_resolved(&self, body: &'tcx hir::Body<'tcx>) {
         let verus = &self.root_ctxt.verus;
-        let ghost_vars = self.verus_ghost_var_roots();
+        let exempt_vars = self.verus_ghost_determined_type_vars(body);
         let ghost_nodes = verus.ghost_nodes.borrow();
         let mut visitor =
-            NonGhostTypesVisitor { fcx: self, ghost_nodes: &ghost_nodes, ghost_vars, done: false };
+            NonGhostTypesVisitor { fcx: self, ghost_nodes: &ghost_nodes, exempt_vars, done: false };
         visitor.visit_body(body);
     }
 }
@@ -479,7 +528,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 struct NonGhostTypesVisitor<'a, 'b, 'tcx> {
     fcx: &'a FnCtxt<'b, 'tcx>,
     ghost_nodes: &'a HirIdSet,
-    ghost_vars: FxHashSet<TyVid>,
+    /// See `verus_ghost_determined_type_vars`
+    exempt_vars: FxHashSet<TyVid>,
     done: bool,
 }
 
@@ -493,45 +543,30 @@ impl<'a, 'b, 'tcx> NonGhostTypesVisitor<'a, 'b, 'tcx> {
             let typeck_results = fcx.typeck_results.borrow();
             (typeck_results.node_type_opt(hir_id), typeck_results.node_args_opt(hir_id))
         };
-        // The node's type may contain type variables introduced for ghost code
-        // (e.g., `x: Ghost<T>` for `let x = Ghost(e);`). However, the type arguments of a
-        // non-ghost path or method call must not, since they determine which code is run
-        // (e.g., `f::<T>(Ghost(e))` where `f` calls `size_of::<T>()`).
-        let no_ghost_vars = FxHashSet::default();
+        // (The exemption doesn't apply to type arguments, which determine which code is run)
+        let no_exempt_vars = FxHashSet::default();
         let tys = ty
             .into_iter()
-            .map(|ty| (GenericArg::from(ty), false))
-            .chain(args.into_iter().flatten().map(|arg| (arg, true)));
-        for (arg, is_type_arg) in tys {
+            .map(|ty| (GenericArg::from(ty), &self.exempt_vars))
+            .chain(args.into_iter().flatten().map(|arg| (arg, &no_exempt_vars)));
+        for (arg, exempt_vars) in tys {
             let arg = fcx.deeply_resolve_ignoring_regions(arg);
             if !arg.has_non_region_infer() {
                 continue;
             }
-            let mut finder = FindUnresolved { fcx, ghost_vars: &self.ghost_vars };
+            let mut finder = FindUnresolved { fcx, exempt_vars };
             if let ControlFlow::Break(unresolved) = arg.visit_with(&mut finder) {
-                fcx.err_ctxt()
-                    .emit_inference_failure_err(
-                        fcx.body_def_id,
-                        span,
-                        unresolved,
-                        TypeAnnotationNeeded::E0282,
-                        true,
-                    )
-                    .emit();
-                self.done = true;
-                return;
-            }
-            let mut finder = FindUnresolved { fcx, ghost_vars: &no_ghost_vars };
-            if is_type_arg && arg.visit_with(&mut finder).is_break() {
-                let mut err = fcx.dcx().struct_span_err(
-                    span,
-                    "type annotations needed: these type arguments are only determined by ghost code",
-                );
-                err.note(
-                    "Verus type-checks ghost code after non-ghost code, \
-                     so ghost code cannot determine the types of non-ghost code",
-                );
-                err.emit();
+                if fcx.verus_report_ghost_determined_type(span, unresolved).is_none() {
+                    fcx.err_ctxt()
+                        .emit_inference_failure_err(
+                            fcx.body_def_id,
+                            span,
+                            unresolved,
+                            TypeAnnotationNeeded::E0282,
+                            true,
+                        )
+                        .emit();
+                }
                 self.done = true;
                 return;
             }
@@ -572,10 +607,10 @@ impl<'a, 'b, 'tcx> Visitor<'tcx> for NonGhostTypesVisitor<'a, 'b, 'tcx> {
     }
 }
 
-/// Finds an unresolved inference variable that wasn't introduced for ghost code
+/// Finds an unresolved inference variable (other than the exempt ones)
 struct FindUnresolved<'a, 'b, 'tcx> {
     fcx: &'a FnCtxt<'b, 'tcx>,
-    ghost_vars: &'a FxHashSet<TyVid>,
+    exempt_vars: &'a FxHashSet<TyVid>,
 }
 
 impl<'a, 'b, 'tcx> TypeVisitor<TyCtxt<'tcx>> for FindUnresolved<'a, 'b, 'tcx> {
@@ -587,12 +622,10 @@ impl<'a, 'b, 'tcx> TypeVisitor<TyCtxt<'tcx>> for FindUnresolved<'a, 'b, 'tcx> {
             return ControlFlow::Continue(());
         }
         match *t.kind() {
-            ty::Infer(ty::TyVar(vid)) => {
-                if self.ghost_vars.contains(&self.fcx.verus_ghost_var_root(vid)) {
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(t.into())
-                }
+            ty::Infer(ty::TyVar(vid))
+                if self.exempt_vars.contains(&self.fcx.verus_ty_var_root(vid)) =>
+            {
+                ControlFlow::Continue(())
             }
             ty::Infer(_) => ControlFlow::Break(t.into()),
             ty::Closure(_, args) => {

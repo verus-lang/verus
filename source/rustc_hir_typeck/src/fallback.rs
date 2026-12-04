@@ -85,12 +85,7 @@ impl<'tcx> FnCtxt<'_, 'tcx> {
         // whereas unresolved type variables might not use fallback.
         let mut fallback_occurred = !unresolved_int.is_empty() || !unresolved_float.is_empty();
 
-        for &vid in unresolved_ty
-            .iter()
-            .filter(|&vid| diverging_fallback.contains(vid))
-            // verus: no fallback for ghost code's type variables yet (see verus.rs)
-            .filter(|&&vid| !self.verus_is_ghost_ty_var(vid))
-        {
+        for &vid in unresolved_ty.iter().filter(|&vid| diverging_fallback.contains(vid)) {
             let span = self.type_var_origin(vid).span;
             self.demand_eqtype(span, Ty::new_var(self.tcx, vid), self.tcx.types.never);
 
