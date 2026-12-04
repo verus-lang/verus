@@ -493,8 +493,16 @@ impl<'a, 'b, 'tcx> NonGhostTypesVisitor<'a, 'b, 'tcx> {
             let typeck_results = fcx.typeck_results.borrow();
             (typeck_results.node_type_opt(hir_id), typeck_results.node_args_opt(hir_id))
         };
-        let tys = ty.into_iter().map(GenericArg::from).chain(args.into_iter().flatten());
-        for arg in tys {
+        // The node's type may contain type variables introduced for ghost code
+        // (e.g., `x: Ghost<T>` for `let x = Ghost(e);`). However, the type arguments of a
+        // non-ghost path or method call must not, since they determine which code is run
+        // (e.g., `f::<T>(Ghost(e))` where `f` calls `size_of::<T>()`).
+        let no_ghost_vars = FxHashSet::default();
+        let tys = ty
+            .into_iter()
+            .map(|ty| (GenericArg::from(ty), false))
+            .chain(args.into_iter().flatten().map(|arg| (arg, true)));
+        for (arg, is_type_arg) in tys {
             let arg = fcx.deeply_resolve_ignoring_regions(arg);
             if !arg.has_non_region_infer() {
                 continue;
@@ -510,6 +518,20 @@ impl<'a, 'b, 'tcx> NonGhostTypesVisitor<'a, 'b, 'tcx> {
                         true,
                     )
                     .emit();
+                self.done = true;
+                return;
+            }
+            let mut finder = FindUnresolved { fcx, ghost_vars: &no_ghost_vars };
+            if is_type_arg && arg.visit_with(&mut finder).is_break() {
+                let mut err = fcx.dcx().struct_span_err(
+                    span,
+                    "type annotations needed: these type arguments are only determined by ghost code",
+                );
+                err.note(
+                    "Verus type-checks ghost code after non-ghost code, \
+                     so ghost code cannot determine the types of non-ghost code",
+                );
+                err.emit();
                 self.done = true;
                 return;
             }

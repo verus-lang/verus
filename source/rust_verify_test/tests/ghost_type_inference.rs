@@ -155,8 +155,8 @@ test_verify_one_file! {
             let x = Ghost(a);
             let y = Ghost(5int);
             let t = Tracked(a);
-            take_ghost(Ghost(n as int + 1));
-            take_tracked(Tracked(x));
+            take_ghost::<int>(Ghost(n as int + 1));
+            take_tracked::<Ghost<u8>>(Tracked(x));
             assert(x@ == 255);
             let mut v = Vec::new();
             let ghost s = v@;
@@ -222,4 +222,51 @@ test_verify_one_file! {
             let n = s.clone();
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot access spec-mode place in executable context")
+}
+
+test_verify_one_file! {
+    #[test] ghost_arg_determines_type_arg verus_code! {
+        use vstd::prelude::*;
+        use vstd::layout::*;
+        broadcast use layout_of_primitives;
+
+        fn sz<A>(Ghost(a): Ghost<A>) -> (r: usize)
+            ensures r == size_of::<A>()
+        {
+            core::mem::size_of::<A>()
+        }
+
+        fn test() -> (r: usize)
+            ensures r == 1
+        {
+            // In the compiled program, A would be inferred as `()`
+            sz(Ghost(5u8))
+        }
+    } => Err(err) => assert_vir_error_msg(err, "type annotations needed: these type arguments are only determined by ghost code")
+}
+
+test_verify_one_file! {
+    #[test] ghost_arg_with_explicit_type_arg verus_code! {
+        use vstd::prelude::*;
+        use vstd::layout::*;
+        broadcast use layout_of_primitives;
+
+        fn sz<A>(Ghost(a): Ghost<A>) -> (r: usize)
+            ensures r == size_of::<A>()
+        {
+            core::mem::size_of::<A>()
+        }
+
+        fn test1() -> (r: usize)
+            ensures r == 1
+        {
+            sz::<u8>(Ghost(5u8))
+        }
+
+        fn test2() -> (r: usize)
+            ensures r == 1
+        {
+            sz(Ghost::<u8>(5u8))
+        }
+    } => Ok(())
 }
