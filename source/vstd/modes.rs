@@ -35,95 +35,18 @@ pub axiom fn tracked_static_mut_ref<V>(tracked v: V) -> (tracked res: &'static m
         *res == v,
 ;
 
-// A private seal trait to prevent `TrivialOwnership` from being implemented outside of vstd.
-pub(crate) trait TrivialOwnershipSealed {
+/// Makes a spec integer tracked, since it owns no resources.
+pub axiom fn tracked_from_spec<T: Integer>(v: T) -> (tracked out: T)
+    ensures
+        out == v,
+;
 
-}
-
-/// Types whose values own no resources (no permissions, tokens or other tracked data),
-/// so any spec value can be used as a tracked one.
-/// Only vstd implements this trait.
-#[allow(private_bounds)]
-pub unsafe trait TrivialOwnership: TrivialOwnershipSealed {
-    /// Any type invariants on `self`.
-    /// Specs marked with `#[verifier::type_invariant]` should be included here.
-    spec fn type_inv(&self) -> bool;
-}
-
-/// Makes a spec value tracked, for any type that owns no resources.
-pub axiom fn tracked_from_spec<T: ?Sized + TrivialOwnership>(v: &T) -> (tracked out: Tracked<T>)
-    requires
-        v.type_inv(),
+/// Makes a spec slice of integers tracked, since it owns no resources.
+// Returns `Tracked<[T]>` rather than `tracked [T]`, since `[T]` is unsized and can't be returned by value.
+pub axiom fn tracked_from_spec_slice<T: Integer>(v: &[T]) -> (tracked out: Tracked<[T]>)
     ensures
         &*out == v,
 ;
-
-/// Implements `TrivialOwnership` with a trivial type invariant for a given type.
-/// The type must own no resources (no permissions, tokens or other tracked data)
-/// and must not have a `#[verifier::type_invariant]`.
-macro_rules! impl_trivial_ownership {
-    ($($t:ty),* $(,)?) => {$(
-        verus! {
-            impl TrivialOwnershipSealed for $t {
-
-            }
-
-            unsafe impl TrivialOwnership for $t {
-                open spec fn type_inv(&self) -> bool {
-                    true
-                }
-            }
-        }
-    )*};
-}
-
-impl_trivial_ownership!(
-    u8,
-    u16,
-    u32,
-    u64,
-    u128,
-    usize,
-    i8,
-    i16,
-    i32,
-    i64,
-    i128,
-    isize,
-    bool,
-    (),
-    char,
-);
-
-impl<T> TrivialOwnershipSealed for *const T {
-
-}
-
-unsafe impl<T> TrivialOwnership for *const T {
-    open spec fn type_inv(&self) -> bool {
-        true
-    }
-}
-
-impl<T> TrivialOwnershipSealed for *mut T {
-
-}
-
-unsafe impl<T> TrivialOwnership for *mut T {
-    open spec fn type_inv(&self) -> bool {
-        true
-    }
-}
-
-impl<T: TrivialOwnership> TrivialOwnershipSealed for [T] {
-
-}
-
-unsafe impl<T: TrivialOwnership> TrivialOwnership for [T] {
-    open spec fn type_inv(&self) -> bool {
-        forall|i| 0 <= i < self@.len() ==> #[trigger] self@[i].type_inv()
-    }
-}
 
 /// Coerce the executable value to a tracked value. Equivalent to [`core::mem::forget`](https://doc.rust-lang.org/std/mem/fn.forget.html).
 #[verifier::external_body]
