@@ -147,8 +147,8 @@ test_verify_one_file! {
     } => Ok(())
 }
 
-test_verify_one_file! {
-    #[test] trait_fn_free_fn_expanded_invalid_1 COMMON_TRAIT_AND_TYPE_WITH_GENERIC.to_string() + code_str! {
+test_verify_one_file_with_options! {
+    #[test] trait_fn_free_fn_expanded_invalid_1 ["--allow-hand-written-internal-attrs"] => COMMON_TRAIT_AND_TYPE_WITH_GENERIC.to_string() + code_str! {
         #[verus::internal(verus_macro)]
         fn some_fn_generic<T>(a: A<T>) {
             #[verifier::proof_block]
@@ -214,7 +214,7 @@ test_verify_one_file! {
         fn aproof(a: nat) {
             reveal(m1);
         }
-    } => Err(err) => assert_rust_error_msg(err, "expected value, found module")
+    } => Err(err) => assert_rust_error_msg(err, "cannot find value `m1` in this scope")
 }
 
 test_verify_one_file! {
@@ -437,7 +437,7 @@ test_verify_one_file! {
             reveal(m::foo);
             assert(m::foo(0) == 0);
         }
-    } => Err(err) => assert_vir_error_msg(err, "reveal/fuel statement is not allowed here because the function `test_crate::m::foo` is marked 'closed' and thus its body is not visible here")
+    } => Err(err) => assert_vir_error_msg(err, "reveal/fuel statement is not allowed here because the function `test_crate::m::foo` is marked `closed` and thus its body is not visible here")
 }
 
 test_verify_one_file! {

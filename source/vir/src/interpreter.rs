@@ -6,17 +6,18 @@
 //! https://github.com/secure-foundations/verus/discussions/120
 
 use crate::ast::{
-    ArchWordBits, ArithOp, ArrayKind, BinaryOp, BitwiseOp, ComputeMode, Constant, CrateId,
-    Div0Behavior, Dt, Fun, FunX, Ident, Idents, InequalityOp, IntRange, IntegerTypeBitwidth,
-    IntegerTypeBoundKind, OverflowBehavior, PathX, Primitive, SpannedTyped, Typ, TypX, UnaryOp,
-    VarBinders, VarIdent, VarIdentDisambiguate, VirErr,
+    ArchWordBits, ArrayKind, BitwiseOp, ComputeMode, Constant, CrateId, Dt, Fun, Ident,
+    InequalityOp, IntRange, IntegerTypeBitwidth, IntegerTypeBoundKind, Primitive, SpannedTyped,
+    Typ, TypX, Typs, UnaryOp, VarBinders, VarIdent, VarIdentDisambiguate, VirErr,
 };
 use crate::ast_to_sst_func::SstMap;
-use crate::ast_util::{path_as_vstd_name, undecorate_typ};
+use crate::ast_util::{int_typ, n_types_equal, path_as_vstd_name, types_equal, undecorate_typ};
 use crate::context::GlobalCtx;
-use crate::messages::{Message, Span, ToAny, error, warning};
-use crate::sst::{Bnd, BndX, CallFun, Exp, ExpX, Exps, FunctionSst, Trigs, UniqueIdent};
-use crate::sst_util::subst_exp;
+use crate::messages::{Message, Span, ToAny, WarningAllow, error};
+use crate::sst::{
+    ArithOp, BinaryOp, Bnd, BndX, CallFun, Exp, ExpX, Exps, FunctionSst, Trigs, UniqueIdent,
+};
+use crate::sst_util::{free_vars_exp, free_vars_exps, subst_exp};
 use crate::unicode::valid_unicode_scalar_bigint;
 use air::ast::{Binder, BinderX, Binders};
 use air::scope_map::ScopeMap;
@@ -51,33 +52,33 @@ const WARNING_INTERVAL_SECS: u64 = 2;
 type Env = ScopeMap<UniqueIdent, Exp>;
 type TypeEnv = ScopeMap<Ident, Typ>;
 
-/// `Exps` that support `Hash` and `Eq`. Intended to never leave this module.
-struct ExpsKey {
-    e: Exps,
+/// A call's type and value arguments, supporting `Hash` and `Eq`, so that we can use them
+/// as a key when caching the call's result.  Intended to never leave this module.
+struct CallKey {
+    typs: Typs,
+    args: Exps,
 }
 
-impl Hash for ExpsKey {
+impl Hash for CallKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_exps(state, &self.e);
+        // We hash only the value arguments to improve caching (hashing less is always safe)
+        hash_exps(state, &self.args);
     }
 }
 
-impl PartialEq for ExpsKey {
+impl PartialEq for CallKey {
     fn eq(&self, other: &Self) -> bool {
-        self.e.definitely_eq(&other.e)
+        // Include the type arguments, since a polymorphic function may return
+        // different results for different types
+        n_types_equal(&self.typs, &other.typs) && self.args.definitely_eq(&other.args)
     }
 }
 
-impl Eq for ExpsKey {}
+impl Eq for CallKey {}
 
-impl From<Exps> for ExpsKey {
-    fn from(e: Exps) -> Self {
-        Self { e }
-    }
-}
-impl From<&Exps> for ExpsKey {
-    fn from(e: &Exps) -> Self {
-        Self { e: e.clone() }
+impl From<(&Typs, &Exps)> for CallKey {
+    fn from((typs, e): (&Typs, &Exps)) -> Self {
+        Self { typs: typs.clone(), args: e.clone() }
     }
 }
 
@@ -114,8 +115,6 @@ struct State {
     depth: usize,
     /// Symbol table mapping bound variables to their values
     env: Env,
-    /// Symbol table mapping bound type arguments to their types
-    type_env: TypeEnv,
     /// Number of iterations computed thus far
     iterations: u64,
     /// Log to write out extra info
@@ -124,12 +123,14 @@ struct State {
     msgs: Vec<Message>,
     /// Collect and display performance data
     perf: bool,
-    /// Cache function invocations, based on their arguments, so we can directly return the
-    /// previously computed result.  Necessary for examples like Fibonacci.
-    cache: HashMap<Fun, HashMap<ExpsKey, Exp>>,
+    /// Cache function invocations, based on their type and value arguments, so we can
+    /// directly return the previously computed result.  Necessary for examples like Fibonacci.
+    cache: HashMap<Fun, HashMap<CallKey, Exp>>,
     enable_cache: bool,
     /// Cache of expressions we have already simplified
     simplified: PtrSet<SpannedTyped<ExpX>>,
+    /// Expressions known to contain no `Var` node (see `check_closed`)
+    closed: PtrSet<SpannedTyped<ExpX>>,
     enable_simplified_cache: bool,
 
     /// Performance profiling data
@@ -147,9 +148,9 @@ struct State {
 
 // Define the function-call cache's API
 impl State {
-    fn insert_call(&mut self, f: &Fun, args: &Exps, result: &Exp, memoize: bool) {
+    fn insert_call(&mut self, f: &Fun, typs: &Typs, args: &Exps, result: &Exp, memoize: bool) {
         if self.enable_cache && memoize {
-            self.cache.entry(f.clone()).or_default().insert(args.into(), result.clone());
+            self.cache.entry(f.clone()).or_default().insert((typs, args).into(), result.clone());
         }
     }
 
@@ -172,13 +173,13 @@ impl State {
         }
     }
 
-    fn lookup_call(&mut self, f: &Fun, args: &Exps, memoize: bool) -> Option<Exp> {
+    fn lookup_call(&mut self, f: &Fun, typs: &Typs, args: &Exps, memoize: bool) -> Option<Exp> {
         if self.enable_cache && memoize {
             if self.perf {
                 let count = self.fun_calls.entry(f.clone()).or_default();
                 *count += 1;
             }
-            self.cache.get(f)?.get(&args.into()).cloned()
+            self.cache.get(f)?.get(&(typs, args).into()).cloned()
         } else {
             None
         }
@@ -201,7 +202,25 @@ struct Ctx<'a> {
     max_depth: usize,
     arch: ArchWordBits,
     global: &'a GlobalCtx,
+    current_fun: Option<Fun>,
     report_long_running: bool,
+}
+
+impl<'a> Ctx<'a> {
+    pub(crate) fn warning<S: Into<String>>(
+        &self,
+        span: &Span,
+        allow: &WarningAllow,
+        note: impl FnOnce() -> S,
+        emit: impl FnOnce(crate::messages::Message) -> (),
+    ) {
+        if let Some(current_fun) = &self.current_fun {
+            let check_allow = &self.global.warning_ctx.fun_warn_configs[current_fun];
+            crate::messages::warning_maybe_if_in_local_crate(check_allow, span, allow, note, emit);
+        } else {
+            emit(crate::messages::warning(span, note()));
+        }
+    }
 }
 
 /// Interpreter-internal expressions
@@ -221,6 +240,19 @@ pub enum InterpExp {
 /*****************************************************************
  * Functionality needed to compute equality between expressions  *
  *****************************************************************/
+
+/// A call to a trait method may resolve to a specific implementation, in which case the
+/// resolved function and its type arguments are the ones that determine the call's meaning.
+fn resolve_call<'a>(
+    fun: &'a Fun,
+    resolved: &'a Option<(Fun, Typs)>,
+    typs: &'a Typs,
+) -> (&'a Fun, &'a Typs) {
+    match resolved {
+        None => (fun, typs),
+        Some((f, ts)) => (f, ts),
+    }
+}
 
 /// Trait to compute syntactic equality of two objects.
 trait SyntacticEquality {
@@ -331,11 +363,15 @@ impl SyntacticEquality for Bnd {
                 }
             }
             (Quant(q_l, bnds_l, _trigs_l, _), Quant(q_r, bnds_r, _trigs_r, _)) => {
-                Some(q_l == q_r && bnds_l.conservative_eq(bnds_r)?)
+                if q_l == q_r {
+                    bnds_l.conservative_eq(bnds_r)
+                } else {
+                    None
+                }
             }
             (Lambda(bnds_l, _trigs_l), Lambda(bnds_r, _trigs_r)) => bnds_l.conservative_eq(bnds_r),
             (Choose(bnds_l, _trigs_l, e_l), Choose(bnds_r, _trigs_r, e_r)) => {
-                Some(bnds_l.conservative_eq(bnds_r)? && e_l.syntactic_eq(e_r)?)
+                Some(bnds_l.conservative_eq(bnds_r)? && e_l.conservative_eq(e_r)?)
             }
             _ => None,
         }
@@ -350,16 +386,40 @@ impl SyntacticEquality for Binders<Typ> {
         })
     }
 }
+
+// Constructor fields may appear in any source order. Use the same order for equality and hashing.
+/// Trigger terms are evaluated in the same environment as the body they belong to,
+/// so a free variable bound there (e.g. a function parameter) is replaced by its value
+fn subst_env_into_trigger(env: &Env, trig: &[Exp]) -> Exps {
+    let env_substs = free_vars_exps(trig)
+        .into_keys()
+        .filter_map(|id| env.get(&id).map(|v| (id, v.clone())))
+        .collect();
+    Arc::new(trig.iter().map(|e| subst_exp(&HashMap::new(), &env_substs, e)).collect())
+}
+
+fn sorted_ctor_fields(fields: &Binders<Exp>) -> Vec<&Binder<Exp>> {
+    let mut fields: Vec<_> = fields.iter().collect();
+    fields.sort_unstable_by(|l, r| l.name.cmp(&r.name));
+    fields
+}
+
 impl SyntacticEquality for Binders<Exp> {
     fn syntactic_eq(&self, other: &Self) -> Option<bool> {
-        self.iter().zip(other.iter()).try_fold(true, |acc, (bnd_l, bnd_r)| {
-            Some(acc && bnd_l.name == bnd_r.name && bnd_l.a.syntactic_eq(&bnd_r.a)?)
-        })
+        sorted_ctor_fields(self).into_iter().zip(sorted_ctor_fields(other)).try_fold(
+            true,
+            |acc, (bnd_l, bnd_r)| {
+                Some(acc && bnd_l.name == bnd_r.name && bnd_l.a.syntactic_eq(&bnd_r.a)?)
+            },
+        )
     }
 }
 
 impl SyntacticEquality for VarBinders<Typ> {
     fn syntactic_eq(&self, other: &Self) -> Option<bool> {
+        if self.len() != other.len() {
+            return None;
+        }
         self.iter().zip(other.iter()).try_fold(true, |acc, (bnd_l, bnd_r)| {
             Some(acc && bnd_l.name == bnd_r.name && bnd_l.a.syntactic_eq(&bnd_r.a)?)
         })
@@ -367,6 +427,9 @@ impl SyntacticEquality for VarBinders<Typ> {
 }
 impl SyntacticEquality for VarBinders<Exp> {
     fn syntactic_eq(&self, other: &Self) -> Option<bool> {
+        if self.len() != other.len() {
+            return None;
+        }
         self.iter().zip(other.iter()).try_fold(true, |acc, (bnd_l, bnd_r)| {
             Some(acc && bnd_l.name == bnd_r.name && bnd_l.a.syntactic_eq(&bnd_r.a)?)
         })
@@ -374,7 +437,6 @@ impl SyntacticEquality for VarBinders<Exp> {
 }
 
 impl SyntacticEquality for Exp {
-    // We expect to only call this after eval_expr has been called on both expressions
     fn syntactic_eq(&self, other: &Self) -> Option<bool> {
         // Easy case where the pointers match
         if Arc::ptr_eq(self, other) {
@@ -392,6 +454,7 @@ impl SyntacticEquality for Exp {
                     (Bool(l), Bool(r)) => Some(l == r),
                     (Int(l), Int(r)) => Some(l == r),
                     (StrSlice(l), StrSlice(r)) => Some(l == r),
+                    (ByteStr(l), ByteStr(r)) => Some(l == r),
                     (Char(l), Char(r)) => Some(l == r),
                     _ => None,
                 }
@@ -403,17 +466,21 @@ impl SyntacticEquality for Exp {
             (Old(id_l, unique_id_l), Old(id_r, unique_id_r)) => {
                 def_eq(id_l == id_r && unique_id_l == unique_id_r)
             }
-            (Call(CallFun::Fun(f_l, _), _, exps_l), Call(CallFun::Fun(f_r, _), _, exps_r)) => {
-                if f_l == f_r && exps_l.len() == exps_r.len() {
+            (
+                Call(CallFun::Fun(f_l, resolved_l), typs_l, exps_l),
+                Call(CallFun::Fun(f_r, resolved_r), typs_r, exps_r),
+            ) => {
+                // Resolve first, so that we compare the functions that actually get called
+                let (f_l, typs_l) = resolve_call(f_l, resolved_l, typs_l);
+                let (f_r, typs_r) = resolve_call(f_r, resolved_r, typs_r);
+                if f_l == f_r && n_types_equal(typs_l, typs_r) && exps_l.len() == exps_r.len() {
                     def_eq(exps_l.syntactic_eq(exps_r)?)
                 } else {
-                    // We don't know if a function call on symbolic values
-                    // will return the same or different values
                     None
                 }
             }
             (CallLambda(exp_l, exps_l), CallLambda(exp_r, exps_r)) => {
-                Some(exp_l.syntactic_eq(exp_r)? && exps_l.syntactic_eq(exps_r)?)
+                Some(exp_l.conservative_eq(exp_r)? && exps_l.conservative_eq(exps_r)?)
             }
 
             (Ctor(path_l, id_l, bnds_l), Ctor(path_r, id_r, bnds_r)) => {
@@ -421,11 +488,24 @@ impl SyntacticEquality for Exp {
                     // These are definitely different datatypes or different
                     // constructors of the same datatype
                     Some(false)
+                } else if bnds_l.syntactic_eq(bnds_r)? {
+                    // Matching fields only make the values equal if the datatypes are
+                    // instantiated at the same type arguments.  We ignore decorations
+                    // (e.g., `&T` vs. `T`), since they don't change a datatype's value,
+                    // and `==` permits them to differ (see `builtin::SpecEq`).
+                    def_eq(types_equal(&undecorate_typ(&self.typ), &undecorate_typ(&other.typ)))
                 } else {
-                    bnds_l.syntactic_eq(bnds_r)
+                    Some(false)
                 }
             }
-            (Unary(op_l, e_l), Unary(op_r, e_r)) => def_eq(op_l == op_r && e_l.syntactic_eq(e_r)?),
+            (Unary(op_l, e_l), Unary(op_r, e_r)) => {
+                // A cast's target type is recorded in the expression's type, so we check that too
+                def_eq(
+                    op_l == op_r
+                        && types_equal(&undecorate_typ(&self.typ), &undecorate_typ(&other.typ))
+                        && e_l.syntactic_eq(e_r)?,
+                )
+            }
             (UnaryOpr(op_l, e_l), UnaryOpr(op_r, e_r)) => {
                 use crate::ast::UnaryOpr::*;
                 let op_eq = match (op_l, op_r) {
@@ -442,13 +522,40 @@ impl SyntacticEquality for Exp {
             (Binary(op_l, e1_l, e2_l), Binary(op_r, e1_r, e2_r)) => {
                 def_eq(op_l == op_r && e1_l.syntactic_eq(e1_r)? && e2_l.syntactic_eq(e2_r)?)
             }
-            (If(e1_l, e2_l, e3_l), If(e1_r, e2_r, e3_r)) => Some(
-                e1_l.syntactic_eq(e1_r)? && e2_l.syntactic_eq(e2_r)? && e3_l.syntactic_eq(e3_r)?,
-            ),
-            (WithTriggers(_trigs_l, e_l), WithTriggers(_trigs_r, e_r)) => e_l.syntactic_eq(e_r),
-            (Bind(bnd_l, e_l), Bind(bnd_r, e_r)) => {
-                Some(bnd_l.syntactic_eq(bnd_r)? && e_l.syntactic_eq(e_r)?)
+            (If(e1_l, e2_l, e3_l), If(e1_r, e2_r, e3_r)) => {
+                if !e1_l.definitely_eq(e1_r) {
+                    return None;
+                }
+                let then_eq = e2_l.syntactic_eq(e2_r)?;
+                let else_eq = e3_l.syntactic_eq(e3_r)?;
+                if then_eq == else_eq { Some(then_eq) } else { None }
             }
+            (WithTriggers(_trigs_l, e_l), WithTriggers(_trigs_r, e_r)) => e_l.syntactic_eq(e_r),
+            (Bind(bnd_l, e_l), Bind(bnd_r, e_r)) => match (&bnd_l.x, &bnd_r.x) {
+                (BndX::Quant(q_l, bnds_l, ..), BndX::Quant(q_r, bnds_r, ..)) => {
+                    if q_l != q_r || bnds_l.len() != bnds_r.len() {
+                        return None;
+                    }
+                    let e_l = cleanup_exp(e_l).ok()?;
+                    let e_r = cleanup_exp(e_r).ok()?;
+                    let mut free_vars = free_vars_exp(&e_l);
+                    for b in bnds_l.iter() {
+                        free_vars.remove(&b.name);
+                    }
+                    let mut substs = HashMap::new();
+                    for (b_l, b_r) in bnds_l.iter().zip(bnds_r.iter()) {
+                        if !types_equal(&b_l.a, &b_r.a) || free_vars.contains_key(&b_r.name) {
+                            return None;
+                        }
+                        let var = SpannedTyped::new(&e_l.span, &b_r.a, Var(b_r.name.clone()));
+                        substs.insert(b_l.name.clone(), var);
+                    }
+                    let empty_substs = HashMap::new();
+                    let e_l = subst_exp(&empty_substs, &substs, &e_l);
+                    def_eq(e_l.syntactic_eq(&e_r)?)
+                }
+                _ => def_eq(bnd_l.syntactic_eq(bnd_r)? && e_l.syntactic_eq(e_r)?),
+            },
             (Interp(l), Interp(r)) => match (l, r) {
                 (InterpExp::FreeVar(l), InterpExp::FreeVar(r)) => def_eq(l == r),
                 (InterpExp::Seq(l), InterpExp::Seq(r)) => l.syntactic_eq(r),
@@ -492,7 +599,7 @@ fn hash_var_binders_typ<H: Hasher>(state: &mut H, bnds: &VarBinders<Typ>) {
 }
 
 fn hash_binders_exp<H: Hasher>(state: &mut H, bnds: &Binders<Exp>) {
-    hash_iter(state, bnds.iter().map(|b| (&b.name, &b.a)), hash_exp)
+    hash_iter(state, sorted_ctor_fields(bnds).into_iter().map(|b| (&b.name, &b.a)), hash_exp)
 }
 
 fn hash_var_binders_exp<H: Hasher>(state: &mut H, bnds: &VarBinders<Exp>) {
@@ -510,9 +617,7 @@ fn hash_bnd<H: Hasher>(state: &mut H, bnd: &Bnd) {
     }
     match &bnd.x {
         Let(bnds) => dohash!(0; hash_var_binders_exp(bnds)),
-        Quant(quant, bnds, trigs, _) => {
-            dohash!(1, quant; hash_var_binders_typ(bnds), hash_trigs(trigs))
-        }
+        Quant(quant, bnds, _, _) => dohash!(1, quant, bnds.len()),
         Lambda(bnds, trigs) => dohash!(2; hash_var_binders_typ(bnds), hash_trigs(trigs)),
         Choose(bnds, trigs, e) => dohash!(3;
                     hash_var_binders_typ(bnds), hash_trigs(trigs), hash_exp(e)),
@@ -555,7 +660,13 @@ fn hash_exp<H: Hasher>(state: &mut H, exp: &Exp) {
         BinaryOpr(op, e1, e2) => dohash!(111, op; hash_exp(e1), hash_exp(e2)),
         If(e1, e2, e3) => dohash!(12; hash_exp(e1), hash_exp(e2), hash_exp(e3)),
         WithTriggers(trigs, e) => dohash!(13; hash_trigs(trigs), hash_exp(e)),
-        Bind(bnd, e) => dohash!(14; hash_bnd(bnd), hash_exp(e)),
+        Bind(bnd, e) => {
+            dohash!(14; hash_bnd(bnd));
+            // Alpha-equivalent quantifiers need identical hashes.
+            if !matches!(&bnd.x, BndX::Quant(..)) {
+                hash_exp(state, e);
+            }
+        }
         Interp(e) => {
             dohash!(15);
             match e {
@@ -719,7 +830,7 @@ fn eval_array(
     use ExpX::*;
     use InterpExp::*;
     match &exp.x {
-        Call(_fun, _typs, _old_args) => {
+        Call(fun, typs, _old_args) => {
             use ArrayFn::*;
             match array_fn {
                 View => {
@@ -742,10 +853,7 @@ fn eval_array(
                                     array_exp.typ
                                 ),
                             };
-                            let seq_type_path = Arc::new(PathX {
-                                krate: CrateId::Vstd,
-                                segments: strs_to_idents(vec!["seq", "Seq"]),
-                            });
+                            let seq_type_path = crate::path!(CrateId::Vstd => "seq", "Seq");
                             let seq_typ = Arc::new(TypX::Datatype(
                                 Dt::Path(seq_type_path),
                                 Arc::new(vec![inner_typ]),
@@ -754,10 +862,12 @@ fn eval_array(
                             let e = SpannedTyped::new(&exp.span, &seq_typ, Interp(Seq(im_vec)));
                             Ok(e)
                         }
-                        _ => panic!(
-                            "Expected the argument to array_view to already be an Interp(Array(_)).  Got: {:?}",
-                            array_exp
-                        ),
+                        // Symbolic array: return the partially simplified call
+                        _ => Ok(SpannedTyped::new(
+                            &exp.span,
+                            &exp.typ,
+                            Call(fun.clone(), typs.clone(), args.clone()),
+                        )),
                     }
                 }
             }
@@ -768,6 +878,28 @@ fn eval_array(
         ),
     }
 }
+
+/// A string literal's view is its sequence of chars.
+/// Without this, the literal stays symbolic, and recursive spec functions over its view
+/// (e.g., `encode_utf8` in the spec for `str::len`) unfold forever.
+fn eval_str_view(exp: &Exp, fun: &Fun, typs: &Typs, args: &Exps) -> Option<Exp> {
+    if path_as_vstd_name(&fun.path).as_deref() != Some("view::View::view")
+        || typs.len() != 1
+        || !matches!(&*undecorate_typ(&typs[0]), TypX::Primitive(Primitive::StrSlice, _))
+    {
+        return None;
+    }
+    let ExpX::Const(Constant::StrSlice(s)) = &args.first()?.x else {
+        return None;
+    };
+    let char_typ = Arc::new(TypX::Int(IntRange::Char));
+    let chars = s
+        .chars()
+        .map(|c| SpannedTyped::new(&exp.span, &char_typ, ExpX::Const(Constant::Char(c))))
+        .collect();
+    Some(SpannedTyped::new(&exp.span, &exp.typ, ExpX::Interp(InterpExp::Seq(chars))))
+}
+
 /***********************************************
  * Special handling for interpreting sequences *
  ***********************************************/
@@ -805,25 +937,18 @@ pub(crate) fn is_sequence_fn(fun: &Fun) -> Option<SeqFn> {
     }
 }
 
-fn strs_to_idents(s: Vec<&str>) -> Idents {
-    let idents = s.iter().map(|s| Arc::new(s.to_string())).collect();
-    Arc::new(idents)
-}
-
+/// Functions that seq_to_sst may introduce, which pruning must keep
 pub(crate) fn is_seq_to_sst_fun(fun: &Fun) -> bool {
-    match is_sequence_fn(fun) {
-        Some(SeqFn::Empty | SeqFn::Push) => true,
-        _ => false,
-    }
+    matches!(is_sequence_fn(fun), Some(SeqFn::Empty | SeqFn::Push))
+        || matches!(is_array_fn(fun), Some(ArrayFn::View))
 }
 
 /// Convert an interpreter-internal sequence representation back into a
 /// representation we can pass to AIR.  The algorithm follows the seq_internal
 /// macro definition in vstd's seq.rs.
 // TODO: More robust way of pointing to vstd's sequence functions
-fn seq_to_sst(span: &Span, inner_typ: Typ, s: &Vector<Exp>) -> Exp {
-    let seq_type_path =
-        Arc::new(PathX { krate: CrateId::Vstd, segments: strs_to_idents(vec!["seq", "Seq"]) });
+fn seq_to_sst(span: &Span, inner_typ: Typ, s: &Vector<Exp>) -> Result<Exp, VirErr> {
+    let seq_type_path = crate::path!(CrateId::Vstd => "seq", "Seq");
     let seq_typ = Arc::new(TypX::Datatype(
         Dt::Path(seq_type_path),
         Arc::new(vec![inner_typ.clone()]),
@@ -832,57 +957,49 @@ fn seq_to_sst(span: &Span, inner_typ: Typ, s: &Vector<Exp>) -> Exp {
     let new_seq_exp = |e: ExpX| SpannedTyped::new(span, &seq_typ, e);
     if s.len() <= 1 {
         let typs = Arc::new(vec![inner_typ.clone()]);
-        let path_empty = Arc::new(PathX {
-            krate: CrateId::Vstd,
-            segments: strs_to_idents(vec!["seq", "Seq", "empty"]),
-        });
-        let path_push = Arc::new(PathX {
-            krate: CrateId::Vstd,
-            segments: strs_to_idents(vec!["seq", "Seq", "push"]),
-        });
-        let fun_empty = Arc::new(FunX { path: path_empty });
-        let fun_push = Arc::new(FunX { path: path_push });
+        let fun_empty = crate::fun!(CrateId::Vstd => "seq", "Seq"; "empty");
+        let fun_push = crate::fun!(CrateId::Vstd => "seq", "Seq"; "push");
         let empty =
             new_seq_exp(ExpX::Call(CallFun::Fun(fun_empty, None), typs.clone(), Arc::new(vec![])));
         let seq = s.iter().fold(empty, |acc, e| {
             let args = Arc::new(vec![acc, e.clone()]);
             new_seq_exp(ExpX::Call(CallFun::Fun(fun_push.clone(), None), typs.clone(), args))
         });
-        seq
+        Ok(seq)
     } else {
         // Describe the sequence in terms of a view on an array literal
-        let path_view = Arc::new(PathX {
-            krate: CrateId::Vstd,
-            segments: strs_to_idents(vec!["array", "array_view"]),
-        });
-        let fun_view = Arc::new(FunX { path: path_view });
-        let array = cleanup_array(span, inner_typ.clone(), s);
+        let fun_view = crate::fun!(CrateId::Vstd => "array"; "array_view");
         let array_len_typ = Arc::new(TypX::ConstInt(BigInt::from(s.len())));
+        let array_typ = Arc::new(TypX::Primitive(
+            Primitive::Array,
+            Arc::new(vec![inner_typ.clone(), array_len_typ.clone()]),
+        ));
+        // Keep hidden variables hidden: this also runs during interpretation (a partially
+        // simplified sequence), where a restored variable could be captured by a callee's
+        // parameter of the same name. The final cleanup_exp restores them.
+        let array = raw_array(span, array_typ, s);
         let array_view = new_seq_exp(ExpX::Call(
             CallFun::Fun(fun_view, None),
             Arc::new(vec![inner_typ.clone(), array_len_typ]),
             Arc::new(vec![array]),
         ));
-        array_view
+        Ok(array_view)
     }
+}
+
+/// An array literal of type `arr_typ` with the given elements, as they are (no cleanup)
+fn raw_array(span: &Span, arr_typ: Typ, arr: &Vector<Exp>) -> Exp {
+    SpannedTyped::new(span, &arr_typ, ExpX::ArrayLiteral(Arc::new(arr.iter().cloned().collect())))
 }
 
 /// Convert an interpreter-internal array representation back into a
 /// representation we can pass to AIR
-fn array_to_sst(span: &Span, typ: Typ, arr: &Vector<Exp>) -> Exp {
-    let arr_typ = if !matches!(*typ, TypX::Primitive(Primitive::Array, _)) {
-        // We only have the inner type for the array, so we need to construct the rest
-        let array_len_typ = Arc::new(TypX::ConstInt(BigInt::from(arr.len())));
-        let array_typs = Arc::new(vec![typ, array_len_typ]);
-        let array_typ = Arc::new(TypX::Primitive(Primitive::Array, array_typs));
-        array_typ
-    } else {
-        typ
-    };
+fn array_to_sst(span: &Span, arr_typ: Typ, arr: &Vector<Exp>) -> Result<Exp, VirErr> {
     let exp_new = |e: ExpX| SpannedTyped::new(span, &arr_typ, e);
-    let exps = Arc::new(arr.iter().flat_map(|e| cleanup_exp(e)).collect());
+    let exps: Result<Vec<Exp>, VirErr> = arr.iter().map(|e| cleanup_exp(e)).collect();
+    let exps = Arc::new(exps?);
     let exp = exp_new(ExpX::ArrayLiteral(exps));
-    exp
+    Ok(exp)
 }
 
 /// Custom interpretation for sequence functions.
@@ -907,15 +1024,18 @@ fn eval_seq(
             // If we can't make any progress at all, we return the partially simplified call
             let ok = Ok(exp_new(Call(fun.clone(), typs.clone(), args.clone())));
             // We made partial progress, so convert the internal sequence back to SST
-            // and reassemble a call from the rest of the args
-            let ok_seq = |seq_exp: &Exp, seq: &Vector<Exp>, args: &[Exp]| {
-                let mut new_args = vec![seq_to_sst(&seq_exp.span, typs[0].clone(), &seq)];
-                new_args.extend(args.iter().map(|arg| arg.clone()));
+            // and reassemble the call with the sequence in its original argument position.
+            let ok_seq = |index: usize, seq: &Vector<Exp>| {
+                let mut new_args = args.as_ref().clone();
+                new_args[index] = seq_to_sst(&args[index].span, typs[0].clone(), &seq)?;
                 let new_args = Arc::new(new_args);
                 Ok(exp_new(Call(fun.clone(), typs.clone(), new_args)))
             };
             let get_int = |e: &Exp| match &e.x {
-                Const(Constant::Int(index)) => Some(BigInt::to_usize(index).unwrap()),
+                Const(Constant::Int(index)) => match BigInt::to_usize(index) {
+                    Some(i) => Some(i),
+                    None => None,
+                },
                 _ => None,
             };
             use SeqFn::*;
@@ -929,9 +1049,17 @@ fn eval_seq(
                             // Apply the lambda to each index of the new sequence
                             let vec: Result<Vec<Exp>, VirErr> = (0..len)
                                 .map(|i| {
-                                    let int_i = exp_new(Const(Constant::Int(BigInt::from(i))));
+                                    let int_i = SpannedTyped::new(
+                                        &exp.span,
+                                        &int_typ(),
+                                        Const(Constant::Int(BigInt::from(i))),
+                                    );
                                     let args = Arc::new(vec![int_i]);
-                                    let call = exp_new(CallLambda(lambda.clone(), args));
+                                    let call = SpannedTyped::new(
+                                        &exp.span,
+                                        &typs[0],
+                                        CallLambda(lambda.clone(), args),
+                                    );
                                     eval_expr_internal(ctx, state, &call)
                                 })
                                 .collect();
@@ -955,7 +1083,7 @@ fn eval_seq(
                             let s = s.update(index, args[2].clone());
                             seq_new(s)
                         }
-                        _ => ok_seq(&args[0], &s, &args[1..]),
+                        _ => ok_seq(0, &s),
                     },
                     _ => ok,
                 },
@@ -967,7 +1095,7 @@ fn eval_seq(
                             (Some(start), Some(end)) if start <= end && end <= s.len() => {
                                 seq_new(s.clone().slice(start..end))
                             }
-                            _ => ok_seq(&args[0], &s, &args[1..]),
+                            _ => ok_seq(0, &s),
                         }
                     }
                     _ => ok,
@@ -978,8 +1106,8 @@ fn eval_seq(
                         s.append(s2.clone());
                         seq_new(s)
                     }
-                    (_, Interp(Seq(s2))) => ok_seq(&args[1], &s2, &args[0..1]),
-                    (Interp(Seq(s1)), _) => ok_seq(&args[0], &s1, &args[1..]),
+                    (_, Interp(Seq(s2))) => ok_seq(1, &s2),
+                    (Interp(Seq(s1)), _) => ok_seq(0, &s1),
                     _ => ok,
                 },
                 Len => match &args[0].x {
@@ -990,22 +1118,29 @@ fn eval_seq(
                     Interp(Seq(s)) => match &args[1].x {
                         Const(Constant::Int(index)) => match BigInt::to_usize(index) {
                             None => {
-                                let msg = "Computation tried to index into a sequence using a value that does not fit into usize";
-                                state.msgs.push(warning(&exp.span, msg));
-                                ok_seq(&args[0], &s, &args[1..])
+                                ctx.warning(
+                                    &exp.span,
+                                    &WarningAllow::AssertComputeUnsimplified,
+                                    || "computation tried to index into a sequence using a value that does not fit into usize",
+                                    |msg| state.msgs.push(msg),
+                                );
+                                ok_seq(0, &s)
                             }
                             Some(index) => {
                                 if index < s.len() {
                                     Ok(s[index].clone())
                                 } else {
-                                    let msg =
-                                        "Computation tried to index past the length of a sequence";
-                                    state.msgs.push(warning(&exp.span, msg));
-                                    ok_seq(&args[0], &s, &args[1..])
+                                    ctx.warning(
+                                        &exp.span,
+                                        &WarningAllow::AssertComputeUnsimplified,
+                                        || "computation tried to index past the length of a sequence",
+                                        |msg| state.msgs.push(msg),
+                                    );
+                                    ok_seq(0, &s)
                                 }
                             }
                         },
-                        _ => ok_seq(&args[0], &s, &args[1..]),
+                        _ => ok_seq(0, &s),
                     },
                     _ => ok,
                 },
@@ -1013,16 +1148,16 @@ fn eval_seq(
                     (Interp(Seq(l)), Interp(Seq(r))) => match l.syntactic_eq(r) {
                         None => {
                             let new_args = vec![
-                                seq_to_sst(&args[0].span, args[0].typ.clone(), &l),
-                                seq_to_sst(&args[1].span, args[1].typ.clone(), &r),
+                                seq_to_sst(&args[0].span, typs[0].clone(), &l)?,
+                                seq_to_sst(&args[1].span, typs[0].clone(), &r)?,
                             ];
                             let new_args = Arc::new(new_args);
                             Ok(exp_new(Call(fun.clone(), typs.clone(), new_args)))
                         }
                         Some(b) => bool_new(b),
                     },
-                    (_, Interp(Seq(r))) => ok_seq(&args[1], &r, &args[0..1]),
-                    (Interp(Seq(l)), _) => ok_seq(&args[0], &l, &args[1..]),
+                    (_, Interp(Seq(r))) => ok_seq(1, &r),
+                    (Interp(Seq(l)), _) => ok_seq(0, &l),
                     _ => ok,
                 },
                 Last => match &args[0].x {
@@ -1030,7 +1165,7 @@ fn eval_seq(
                         if s.len() > 0 {
                             Ok(s.last().unwrap().clone())
                         } else {
-                            ok_seq(&args[0], &s, &args[1..])
+                            ok_seq(0, &s)
                         }
                     }
                     _ => ok,
@@ -1046,6 +1181,7 @@ fn eval_seq(
 
 /// Custom interpretation for array_index
 fn eval_array_index(
+    ctx: &Ctx,
     state: &mut State,
     exp: &Exp,
     arr: &Exp,
@@ -1055,26 +1191,30 @@ fn eval_array_index(
     use InterpExp::*;
     let exp_new = |e: ExpX| SpannedTyped::new(&exp.span, &exp.typ, e);
     // If we can't make any progress at all, we return the partially simplified call
-    let ok = Ok(exp_new(Binary(
-        crate::ast::BinaryOp::Index(ArrayKind::Array, crate::ast::BoundsCheck::Allow),
-        arr.clone(),
-        index_exp.clone(),
-    )));
+    let ok = Ok(exp_new(Binary(BinaryOp::Index(ArrayKind::Array), arr.clone(), index_exp.clone())));
     // For now, the only possible function is array_index
     match &arr.x {
         Interp(Array(s)) => match &index_exp.x {
             Const(Constant::Int(i)) => match BigInt::to_usize(i) {
                 None => {
-                    let msg = "Computation tried to index into an array using a value that does not fit into usize";
-                    state.msgs.push(warning(&exp.span, msg));
+                    ctx.warning(
+                        &exp.span,
+                        &WarningAllow::AssertComputeUnsimplified,
+                        || "computation tried to index into an array using a value that does not fit into usize",
+                        |msg| state.msgs.push(msg),
+                    );
                     ok
                 }
                 Some(index) => {
                     if index < s.len() {
                         Ok(s[index].clone())
                     } else {
-                        let msg = "Computation tried to index past the length of an array";
-                        state.msgs.push(warning(&exp.span, msg));
+                        ctx.warning(
+                            &exp.span,
+                            &WarningAllow::AssertComputeUnsimplified,
+                            || "computation tried to index past the length of an array",
+                            |msg| state.msgs.push(msg),
+                        );
                         ok
                     }
                 }
@@ -1089,24 +1229,102 @@ fn eval_array_index(
  * Core interpreter *
  ********************/
 
+/// Values crossing into another scope must not mention a variable of this one: the other scope
+/// would read it as its own variable of that name (#3182, #3198). Only `Var` nodes matter,
+/// since the interpreter resolves those in its environment.
+///
+/// Subterms without any `Var` node are remembered in `state.closed` and skipped next time,
+/// so repeated checks only walk newly built terms.
+fn check_closed(state: &mut State, value: &Exp, what: impl Fn() -> String) -> Result<(), VirErr> {
+    use crate::sst_visitor::{Visitor, VisitorScopeMap, Walk};
+
+    struct FreeVarFinder<'a> {
+        closed: &'a mut PtrSet<SpannedTyped<ExpX>>,
+        scope_map: VisitorScopeMap,
+        // all `Var` nodes seen so far, bound or not
+        var_nodes: u64,
+        // the first variable not bound inside the value
+        free: Option<UniqueIdent>,
+    }
+
+    impl<'a> Visitor<Walk, (), VisitorScopeMap> for FreeVarFinder<'a> {
+        fn scoper(&mut self) -> Option<&mut VisitorScopeMap> {
+            Some(&mut self.scope_map)
+        }
+
+        // triggers do not change what an expression means
+        fn visit_triggers(&mut self, _trigs: &Trigs) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn visit_exp(&mut self, exp: &Exp) -> Result<(), ()> {
+            if self.closed.contains(exp) {
+                return Ok(());
+            }
+            let before = self.var_nodes;
+            if let ExpX::Var(x) = &exp.x {
+                self.var_nodes += 1;
+                if self.free.is_none() && !self.scope_map.contains_key(x) {
+                    self.free = Some(x.clone());
+                }
+            }
+            self.visit_exp_rec(exp)?;
+            if self.var_nodes == before {
+                self.closed.insert(exp);
+            }
+            Ok(())
+        }
+    }
+
+    let mut finder = FreeVarFinder {
+        closed: &mut state.closed,
+        scope_map: VisitorScopeMap::new(),
+        var_nodes: 0,
+        free: None,
+    };
+    finder.visit_exp(value).unwrap();
+    match finder.free {
+        None => Ok(()),
+        Some(x) => Err(error(
+            &value.span,
+            format!(
+                "internal error in assert_by_compute: the variable `{}` was left unevaluated in {}",
+                x.0,
+                what()
+            ),
+        )),
+    }
+}
+
+fn fname(fun: &Fun) -> String {
+    crate::ast_util::fun_as_friendly_rust_name(fun)
+}
+
 /// Symbolically execute the expression as far as we can,
 /// stopping when we hit a symbolic control-flow decision
 fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, VirErr> {
     state.iterations += 1;
     if state.iterations > ctx.max_iterations {
-        return Err(error(&exp.span, "assert_by_compute timed out"));
+        return Err(error(&exp.span, "`assert_by_compute` timed out"));
     }
     if state.depth > ctx.max_depth {
-        return Err(error(&exp.span, "assert_by_compute exceeded maximum recursion depth"));
+        return Err(error(&exp.span, "`assert_by_compute` exceeded maximum recursion depth"));
     }
     state.check_time_warning(ctx);
 
-    state.log(format!(
-        "{}Evaluating {:}",
-        "\t".repeat(state.depth),
-        exp.x.to_user_string(&ctx.global)
-    ));
-    let ok = Ok(exp.clone());
+    // Only render expressions when logging: they can grow large, and rendering isn't counted
+    // towards the interpreter's limits
+    if state.log.is_some() {
+        state.log(format!(
+            "{}Evaluating {:}",
+            "\t".repeat(state.depth),
+            exp.x.to_user_string(&ctx.global)
+        ));
+    }
+    // No catch-all "return `exp` unchanged": an unevaluated `exp` may mention variables of the
+    // current environment, which mean something else once the result leaves this scope
+    // (#3198). Each arm that returns `exp` as is says why that is safe.
+    let unchanged = || Ok(exp.clone());
     if state.enable_simplified_cache && state.simplified.contains(exp) {
         state.ptr_hits += 1;
         state
@@ -1121,7 +1339,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
     let zero = int_new(BigInt::zero());
     use ExpX::*;
     let r = match &exp.x {
-        Const(_) => ok,
+        Const(_) => unchanged(), // closed
         Var(id) => match state.env.get(id) {
             None => {
                 state.log(format!("Failed to find a match for variable {:?}", id));
@@ -1131,31 +1349,36 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
             }
             Some(e) => Ok(e.clone()),
         },
-        NullaryOpr(op) => {
-            match op {
-                crate::ast::NullaryOpr::ConstGeneric(typ) => {
-                    match &**typ {
-                        TypX::TypParam(id) => {
-                            let var_id = VarIdent(id.clone(), VarIdentDisambiguate::TypParamBare);
-                            match state.env.get(&var_id) {
-                                None => {
-                                    state.log(format!(
-                                        "Failed to find a match for const generic {:?}",
-                                        var_id
-                                    ));
-                                    // "Hide" the variable, so that we don't accidentally
-                                    // mix free and bound variables while interpreting
-                                    exp_new(Interp(InterpExp::FreeVar(var_id.clone())))
-                                }
-                                Some(e) => Ok(e.clone()),
+        NullaryOpr(op) => match op {
+            crate::ast::NullaryOpr::ConstGeneric(typ) => match &**typ {
+                TypX::ConstInt(i) => {
+                    // Recursive definitions require const arguments to fit their declared type.
+                    match crate::ast_util::int_range_from_type(&exp.typ) {
+                        Some(IntRange::Int) => int_new(i.clone()),
+                        Some(range) => {
+                            let value = exp.new_x(Const(Constant::Int(i.clone())));
+                            let clipped =
+                                exp.new_x(Unary(UnaryOp::Clip { range, truncate: false }, value));
+                            let value = eval_expr_internal(ctx, state, &clipped)?;
+                            // a const generic mentions no variables
+                            if matches!(&value.x, Const(Constant::Int(_))) {
+                                Ok(value)
+                            } else {
+                                unchanged()
                             }
                         }
-                        _ => ok,
+                        None => unchanged(),
                     }
                 }
-                _ => ok,
-            }
-        }
+                TypX::ConstBool(b) => bool_new(*b),
+                TypX::TypParam(id) => {
+                    let var_id = VarIdent(id.clone(), VarIdentDisambiguate::TypParamBare);
+                    exp_new(Interp(InterpExp::FreeVar(var_id)))
+                }
+                _ => unchanged(), // mentions types only
+            },
+            _ => unchanged(), // the other nullary operators mention no variables
+        },
         Unary(op, e) => {
             use Constant::*;
             use UnaryOp::*;
@@ -1175,21 +1398,19 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         | HeightTrigger
                         | Trigger(_)
                         | CoerceMode { .. }
+                        | NewStrLit
                         | StrLen
                         | Length(..)
+                        | ShadowData
+                        | CastToInteger
                         | MutRefCurrent
                         | MutRefFuture(_)
-                        | MutRefFinal(_)
-                        | ShadowData
-                        | InferSpecForLoopIter { .. } => ok,
-                        MustBeFinalized | UnaryOp::MustBeElaborated => {
-                            panic!("Found MustBeFinalized op {:?} after calling finalize_exp", exp)
-                        }
-                        CastToInteger => {
-                            panic!("CastToInteger should have been removed by poly!")
-                        }
+                        | MutRefFinal(_) => ok,
                         ShadowAddrOf => {
                             panic!("ShadowAddrOf should have been removed")
+                        }
+                        MustBeFinalized | UnaryOp::MustBeElaborated => {
+                            panic!("Found MustBeFinalized op {:?} after calling finalize_exp", exp)
                         }
                     }
                 }
@@ -1212,9 +1433,12 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                                 |lower: BigInt, upper: BigInt| !(i < &lower || i > &upper);
                             let mut apply_range = |lower: BigInt, upper: BigInt| {
                                 if !in_range(lower, upper) {
-                                    let msg =
-                                        "Computation clipped an integer that was out of range";
-                                    state.msgs.push(warning(&exp.span, msg));
+                                    ctx.warning(
+                                        &exp.span,
+                                        &WarningAllow::AssertComputeUnsimplified,
+                                        || "computation clipped an integer that was out of range",
+                                        |msg| state.msgs.push(msg),
+                                    );
                                     ok.clone()
                                 } else {
                                     // Use the type of clip, not the inner expression,
@@ -1224,9 +1448,12 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                             };
                             let apply_unicode_scalar_range = |state: &mut State| {
                                 if !valid_unicode_scalar_bigint(i) {
-                                    let msg =
-                                        "Computation clipped an integer that was out of range";
-                                    state.msgs.push(warning(&exp.span, msg));
+                                    ctx.warning(
+                                        &exp.span,
+                                        &WarningAllow::AssertComputeUnsimplified,
+                                        || "computation clipped an integer that was out of range",
+                                        |msg| state.msgs.push(msg),
+                                    );
                                     ok.clone()
                                 } else {
                                     // Use the type of clip, not the inner expression,
@@ -1259,7 +1486,12 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                                                 apply_range(lower, upper(32))
                                             } else {
                                                 // may or may not be in range of 64, we must conservatively give up.
-                                                state.msgs.push(warning(&exp.span, "Computation clipped an arch-dependent integer that was out of range"));
+                                                ctx.warning(
+                                                    &exp.span,
+                                                    &WarningAllow::AssertComputeUnsimplified,
+                                                    || "computation clipped an arch-dependent integer that was out of range",
+                                                    |msg| state.msgs.push(msg),
+                                                );
                                                 ok.clone()
                                             }
                                         }
@@ -1276,7 +1508,12 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                                                 apply_range(lower(32), upper(32))
                                             } else {
                                                 // may or may not be in range of 64, we must conservatively give up.
-                                                state.msgs.push(warning(&exp.span, "Computation clipped an arch-dependent integer that was out of range"));
+                                                ctx.warning(
+                                                    &exp.span,
+                                                    &WarningAllow::AssertComputeUnsimplified,
+                                                    || "computation clipped an arch-dependent integer that was out of range",
+                                                    |msg| state.msgs.push(msg),
+                                                );
                                                 ok.clone()
                                             }
                                         }
@@ -1288,9 +1525,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         MustBeFinalized | UnaryOp::MustBeElaborated => {
                             panic!("Found MustBeFinalized op {:?} after calling finalize_exp", exp)
                         }
-                        CastToInteger => {
-                            panic!("CastToInteger should have been removed by poly!")
-                        }
+                        CastToInteger => Ok(e.clone()),
                         ShadowAddrOf => {
                             panic!("ShadowAddrOf should have been removed")
                         }
@@ -1302,13 +1537,13 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         | FloatToBits
                         | IeeeFloat(_)
                         | CoerceMode { .. }
+                        | NewStrLit
                         | StrLen
                         | Length(..)
+                        | ShadowData
                         | MutRefCurrent
                         | MutRefFuture(_)
-                        | MutRefFinal(_)
-                        | ShadowData
-                        | InferSpecForLoopIter { .. } => ok,
+                        | MutRefFinal(_) => ok,
                     }
                 }
                 // !(!(e_inner)) == e_inner
@@ -1330,7 +1565,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                     _ => ok,
                 },
                 Field(f) => match &e.x {
-                    Ctor(_dt, _var, binders) => {
+                    Ctor(_dt, var, binders) if var == &f.variant => {
                         match binders.iter().position(|b| b.name == f.field) {
                             None => ok,
                             Some(i) => Ok(binders.get(i).unwrap().a.clone()),
@@ -1338,7 +1573,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                     }
                     _ => ok,
                 },
-                IntegerTypeBound(kind, _) => {
+                IntegerTypeBound(kind) => {
                     // We're about to take an exponent, so bound this
                     // by something reasonable.
                     match &e.x {
@@ -1366,14 +1601,17 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         _ => ok,
                     }
                 }
-                ToDyn(_) => Ok(e),
+                ToDyn(..) => ok,
+                HasResolved(_) => ok,
                 CustomErr(_) => Ok(e),
                 AutoDecreases => Ok(e),
                 AutoLoopEnsures => Ok(e),
                 ProofNote(_) => Ok(e),
-                HasResolved(_) => Ok(e),
+                LoopIsolationBoundary(_) => Ok(e),
             }
         }
+        Binary(BinaryOp::Eq, e1, e2) if e1.definitely_eq(e2) => bool_new(true),
+        Binary(BinaryOp::Ne, e1, e2) if e1.definitely_eq(e2) => bool_new(false),
         Binary(op, e1, e2) => {
             use BinaryOp::*;
             use Constant::*;
@@ -1443,7 +1681,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         }
                     }
                 }
-                Eq(_mode) => {
+                Eq => {
                     let e2 = eval_expr_internal(ctx, state, e2)?;
                     match e1.syntactic_eq(&e2) {
                         None => ok_e2(e2),
@@ -1481,89 +1719,55 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         (Const(Int(i1)), Const(Int(i2))) => {
                             use ArithOp::*;
                             match op {
-                                Add(OverflowBehavior::Allow) => int_new(i1 + i2),
-                                Sub(OverflowBehavior::Allow) => int_new(i1 - i2),
-                                Mul(OverflowBehavior::Allow) => int_new(i1 * i2),
-                                EuclideanDiv(Div0Behavior::Allow) => {
+                                Add => int_new(i1 + i2),
+                                Sub => int_new(i1 - i2),
+                                Mul => int_new(i1 * i2),
+                                EuclideanDiv => {
                                     if i2.is_zero() {
                                         ok_e2(e2) // Treat as symbolic instead of erroring
                                     } else {
                                         int_new(i1.div_euclid(i2))
                                     }
                                 }
-                                EuclideanMod(Div0Behavior::Allow) => {
+                                EuclideanMod => {
                                     if i2.is_zero() {
                                         ok_e2(e2) // Treat as symbolic instead of erroring
                                     } else {
                                         int_new(i1.rem_euclid(i2))
                                     }
                                 }
-                                Add(_) | Sub(_) | Mul(_) | EuclideanDiv(_) | EuclideanMod(_) => {
-                                    panic!("complex overflow behavior not expected in exps");
-                                }
                             }
                         }
                         // Special cases for certain concrete values
-                        (Const(Int(i1)), _)
-                            if i1.is_zero() && matches!(op, Add(OverflowBehavior::Allow)) =>
-                        {
-                            Ok(e2.clone())
-                        }
-                        (Const(Int(i1)), _)
-                            if i1.is_zero() && matches!(op, Mul(OverflowBehavior::Allow)) =>
-                        {
-                            zero
-                        }
-                        (Const(Int(i1)), _)
-                            if i1.is_one() && matches!(op, Mul(OverflowBehavior::Allow)) =>
-                        {
-                            Ok(e2.clone())
-                        }
+                        (Const(Int(i1)), _) if i1.is_zero() && matches!(op, Add) => Ok(e2.clone()),
+                        (Const(Int(i1)), _) if i1.is_zero() && matches!(op, Mul) => zero,
+                        (Const(Int(i1)), _) if i1.is_one() && matches!(op, Mul) => Ok(e2.clone()),
                         (_, Const(Int(i2))) if i2.is_zero() => {
                             use ArithOp::*;
                             match op {
-                                Add(OverflowBehavior::Allow) | Sub(OverflowBehavior::Allow) => {
-                                    Ok(e1.clone())
-                                }
-                                Mul(OverflowBehavior::Allow) => zero,
-                                EuclideanDiv(Div0Behavior::Allow) => {
+                                Add | Sub => Ok(e1.clone()),
+                                Mul => zero,
+                                EuclideanDiv | EuclideanMod => {
                                     ok_e2(e2) // Treat as symbolic instead of erroring
-                                }
-                                EuclideanMod(Div0Behavior::Allow) => {
-                                    ok_e2(e2) // Treat as symbolic instead of erroring
-                                }
-                                Add(_) | Sub(_) | Mul(_) | EuclideanDiv(_) | EuclideanMod(_) => {
-                                    panic!("complex overflow behavior not expected in exps");
                                 }
                             }
                         }
-                        (_, Const(Int(i2)))
-                            if i2.is_one() && matches!(op, EuclideanMod(Div0Behavior::Allow)) =>
-                        {
+                        (_, Const(Int(i2))) if i2.is_one() && matches!(op, EuclideanMod) => {
                             int_new(BigInt::zero())
                         }
-                        (_, Const(Int(i2)))
-                            if i2.is_one()
-                                && matches!(
-                                    op,
-                                    Mul(OverflowBehavior::Allow)
-                                        | EuclideanDiv(Div0Behavior::Allow)
-                                ) =>
-                        {
+                        (_, Const(Int(i2))) if i2.is_one() && matches!(op, Mul | EuclideanDiv) => {
                             Ok(e1.clone())
                         }
                         _ => {
                             match op {
                                 // X - X => 0
-                                ArithOp::Sub(OverflowBehavior::Allow) if e1.definitely_eq(&e2) => {
-                                    zero
-                                }
+                                ArithOp::Sub if e1.definitely_eq(&e2) => zero,
                                 _ => ok_e2(e2),
                             }
                         }
                     }
                 }
-                Bitwise(op, _) => {
+                Bitwise(op) => {
                     use BitwiseOp::*;
                     let e2 = eval_expr_internal(ctx, state, e2)?;
                     match (&e1.x, &e2.x) {
@@ -1572,8 +1776,8 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                             BitXor => int_new(i1 ^ i2),
                             BitAnd => int_new(i1 & i2),
                             BitOr => int_new(i1 | i2),
-                            Shr(_) => match i2.to_u128() {
-                                None => ok,
+                            Shr => match i2.to_u128() {
+                                None => ok_e2(e2),
                                 Some(i2) => int_new(i1 >> i2),
                             },
                             Shl(w, signed) => {
@@ -1584,10 +1788,10 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                                                 if i2 >= 128 { 0i128 } else { i1 << i2 };
                                             match i128_to_width(i1_shifted, *w, ctx.arch) {
                                                 Some(i) => int_new(i),
-                                                None => ok,
+                                                None => ok_e2(e2),
                                             }
                                         }
-                                        _ => ok,
+                                        _ => ok_e2(e2),
                                     }
                                 } else {
                                     match (i1.to_u128(), i2.to_u128()) {
@@ -1596,10 +1800,10 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                                                 if i2 >= 128 { 0u128 } else { i1 << i2 };
                                             match u128_to_width(i1_shifted, *w, ctx.arch) {
                                                 Some(i) => int_new(i),
-                                                None => ok,
+                                                None => ok_e2(e2),
                                             }
                                         }
-                                        _ => ok,
+                                        _ => ok_e2(e2),
                                     }
                                 }
                             }
@@ -1627,11 +1831,11 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         }
                     }
                 }
-                Index(ArrayKind::Array, _) => {
+                Index(ArrayKind::Array) => {
                     let e2 = eval_expr_internal(ctx, state, e2)?;
-                    eval_array_index(state, exp, &e1, &e2)
+                    eval_array_index(ctx, state, exp, &e1, &e2)
                 }
-                Index(ArrayKind::Slice, _)
+                Index(ArrayKind::Slice)
                 | HeightCompare { .. }
                 | StrGetChar
                 | RealArith(..)
@@ -1667,15 +1871,15 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
             }
         }
         Call(CallFun::Fun(fun, resolved_method), typs, args) => {
-            let (fun, typs) = match resolved_method {
-                None => (fun, typs),
-                Some((f, ts)) => (f, ts),
-            };
+            // Resolve the implementation for evaluation, but preserve the original trait call
+            // when returning a partially evaluated expression. AIR uses the trait declaration's
+            // name and type arguments, not a separate function for the implementation.
+            let (reduced_fun, reduced_typs) = resolve_call(fun, resolved_method, typs);
             if state.perf {
                 // Record the call for later performance analysis
-                match state.fun_calls.get_mut(fun) {
+                match state.fun_calls.get_mut(reduced_fun) {
                     None => {
-                        state.fun_calls.insert(fun.clone(), 1);
+                        state.fun_calls.insert(reduced_fun.clone(), 1);
                     }
                     Some(count) => {
                         *count += 1;
@@ -1686,18 +1890,20 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
             let new_args: Result<Vec<Exp>, VirErr> =
                 args.iter().map(|e| eval_expr_internal(ctx, state, e)).collect();
             let new_args = Arc::new(new_args?);
-            if let Some(array_fn) = is_array_fn(&fun) {
+            if let Some(e) = eval_str_view(exp, fun, typs, &new_args) {
+                Ok(e)
+            } else if let Some(array_fn) = is_array_fn(&reduced_fun) {
                 eval_array(ctx, state, array_fn, exp, &new_args)
-            } else if let Some(seq_fn) = is_sequence_fn(&fun) {
+            } else if let Some(seq_fn) = is_sequence_fn(&reduced_fun) {
                 eval_seq(ctx, state, seq_fn, exp, &new_args)
             } else {
                 // Try to find the function's body
-                match ctx.fun_ssts.get(fun) {
+                match ctx.fun_ssts.get(reduced_fun) {
                     Some(func)
                         if func.x.axioms.spec_axioms.is_some() && func.x.kind.inline_okay() =>
                     {
                         let memoize = func.x.attrs.memoize;
-                        match state.lookup_call(&fun, &new_args, memoize) {
+                        match state.lookup_call(&reduced_fun, &reduced_typs, &new_args, memoize) {
                             Some(prev_result) => {
                                 state.cache_hits += 1;
                                 Ok(prev_result)
@@ -1705,39 +1911,65 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                             None => {
                                 let typ_params = &func.x.typ_params;
                                 let pars = &func.x.pars;
-                                let body = &func.x.axioms.spec_axioms.as_ref().unwrap().body_exp;
+                                let spec_axioms = func.x.axioms.spec_axioms.as_ref().unwrap();
                                 state.cache_misses += 1;
-                                state.env.push_scope(true);
-                                state.type_env.push_scope(true);
+                                for a in new_args.iter() {
+                                    check_closed(state, a, || {
+                                        format!("an argument of `{}`", fname(reduced_fun))
+                                    })?;
+                                }
+                                let mut env = Env::new();
+                                let mut type_env = TypeEnv::new();
+                                env.push_scope(true);
+                                type_env.push_scope(true);
                                 for (formal, actual) in pars.iter().zip(new_args.iter()) {
                                     let formal_id = formal.x.name.clone();
-                                    state.env.insert(formal_id, actual.clone()).unwrap();
+                                    env.insert(formal_id, actual.clone()).unwrap();
                                 }
-                                for (formal, actual) in typ_params.iter().zip(typs.iter()) {
-                                    state.type_env.insert(formal.clone(), actual.clone()).unwrap();
-                                    // Account for const generics by adding, e.g., { N => 7 } to the environment
-                                    if let TypX::ConstInt(c) = &**actual {
-                                        let formal_id = VarIdent(
-                                            formal.clone(),
-                                            VarIdentDisambiguate::TypParamBare,
-                                        );
-                                        let value = SpannedTyped::new(
-                                            &exp.span,
-                                            &exp.typ,
-                                            Const(Constant::Int(c.clone())),
-                                        );
-                                        state.env.insert(formal_id, value).unwrap();
-                                    }
+                                for (formal, actual) in typ_params.iter().zip(reduced_typs.iter()) {
+                                    type_env.insert(formal.clone(), actual.clone()).unwrap();
                                 }
                                 // Proactively apply the type environment to the body.
                                 // We don't do this for the variable environment, since
                                 // the body might locally shadow some of the parameter names.
                                 let empty_substs = HashMap::new();
-                                let body = subst_exp(state.type_env.map(), &empty_substs, body);
-                                let result = eval_expr_internal(ctx, state, &body);
-                                state.env.pop_scope();
-                                state.type_env.pop_scope();
-                                state.insert_call(fun, &new_args, &result.clone()?, memoize);
+                                let prev_env = std::mem::replace(&mut state.env, env);
+                                // The function's definition only holds when its `when` condition
+                                // holds, so only unfold the body if the condition simplifies to true
+                                let when_holds = match &spec_axioms.decrease_when {
+                                    None => true,
+                                    Some(when) => {
+                                        let when = subst_exp(type_env.map(), &empty_substs, when);
+                                        let when = eval_expr_internal(ctx, state, &when)?;
+                                        matches!(when.x, Const(Constant::Bool(true)))
+                                    }
+                                };
+                                let result = if when_holds {
+                                    let body = &spec_axioms.body_exp;
+                                    let body = subst_exp(type_env.map(), &empty_substs, body);
+                                    eval_expr_internal(ctx, state, &body)
+                                } else {
+                                    // return unevaluated call
+                                    exp_new(Call(
+                                        CallFun::Fun(fun.clone(), resolved_method.clone()),
+                                        typs.clone(),
+                                        new_args.clone(),
+                                    ))
+                                };
+                                state.env = prev_env;
+                                let result = result.and_then(|r| {
+                                    check_closed(state, &r, || {
+                                        format!("the result of `{}`", fname(reduced_fun))
+                                    })
+                                    .map(|_| r)
+                                });
+                                state.insert_call(
+                                    reduced_fun,
+                                    &reduced_typs,
+                                    &new_args,
+                                    &result.clone()?,
+                                    memoize,
+                                );
                                 result
                             }
                         }
@@ -1753,7 +1985,12 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                 }
             }
         }
-        Call(CallFun::Recursive(_), _, _) => ok,
+        Call(fun @ CallFun::Recursive(_), typs, args) => {
+            // not unfolded, but the arguments must be evaluated in this environment
+            let new_args: Result<Vec<Exp>, VirErr> =
+                args.iter().map(|e| eval_expr_internal(ctx, state, e)).collect();
+            exp_new(Call(fun.clone(), typs.clone(), Arc::new(new_args?)))
+        }
         Call(fun @ CallFun::InternalFun(_), typs, args) => {
             let new_args: Result<Vec<Exp>, VirErr> =
                 args.iter().map(|e| eval_expr_internal(ctx, state, e)).collect();
@@ -1762,27 +1999,34 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
         }
         CallLambda(lambda, args) => {
             let lambda = eval_expr_internal(ctx, state, lambda)?;
+            let new_args: Result<Vec<Exp>, VirErr> =
+                args.iter().map(|e| eval_expr_internal(ctx, state, e)).collect();
+            let new_args = Arc::new(new_args?);
+            let ok = exp_new(CallLambda(lambda.clone(), new_args.clone()));
             match &lambda.x {
                 Interp(InterpExp::Closure(lambda, context)) => match &lambda.x {
                     Bind(bnd, body) => match &bnd.x {
                         BndX::Lambda(bnds, _trigs) => {
-                            let new_args: Result<Vec<Exp>, VirErr> =
-                                args.iter().map(|e| eval_expr_internal(ctx, state, e)).collect();
-                            let new_args = Arc::new(new_args?);
-                            state.env.push_scope(true);
+                            let mut env = Env::new();
+                            env.push_scope(true);
                             // Process the original context first, so formal args take precedence
                             context.iter().for_each(|(k, v)| {
-                                state.env.insert(k.clone(), v.clone()).unwrap();
+                                env.insert(k.clone(), v.clone()).unwrap();
                             });
-                            state.env.push_scope(true);
+                            env.push_scope(true);
                             for (formal, actual) in bnds.iter().zip(new_args.iter()) {
+                                check_closed(state, actual, || {
+                                    "an argument of a closure".to_string()
+                                })?;
                                 let formal_id = formal.name.clone();
-                                state.env.insert(formal_id, actual.clone()).unwrap();
+                                env.insert(formal_id, actual.clone()).unwrap();
                             }
+                            let prev_env = std::mem::replace(&mut state.env, env);
                             let e = eval_expr_internal(ctx, state, body);
-                            state.env.pop_scope();
-                            state.env.pop_scope();
-                            e
+                            state.env = prev_env;
+                            let e = e?;
+                            check_closed(state, &e, || "the result of a closure".to_string())?;
+                            Ok(e)
                         }
                         _ => panic!(
                             "Expected CallLambda's binder to contain a lambda.  Instead found {:?}",
@@ -1811,14 +2055,50 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                 env.extend(state.env.map().iter().map(|(k, v)| (k.clone(), v.clone())));
                 exp_new(Interp(InterpExp::Closure(exp.clone(), env)))
             }
-            BndX::Quant(_quant_type, bnds, _triggers, _by_locals) => {
+            BndX::Quant(quant_type, bnds, triggers, by_locals) => {
+                let mut substs = HashMap::new();
+                let bnds = Arc::new(
+                    bnds.iter()
+                        .map(|b| {
+                            if b.name.0.ends_with("$compute") {
+                                return b.clone();
+                            }
+                            // Binders may share a name (macro hygiene), so number each one
+                            state.iterations += 1;
+                            let id = VarIdent(
+                                Arc::new(format!("{}$compute", b.name.0)),
+                                VarIdentDisambiguate::VirSubst(state.iterations),
+                            );
+                            let val = SpannedTyped::new(&e.span, &b.a, Var(id.clone()));
+                            substs.insert(b.name.clone(), val);
+                            b.rename(id)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                let empty_substs = HashMap::new();
+                let e = subst_exp(&empty_substs, &substs, e);
                 state.env.push_scope(true);
                 for b in bnds.iter() {
                     let id = b.name.clone();
-                    let val = SpannedTyped::new(&e.span, &b.a, ExpX::Var(id.clone()));
+                    let val =
+                        SpannedTyped::new(&e.span, &b.a, Interp(InterpExp::FreeVar(id.clone())));
                     state.env.insert(id, val).unwrap();
                 }
-                let e = eval_expr_internal(ctx, state, e)?;
+                let triggers = Arc::new(
+                    triggers
+                        .iter()
+                        .map(|trig| {
+                            let trig: Vec<Exp> =
+                                trig.iter().map(|e| subst_exp(&empty_substs, &substs, e)).collect();
+                            subst_env_into_trigger(&state.env, &trig)
+                        })
+                        .collect(),
+                );
+                let bnd = crate::def::Spanned::new(
+                    bnd.span.clone(),
+                    BndX::Quant(*quant_type, bnds.clone(), triggers, by_locals.clone()),
+                );
+                let e = eval_expr_internal(ctx, state, &e)?;
                 state.env.pop_scope();
                 if let ExpX::Const(Constant::Bool(_)) = e.x {
                     // We simplified the body so far that we can eliminate the quantifier too
@@ -1828,7 +2108,32 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                     exp_new(Bind(bnd.clone(), e))
                 }
             }
-            _ => ok,
+            BndX::Choose(..) => {
+                let free_vars = free_vars_exp(exp);
+                if free_vars.is_empty() {
+                    unchanged() // closed
+                } else {
+                    let substs: Result<HashMap<UniqueIdent, Exp>, VirErr> = free_vars
+                        .keys()
+                        .filter_map(|id| {
+                            state.env.get(id).map(|e| cleanup_exp(e).map(|e| (id.clone(), e)))
+                        })
+                        .collect();
+                    let e = subst_exp(&HashMap::new(), &substs?, exp);
+                    let substs = free_vars_exp(&e)
+                        .into_iter()
+                        .map(|(id, typ)| {
+                            let var = SpannedTyped::new(
+                                &exp.span,
+                                &typ,
+                                Interp(InterpExp::FreeVar(id.clone())),
+                            );
+                            (id, var)
+                        })
+                        .collect();
+                    Ok(subst_exp(&HashMap::new(), &substs, &e))
+                }
+            }
         },
         Ctor(path, id, bnds) => {
             let new_bnds: Result<Vec<Binder<Exp>>, VirErr> = bnds
@@ -1849,23 +2154,33 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
             exp_new(Interp(InterpExp::Array(im_vec)))
         }
         Interp(e) => match e {
-            InterpExp::FreeVar(_) => ok,
-            InterpExp::Seq(_) => ok,
-            InterpExp::Closure(_, _) => ok,
-            InterpExp::Array(_) => ok,
+            // already evaluated: a hidden variable, or a value whose free variables are hidden
+            // (a closure carries its own environment)
+            InterpExp::FreeVar(_) => unchanged(),
+            InterpExp::Seq(_) => unchanged(),
+            InterpExp::Closure(_, _) => unchanged(),
+            InterpExp::Array(_) => unchanged(),
         },
         WithTriggers(triggers, body) => {
+            let triggers = Arc::new(
+                triggers.iter().map(|trig| subst_env_into_trigger(&state.env, trig)).collect(),
+            );
             let body = eval_expr_internal(ctx, state, body)?;
-            exp_new(WithTriggers(triggers.clone(), body))
+            exp_new(WithTriggers(triggers, body))
         }
-        // Ignored by the interpreter at present (i.e., treated as symbolic)
-        VarAt(..) | VarLoc(..) | Loc(..) | Old(..) | StaticVar(..) => ok,
-        ExecFnByName(_) => ok,
-        FuelConst(_) => ok,
+        // Ignored by the interpreter at present (i.e., treated as symbolic). The interpreter
+        // never looks these up in its environment, and none can occur in a spec function's
+        // body, so each comes from the assertion itself (perhaps inside a closure written
+        // there) and keeps its meaning wherever evaluation moves it.
+        VarAt(..) | VarLoc(..) | Loc(..) | Old(..) | StaticVar(..) => unchanged(),
+        ExecFnByName(_) => unchanged(), // closed
+        FuelConst(_) => unchanged(),    // closed
     };
     let res = r?;
     state.depth -= 1;
-    state.log(format!("{}=> {:}", "\t".repeat(state.depth), res.x.to_user_string(&ctx.global)));
+    if state.log.is_some() {
+        state.log(format!("{}=> {:}", "\t".repeat(state.depth), res.x.to_user_string(&ctx.global)));
+    }
     if state.enable_simplified_cache {
         state.simplified.insert(&res);
     }
@@ -1880,16 +2195,16 @@ fn cleanup_seq(span: &Span, typ: Typ, v: &Vector<Exp>) -> Result<Exp, VirErr> {
             // Clean up any nested Interp nodes in the sequence elements
             let cleaned: Result<Vector<Exp>, VirErr> = v.iter().map(|e| cleanup_exp(e)).collect();
             // Convert back to a standard SST representation
-            Ok(seq_to_sst(span, inner_type.clone(), &cleaned?))
+            seq_to_sst(span, inner_type.clone(), &cleaned?)
         }
-        _ => Err(error(
+        _ => Err(crate::messages::internal_error(
             &span,
-            format!("Internal error: Expected to find a sequence type but found: {:?}", typ),
+            format!("expected to find a sequence type but found: {:?}", typ),
         )),
     }
 }
 
-fn cleanup_array(span: &Span, typ: Typ, v: &Vector<Exp>) -> Exp {
+fn cleanup_array(span: &Span, typ: Typ, v: &Vector<Exp>) -> Result<Exp, VirErr> {
     array_to_sst(span, typ.clone(), v)
 }
 
@@ -1898,13 +2213,20 @@ fn cleanup_array(span: &Span, typ: Typ, v: &Vector<Exp>) -> Exp {
 fn cleanup_exp(exp: &Exp) -> Result<Exp, VirErr> {
     crate::sst_visitor::map_exp_visitor_result(exp, &mut |e| match &e.x {
         ExpX::Interp(InterpExp::FreeVar(v)) => {
-            Ok(SpannedTyped::new(&e.span, &e.typ, ExpX::Var(v.clone())))
+            let x = if v.1 == VarIdentDisambiguate::TypParamBare {
+                ExpX::NullaryOpr(crate::ast::NullaryOpr::ConstGeneric(Arc::new(TypX::TypParam(
+                    v.0.clone(),
+                ))))
+            } else {
+                ExpX::Var(v.clone())
+            };
+            Ok(e.new_x(x))
         }
-        ExpX::Interp(InterpExp::Array(v)) => Ok(cleanup_array(&e.span, e.typ.clone(), v)),
+        ExpX::Interp(InterpExp::Array(v)) => cleanup_array(&e.span, e.typ.clone(), v),
         ExpX::Interp(InterpExp::Seq(v)) => cleanup_seq(&e.span, e.typ.clone(), v),
         ExpX::Interp(InterpExp::Closure(..)) => Err(error(
             &e.span,
-            "Proof by computation included a closure literal that wasn't applied.  This is not yet supported.",
+            "Verus does not currently support proof by computation that includes a closure literal that isn't applied",
         )),
         _ => Ok(e.clone()),
     })
@@ -1933,7 +2255,11 @@ fn eval_expr_top(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Simplificati
     use BinaryOp::*;
     use ExpX::*;
     match &exp.x {
-        Binary(op @ (Eq(_) | Ne | Inequality(_)), e1, e2) => {
+        Binary(Eq, e1, e2) if e1.definitely_eq(e2) => Ok(SimplificationResult::True),
+        Binary(Ne, e1, e2) if e1.definitely_eq(e2) => {
+            Ok(SimplificationResult::False(Some(exp.clone())))
+        }
+        Binary(op @ (Eq | Ne | Inequality(_)), e1, e2) => {
             let e1 = eval_expr_internal(ctx, state, e1)?;
             let e2 = eval_expr_internal(ctx, state, e2)?;
 
@@ -1970,6 +2296,7 @@ fn eval_expr_top(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Simplificati
 /// We run the interpreter on a separate thread, so that we can give it a larger-than-default stack
 fn eval_expr_launch(
     global: &GlobalCtx,
+    current_fun: Option<Fun>,
     exp: Exp,
     fun_ssts: &HashMap<Fun, FunctionSst>,
     rlimit: f32,
@@ -1979,7 +2306,6 @@ fn eval_expr_launch(
     quiet: bool,
 ) -> Result<(Exp, Vec<Message>), VirErr> {
     let env = ScopeMap::new();
-    let type_env = ScopeMap::new();
     let cache = HashMap::new();
     let logging = log.is_some();
     let msgs = Vec::new();
@@ -1987,7 +2313,6 @@ fn eval_expr_launch(
     let mut state = State {
         depth: 0,
         env,
-        type_env,
         iterations: 1,
         msgs,
         log: log.take(),
@@ -1997,6 +2322,7 @@ fn eval_expr_launch(
         cache_hits: 0,
         cache_misses: 0,
         simplified: PtrSet::new(),
+        closed: PtrSet::new(),
         enable_simplified_cache: false,
         ptr_hits: 0,
         ptr_misses: 0,
@@ -2014,6 +2340,7 @@ fn eval_expr_launch(
         max_depth,
         arch,
         global,
+        current_fun,
         report_long_running: global.report_long_running,
     };
     let result = eval_expr_top(&ctx, &mut state, &exp)?;
@@ -2052,11 +2379,17 @@ fn eval_expr_launch(
                 let res = cleanup_exp(&res)?;
                 // Send partial result to Z3
                 if exp.definitely_eq(&res) {
-                    let msg = format!(
-                        "Failed to simplify expression <<{}>> before sending to Z3",
-                        exp.x.to_user_string(&ctx.global)
+                    ctx.warning(
+                        &exp.span,
+                        &WarningAllow::AssertComputeUnsimplified,
+                        || {
+                            format!(
+                                "failed to simplify expression <<{}>> before sending to Z3",
+                                exp.x.to_user_string(&ctx.global),
+                            )
+                        },
+                        |msg| state.msgs.push(msg),
                     );
-                    state.msgs.push(warning(&exp.span, msg));
                 }
                 Ok((res, state.msgs))
             }
@@ -2066,7 +2399,7 @@ fn eval_expr_launch(
                 Err(error(
                     &exp.span,
                     &format!(
-                        "assert_by_compute_only failed to simplify down to true.  Instead got: {}.",
+                        "`assert_by_compute_only` failed to simplify down to true; instead got: {}",
                         res.x.to_user_string(&ctx.global)
                     )
                     .to_string(),
@@ -2078,7 +2411,7 @@ fn eval_expr_launch(
 
 /// Symbolically evaluate an expression, simplifying it as much as possible
 pub fn eval_expr<D>(
-    global: &GlobalCtx,
+    ctx: &crate::context::Ctx,
     exp: &Exp,
     diagnostics: Option<&D>,
     fun_ssts: SstMap,
@@ -2091,7 +2424,8 @@ where
     D: air::messages::Diagnostics + ?Sized,
 {
     // Make a new global so we can move it into the new thread
-    let global = global.from_self_with_log(global.interpreter_log.clone());
+    let global = ctx.global.from_self_with_log(ctx.global.interpreter_log.clone());
+    let current_fun = ctx.fun.as_ref().map(|f| f.current_fun.clone());
 
     let builder =
         thread::Builder::new().name("interpreter".to_string()).stack_size(1024 * 1024 * 1024); // 1 GB
@@ -2105,6 +2439,7 @@ where
                 .spawn(move || {
                     let res = eval_expr_launch(
                         &global,
+                        current_fun,
                         exp,
                         &*fun_ssts,
                         rlimit,

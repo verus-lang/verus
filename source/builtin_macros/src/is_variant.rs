@@ -1,3 +1,4 @@
+use crate::internal_attrs::VERUS_INTERNAL;
 use std::sync::atomic::AtomicBool;
 
 use quote::quote;
@@ -32,7 +33,7 @@ fn attribute_is_variant_internal(
     match ast.data {
         syn::Data::Enum(_) => {}
         _ => {
-            return quote! { compile_error!("#[is_variant] is only allowed on enums\nthis message will only be emitted for the first invocation encountered"); };
+            return quote! { ::core::compile_error!("#[is_variant] is only allowed on enums\nthis message will only be emitted for the first invocation encountered"); };
         }
     }
 
@@ -72,7 +73,7 @@ fn attribute_is_variant_internal(
             let variant_ident = v.ast().ident;
             let variant_ident_str = variant_ident.to_string();
             let fun_ident =
-                syn::Ident::new(&format!("is_{}", &variant_ident_str), v.ast().ident.span());
+                syn::Ident::new(&format!("is_{}", variant_ident_str), v.ast().ident.span());
             let get_fns = match v.ast().fields {
                 &syn::Fields::Named(syn::FieldsNamed { named: ref fields, .. }) => fields
                     .iter()
@@ -88,10 +89,11 @@ fn attribute_is_variant_internal(
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
-                            #[verus::internal(spec)]
+                            #[#VERUS_INTERNAL(spec)]
                             #[verifier::inline]
                             #publish
                             #vis fn #get_ident(self) -> #field_ty {
+                                #verus_builtin::recommends([#verus_builtin::is_variant(&self, #variant_ident_str)]);
                                 #verus_builtin::get_variant_field(self, #variant_ident_str, #field_str)
                             }
                         }
@@ -111,10 +113,11 @@ fn attribute_is_variant_internal(
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
-                            #[verus::internal(spec)]
+                            #[#VERUS_INTERNAL(spec)]
                             #[verifier::inline]
                             #publish
                             #vis fn #get_ident(self) -> #field_ty {
+                                #verus_builtin::recommends([#verus_builtin::is_variant(&self, #variant_ident_str)]);
                                 #verus_builtin::get_variant_field(self, #variant_ident_str, #field_lit)
                             }
                         }
@@ -127,10 +130,10 @@ fn attribute_is_variant_internal(
                 #verus_builtin_macros::verus! {
                     #[cfg(verus_keep_ghost)]
                     #[allow(non_snake_case)]
-                    #[verus::internal(spec)]
+                    #[#VERUS_INTERNAL(spec)]
                     #[verifier::inline]
                     #publish
-                    #vis fn #fun_ident(&self) -> bool {
+                    #vis fn #fun_ident(&self) -> ::core::primitive::bool {
                         #verus_builtin::is_variant(self, #variant_ident_str)
                     }
 

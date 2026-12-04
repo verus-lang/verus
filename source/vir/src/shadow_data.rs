@@ -6,7 +6,7 @@ use crate::def::{Spanned, shadow_data_temp_var};
 use crate::messages::{Span, error};
 use crate::sst::{
     CallTarget, Dest, Exp, ExpX, FuncAxiomsSst, FuncCheckSst, FuncDeclSst, FunctionSst, LocalDecl,
-    LocalDeclKind, LocalDeclX, Par, ParPurpose, ParX, PostConditionSst, Stm, StmX,
+    LocalDeclKind, LocalDeclX, Par, ParX, PostConditionSst, Stm, StmX,
 };
 use crate::sst_visitor::{map_exp_visitor_result, map_stm_exp_visitor, map_stm_visitor};
 use std::collections::{HashMap, HashSet};
@@ -170,12 +170,7 @@ fn shadow_data_stm(ctxt: &Ctxt, state: &mut State, stm: &Stm) -> Stm {
 fn add_to_pars(pars: &mut Vec<Par>, span: &Span) {
     for p in pars.clone().into_iter() {
         let name = shadow_name(&p.x.name);
-        let parx = ParX {
-            name,
-            typ: shadow_typ(&p.x.typ),
-            mode: Mode::Spec,
-            purpose: ParPurpose::Regular,
-        };
+        let parx = ParX { name, typ: shadow_typ(&p.x.typ), mode: Mode::Spec };
         pars.push(Spanned::new(span.clone(), parx.clone()));
     }
 }
@@ -358,7 +353,8 @@ fn shadow_data_function(
     }
 
     add_to_pars(Arc::make_mut(&mut functionx.pars), &span);
-    add_to_pars(Arc::make_mut(&mut functionx.ret), &span);
+    add_to_pars(Arc::make_mut(&mut functionx.inner_ret), &span);
+    add_to_pars(Arc::make_mut(&mut functionx.outer_ret), &span);
     shadow_data_fun_decl(shadow_funs.clone(), Arc::make_mut(&mut functionx.decl), &span)?;
 
     if let Some(exec_proof_check) = &mut functionx.exec_proof_check {

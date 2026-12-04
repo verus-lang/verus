@@ -9,7 +9,7 @@ test_verify_one_file_with_options! {
             let ghost g: u64 = 3;
             let mut_ret = &mut g;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot take mutable borrow of ghost-mode place")
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutably borrow a ghost-mode place")
 }
 
 test_verify_one_file_with_options! {
@@ -49,11 +49,26 @@ test_verify_one_file_with_options! {
                 let tracked mut_ret = &mut g;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot take mutable borrow of ghost-mode place")
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutably borrow a ghost-mode place")
 }
 
 test_verify_one_file_with_options! {
     #[test] mut_borrow_of_tracked_local_in_proof_block_to_ghost [] => verus_code! {
+        struct X { }
+        fn test() {
+            let tracked mut x = X { };
+            proof {
+                let tracked mut_ret = &mut x;
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // issue 1169: a `tracked` local declared without `mut` at exec-fn top level must
+    // still be rejected when mutably borrowed in a nested proof block, just like a
+    // missing `mut` on an ordinary exec-mode local.
+    #[test] mut_borrow_of_tracked_local_missing_mut_issue1169 [] => verus_code! {
         struct X { }
         fn test() {
             let tracked x = X { };
@@ -61,7 +76,7 @@ test_verify_one_file_with_options! {
                 let tracked mut_ret = &mut x;
             }
         }
-    } => Ok(())
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `x` as mutable, as it is not declared as mutable")
 }
 
 test_verify_one_file_with_options! {
@@ -143,7 +158,7 @@ test_verify_one_file_with_options! {
                 let x = &mut a;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "mutable borrow is not allowed in 'assert ... by' statement")
+    } => Err(err) => assert_vir_error_msg(err, "mutable borrow is not allowed in `assert ... by` statement")
 }
 
 test_verify_one_file_with_options! {
@@ -188,7 +203,7 @@ test_verify_one_file_with_options! {
                 mut_ref.y.borrow_mut().0 = false;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "assignment is not allowed in 'assert ... by' statement")
+    } => Err(err) => assert_vir_error_msg(err, "assignment is not allowed in `assert ... by` statement")
 }
 
 test_verify_one_file_with_options! {
@@ -448,7 +463,7 @@ test_verify_one_file_with_options! {
                 let tracked z = &mut mut_ref.y.borrow_mut().0;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot take mutable borrow of ghost-mode place")
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutably borrow a ghost-mode place")
 }
 
 test_verify_one_file_with_options! {
@@ -1493,7 +1508,7 @@ test_verify_one_file_with_options! {
             let mut x = x;
             proof { let y = &mut *x; }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot take mutable borrow of ghost-mode place")
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutably borrow a ghost-mode place")
 }
 
 test_verify_one_file_with_options! {
@@ -1575,7 +1590,10 @@ test_verify_one_file_with_options! {
             let tracked y2: &mut Ghost<u64> = &mut x.0;
             proof { *y = Ghost(3); }
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `x` as mutable more than once at a time")
+    } => Err(err) => assert_rust_error_msgs(err, &[
+        "cannot borrow `x` as mutable more than once at a time",
+        "cannot borrow `(Verus spec x)` as mutable more than once at a time",
+    ])
 }
 
 test_verify_one_file_with_options! {
@@ -1650,7 +1668,7 @@ test_verify_one_file_with_options! {
             let mut x = x;
             proof { let y = &mut x.0; }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot take mutable borrow of ghost-mode place")
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutably borrow a ghost-mode place")
 }
 
 test_verify_one_file_with_options! {
@@ -1714,7 +1732,7 @@ test_verify_one_file_with_options! {
         fn foo(x: Tracked<u64>) {
             let y: &u64 = x.deref();
         }
-    } => Err(err) => assert_vir_error_msg(err, "not supported: using Tracked::deref")
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support using `Tracked::deref`")
 }
 
 test_verify_one_file_with_options! {
@@ -1724,7 +1742,7 @@ test_verify_one_file_with_options! {
             let mut x = x;
             let y: &mut u64 = x.deref_mut();
         }
-    } => Err(err) => assert_vir_error_msg(err, "not supported: using Tracked::deref_mut")
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support using `Tracked::deref_mut`")
 }
 
 test_verify_one_file_with_options! {
@@ -1841,7 +1859,7 @@ test_verify_one_file_with_options! {
             let mut u: u64 = 0;
             let z = mut_ref_tracked(&mut u);
         }
-    } => Err(err) => assert_vir_error_msg(err, "`mut_ref_tracked` must be in a 'proof' block")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use `verus_builtin::mut_ref_tracked` in executable context")
 }
 
 test_verify_one_file_with_options! {
@@ -1897,7 +1915,10 @@ test_verify_one_file_with_options! {
             }
             assert(u.u == 20);
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot mutate exec-mode place in proof-code")
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "cannot mutate exec-mode place in proof-code",
+        "cannot mutate exec-mode place in proof-code",
+    ])
 }
 
 test_verify_one_file_with_options! {
