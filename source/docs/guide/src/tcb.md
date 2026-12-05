@@ -61,8 +61,15 @@ explicitly allowed:
  * [`assume_specification`](./reference-assume-specification.md) and `#[verifier::external_fn_specification]`
  * [`#[verifier::assume_termination]`](./reference-attributes.md#verifierassume_termination)
  * calls enabled by `externals_available_without_declaration`
+ * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
+ * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
+
+`--no-cheating` also refuses command-line options that skip checks or restrict verification to part of the crate:
+`--verify-root`, `--verify-module`, `--verify-only-module`, `--verify-function`,
+`--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
+`-V allow-inline-air` and `-V ignore-unexpected-smt`.
 
 ### Marking trusted code
 
