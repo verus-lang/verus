@@ -37,10 +37,9 @@ pub fn get_action(rust_item: Option<RustItem>) -> AutomaticDeriveAction {
         Some(RustItem::Copy) => AutomaticDeriveAction::VerifyAsIs,
         Some(RustItem::Debug) => AutomaticDeriveAction::VerifyAsIs,
 
-        Some(RustItem::Hash)
-        | Some(RustItem::Default)
-        | Some(RustItem::Ord)
-        | Some(RustItem::PartialOrd) => AutomaticDeriveAction::Ignore,
+        Some(RustItem::PartialOrd | RustItem::Ord) => AutomaticDeriveAction::VerifyAsIs,
+
+        Some(RustItem::Hash) | Some(RustItem::Default) => AutomaticDeriveAction::Ignore,
 
         Some(_) | None => AutomaticDeriveAction::VerifyAsIs,
     }

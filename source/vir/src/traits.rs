@@ -633,25 +633,35 @@ pub fn inherit_default_bodies(
         }
     }
 
-    // PartialEqSpec::obeys_eq_spec has no default body in vstd,
-    // but it gets a default body of `false` for automatically derived impls of PartialEq.
-    let partial_eq_path = crate::def::partial_eq_trait_path();
-    let partial_eq_spec_path: Option<Path> = extension_to_trait
-        .iter()
-        .find(|(_, t)| **t == partial_eq_path)
-        .map(|(extension, _)| extension.clone());
-    let obeys_eq_spec_decl: Option<&Function> = krate.functions.iter().find(|f| {
-        matches!(&f.x.kind, FunctionKind::TraitMethodDecl { trait_path, has_default: false }
-            if Some(trait_path) == partial_eq_spec_path.as_ref())
-            && f.x.name.path.last_segment().name().is_some_and(|x| &**x == "obeys_eq_spec")
-    });
+    // Some extension spec functions (e.g. PartialEqSpec::obeys_eq_spec) have no default body
+    // in vstd, but they get a default body of `false` for automatically derived impls.
+    // Map each such extension trait TSpec to the declaration of its `obeys_*` function.
+    let derived_obeys_false: [(Path, &str); 3] = [
+        (crate::def::partial_eq_trait_path(), "obeys_eq_spec"),
+        (crate::def::partial_ord_trait_path(), "obeys_partial_cmp_spec"),
+        (crate::def::ord_trait_path(), "obeys_cmp_spec"),
+    ];
+    let mut derived_obeys_decls: HashMap<Path, &Function> = HashMap::new();
+    for (extension, t) in extension_to_trait.iter() {
+        let Some((_, obeys_name)) = derived_obeys_false.iter().find(|(p, _)| p == t) else {
+            continue;
+        };
+        let decl = krate.functions.iter().find(|f| {
+            matches!(&f.x.kind, FunctionKind::TraitMethodDecl { trait_path, has_default: false }
+                if trait_path == extension)
+                && f.x.name.path.last_segment().name().is_some_and(|x| &**x == *obeys_name)
+        });
+        if let Some(decl) = decl {
+            derived_obeys_decls.insert(extension.clone(), decl);
+        }
+    }
     let synthesized_impls = synthesize_extension_impls(
         krate,
         unpruned_krate,
         &trait_map,
         &default_methods,
         &extension_to_trait,
-        partial_eq_spec_path.as_ref(),
+        &derived_obeys_decls,
     );
     kratex.trait_impls.extend(synthesized_impls.iter().cloned());
 
@@ -675,10 +685,8 @@ pub fn inherit_default_bodies(
         // the default method's body
         let mut inherit_methods: Vec<(&Function, Option<Expr>)> =
             default_methods[&trait_impl.x.trait_path].iter().map(|f| (*f, None)).collect();
-        if Some(&trait_impl.x.trait_path) == partial_eq_spec_path.as_ref()
-            && trait_impl.x.auto_derived
-        {
-            if let Some(decl) = obeys_eq_spec_decl {
+        if trait_impl.x.auto_derived {
+            if let Some(decl) = derived_obeys_decls.get(&trait_impl.x.trait_path) {
                 inherit_methods.push((decl, Some(crate::ast_util::mk_bool(&decl.span, false))));
             }
         }
@@ -708,6 +716,83 @@ pub fn inherit_default_bodies(
                     warning_ctx,
                 );
                 kratex.functions.push(inherit_function);
+            }
+        }
+    }
+
+    // For a derived impl of Ord that has no OrdSpecImpl, obeys_cmp_spec is false
+    // (see above), but the axiom defining obeys_cmp_spec depends on the impl of PartialOrd.
+    // For non-generic types, the derived PartialOrd::partial_cmp calls Ord::cmp,
+    // so Ord::cmp is verified before the impl of PartialOrd, and the axiom is unusable there.
+    // Therefore, we add `assume(obeys_cmp_spec() == false)` to the start of the derived cmp.
+    let ord_path = crate::def::ord_trait_path();
+    let ord_spec_path: Option<&Path> =
+        extension_to_trait.iter().find(|(_, t)| **t == ord_path).map(|(extension, _)| extension);
+    let obeys_cmp_spec_decl = ord_spec_path.and_then(|p| derived_obeys_decls.get(p));
+    if let (Some(ord_spec_path), Some(obeys_decl)) = (ord_spec_path, obeys_cmp_spec_decl) {
+        // map each impl of Ord that needs the assume to its synthesized impl of OrdSpec
+        let mut ord_impl_to_synth: HashMap<&Path, &TraitImpl> = HashMap::new();
+        for synth in synthesized_impls.iter() {
+            if &synth.x.trait_path != ord_spec_path || !synth.x.auto_derived {
+                continue;
+            }
+            // The synthesized impl's first trait_typ_arg_impl is the impl of Ord
+            if let Some(ImplPath::TraitImplPath(ord_impl_path)) =
+                synth.x.trait_typ_arg_impls.x.first()
+            {
+                ord_impl_to_synth.insert(ord_impl_path, synth);
+            }
+        }
+        if !ord_impl_to_synth.is_empty() {
+            for function in kratex.functions.iter_mut() {
+                let FunctionKind::TraitMethodImpl { impl_path, trait_path, method, .. } =
+                    &function.x.kind
+                else {
+                    continue;
+                };
+                if trait_path != &ord_path || !method.path.last_segment().is_name("cmp") {
+                    continue;
+                }
+                let Some(synth) = ord_impl_to_synth.get(impl_path) else { continue };
+                let Some(body) = &function.x.body else { continue };
+                let span = &body.span;
+                let call_target_attrs = crate::ast::CallTargetAttrs {
+                    autospec: crate::ast::AutospecUsage::Final,
+                    const_var: false,
+                    assume_external_allowed: false,
+                };
+                let obeys = crate::ast::SpannedTyped::new(
+                    span,
+                    &crate::ast_util::bool_typ(),
+                    ExprX::Call {
+                        target: crate::ast::CallTarget::Fun(
+                            crate::ast::CallTargetKind::Dynamic,
+                            obeys_decl.x.name.clone(),
+                            synth.x.trait_typ_args.clone(),
+                            Arc::new(vec![]),
+                            call_target_attrs,
+                        ),
+                        args: Arc::new(vec![]),
+                        post_args: None,
+                        body: None,
+                    },
+                );
+                let eq_false =
+                    crate::ast_util::mk_eq(span, &obeys, &crate::ast_util::mk_bool(span, false));
+                let assume = crate::ast::SpannedTyped::new(
+                    span,
+                    &crate::ast_util::unit_typ(),
+                    ExprX::Ghost {
+                        alloc_wrapper: false,
+                        tracked: false,
+                        expr: crate::ast_util::mk_assume(span, &eq_false),
+                    },
+                );
+                let stmt = crate::def::Spanned::new(span.clone(), crate::ast::StmtX::Expr(assume));
+                let new_body = crate::ast_util::mk_block(span, vec![stmt], Some(body.clone()));
+                let mut functionx = function.x.clone();
+                functionx.body = Some(new_body);
+                *function = function.new_x(functionx);
             }
         }
     }
@@ -851,6 +936,7 @@ pub(crate) fn trait_method_impl_shell(
 /// As a special case, `PartialEqSpec::obeys_eq_spec` has no default body,
 /// but automatically derived impls of `PartialEq` get the body `false`,
 /// so we also synthesize an impl of `PartialEqSpec` for each unpaired derived impl of `PartialEq`.
+/// (Likewise for `PartialOrdSpec::obeys_partial_cmp_spec` and `OrdSpec::obeys_cmp_spec`.)
 ///
 /// Note: to decide whether an impl of `T` is paired, we look at the unpruned crate,
 /// so that we never synthesize a default when a user-written `TSpecImpl` impl exists
@@ -864,16 +950,16 @@ fn synthesize_extension_impls(
     trait_map: &HashMap<Path, &Trait>,
     default_methods: &HashMap<Path, Vec<&Function>>,
     extension_to_trait: &HashMap<Path, Path>,
-    partial_eq_spec_path: Option<&Path>,
+    derived_obeys_decls: &HashMap<Path, &Function>,
 ) -> Vec<TraitImpl> {
     let has_default_methods =
         |extension: &Path| default_methods.get(extension).is_some_and(|ms| !ms.is_empty());
     // map T to TSpec, for each extension trait TSpec that has at least one default method
-    // (or that is PartialEqSpec, which gets a default for automatically derived impls)
+    // (or that gets a default `obeys_*` for automatically derived impls, e.g. PartialEqSpec)
     let mut trait_to_extension: HashMap<Path, Path> = HashMap::new();
     for (extension, t) in extension_to_trait.iter() {
         if trait_map.contains_key(extension)
-            && (has_default_methods(extension) || Some(extension) == partial_eq_spec_path)
+            && (has_default_methods(extension) || derived_obeys_decls.contains_key(extension))
         {
             trait_to_extension.insert(t.clone(), extension.clone());
         }
