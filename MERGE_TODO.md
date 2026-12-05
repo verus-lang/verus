@@ -109,8 +109,11 @@ the rest are for later.
     Fix: add `!ctxt.assumptions_allowed(function)` to the first,
     and an `effective_trust(tcx, owner_id.to_def_id())?.permits_assumptions()` check to the second, as `assume_external_impl` does.
     Add tests for both in trusted and untrusted code (`rust_verify_test/tests/no_cheating.rs`),
-    and add both to the guide's list of what `--no-cheating` rejects (`docs/guide/src/tcb.md`, "No-cheating mode"),
-    which also leaves out the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`).
+    and add both to the guide's list of what `--no-cheating` rejects (`docs/guide/src/tcb.md`, "No-cheating mode").
+    Done on `verify-rustlib-update-1.100.0`.
+    The guide there also has a paragraph listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`),
+    kept as a record: leave it out of this item's upstream PR
+    (it fits `pr-is-core-no-cheating`, which changes that list).
     Then drop `Iterator::__iterator_get_unchecked` (`requires false`) and `ExTrustedRandomAccessNoCoerce` from vstd's `std_specs/iter.rs`
     (they're kept out of PR 10, `pr-vstd-iter-specs`),
     and mark rustlib's trusted `external_body` override in `alloc/src/vec/into_iter.rs`
