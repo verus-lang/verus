@@ -377,6 +377,8 @@ pub(crate) enum Attr {
     SpinoffProver,
     // Use a new dedicated Z3 process for loops
     LoopIsolation(bool),
+    // Check requires[no_panic] conditions at call sites (panics caused by user error)
+    CheckUserPanics(bool),
     // Allow complex invariants (invariant_except_break, ensures) with loop_isolation(false)
     AllowComplexInvariants,
     // Memoize function call results during interpretation
@@ -667,6 +669,19 @@ pub(crate) fn parse_attrs(
                     if arg == "loop_isolation" && r == "false" =>
                 {
                     v.push(Attr::LoopIsolation(false))
+                }
+                AttrTree::Fun(_, arg, None) if arg == "check_user_panics" => {
+                    v.push(Attr::CheckUserPanics(true))
+                }
+                AttrTree::Fun(_, arg, Some([AttrTree::Fun(_, r, None)]))
+                    if arg == "check_user_panics" && r == "true" =>
+                {
+                    v.push(Attr::CheckUserPanics(true))
+                }
+                AttrTree::Fun(_, arg, Some([AttrTree::Fun(_, r, None)]))
+                    if arg == "check_user_panics" && r == "false" =>
+                {
+                    v.push(Attr::CheckUserPanics(false))
                 }
                 AttrTree::Fun(_, arg, Some([AttrTree::Fun(_, r, None)]))
                     if arg == "deprecated_postcondition_mut_ref_style" && r == "true" =>
@@ -1165,6 +1180,18 @@ pub(crate) fn get_loop_isolation_walk_parents<'tcx>(
     None
 }
 
+pub(crate) fn get_check_user_panics_walk_parents<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    def_id: rustc_span::def_id::DefId,
+) -> Option<bool> {
+    for attr in parse_attrs_walk_parents(tcx, def_id) {
+        if let Attr::CheckUserPanics(flag) = attr {
+            return Some(flag);
+        }
+    }
+    None
+}
+
 pub(crate) fn migrate_postconditions_walk_parents<'tcx>(
     tcx: rustc_middle::ty::TyCtxt<'tcx>,
     def_id: rustc_span::def_id::DefId,
@@ -1393,6 +1420,7 @@ pub(crate) struct VerifierAttrs {
     pub(crate) nonlinear: bool,
     pub(crate) spinoff_prover: bool,
     pub(crate) loop_isolation: Option<bool>,
+    pub(crate) check_user_panics: Option<bool>,
     pub(crate) allow_complex_invariants: bool,
     pub(crate) memoize: bool,
     pub(crate) rlimit: Option<f32>,
@@ -1601,6 +1629,7 @@ pub(crate) fn get_verifier_attrs_maybe_check(
         nonlinear: false,
         spinoff_prover: false,
         loop_isolation: None,
+        check_user_panics: None,
         allow_complex_invariants: false,
         memoize: false,
         rlimit: None,
@@ -1690,6 +1719,7 @@ pub(crate) fn get_verifier_attrs_maybe_check(
             Attr::NonLinear => vs.nonlinear = true,
             Attr::SpinoffProver => vs.spinoff_prover = true,
             Attr::LoopIsolation(flag) => vs.loop_isolation = Some(flag),
+            Attr::CheckUserPanics(flag) => vs.check_user_panics = Some(flag),
             Attr::AllowComplexInvariants => vs.allow_complex_invariants = true,
             Attr::Memoize => vs.memoize = true,
             Attr::RLimit(rlimit) => vs.rlimit = Some(rlimit),
