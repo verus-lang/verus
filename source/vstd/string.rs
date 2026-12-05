@@ -174,12 +174,15 @@ pub trait ExPattern: Sized {
     type ExternalTraitSpecificationFor: core::str::pattern::Pattern;
 
     /// When false, the `str` search methods give no guarantees for this pattern.
+    #[verifier::prophetic]
     spec fn obeys_pattern_spec(&self) -> bool;
 
     /// True iff this pattern instance matches exactly haystack[start..end).
+    #[verifier::prophetic]
     spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool;
 
     /// Byte-offset version of `matches_at`.
+    #[verifier::prophetic]
     spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool;
 
     type Searcher<'a>: core::str::pattern::Searcher<'a>;
@@ -328,11 +331,13 @@ impl<'b> PatternSpecImpl for &'b String {
 impl<F: FnMut(char) -> bool> PatternSpecImpl for F {
     // The closure must accept every char, and can't promise both results for one char
     // (NAND rather than XOR: closure `ensures` axioms only go one way).
+    #[verifier::prophetic]
     open spec fn obeys_pattern_spec(&self) -> bool {
         &&& forall|c: char| #[trigger] self.requires((c,))
         &&& forall|c: char| !(self.ensures((c,), true) && self.ensures((c,), false))
     }
 
+    #[verifier::prophetic]
     open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
         0 <= start && end == start + 1 && end <= haystack.len() && self.ensures(
             (haystack[start],),
@@ -340,6 +345,7 @@ impl<F: FnMut(char) -> bool> PatternSpecImpl for F {
         )
     }
 
+    #[verifier::prophetic]
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
         0 <= start <= end <= haystack.len() && exists|c: char|
             self.ensures((c,), true) && haystack.subrange(start, end) =~= encode_scalar(c as u32)
