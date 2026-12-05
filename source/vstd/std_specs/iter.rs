@@ -1485,7 +1485,28 @@ pub broadcast group group_iter_axioms {
  ********************************************************************************/
 
 macro_rules! int_sum_spec {
+    (by_ref $t:ty) => {
+        verus_skip_verusfmt! {
+
+        impl<'a> SumSpecImpl<&'a $t> for $t {
+            open spec fn sum_requires(remaining: Seq<&'a $t>, produces: Seq<bool>) -> bool {
+                <$t as SumSpec<$t>>::sum_requires(remaining.unref(), produces)
+            }
+
+            open spec fn sum_ensures(remaining: Seq<&'a $t>, sum: Self) -> bool {
+                <$t as SumSpec<$t>>::sum_ensures(remaining.unref(), sum)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                <$t as SumSpec<$t>>::sum_consumes_all()
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+
     ($t:ty, $sum_fn:ident, $max:expr) => {
+        int_sum_spec!(by_ref $t);
         verus_skip_verusfmt! {
 
         pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
@@ -1513,6 +1534,7 @@ macro_rules! int_sum_spec {
     };
 
     ($t:ty, $sum_fn:ident, $min:expr, $max:expr) => {
+        int_sum_spec!(by_ref $t);
         verus_skip_verusfmt! {
 
         pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
