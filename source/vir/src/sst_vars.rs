@@ -86,6 +86,34 @@ pub(crate) fn stm_get_mutations_shallow(stm: &Stm, m: &mut HashMap<VarIdent, Spa
     }
 }
 
+/// If there are assignments associated with this Stm (shallowly), return them.
+/// (There is one for Assign and one per return value for Call.)
+pub(crate) fn stm_get_assignment_shallow(stm: &Stm) -> Vec<&Exp> {
+    match &stm.x {
+        StmX::Assign { lhs: Dest { dest, is_init: _ }, .. } => vec![dest],
+        StmX::Call { dest, .. } => dest.iter().map(|Dest { dest, is_init: _ }| dest).collect(),
+        StmX::Assert(..)
+        | StmX::AssertBitVector { .. }
+        | StmX::AssertQuery { .. }
+        | StmX::AssertCompute(..)
+        | StmX::Assume(..)
+        | StmX::Fuel(..)
+        | StmX::RevealString(..)
+        | StmX::RevealByteString(..)
+        | StmX::DeadEnd(..)
+        | StmX::Return { .. }
+        | StmX::BreakOrContinue { .. }
+        | StmX::If(..)
+        | StmX::Loop { .. }
+        | StmX::OpenInvariant(..)
+        | StmX::ClosureInner { .. }
+        | StmX::Air(..)
+        | StmX::Block(..) => vec![],
+    }
+}
+
+/// The destinations assigned by this Stm (shallowly):
+/// one for Assign and one per return value for Call.
 pub(crate) fn stm_get_dest_shallow(stm: &Stm) -> Arc<Vec<Dest>> {
     match &stm.x {
         StmX::Assign { lhs, .. } => Arc::new(vec![lhs.clone()]),
@@ -110,17 +138,11 @@ pub(crate) fn stm_get_dest_shallow(stm: &Stm) -> Arc<Vec<Dest>> {
     }
 }
 
-/// If there's an assignment associated with this Stm (shallowly), return it.
-/// There can be at most one (in new-mut-ref, they no longer appear in call arguments)
-pub(crate) fn stm_get_assignment_shallow(stm: &Stm) -> Vec<Exp> {
-    stm_get_dest_shallow(stm).iter().map(|dest| dest.dest.clone()).collect()
-}
-
 /// Find any assignment that overlaps the given loc if it exists
 pub(crate) fn find_overlapping_assignment(stm: &Stm, loc: &Exp) -> Option<Span> {
     crate::sst_visitor::stm_visitor_check(&stm, &mut |stm| {
         for assigned_loc in stm_get_assignment_shallow(stm) {
-            if locs_may_overlap(&assigned_loc, loc) {
+            if locs_may_overlap(assigned_loc, loc) {
                 return Err(stm.span.clone());
             }
         }

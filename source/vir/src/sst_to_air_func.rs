@@ -427,6 +427,8 @@ fn req_ens_to_air(
     is_trait_default_ensures: bool,
     inherit_from: Option<(bool, Ident, Typs)>,
     filter: Option<Ident>,
+    // Whether a clause's `msg` / `proof_note` label goes into the axiom
+    label_clauses: bool,
 ) -> Result<bool, VirErr> {
     let specs: Vec<(bool, crate::sst::Exp)> = regular_specs
         .iter()
@@ -501,7 +503,7 @@ fn req_ens_to_air(
                     is_custom_err: label.is_custom_err,
                 }));
             }
-            let labeled_expr = if labels.is_empty() {
+            let labeled_expr = if labels.is_empty() || !label_clauses {
                 expr
             } else {
                 Arc::new(ExprX::LabeledAxiom(labels, filter.clone(), expr))
@@ -555,8 +557,8 @@ pub fn func_name_to_air(
                     }
                 }
                 rec_typs.push(str_typ(FUEL_TYPE));
-                assert!(function.x.mode == Mode::Spec && function.x.extra_rets.is_empty());
-                let typ = typ_to_air(ctx, &function.x.outer_ret.x.typ);
+                assert!(function.x.mode == Mode::Spec && function.x.outer_ret.len() == 1);
+                let typ = typ_to_air(ctx, &function.x.outer_ret[0].x.typ);
                 let rec_decl = Arc::new(DeclX::Fun(rec_f, Arc::new(rec_typs), typ));
                 commands.push(Arc::new(CommandX::Global(rec_decl)));
             }
@@ -580,8 +582,8 @@ pub fn func_name_to_air(
         let all_typs = Arc::new(all_typs);
 
         // Declare the function symbol itself
-        assert!(function.x.extra_rets.is_empty());
-        let typ = typ_to_air(ctx, &function.x.outer_ret.x.typ);
+        assert!(function.x.outer_ret.len() == 1);
+        let typ = typ_to_air(ctx, &function.x.outer_ret[0].x.typ);
         let mut names = vec![function.x.name.clone()];
         if let FunctionKind::TraitMethodDecl { .. } = &function.x.kind {
             names.push(crate::def::trait_default_name(&function.x.name));
@@ -599,10 +601,10 @@ pub fn func_name_to_air(
         // Declare static%foo, which represents the result of 'foo()' when executed
         // at the beginning of a program (here, `foo` is a 'static' item which we
         // represent as 0-argument function)
-        assert!(function.x.extra_rets.is_empty());
+        assert!(function.x.outer_ret.len() == 1);
         commands.push(Arc::new(CommandX::Global(Arc::new(DeclX::Const(
             ctx.name_ctxt.static_name(&function.x.name),
-            typ_to_air(ctx, &function.x.outer_ret.x.typ),
+            typ_to_air(ctx, &function.x.outer_ret[0].x.typ),
         )))));
     }
 
@@ -667,6 +669,7 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
             false,
             None,
             Some(fun_to_air_ident(&ctx.name_ctxt, &function.x.name)),
+            true,
         )?;
     }
 
@@ -690,6 +693,7 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
                 false,
                 None,
                 None,
+                true,
             );
         }
     }
@@ -712,6 +716,7 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
             false,
             None,
             None,
+            true,
         );
     }
 
@@ -721,8 +726,7 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
     let mut ens_typing_invs: Vec<Expr> = Vec::new();
     if matches!(function.x.mode, Mode::Exec | Mode::Proof) {
         if function.x.has.has_return_name {
-            let rets = std::iter::once(&function.x.outer_ret).chain(function.x.extra_rets.iter());
-            for r in rets {
+            for r in function.x.outer_ret.iter() {
                 let ParX { name, typ, .. } = &r.x;
                 ens_typs.push(typ_to_air(ctx, &typ));
                 if let Some(expr) = typ_invariant(ctx, &typ, &ident_var(&name.lower())) {
@@ -731,10 +735,10 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
             }
         }
     } else {
-        assert!(function.x.extra_rets.is_empty());
+        assert!(function.x.outer_ret.len() == 1);
         if function.x.has.has_ensures {
             return Err(crate::messages::error(
-                &function.x.outer_ret.span,
+                &function.x.outer_ret[0].span,
                 "`ensures` clause unsupported on spec function",
             ));
         }
@@ -765,6 +769,7 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
             is_trait_default,
             inherit_fn_ens,
             None,
+            false,
         )?
     };
     ctx.funcs_with_ensure_predicate.insert(function.x.name.clone(), has_ens_pred);
@@ -775,7 +780,8 @@ pub fn func_decl_to_air(ctx: &mut Ctx, function: &FunctionSst) -> Result<Command
         // we disable axioms about call_requires/call_ensures.
         // In the future, we could consider updating the axioms to account for the extra values.
         assert!(function.x.pars.len() == function.x.n_orig_params);
-        assert!(function.x.extra_rets.is_empty());
+        assert!(function.x.inner_ret.len() <= 1);
+        assert!(function.x.outer_ret.len() <= 1);
 
         let expr = exp_to_expr(ctx, exp, &ExprCtxt::new_mode(ExprMode::Spec))?;
         let axiom = mk_unnamed_axiom(expr);
@@ -869,19 +875,27 @@ pub fn func_axioms_to_air(
             }
 
             if let FunctionKind::TraitMethodImpl { trait_path, .. } = &function.x.kind {
-                let orig_trait =
-                    ctx.global.extension_to_trait.get(trait_path).unwrap_or(trait_path);
-                if ctx.reached_dyn_traits.contains(orig_trait) {
+                if ctx.reached_dyn_traits.contains(trait_path) {
                     crate::traits::dyn_spec_fn_axiom(
                         ctx,
                         &mut decl_commands,
-                        orig_trait,
+                        trait_path,
                         &function,
                     );
                 }
                 // For a trait method implementation, we just need to supply a body axiom
                 // for the existing trait method declaration function, so we can return here.
                 return Ok((Arc::new(decl_commands), check_commands));
+            }
+            if let FunctionKind::TraitMethodDecl { trait_path, .. } = &function.x.kind {
+                if ctx.reached_dyn_traits.contains(trait_path) {
+                    crate::traits::dyn_auto_trait_spec_fn_axioms(
+                        ctx,
+                        &mut decl_commands,
+                        trait_path,
+                        &function,
+                    );
+                }
             }
 
             let mk_inv = |decl_commands: &mut Vec<Command>, name: &Fun, qid: &str, is_rec: bool| {
@@ -905,8 +919,8 @@ pub fn func_axioms_to_air(
                     f_args.push(str_var(FUEL_PARAM));
                 }
                 let f_app = ident_apply(&name, &Arc::new(f_args));
-                assert!(function.x.extra_rets.is_empty());
-                if let Some(post) = typ_invariant(ctx, &function.x.outer_ret.x.typ, &f_app) {
+                assert!(function.x.outer_ret.len() == 1);
+                if let Some(post) = typ_invariant(ctx, &function.x.outer_ret[0].x.typ, &f_app) {
                     // (axiom (forall (...) (=> pre post)))
                     let name = format!("{}{}", name, qid);
                     let opts = if is_rec {

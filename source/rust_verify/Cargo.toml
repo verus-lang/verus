@@ -12,14 +12,17 @@ cargo-verus-toolchains = { workspace = true }
 clap = { workspace = true }
 console = { workspace = true }
 hex = { workspace = true }
+identify_ghost_code = { workspace = true }
 indexmap = { workspace = true }
 indicatif = { workspace = true }
 internals_interface = { workspace = true }
 num-bigint = { workspace = true }
 num-format = { workspace = true }
 regex = { workspace = true }
+rustc-dep-info = { workspace = true }
 rustc_mir_build_verus = { workspace = true }
 rustc_hir_analysis_verus = { workspace = true }
+rustc_hir_typeck_verus = { workspace = true }
 rustc_const_eval_verus = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }

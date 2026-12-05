@@ -2209,7 +2209,7 @@ test_verify_one_file_with_options! {
                 ensures
                     result == expected,
             )]
-            || 1;
+            || 1u64;
         }
     } => Ok(())
 }
@@ -2227,7 +2227,7 @@ test_verify_one_file_with_options! {
                 ensures
                     result == expected,
             )]
-            || 1;
+            || 1u64;
         }
     } => Ok(())
 }
@@ -2250,6 +2250,70 @@ test_verify_one_file_with_options! {
             closure();
         }
     } => Err(e) => assert_rust_error_msg(e, "use of moved value: `x`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_edition2021 ["--edition 2021"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(result: () => requires true)] || {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_edition2018 ["--edition 2018"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(result: () => requires true)] || {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Err(e) => assert_rust_error_msg(e, "use of moved value: `p.1`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_ret_type_edition2021 ["--edition 2021"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(requires true)] || -> () {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_verus_spec_attr_disjoint_capture_ret_type_edition2018 ["--edition 2018"] => code! {
+        use vstd::prelude::*;
+        verus! { struct X { } }
+        #[verus_spec]
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(requires true)] || -> () {
+                let y = p.0;
+            };
+            let q = p.1;
+            a();
+        }
+    } => Err(e) => assert_rust_error_msg(e, "use of moved value: `p.1`")
 }
 
 test_verify_one_file! {

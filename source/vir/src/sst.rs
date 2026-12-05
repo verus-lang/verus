@@ -457,14 +457,13 @@ pub struct FunctionSstX {
     /// Return value from the external perspective.
     /// Callers of this function see this as the return value, and should apply it as the
     /// last argument to ensures.
-    pub outer_ret: Par,
+    /// For unit-value returning functions, ret includes the unit value,
+    /// so it's always the case that ret.len() >= 1
+    /// For exec/proof functions that are not const/static values,
+    /// ret may contain arbitrarily many extra return values after the original one Rust return value
+    pub outer_ret: Pars,
     /// Return value from the internal perspective, used primarily by the `FuncCheckSst`.
-    pub inner_ret: Par,
-    // For exec/proof functions that are not const/static values,
-    // there may be arbitrarily many extra return values after the original one Rust return value
-    // (e.g. shadow data for the return value).
-    // These are the same from the external and internal perspectives.
-    pub extra_rets: Pars,
+    pub inner_ret: Pars,
     pub ens_has_return: bool,
     pub item_kind: crate::ast::ItemKind,
     pub attrs: crate::ast::FunctionAttrs,

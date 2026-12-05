@@ -129,7 +129,7 @@ test_verify_one_file_with_options! {
 
         fn test1() {
             let mut i = 0;
-            let mut x = 0;
+            let mut x: u64 = 0;
             #[verifier::loop_isolation(false)]
             while {
                 x = x + 1;
@@ -157,7 +157,7 @@ test_verify_one_file_with_options! {
 
         fn test1() {
             let mut i = 0;
-            let mut x = 0;
+            let mut x: u64 = 0;
             #[verifier::loop_isolation(false)]
             while {
                 x = x + 1;

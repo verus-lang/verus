@@ -755,9 +755,8 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
     fn visit_function(&mut self, f: &FunctionSst) -> Result<R::Ret<FunctionSst>, Err> {
         let typ_bounds = self.visit_generic_bounds(&f.x.typ_bounds)?;
         let pars = self.visit_pars(&f.x.pars)?;
-        let inner_ret = self.visit_par(&f.x.inner_ret)?;
-        let outer_ret = self.visit_par(&f.x.outer_ret)?;
-        let extra_rets = self.visit_pars(&f.x.extra_rets)?;
+        let inner_ret = self.visit_pars(&f.x.inner_ret)?;
+        let outer_ret = self.visit_pars(&f.x.outer_ret)?;
         let decl = self.visit_func_decl(&f.x.decl)?;
         let axioms = self.visit_func_axioms(&f.x.axioms)?;
         let exec_proof_check =
@@ -779,9 +778,8 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                     typ_bounds: R::get_vec_a(typ_bounds),
                     n_orig_params: f.x.n_orig_params,
                     pars: R::get_vec_a(pars),
-                    inner_ret: R::get(inner_ret),
-                    outer_ret: R::get(outer_ret),
-                    extra_rets: R::get_vec_a(extra_rets),
+                    inner_ret: R::get_vec_a(inner_ret),
+                    outer_ret: R::get_vec_a(outer_ret),
                     ens_has_return: f.x.ens_has_return,
                     item_kind: f.x.item_kind,
                     attrs: f.x.attrs.clone(),

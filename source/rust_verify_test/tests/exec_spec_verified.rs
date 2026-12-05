@@ -1204,15 +1204,20 @@ test_verify_one_file! {
             }
 
             spec fn add_eq(m1: Multiset<u8>, m2: Multiset<u8>, m3: Multiset<u8>) -> bool
+                recommends forall|v| #[trigger] m1.add(m2).count(v) <= usize::MAX,
             {
                 m1.add(m2) == m3
             }
 
-            spec fn add_nested(m1: Multiset<Seq<u8>>, m2: Multiset<Seq<u8>>, m3: Multiset<Seq<u8>>) -> bool {
+            spec fn add_nested(m1: Multiset<Seq<u8>>, m2: Multiset<Seq<u8>>, m3: Multiset<Seq<u8>>) -> bool
+                recommends forall|v| #[trigger] m1.add(m2).count(v) <= usize::MAX,
+            {
                 m1.add(m2) == m3
             }
 
-            spec fn add_struct(m1: Multiset<Data>, m2: Multiset<Data>, m3: Multiset<Data>) -> bool {
+            spec fn add_struct(m1: Multiset<Data>, m2: Multiset<Data>, m3: Multiset<Data>) -> bool
+                recommends forall|v| #[trigger] m1.add(m2).count(v) <= usize::MAX,
+            {
                 m1.add(m2) == m3
             }
 
@@ -1241,11 +1246,13 @@ test_verify_one_file! {
             }
 
             spec fn test(s: Multiset<u8>, i: usize) -> bool
+                recommends s.len() <= usize::MAX,
             {
                 s.len() == i as nat
             }
 
             spec fn test_struct(s: Multiset<Data>, i: usize) -> bool
+                recommends s.len() <= usize::MAX,
             {
                 s.len() == i as nat
             }
@@ -2842,6 +2849,114 @@ test_verify_one_file! {
             assert(c == 21);
             let x = exec_fdisc(&ExecF::X);
             assert(x == 0xFFFF_FFFF_FFFF_FFFFu64);
+        }
+    } => Ok(())
+}
+
+// Regression tests for #3177: `ExecMultiset` counts are `usize`, so `add` and `len`
+// require the result to fit.
+
+test_verify_one_file! {
+    /// `add` requires every resulting count to fit in a `usize`.
+    #[test] test_exec_spec_multiset_add_needs_recommends IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            spec fn add_eq(m1: Multiset<u8>, m2: Multiset<u8>, m3: Multiset<u8>) -> bool {
+                m1.add(m2) == m3 // FAILS
+            }
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    /// `len` requires the length to fit in a `usize`.
+    #[test] test_exec_spec_multiset_len_needs_recommends IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            spec fn len_eq(s: Multiset<u8>, i: usize) -> bool {
+                s.len() == i as nat // FAILS
+            }
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    /// `exec_add` on counts `usize::MAX` and `1` used to verify `ensures false`.
+    #[test] test_exec_spec_multiset_add_overflow IMPORTS.to_string() + verus_code_str! {
+        fn add_counts() -> (n: usize)
+            ensures false,
+        {
+            let a = ExecMultiset::<u64>::exec_singleton(1u64);
+            let mut m: HashMap<u64, usize> = HashMap::new();
+            m.insert(1u64, usize::MAX);
+            let big = ExecMultiset { m };
+            let c = (&big).exec_add(&a); // FAILS
+            let n = (&c).exec_count(1u64);
+            proof {
+                broadcast use vstd::std_specs::hash::group_hash_axioms;
+                broadcast use vstd::std_specs::hash::lemma_hashmap_deepview_dom;
+                broadcast use vstd::multiset::group_multiset_axioms;
+                assert(big.m.deep_view().dom() =~= set![1u64]);
+                assert(big.m.deep_view()[1u64] == usize::MAX) by {
+                    vstd::std_specs::hash::lemma_hashmap_deepview_properties(big.m);
+                }
+                assert(big.deep_view().count(1u64) == usize::MAX);
+                assert(a.deep_view().count(1u64) == 1);
+                assert(n == usize::MAX + 1);
+            }
+            n
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    /// `exec_len` on counts `usize::MAX` and `1` used to verify `ensures false`.
+    #[test] test_exec_spec_multiset_len_overflow IMPORTS.to_string() + verus_code_str! {
+        fn total() -> (n: usize)
+            ensures false,
+        {
+            let mut m: HashMap<u64, usize> = HashMap::new();
+            m.insert(1u64, usize::MAX);
+            m.insert(2u64, 1usize);
+            let big = ExecMultiset { m };
+            let n = (&big).exec_len(); // FAILS
+            proof {
+                broadcast use vstd::std_specs::hash::group_hash_axioms;
+                broadcast use vstd::std_specs::hash::lemma_hashmap_deepview_dom;
+                broadcast use vstd::multiset::group_multiset_axioms;
+                vstd::std_specs::hash::lemma_hashmap_deepview_properties(big.m);
+                assert(big.m.deep_view().dom() =~= set![1u64, 2u64]);
+                let ms = big.deep_view();
+                let a = Multiset::<u64>::singleton(2u64);
+                let b = ms.sub(a);
+                assert(ms =~= b.add(a));
+                assert(b.count(1u64) == usize::MAX);
+            }
+            n
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    /// Callers can discharge the `add` and `len` preconditions.
+    #[test] test_exec_spec_multiset_add_len_client IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            spec fn add_len(m1: Multiset<u8>, m2: Multiset<u8>, i: usize) -> bool
+                recommends
+                    forall|v| #[trigger] m1.add(m2).count(v) <= usize::MAX,
+                    m1.add(m2).len() <= usize::MAX,
+            {
+                m1.add(m2).len() == i as nat
+            }
+        }
+
+        fn client() {
+            broadcast use vstd::multiset::group_multiset_axioms;
+            let a = ExecMultiset::<u8>::exec_singleton(1u8);
+            let b = ExecMultiset::<u8>::exec_singleton(2u8);
+            proof {
+                assert forall|v| #[trigger] a.deep_view().add(b.deep_view()).count(v) <= usize::MAX by {}
+            }
+            let r = exec_add_len(&a, &b, 2);
+            assert(r);
         }
     } => Ok(())
 }

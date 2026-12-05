@@ -3,9 +3,7 @@ use super::super::prelude::*;
 verus! {
 
 #[cfg(verus_keep_ghost)]
-use super::super::arithmetic::power2::{pow2, lemma_pow2_unfold, lemma2_to64};
-#[cfg(verus_keep_ghost)]
-use super::super::bits::{self, lemma_unsigned_int_max_is_pow2_minus_1};
+use super::super::bits::{self, lemma_nat_count_ones_bound, lemma_unsigned_int_max_is_pow2_minus_1};
 #[cfg(verus_keep_ghost)]
 use super::super::layout::unsigned_int_max_values;
 
@@ -1020,22 +1018,6 @@ pub broadcast proof fn axiom_usize_leading_zeros(i: usize)
 #[verifier::inline]
 pub open spec fn nat_count_ones(n: nat) -> nat {
     bits::nat_count_ones(n)
-}
-
-proof fn lemma_nat_count_ones_bound(n: nat, k: nat)
-    requires
-        n < pow2(k),
-    ensures
-        bits::nat_count_ones(n) <= k,
-        n == 0 <==> bits::nat_count_ones(n) == 0,
-    decreases n,
-{
-    if n != 0 {
-        lemma2_to64();
-        assert(k > 0);
-        lemma_pow2_unfold(k);
-        lemma_nat_count_ones_bound(n / 2, (k - 1) as nat);
-    }
 }
 
 /// See [`axiom_u8_count_ones`] for useful properties.

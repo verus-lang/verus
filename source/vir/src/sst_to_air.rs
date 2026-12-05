@@ -227,6 +227,7 @@ fn decoration_str(d: TypDecoration) -> &'static str {
         TypDecoration::Tracked => crate::def::DECORATE_TRACKED,
         TypDecoration::Never => crate::def::DECORATE_NEVER,
         TypDecoration::ConstPtr => crate::def::DECORATE_CONST_PTR,
+        TypDecoration::AutoTrait(a) => crate::def::decorate_auto_trait(a),
     }
 }
 
@@ -1986,21 +1987,7 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
             }
 
             let mut ens_args_wo_typ = Vec::new();
-            let ens_has_return = crate::ast_to_sst::ens_has_return(ctx, func);
-            let mut ens_args_dests = (**args).clone();
-            if ens_has_return {
-                for Dest { dest, is_init: _ } in dest.iter() {
-                    ens_args_dests.push(dest.clone());
-                }
-            }
-            call_args_to_air(
-                ctx,
-                expr_ctxt,
-                &ens_args_dests,
-                dest,
-                &mut ens_args_wo_typ,
-                &mut stmts,
-            )?;
+            call_args_to_air(ctx, expr_ctxt, &args, dest, &mut ens_args_wo_typ, &mut stmts)?;
 
             if let Some(stm) = body {
                 let stmt = stm_to_stmts(ctx, state, stm)?;
@@ -2026,10 +2013,12 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
 
             let mut ens_args: Vec<_> =
                 ens_typ_args.into_iter().chain(ens_args_wo_typ.into_iter()).collect();
+            let ens_has_return = crate::ast_to_sst::ens_has_return(ctx, func);
             if ens_has_return {
                 if dest.len() > 0 {
                     for Dest { dest, is_init } in dest.iter() {
                         let var = suffix_local_unique_id(&get_loc_var(dest));
+                        ens_args.push(exp_to_expr(ctx, &dest, expr_ctxt)?);
                         if !*is_init {
                             let havoc = StmtX::Havoc(var);
                             stmts.push(Arc::new(havoc));
@@ -2073,12 +2062,14 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
             let mut stmts: Vec<Stmt> = Vec::new();
             let mut ens_args_wo_typ = Vec::new();
             call_args_to_air(ctx, expr_ctxt, args, dest, &mut ens_args_wo_typ, &mut stmts)?;
-            for Dest { dest, is_init } in dest.iter() {
-                let var = suffix_local_unique_id(&get_loc_var(dest));
-                assert!(*is_init); // for simplicity, ast_to_sst always generates is_init = true
-                let typ_inv = typ_invariant(ctx, &dest.typ, &ident_var(&var));
-                if let Some(expr) = typ_inv {
-                    stmts.push(Arc::new(StmtX::Assume(expr)));
+            if dest.len() > 0 {
+                for Dest { dest, is_init } in dest.iter() {
+                    let var = suffix_local_unique_id(&get_loc_var(dest));
+                    assert!(*is_init); // for simplicity, ast_to_sst always generates is_init = true
+                    let typ_inv = typ_invariant(ctx, &dest.typ, &ident_var(&var));
+                    if let Some(expr) = typ_inv {
+                        stmts.push(Arc::new(StmtX::Assume(expr)));
+                    }
                 }
             }
             vec![Arc::new(StmtX::Block(Arc::new(stmts)))] // wrap in block for readability
@@ -2115,12 +2106,13 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
                 let dest = state.post_condition_info.dest.clone();
                 let mut stmts: Vec<Stmt> = Vec::new();
                 if dest.len() > 0 {
+                    // Set `dest_id` variable to the returned expression.
                     assert!(ret_exp.len() == dest.len());
                     for (r_exp, dest_id) in ret_exp.iter().zip(dest.iter()) {
-                        // Set `dest_id` variable to the returned expression.
-                        let ss = stm_to_stmts(ctx, state, &assume_var(&stm.span, dest_id, r_exp))?;
+                        let ss = stm_to_stmts(ctx, state, &assume_var(&stm.span, &dest_id, r_exp))?;
                         stmts.extend(ss);
                     }
+                } else {
                     // If dest.len() == 0, then the returned expression
                     // gets ignored. This should happen for functions that
                     // don't return anything (more technically, that return

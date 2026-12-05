@@ -124,10 +124,7 @@ struct State {
     temp_types: HashMap<VarIdent, Typ>,
     is_trait: bool,
     in_exec_closure: bool,
-    // for each return value (inner_ret, then extra_rets):
-    // does its type contain an opaque type encoded as Poly?
-    // (empty outside a function)
-    rets_poly_with_opaque: Vec<bool>,
+    ret: Option<Pars>,
 }
 
 fn monotyps_as_mono(typs: &Typs) -> Option<Vec<MonoTyp>> {
@@ -429,10 +426,8 @@ fn visit_and_insert_pars(
     Arc::new(new_pars)
 }
 
-// i == 0 is the original return value; i > 0 is extra_rets[i - 1]
 fn return_typ(ctx: &Ctx, function: &FunctionSstX, is_trait: bool, typ: &Typ, i: usize) -> Typ {
-    let ret = if i == 0 { &function.outer_ret } else { &function.extra_rets[i - 1] };
-    if (is_trait || typ_is_poly(ctx, &ret.x.typ))
+    if (is_trait || typ_is_poly(ctx, &function.outer_ret[i].x.typ))
         && (function.ens_has_return || function.mode == Mode::Spec)
     {
         coerce_typ_to_poly(ctx, typ)
@@ -839,7 +834,7 @@ pub(crate) fn visit_exp_native_for_pure_exp(ctx: &Ctx, exp: &Exp) -> Exp {
         temp_types: HashMap::new(),
         is_trait: false,
         in_exec_closure: false,
-        rets_poly_with_opaque: vec![],
+        ret: None,
     };
     visit_exp_native(ctx, &mut state, exp)
 }
@@ -991,13 +986,17 @@ fn visit_stm(ctx: &Ctx, state: &mut State, stm: &Stm) -> Stm {
                 };
 
                 // opaque type has to be poly
-                let is_ret_opaque = if state.rets_poly_with_opaque.is_empty() {
-                    false
+                let mut is_poly_ret_with_opaque = false;
+                if let Some(ret) = &state.ret {
+                    assert!(ret_exp.len() == ret.len());
+                    is_poly_ret_with_opaque =
+                        typ_contains_opaque(&ret[i].x.typ) && typ_is_poly(ctx, &ret[i].x.typ);
+                }
+                let r = if is_poly_ret_with_opaque {
+                    crate::poly::coerce_exp_to_poly(ctx, &e1)
                 } else {
-                    assert!(ret_exp.len() == state.rets_poly_with_opaque.len());
-                    state.rets_poly_with_opaque[i]
+                    e1
                 };
-                let r = if is_ret_opaque { crate::poly::coerce_exp_to_poly(ctx, &e1) } else { e1 };
                 ret_exps.push(r);
             }
 
@@ -1159,8 +1158,7 @@ fn visit_func_check_sst(
     function: &FuncCheckSst,
     poly_pars: &InsertPars,
     poly_ret: &InsertPars,
-    // types of the original return value (inner_ret) followed by extra_rets
-    ret_typs: &[Typ],
+    ret: &Pars,
 ) -> FuncCheckSst {
     let FuncCheckSst {
         reqs,
@@ -1231,9 +1229,9 @@ fn visit_func_check_sst(
 
     state.types.push_scope(true);
     if post_condition.dest.len() > 0 {
-        assert!(post_condition.dest.len() == ret_typs.len());
-        for (dest, typ) in post_condition.dest.iter().zip(ret_typs.iter()) {
-            let _ = state.types.insert(dest.clone(), typ.clone());
+        assert!(post_condition.dest.len() == ret.len());
+        for (dest, r) in post_condition.dest.iter().zip(ret.iter()) {
+            let _ = state.types.insert(dest.clone(), r.x.typ.clone());
         }
     }
     let post_condition = Arc::new(PostConditionSst {
@@ -1282,7 +1280,6 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
         ref pars,
         ref outer_ret,
         ref inner_ret,
-        ref extra_rets,
         ref ens_has_return,
         ref item_kind,
         ref attrs,
@@ -1315,10 +1312,7 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
         is_trait,
         in_exec_closure: false,
         remaining_temps: HashSet::new(),
-        rets_poly_with_opaque: std::iter::once(inner_ret)
-            .chain(extra_rets.iter())
-            .map(|r| typ_contains_opaque(&r.x.typ) && typ_is_poly(ctx, &r.x.typ))
-            .collect(),
+        ret: Some(inner_ret.clone()),
     };
 
     let decl = Arc::new(visit_func_decl_sst(ctx, &mut state, &poly_pars, decl));
@@ -1342,36 +1336,21 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
     };
 
     // Return type is left native (except for trait methods)
-    let outer_ret_typ = match poly_ret {
-        InsertPars::Poly => coerce_typ_to_poly(ctx, &outer_ret.x.typ),
-        InsertPars::Native => coerce_typ_to_native(ctx, &outer_ret.x.typ),
-        _ => unreachable!(),
+    let mk_rets = |ret: &Pars| {
+        let mut rets = (**ret).clone();
+        for r in rets.iter_mut() {
+            let r = Arc::make_mut(r);
+            let ret_typ = match poly_ret {
+                InsertPars::Poly => coerce_typ_to_poly(ctx, &r.x.typ),
+                InsertPars::Native => coerce_typ_to_native(ctx, &r.x.typ),
+                _ => unreachable!(),
+            };
+            r.x.typ = ret_typ;
+        }
+        Arc::new(rets)
     };
-    let outer_ret =
-        Spanned::new(outer_ret.span.clone(), ParX { typ: outer_ret_typ, ..outer_ret.x.clone() });
-
-    let inner_ret_typ = match poly_ret {
-        InsertPars::Poly => coerce_typ_to_poly(ctx, &inner_ret.x.typ),
-        InsertPars::Native => coerce_typ_to_native(ctx, &inner_ret.x.typ),
-        _ => unreachable!(),
-    };
-    let inner_ret =
-        Spanned::new(inner_ret.span.clone(), ParX { typ: inner_ret_typ, ..inner_ret.x.clone() });
-
-    let mut extra_rets = (**extra_rets).clone();
-    for r in extra_rets.iter_mut() {
-        let r = Arc::make_mut(r);
-        let ret_typ = match poly_ret {
-            InsertPars::Poly => coerce_typ_to_poly(ctx, &r.x.typ),
-            InsertPars::Native => coerce_typ_to_native(ctx, &r.x.typ),
-            _ => unreachable!(),
-        };
-        r.x.typ = ret_typ;
-    }
-    let extra_rets = Arc::new(extra_rets);
-    let ret_typs: Vec<Typ> = std::iter::once(inner_ret.x.typ.clone())
-        .chain(extra_rets.iter().map(|r| r.x.typ.clone()))
-        .collect();
+    let outer_ret = mk_rets(&outer_ret);
+    let inner_ret = mk_rets(&inner_ret);
 
     state.types.push_scope(true);
     let pars = visit_and_insert_pars(ctx, &mut state.types, &poly_pars, pars);
@@ -1382,7 +1361,7 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
         let termination_check = spec_body
             .termination_check
             .as_ref()
-            .map(|f| visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &ret_typs));
+            .map(|f| visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &inner_ret));
         let body_exp = if is_trait && (function.x.ens_has_return || function_mode == Mode::Spec) {
             visit_exp_poly(ctx, &mut state, &spec_body.body_exp)
         } else {
@@ -1396,13 +1375,13 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
     let axioms = Arc::new(crate::sst::FuncAxiomsSst { spec_axioms, proof_exec_axioms });
 
     let exec_proof_check = exec_proof_check.as_ref().map(|f| {
-        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &ret_typs))
+        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &inner_ret))
     });
     let recommends_check = recommends_check.as_ref().map(|f| {
-        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &ret_typs))
+        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &inner_ret))
     });
     let safe_api_check = safe_api_check.as_ref().map(|f| {
-        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &ret_typs))
+        Arc::new(visit_func_check_sst(ctx, &mut state, f, &poly_pars, &poly_ret, &inner_ret))
     });
 
     state.types.pop_scope();
@@ -1421,7 +1400,6 @@ fn visit_function(ctx: &Ctx, function: &FunctionSst) -> FunctionSst {
         pars,
         outer_ret,
         inner_ret: inner_ret.clone(),
-        extra_rets,
         ens_has_return: *ens_has_return,
         item_kind: *item_kind,
         attrs: attrs.clone(),

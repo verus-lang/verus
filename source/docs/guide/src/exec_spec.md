@@ -112,6 +112,45 @@ Currently, `exec_spec_verified!` supports these basic features:
 
 Functions marked with \* have unverified translations from spec to exec code.
 
+### Preconditions needed in generated exec code
+
+Certain operations in the generated exec code require preconditions.
+For example, indexing `s[i as int]` requires `i < s.len()`, `(x + y) as u64` requires that `x + y` doesn't overflow,
+and `Multiset::add` requires every resulting count to fit in a `usize`. 
+
+You would need to define the necessary preconditions for spec functions that use these operations. Since a spec function cannot have a `requires` clause, use its `recommends` clause instead. The macro will convert the `recommends` of function `f` into `requires` of the generated `exec_f`.
+If the `recommends` is missing or too weak, verification of `exec_f` fails (e.g., with `precondition not satisfied` or `possible arithmetic underflow/overflow`).
+
+For example:
+```
+spec fn added_len_is_n(m1: Multiset<u8>, m2: Multiset<u8>, n: usize) -> bool
+    recommends
+        forall|v| #[trigger] m1.add(m2).count(v) <= usize::MAX,
+        m1.add(m2).len() <= usize::MAX,
+{
+    m1.add(m2).len() == n as nat
+}
+```
+Here `added_len_is_n` checks whether `m1.add(m2)` has `n` elements. The first `recommends` will make sure that no count overflows when computing `m1.add(m2)`, and the second one will make sure that its length fits in the returned `usize`.
+The macro then generates an exec function along the lines of:
+```
+fn exec_added_len_is_n(m1: &ExecMultiset<u8>, m2: &ExecMultiset<u8>, n: usize) -> (res: bool)
+    requires
+        forall|v| #[trigger] m1.deep_view().add(m2.deep_view()).count(v) <= usize::MAX,
+        m1.deep_view().add(m2.deep_view()).len() <= usize::MAX,
+    ensures
+        res == added_len_is_n(m1.deep_view(), m2.deep_view(), n),
+{
+    m1.exec_add(m2).exec_len() == n
+}
+```
+The operations with such preconditions are:
+  - arithmetic: `+`, `-` and `*` must not overflow, and `/` and `%` need a nonzero divisor
+  - `Seq`: indexing, `first`, `last`, `update`, `subrange`, `take`, `skip`, `drop_first`, `drop_last` (indices must be in bounds)
+  - `Map`: indexing (the key must be in the domain)
+  - `Option`: `unwrap` and `->Some_0` (the value must be `Some`); similarly, `->` on `Result`, `MemContents` and user-defined enums, and `MemContents::value` (the value must have the corresponding variant)
+  - `Multiset`: `add` (every resulting count must fit in a `usize`) and `len` (the length must fit in a `usize`)
+
 ## The `exec_spec_unverified!` macro
 
 Here is the same example as above, but with the `exec_spec_unverified!` macro:
