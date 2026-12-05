@@ -501,25 +501,6 @@ pub trait ExIterator {
                 },
             },
     ;
-
-    // Adding this fn to make Verus happy, but specifying actual safety preconditions is not needed and
-    // not supported by current iterator spec fns: whether a call is safe depends on which indices earlier calls used,
-    // which the iterator's spec state (`remaining()`) doesn't record.
-    #[cfg(verus_verify_core)]
-    unsafe fn __iterator_get_unchecked(&mut self, idx: usize) -> Self::Item
-        where Self: core::iter::TrustedRandomAccessNoCoerce,
-        requires false,
-    ;
-}
-
-// Only here to allow `Iterator::__iterator_get_unchecked`.
-// Note that this leaves out the `MAY_HAVE_SIDE_EFFECT` const and `size` method,
-// due to limited support for associated consts and due to trait bound cycles.
-// Gated behind `verus_verify_core` since this trait is unstable.
-#[cfg(verus_verify_core)]
-#[verifier::external_trait_specification]
-pub trait ExTrustedRandomAccessNoCoerce: Sized {
-    type ExternalTraitSpecificationFor: core::iter::TrustedRandomAccessNoCoerce;
 }
 
 #[verifier::external_trait_specification]
