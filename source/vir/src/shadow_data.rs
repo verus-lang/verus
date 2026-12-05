@@ -407,11 +407,14 @@ fn shadow_data_function(
     if functionx.attrs.is_async {
         return Err(error(&span, "shadow_data not allowed for async functions"));
     }
-    assert!(functionx.extra_rets.is_empty());
+    assert!(functionx.outer_ret.len() == 1 && functionx.inner_ret.len() == 1);
 
     add_to_pars(Arc::make_mut(&mut functionx.pars), &span);
-    // The shadow data of the return value is an extra return value
-    functionx.extra_rets = Arc::new(vec![shadow_par(&functionx.outer_ret, &span)]);
+    // The shadow data of the return value is an extra return value,
+    // the same from the external and internal perspectives
+    let ret_shadow = shadow_par(&functionx.outer_ret[0], &span);
+    Arc::make_mut(&mut functionx.outer_ret).push(ret_shadow.clone());
+    Arc::make_mut(&mut functionx.inner_ret).push(ret_shadow);
     shadow_data_fun_decl(shadow_funs.clone(), Arc::make_mut(&mut functionx.decl), &span)?;
 
     if let Some(exec_proof_check) = &mut functionx.exec_proof_check {

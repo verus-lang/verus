@@ -16,6 +16,9 @@ use crate::raw_ptr::TypedValue;
 verus! {
 
 /// `TypedValue<T>` is compiled to `ExecTypedValue<T>`
+// TODO: remove the `#[verifier::external_derive(PartialEq)]`
+// which is currently needed because of https://github.com/verus-lang/verus/issues/3177
+#[verifier::external_derive(PartialEq)]
 #[derive(Eq, Hash, PartialEq, Debug)]
 pub enum ExecTypedValue<T> {
     /// Mirror of [`TypedValue::Empty`]

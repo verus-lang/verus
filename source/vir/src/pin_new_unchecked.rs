@@ -99,12 +99,13 @@ impl<'a> Visitor<'a> {
         match rk.preliminary_kind {
             ReadKind::Move(_) | ReadKind::Unused => match self.info.read_kind_finals.get(&rk.id) {
                 Some(ReadKind::Move(_) | ReadKind::Unused) | None => true,
-                Some(ReadKind::Copy | ReadKind::ImmutBor)
+                Some(ReadKind::Copy | ReadKind::ImmutBor { .. })
                 | Some(ReadKind::Spec | ReadKind::SpecAfterBorrow) => false,
             },
-            ReadKind::Copy | ReadKind::ImmutBor | ReadKind::Spec | ReadKind::SpecAfterBorrow => {
-                false
-            }
+            ReadKind::Copy
+            | ReadKind::ImmutBor { .. }
+            | ReadKind::Spec
+            | ReadKind::SpecAfterBorrow => false,
         }
     }
 
@@ -168,7 +169,7 @@ impl<'a> Visitor<'a> {
             return Err(arg_err());
         }
         match &args[0].x {
-            ExprX::BorrowMut(place) | ExprX::TwoPhaseBorrowMut(place) => match &place.x {
+            ExprX::BorrowMut(place, _) | ExprX::TwoPhaseBorrowMut(place, _) => match &place.x {
                 PlaceX::Local(x) => {
                     self.pinned.push((x.clone(), expr.span.clone()));
                     Ok(())
@@ -220,8 +221,8 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
                     self.record_pattern(&arm.x.pattern, place, &expr.span);
                 }
             }
-            ExprX::BorrowMut(place)
-            | ExprX::TwoPhaseBorrowMut(place)
+            ExprX::BorrowMut(place, _)
+            | ExprX::TwoPhaseBorrowMut(place, _)
             | ExprX::BorrowMutTracked(place)
             | ExprX::ImplicitReborrowOrSpecRead(place, _, _) => {
                 self.record_mut_borrow(place, &expr.span);
