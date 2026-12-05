@@ -10,7 +10,6 @@ test_verify_one_file_with_options! {
         #![allow(dead_code)]
         #![allow(unused_attributes)]
         #![allow(unused_variables)]
-        #![feature(trusted_random_access)]
 
         #![cfg_attr(verus_keep_ghost, feature(atomic_internals))]
         #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
