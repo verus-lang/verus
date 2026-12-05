@@ -467,6 +467,55 @@ pub trait ExIterator {
         ensures
             self.obeys_prophetic_iter_laws() ==> zip_post(self, other, r),
     ;
+
+    fn count(self) -> (ret: usize)
+        where Self: Sized,
+        requires
+            // without the laws, `remaining()` doesn't bound how many elements are counted
+            self.obeys_prophetic_iter_laws(),
+            // counting more than `usize::MAX` elements overflows,
+            // which panics with overflow checks and otherwise wraps `ret` around.
+            self.remaining().len() <= usize::MAX,
+            // On an infinite iterator, `count` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::count`), so here we rule out infinite iterators
+            self.decrease() is Some,
+        ensures
+            ret == self.remaining().len(),
+    ;
+
+    fn last(self) -> (ret: Option<Self::Item>)
+        where Self: Sized,
+        requires
+            self.obeys_prophetic_iter_laws(),
+            // On an infinite iterator, `last` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::last`), so here we rule out infinite iterators
+            self.decrease() is Some,
+        ensures
+            ret == if self.remaining().len() == 0 { None } else { Some(self.remaining().last()) },
+    ;
+
+    // Gated behind `verus_verify_core` bc this is unstable
+    #[cfg(verus_verify_core)]
+    fn next_chunk<const N: usize>(&mut self) -> (ret: Result<[Self::Item; N], core::array::IntoIter<Self::Item, N>>)
+        where Self: Sized,
+        ensures
+            iter_state_preserved!(old(self), final(self)),
+            old(self).obeys_prophetic_iter_laws() ==> match ret {
+                Ok(a) => {
+                    &&& old(self).remaining().len() >= N
+                    &&& a@ == old(self).remaining().take(N as int)
+                    &&& forall |k| 0 <= k < N ==> #[trigger] old(self).produces()[k]
+                    &&& final(self).remaining() == old(self).remaining().skip(N as int)
+                    &&& final(self).produces() == old(self).produces().skip(N as int)
+                },
+                Err(it) => {
+                    &&& old(self).remaining().len() < N
+                    &&& super::array::array_into_iter_elts(it) == old(self).remaining()
+                    &&& forall |k| 0 <= k < old(self).remaining().len() ==> #[trigger] old(self).produces()[k]
+                    &&& final(self).remaining() == Seq::<Self::Item>::empty()
+                },
+            },
+    ;
 }
 
 #[verifier::external_trait_specification]
