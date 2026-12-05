@@ -461,15 +461,22 @@ pub trait ExIterator {
             // counting more than `usize::MAX` elements overflows,
             // which panics with overflow checks and otherwise wraps `ret` around.
             self.remaining().len() <= usize::MAX,
+            // On an infinite iterator, `count` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::count`), so here we rule out infinite iterators
+            self.decrease() is Some,
         ensures
             ret == self.remaining().len(),
     ;
 
     fn last(self) -> (ret: Option<Self::Item>)
         where Self: Sized,
+        requires
+            self.obeys_prophetic_iter_laws(),
+            // On an infinite iterator, `last` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::last`), so here we rule out infinite iterators
+            self.decrease() is Some,
         ensures
-            self.obeys_prophetic_iter_laws() ==>
-                ret == if self.remaining().len() == 0 { None } else { Some(self.remaining().last()) },
+            ret == if self.remaining().len() == 0 { None } else { Some(self.remaining().last()) },
     ;
 
     // Gated behind `verus_verify_core` bc this is unstable
