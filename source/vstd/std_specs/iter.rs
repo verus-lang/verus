@@ -486,11 +486,10 @@ pub trait ExIterator {
                     &&& final(self).remaining() == old(self).remaining().skip(N as int)
                     &&& final(self).produces() == old(self).produces().skip(N as int)
                 },
-                // The `Err` value holds the rest of `old(self).remaining()`,
-                // but `array::IntoIter` is opaque, so this doesn't say so.
-                // Not currently necessary to specify, since this is not called in verified rustlib code.
-                Err(_) => {
+                Err(it) => {
                     &&& old(self).remaining().len() < N
+                    &&& super::array::array_into_iter_elts(it) == old(self).remaining()
+                    &&& forall |k| 0 <= k < old(self).remaining().len() ==> #[trigger] old(self).produces()[k]
                     &&& final(self).remaining() == Seq::<Self::Item>::empty()
                 },
             },
