@@ -94,6 +94,14 @@ the rest are for later.
     `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
     update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
     and keep `group_utf8_lib`'s members in step.
+17. **(Upstream issue) File an issue for the pruning panic from #3559**
+    (`decoration_for_datatype`, `vir/src/sst_to_air.rs`, while encoding `num::nonzero`).
+    `prune.rs` reaches a trait method impl by its self type alone (`method_map`),
+    so a module can reach a method whose signature mentions a datatype it can't see;
+    #3559's `extension_uninterp%...` methods made this happen for `AlignmentEnum`.
+    Write-up with the reachability chain and fix options: `PRUNE_EXTENSION_PANIC.md` (verus repo root, untracked).
+    A small standalone reproducer would help the issue (the write-up sketches an untried shape).
+    Once Verus is fixed, make rustlib's `AlignmentEnum` private again (`core/src/mem/alignment.rs`, rustlib 77b6f40d).
 
 ## rustlib side
 
