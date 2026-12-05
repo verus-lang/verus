@@ -24,6 +24,9 @@ the rest are for later.
     (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
     Marking rustlib core's `mod vstd` / `mod verus_builtin` `#[verus::trusted]` would let those special cases be deleted,
     but then a snapshot of rustlib's trusted code would include all of vstd, which is mostly noise.
+    The guide on `verify-rustlib-update-1.100.0` (`docs/guide/src/tcb.md`, "No-cheating mode") has a paragraph
+    listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`);
+    it fits `pr-is-core-no-cheating`, which changes that list.
 - **Align vstd's specs with rustlib's**: rustlib side, high-priority items 1, 20 and 21.
 
 ### Later
@@ -91,33 +94,6 @@ the rest are for later.
     `utf8.rs` is on `main`, so this renames public vstd API (an upstream PR);
     update the callers in rustlib (`core/src/str/`, `core/src/slice/ascii.rs`, `core/src/num/mod.rs`, `std/src/sys/os_str/mod.rs`)
     and keep `group_utf8_lib`'s members in step.
-17. **(Potential upstream PR) Allow `assume_compatibility_with_trait_spec` and `assume_unsupported_attributes` in trusted code under `--no-cheating`**:
-    every other assumption `--no-cheating` rejects is allowed in `#[verus::trusted]` code,
-    but these two are rejected everywhere, trusted code included (same on `main`):
-    - `#[verifier::assume_compatibility_with_trait_spec]`: `vir/src/well_formed.rs`, `check_function` (`main`: line 1401)
-      checks only `ctxt.no_cheating`.
-    - `#[verifier::assume_unsupported_attributes]`: `rust_verify/src/attributes.rs`, `forbid_unsafe_attributes` (`main`: line 1806)
-      checks only `cmd_line_args.no_cheating`.
-
-    The checks that do allow trusted code:
-    `assume` / `admit`, `external_body` on functions, `assume_specification` / `external_fn_specification`,
-    `assume_termination` and calls through `externals_available_without_declaration`
-    (all through `Ctxt::assumptions_allowed` in `well_formed.rs`),
-    and, on `main` only, `assume_external_impl`
-    (`rust_to_vir_impl.rs`, through `no_cheating::effective_trust(..).permits_assumptions()`).
-    Each of the two is an assumption like these, so rejecting them in trusted code looks like an oversight.
-    Fix: add `!ctxt.assumptions_allowed(function)` to the first,
-    and an `effective_trust(tcx, owner_id.to_def_id())?.permits_assumptions()` check to the second, as `assume_external_impl` does.
-    Add tests for both in trusted and untrusted code (`rust_verify_test/tests/no_cheating.rs`),
-    and add both to the guide's list of what `--no-cheating` rejects (`docs/guide/src/tcb.md`, "No-cheating mode").
-    Done on `verify-rustlib-update-1.100.0`.
-    The guide there also has a paragraph listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`),
-    kept as a record: leave it out of this item's upstream PR
-    (it fits `pr-is-core-no-cheating`, which changes that list).
-    Then drop `Iterator::__iterator_get_unchecked` (`requires false`) and `ExTrustedRandomAccessNoCoerce` from vstd's `std_specs/iter.rs`
-    (they're kept out of PR 10, `pr-vstd-iter-specs`),
-    and mark rustlib's trusted `external_body` override in `alloc/src/vec/into_iter.rs`
-    `#[verifier::assume_compatibility_with_trait_spec]` with its own `requires false` instead.
 
 ## rustlib side
 
