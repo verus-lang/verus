@@ -43,14 +43,9 @@ impl<'a> Ctxt<'a> {
         let Some(path) = &function.x.owning_module else {
             return false;
         };
-        // vstd is trusted, whether it is its own crate or embedded in core
-        // (along with verus_builtin) via `Vstd::IsCore`
+        // an imported vstd is trusted;
+        // vstd embedded in core (`Vstd::IsCore`) gets `no_cheating_trusted` from rust_verify
         path.is_vstd_path()
-            || (path.krate == crate::ast::CrateId::Core
-                && path
-                    .segments
-                    .first()
-                    .is_some_and(|s| s.is_name("vstd") || s.is_name("verus_builtin")))
     }
 }
 

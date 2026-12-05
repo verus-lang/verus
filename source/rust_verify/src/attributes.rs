@@ -1818,7 +1818,7 @@ pub(crate) fn forbid_unsafe_attributes<'tcx>(
     if allow
         && ctxt.cmd_line_args.no_cheating
         && !matches!(
-            crate::no_cheating::effective_trust(tcx, owner_id.to_def_id()),
+            crate::no_cheating::effective_trust(ctxt, owner_id.to_def_id()),
             Ok(trust) if trust.permits_assumptions()
         )
     {

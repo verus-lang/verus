@@ -95,15 +95,31 @@ fn attrs_for_local_def_id<'tcx>(
     }
 }
 
+/// With `--is-core`, vstd and verus_builtin are modules of core.
+/// They are trusted, like an imported vstd,
+/// but they are not checked for closure under references.
+fn is_vstd_in_core<'tcx>(ctxt: &ContextX<'tcx>, def_id: DefId) -> bool {
+    ctxt.cmd_line_args.vstd == Vstd::IsCore
+        && def_id.is_local()
+        && matches!(
+            ctxt.tcx.def_path(def_id).data.first().and_then(|d| d.data.get_opt_name()),
+            Some(name) if matches!(name.as_str(), "vstd" | "verus_builtin")
+        )
+}
+
 /// Compute the effective trust of an item. The validation pass reports malformed combinations;
 /// this helper is also used while constructing VIR functions.
 pub(crate) fn effective_trust<'tcx>(
-    tcx: TyCtxt<'tcx>,
+    ctxt: &ContextX<'tcx>,
     def_id: DefId,
 ) -> Result<EffectiveTrust, VirErr> {
+    let tcx = ctxt.tcx;
     let Some(mut local_def_id) = def_id.as_local() else {
         return Ok(EffectiveTrust::Untrusted);
     };
+    if is_vstd_in_core(ctxt, def_id) {
+        return Ok(EffectiveTrust::Trusted);
+    }
     let mut chain = Vec::new();
     loop {
         chain.push(local_def_id);
@@ -373,13 +389,7 @@ impl<'a, 'tcx> RefChecker<'a, 'tcx> {
         ) {
             return true;
         }
-        // vstd embedded in core
-        if self.ctxt.cmd_line_args.vstd == Vstd::IsCore
-            && matches!(
-                tcx.def_path(def_id).data.first().and_then(|d| d.data.get_opt_name()),
-                Some(name) if matches!(name.as_str(), "vstd" | "verus_builtin")
-            )
-        {
+        if is_vstd_in_core(self.ctxt, def_id) {
             return true;
         }
         loop {
