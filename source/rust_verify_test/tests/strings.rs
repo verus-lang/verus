@@ -1393,3 +1393,587 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] test_str_pattern_char_and_str verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, StringExecFns, StringSliceAdditionalSpecFns};
+
+        fn test() {
+            proof {
+                reveal_strlit("héllo");
+                reveal_strlit("hé");
+                reveal_strlit("lo");
+                reveal_strlit("él");
+                assert("héllo"@ =~= seq!['h', 'é', 'l', 'l', 'o']);
+                assert("héllo"@.subrange(0, 2) =~= "hé"@);
+                assert("héllo"@.subrange(3, 5) =~= "lo"@);
+                assert("héllo"@.subrange(1, 3) =~= "él"@);
+            }
+            // A positive match needs its witness; a non-match doesn't.
+            assert("hé".matches_at("héllo"@, 0, 2));
+            let r = "héllo".starts_with("hé");
+            assert(r);
+            assert("lo".matches_at("héllo"@, 3, 5));
+            let r = "héllo".ends_with("lo");
+            assert(r);
+            assert("él".matches_at("héllo"@, 1, 3));
+            let r = "héllo".contains("él");
+            assert(r);
+            assert('é'.matches_at("héllo"@, 1, 2));
+            let r = "héllo".contains('é');
+            assert(r);
+            let r = "héllo".starts_with('é');
+            assert(!r);
+            let r = "héllo".contains('z');
+            assert(!r);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_str_pattern_other_impls verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, StringExecFns, StringSliceAdditionalSpecFns};
+
+        fn test() {
+            proof {
+                reveal_strlit("héllo");
+                reveal_strlit("ll");
+                assert("héllo"@ =~= seq!['h', 'é', 'l', 'l', 'o']);
+                assert("héllo"@.subrange(2, 4) =~= "ll"@);
+            }
+            let arr = ['x', 'h'];
+            assert(arr.matches_at("héllo"@, 0, 1));
+            let r = "héllo".starts_with(arr);
+            assert(r);
+            let arr_ref = &['o', 'z'];
+            assert((&arr_ref).matches_at("héllo"@, 4, 5));
+            let r = "héllo".ends_with(arr_ref);
+            assert(r);
+            let slice: &[char] = &['z', 'é'];
+            assert(slice.matches_at("héllo"@, 1, 2));
+            let r = "héllo".contains(slice);
+            assert(r);
+            let slice: &[char] = &['z', 'q'];
+            let r = "héllo".contains(slice);
+            assert(!r);
+            let pat: &&str = &"ll";
+            assert((&pat).matches_at("héllo"@, 2, 4));
+            let r = "héllo".contains(pat);
+            assert(r);
+            let owned = String::from_str("ll");
+            let owned_ref = &owned;
+            assert((&owned_ref).matches_at("héllo"@, 2, 4));
+            let r = "héllo".contains(owned_ref);
+            assert(r);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_str_pattern_closure verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, StringExecFns, StringSliceAdditionalSpecFns};
+
+        fn test() {
+            proof {
+                reveal_strlit("héllo");
+                assert("héllo"@ =~= seq!['h', 'é', 'l', 'l', 'o']);
+            }
+            let is_l = |c: char| -> (b: bool) ensures b == (c == 'l') { c == 'l' };
+            // `is_l.ensures(('l',), true)` is only known from an actual call.
+            let _ = is_l('l');
+            assert(is_l.matches_at("héllo"@, 2, 3));
+            let r = "héllo".contains(is_l);
+            assert(r);
+            let is_z = |c: char| -> (b: bool) ensures b == (c == 'z') { c == 'z' };
+            let r = "héllo".contains(is_z);
+            assert(!r);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_closure_pattern_requires_false_not_obeyed verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, StringExecFns, StringSliceAdditionalSpecFns};
+
+        fn test() {
+            let pred = |_c: char| -> (b: bool)
+                requires false
+                ensures !b
+            { true };
+            assert(pred.obeys_pattern_spec()); // FAILS
+            let res = "a".starts_with(pred);
+            // Wrong at runtime: provable only because the failed assert above is assumed.
+            assert(!res);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] test_str_find_rfind_byte_offsets verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, StringSliceAdditionalSpecFns};
+        use vstd::utf8::{encode_scalar, encode_utf8};
+
+        // UTF-8 bytes of "héllo" ('é' is two bytes), 'l', and 'z'.
+        proof fn lemma_hello_bytes()
+            ensures
+                "héllo".spec_bytes() =~= seq![0x68u8, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F],
+                encode_scalar('l' as u32) =~= seq![0x6Cu8],
+                encode_scalar('z' as u32) =~= seq![0x7Au8],
+        {
+            reveal_strlit("héllo");
+            assert("héllo"@ =~= seq!['h', 'é', 'l', 'l', 'o']);
+            assert((0x68u32 & 0x7F) as u8 == 0x68u8 && (0x6Cu32 & 0x7F) as u8 == 0x6Cu8
+                && (0x6Fu32 & 0x7F) as u8 == 0x6Fu8 && (0x7Au32 & 0x7F) as u8 == 0x7Au8
+                && (0xC0u8 | ((0xE9u32 >> 6) & 0x1F) as u8) == 0xC3u8
+                && (0x80u8 | (0xE9u32 & 0x3F) as u8) == 0xA9u8) by (bit_vector);
+            reveal_with_fuel(encode_utf8, 6);
+        }
+
+        // A one-byte pattern match pins down the byte at its start.
+        proof fn lemma_one_byte_match(bytes: Seq<u8>, start: int, end: int, b: u8)
+            requires
+                0 <= start <= end <= bytes.len(),
+                bytes.subrange(start, end) =~= seq![b],
+            ensures
+                end == start + 1,
+                bytes[start] == b,
+        {
+            assert(seq![b].len() == 1 && seq![b][0] == b);
+            assert(bytes.subrange(start, end)[0] == bytes[start]);
+        }
+
+        fn test() {
+            proof { lemma_hello_bytes(); }
+            let ghost bytes = "héllo".spec_bytes();
+            // The first 'l' is at byte 3 (char index 2), the last at byte 4.
+            let r = "héllo".find('l');
+            assert(r == Some(3usize)) by {
+                assert('l'.matches_at_bytes(bytes, 3, 4));
+                let i = r->0 as int;
+                let end = choose|end: int| i <= end <= bytes.len() && 'l'.matches_at_bytes(bytes, i, end);
+                lemma_one_byte_match(bytes, i, end, 0x6C);
+            }
+            let r = "héllo".rfind('l');
+            assert(r == Some(4usize)) by {
+                assert('l'.matches_at_bytes(bytes, 4, 5));
+                let i = r->0 as int;
+                let end = choose|end: int| i <= end <= bytes.len() && 'l'.matches_at_bytes(bytes, i, end);
+                lemma_one_byte_match(bytes, i, end, 0x6C);
+            }
+            // The empty pattern matches at byte 0 first and at the end last.
+            proof { reveal_strlit(""); }
+            let r = "héllo".find("");
+            assert(r == Some(0usize)) by {
+                assert("".matches_at_bytes(bytes, 0, 0));
+            }
+            let r = "héllo".rfind("");
+            assert(r == Some(6usize)) by {
+                assert("".matches_at_bytes(bytes, 6, 6));
+            }
+            let r = "héllo".find('z');
+            assert(r is None) by {
+                if r is Some {
+                    let i = r->0 as int;
+                    let end = choose|end: int| i <= end <= bytes.len() && 'z'.matches_at_bytes(bytes, i, end);
+                    lemma_one_byte_match(bytes, i, end, 0x7A);
+                }
+            }
+        }
+    } => Ok(())
+}
+
+// A caller generic over the closure can recover per-char facts in both directions.
+test_verify_one_file_with_options! {
+    #[test] generic_starts_with_matches_wrapper ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::PatternSpec;
+
+        fn generic_starts_with_pred<F: FnMut(char) -> bool>(s: &str, pred: F) -> (res: bool)
+            requires
+                pred.obeys_pattern_spec(),
+            ensures
+                s@.len() == 0 ==> !res,
+                s@.len() > 0 ==> (res == pred.ensures((s@[0],), true)),
+        {
+            let res = s.starts_with(pred);
+            proof {
+                if s@.len() > 0 {
+                    assert(pred.matches_at(s@, 0, 1) == pred.ensures((s@[0],), true));
+                }
+            }
+            res
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] generic_ends_with_matches_wrapper ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::PatternSpec;
+
+        fn generic_ends_with_pred<F: FnMut(char) -> bool>(s: &str, pred: F) -> (res: bool)
+            requires
+                pred.obeys_pattern_spec(),
+            ensures
+                s@.len() == 0 ==> !res,
+                s@.len() > 0 ==> (res == pred.ensures((s@[s@.len() - 1],), true)),
+        {
+            let res = s.ends_with(pred);
+            proof {
+                if s@.len() > 0 {
+                    let last = s@.len() - 1;
+                    assert(pred.matches_at(s@, last, last + 1) == pred.ensures((s@[last],), true));
+                }
+            }
+            res
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] generic_contains_matches_wrapper ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::PatternSpec;
+
+        fn generic_contains_pred<F: FnMut(char) -> bool>(s: &str, pred: F) -> (res: bool)
+            requires
+                pred.obeys_pattern_spec(),
+            ensures
+                res == exists|i: int| 0 <= i < s@.len() && pred.ensures((#[trigger] s@[i],), true),
+        {
+            let res = s.contains(pred);
+            proof {
+                if !res {
+                    assert forall|i: int| 0 <= i < s@.len() implies !pred.ensures(
+                        (#[trigger] s@[i],),
+                        true,
+                    ) by {
+                        assert(!pred.matches_at(s@, i, i + 1));
+                    };
+                }
+            }
+            res
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_searcher_char_patterns ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use vstd::string::{PatternSpec, SearcherSpec, StringSliceAdditionalSpecFns};
+        use vstd::utf8::{encode_scalar, encode_utf8};
+        use core::str::pattern::{Pattern, ReverseSearcher, Searcher};
+
+        verus! {
+
+        // UTF-8 bytes of "héllo" ('é' is two bytes), 'l', and 'o'.
+        proof fn lemma_hello_bytes()
+            ensures
+                "héllo".spec_bytes() =~= seq![0x68u8, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F],
+                encode_scalar('l' as u32) =~= seq![0x6Cu8],
+                encode_scalar('o' as u32) =~= seq![0x6Fu8],
+        {
+            reveal_strlit("héllo");
+            assert("héllo"@ =~= seq!['h', 'é', 'l', 'l', 'o']);
+            assert((0x68u32 & 0x7F) as u8 == 0x68u8 && (0x6Cu32 & 0x7F) as u8 == 0x6Cu8
+                && (0x6Fu32 & 0x7F) as u8 == 0x6Fu8
+                && (0xC0u8 | ((0xE9u32 >> 6) & 0x1F) as u8) == 0xC3u8
+                && (0x80u8 | (0xE9u32 & 0x3F) as u8) == 0xA9u8) by (bit_vector);
+            reveal_with_fuel(encode_utf8, 6);
+        }
+
+        // A one-byte pattern match pins down the byte at its start.
+        proof fn lemma_one_byte_match(bytes: Seq<u8>, start: int, end: int, b: u8)
+            requires
+                0 <= start <= end <= bytes.len(),
+                bytes.subrange(start, end) =~= seq![b],
+            ensures
+                end == start + 1,
+                bytes[start] == b,
+        {
+            assert(seq![b].len() == 1 && seq![b][0] == b);
+            assert(bytes.subrange(start, end)[0] == bytes[start]);
+        }
+
+        // Forward and backward searches share one window.
+        fn test_char() {
+            proof { lemma_hello_bytes(); }
+            let ghost bytes = "héllo".spec_bytes();
+            let mut s = 'l'.into_searcher("héllo");
+            let ghost s0 = s;
+            let r = s.next_match();
+            assert(r == Some((3usize, 4usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s0, 3, 4));
+                if let Some((a, b)) = r {
+                    lemma_one_byte_match(bytes, a as int, b as int, 0x6C);
+                }
+            }
+            let ghost s1 = s;
+            let r = s.next_match_back();
+            assert(r == Some((4usize, 5usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s1, 4, 5));
+                if let Some((a, b)) = r {
+                    lemma_one_byte_match(bytes, a as int, b as int, 0x6C);
+                }
+            }
+            let r = s.next_match();
+            assert(r is None) by {
+                if let Some((a, b)) = r {
+                    lemma_one_byte_match(bytes, a as int, b as int, 0x6C);
+                }
+            }
+        }
+
+        fn test_char_set() {
+            proof { lemma_hello_bytes(); }
+            let ghost bytes = "héllo".spec_bytes();
+            let set = ['l', 'o'];
+            proof { assert(set@ =~= seq!['l', 'o']); }
+            let mut s = set.into_searcher("héllo");
+            let ghost s0 = s;
+            let r = s.next_match();
+            assert(r == Some((3usize, 4usize))) by {
+                assert(set@.contains('l') && bytes.subrange(3, 4) =~= encode_scalar('l' as u32)) by {
+                    assert(set@[0] == 'l');
+                }
+                assert(SearcherSpec::searcher_matches_at(&s0, 3, 4));
+                if let Some((a, b)) = r {
+                    let c = choose|c: char|
+                        set@.contains(c) && bytes.subrange(a as int, b as int) =~= encode_scalar(c as u32);
+                    if c == 'l' {
+                        lemma_one_byte_match(bytes, a as int, b as int, 0x6C);
+                    } else {
+                        lemma_one_byte_match(bytes, a as int, b as int, 0x6F);
+                    }
+                }
+            }
+        }
+
+        fn test_predicate() {
+            proof { lemma_hello_bytes(); }
+            let ghost bytes = "héllo".spec_bytes();
+            let is_o = |c: char| -> (b: bool) ensures b == (c == 'o') { c == 'o' };
+            // `is_o.ensures(('o',), true)` is only known from an actual call.
+            let _ = is_o('o');
+            let mut s = is_o.into_searcher("héllo");
+            let ghost s0 = s;
+            let r = s.next_match_back();
+            assert(r == Some((5usize, 6usize))) by {
+                assert(bytes.subrange(5, 6) =~= encode_scalar('o' as u32));
+                assert(SearcherSpec::searcher_matches_at(&s0, 5, 6));
+                if let Some((a, b)) = r {
+                    let c = choose|c: char|
+                        is_o.ensures((c,), true) && bytes.subrange(a as int, b as int) =~= encode_scalar(c as u32);
+                    lemma_one_byte_match(bytes, a as int, b as int, 0x6F);
+                }
+            }
+        }
+
+        } // verus!
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_searcher_str_patterns ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use vstd::string::{SearcherSpec, StringSliceAdditionalSpecFns, is_char_offset};
+        use vstd::utf8::encode_utf8;
+        use core::str::pattern::{Pattern, ReverseSearcher, Searcher};
+
+        verus! {
+
+        // Matches don't overlap: "aaaa" has "aa" at bytes 0 and 2 only.
+        fn test_non_overlapping() {
+            proof {
+                reveal_strlit("aaaa");
+                reveal_strlit("aa");
+                assert("aaaa"@ =~= seq!['a', 'a', 'a', 'a']);
+                assert("aa"@ =~= seq!['a', 'a']);
+                reveal_with_fuel(encode_utf8, 5);
+            }
+            let ghost h = "aaaa".spec_bytes();
+            let ghost n = "aa".spec_bytes();
+            proof { assert(h.subrange(0, 2) =~= n && h.subrange(2, 4) =~= n); }
+            let mut s = "aa".into_searcher("aaaa");
+            let ghost s0 = s;
+            let r = s.next_match();
+            assert(r == Some((0usize, 2usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s0, 0, 2));
+            }
+            let ghost s1 = s;
+            let r = s.next_match();
+            assert(r == Some((2usize, 4usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s1, 2, 4));
+            }
+            let r = s.next_match();
+            assert(r is None);
+        }
+
+        // Backward finds the rightmost match: "aa" in "aaa" is at byte 1.
+        fn test_backward() {
+            proof {
+                reveal_strlit("aaa");
+                reveal_strlit("aa");
+                assert("aaa"@ =~= seq!['a', 'a', 'a']);
+                assert("aa"@ =~= seq!['a', 'a']);
+                reveal_with_fuel(encode_utf8, 4);
+            }
+            let ghost h = "aaa".spec_bytes();
+            proof { assert(h.subrange(1, 3) =~= "aa".spec_bytes()); }
+            let mut s = "aa".into_searcher("aaa");
+            let ghost s0 = s;
+            let r = s.next_match_back();
+            assert(r == Some((1usize, 3usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s0, 1, 3));
+            }
+            let r = s.next_match_back();
+            assert(r is None);
+        }
+
+        // The empty pattern matches at char boundaries only: not inside 'é'.
+        fn test_empty() {
+            proof {
+                reveal_strlit("é");
+                reveal_strlit("");
+                assert("é"@ =~= seq!['é']);
+                reveal_with_fuel(encode_utf8, 2);
+                assert(encode_utf8("é"@.subrange(0, 1)).len() == 2);
+                assert(is_char_offset("é"@, 2));
+                assert(!is_char_offset("é"@, 1)) by {
+                    assert(encode_utf8("é"@.subrange(0, 0)).len() == 0);
+                }
+            }
+            let mut s = "".into_searcher("é");
+            let ghost s0 = s;
+            let r = s.next_match();
+            assert(r == Some((0usize, 0usize))) by {
+                assert(is_char_offset("é"@, 0)) by {
+                    assert(encode_utf8("é"@.subrange(0, 0)).len() == 0);
+                }
+                assert(SearcherSpec::searcher_matches_at(&s0, 0, 0));
+            }
+            let ghost s1 = s;
+            let r = s.next_match();
+            assert(r == Some((2usize, 2usize))) by {
+                assert(SearcherSpec::searcher_matches_at(&s1, 2, 2));
+            }
+            let r = s.next_match();
+            assert(r is None);
+        }
+
+        } // verus!
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_searcher_other_into_searcher ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use vstd::string::{SearcherSpec, StringExecFns};
+        use core::str::pattern::{Pattern, Searcher};
+
+        verus! {
+
+        fn test() {
+            let pat: &&str = &"l";
+            let s = pat.into_searcher("héllo");
+            assert(SearcherSpec::haystack_view(&s) == "héllo"@);
+            let owned = String::from_str("l");
+            let s = (&owned).into_searcher("héllo");
+            assert(SearcherSpec::haystack_view(&s) == "héllo"@);
+            let s = (&['l', 'o']).into_searcher("héllo");
+            assert(SearcherSpec::haystack_view(&s) == "héllo"@);
+            let set: &[char] = &['l', 'o'];
+            let s = set.into_searcher("héllo");
+            assert(SearcherSpec::haystack_view(&s) == "héllo"@);
+        }
+
+        } // verus!
+    } => Ok(())
+}
+
+// std: `"".into_searcher("")` gives `Some((0, 0))`, then `None` forward, then `None` backward
+// (both directions share `is_finished`), so a backward match must not be provable.
+test_verify_one_file_with_options! {
+    #[test] test_searcher_empty_in_empty_no_back_match ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use core::str::pattern::{Pattern, ReverseSearcher, Searcher};
+
+        verus! {
+
+        fn test() {
+            let mut s = "".into_searcher("");
+            let _ = s.next_match();
+            let _ = s.next_match();
+            let r = s.next_match_back();
+            assert(r is Some); // FAILS
+        }
+
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+// std: `"a"` in `"aa"` gives `(1, 2)` backward, then `(0, 1)` and `(1, 2)` again forward
+// (`StrSearcher`'s directions ignore each other), so the third call needn't be `None`.
+test_verify_one_file_with_options! {
+    #[test] test_searcher_str_mixed_directions_not_none ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use core::str::pattern::{Pattern, ReverseSearcher, Searcher};
+
+        verus! {
+
+        fn test() {
+            let mut s = "a".into_searcher("aa");
+            let _ = s.next_match_back();
+            let _ = s.next_match();
+            let r = s.next_match();
+            assert(r is None); // FAILS
+        }
+
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+// A predicate searcher only gets guarantees when the closure obeys the pattern spec.
+test_verify_one_file_with_options! {
+    #[test] test_searcher_predicate_requires_false ["no-auto-import-verus_builtin"] => code! {
+        #![feature(pattern)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        use core::str::pattern::{Pattern, Searcher};
+
+        verus! {
+
+        fn test() {
+            let pred = |_c: char| -> (b: bool)
+                requires false
+                ensures !b
+            { true };
+            let mut s = pred.into_searcher("a");
+            let r = s.next_match();
+            assert(r is None); // FAILS
+        }
+
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
