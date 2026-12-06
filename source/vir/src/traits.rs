@@ -680,7 +680,8 @@ pub fn inherit_default_bodies(
             let method = &default_function.x.name;
             // A missing VIR method does not prove inheritance: external overrides
             // may have no specification. Check which defaults the impl inherits.
-            if !trait_impl.x.inherited_default_methods.contains(method) {
+            // (An override body is synthesized by Verus, not inherited from Rust.)
+            if override_body.is_none() && !trait_impl.x.inherited_default_methods.contains(method) {
                 continue;
             }
 
@@ -780,14 +781,8 @@ pub(crate) fn trait_method_impl_shell(
         crate::ast_visitor::map_param_visitor(&method.x.outer_ret, &mut (), &ft).unwrap();
     let inner_ret =
         crate::ast_visitor::map_param_visitor(&method.x.inner_ret, &mut (), &ft).unwrap();
-    let visibility = Visibility {
-        restricted_to: method
-            .x
-            .visibility
-            .restricted_to
-            .clone()
-            .and(trait_impl.x.owning_module.clone()),
-    };
+    // An impl's copy of a trait method is visible wherever the trait method is.
+    let visibility = method.x.visibility.clone();
     let f_typ_params = f_typ_params.iter().map(rename_f_typ_param);
     let typ_params: Vec<Ident> =
         trait_impl.x.typ_params.iter().cloned().chain(f_typ_params).collect();
@@ -807,7 +802,6 @@ pub(crate) fn trait_method_impl_shell(
         name,
         proxy: None,
         kind,
-        // TODO: we could try to use the impl visibility and owning module for better pruning:
         visibility: visibility.clone(),
         body_visibility: if override_body.is_some() {
             // like an `open` spec fn
@@ -974,6 +968,7 @@ pub(crate) fn redirect_calls_in_default_methods(
         FunctionKind::TraitMethodImpl {
             trait_path: caller_trait,
             impl_path: caller_impl,
+            trait_typ_args: caller_trait_typ_args,
             inherit_body_from,
             ..
         },
