@@ -713,6 +713,142 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
 
+// test_termination_5_fail_* with the projection through a supertrait of the datatype's bound:
+// the impl_paths of S<D> name only `impl T for D`, which builds on `impl U for D`
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_1 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+
+        spec fn diag() -> S<D> {
+            S(|s: S<D>| !(s.0)(s))
+        }
+
+        proof fn test() ensures false {
+            let d = diag();
+            if (d.0)(d) {
+                assert(!(d.0)(d));
+            } else {
+                assert((d.0)(d));
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_2 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(<A as U>::X);
+        struct D;
+        impl U for D { type X = spec_fn(S<D>) -> bool; }
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_3 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct Q<A: T>(spec_fn(<A as U>::X) -> int);
+        struct R;
+        impl U for R { type X = S; }
+        impl T for R {}
+        enum S { Nil, Cons(Q<R>) }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_4 verus_code! {
+        use vstd::prelude::*;
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>((Box<<A as U>::X>,));
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+
+        proof fn f(s: S<D>)
+            ensures false
+            decreases s
+        {
+            f(*(s.0).0);
+        }
+
+        proof fn test() ensures false {
+            f(arbitrary());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_5 verus_code! {
+        trait U { type X; }
+        trait M: U {}
+        trait T: M {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl M for D {}
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_6 verus_code! {
+        trait U<P> { type X; }
+        trait T: U<u8> {}
+        struct S<A: T>(spec_fn(<A as U<u8>>::X) -> bool);
+        struct W<B>(B);
+        impl<B> U<u8> for W<B> { type X = S<W<B>>; }
+        impl<B> T for W<B> {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    // Conservative, as for a datatype bounded by U itself (S<A: U>):
+    // rejected even though S does not use the projection
+    #[test] test_termination_5_supertrait_fail_no_projection verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(A);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_ok verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        struct E;
+        impl U for E { type X = u8; }
+        impl T for E {}
+        impl U for D { type X = S<E>; }
+        impl T for D {}
+
+        spec fn mk_d() -> S<D> {
+            S(|s: S<E>| (s.0)(0u8))
+        }
+
+        spec fn mk_e() -> S<E> {
+            S(|y: u8| y == 0)
+        }
+
+        proof fn test() {
+            assert((mk_d().0)(mk_e()));
+            assert((mk_e().0)(1u8)); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 test_verify_one_file! {
     #[test] test_termination_6 verus_code! {
         pub trait T {
