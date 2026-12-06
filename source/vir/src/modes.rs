@@ -1043,6 +1043,7 @@ fn add_pattern_rec(
             typ: _,
             copy,
             move_exec_to_proof_okay,
+            shadow_havoc: _,
         }) => {
             check_binding(
                 &pattern.span,
@@ -1058,7 +1059,15 @@ fn add_pattern_rec(
         }
         PatternX::Binding {
             binding:
-                PatternBinding { name: x, user_mut: _, by_ref, typ: _, copy, move_exec_to_proof_okay },
+                PatternBinding {
+                    name: x,
+                    user_mut: _,
+                    by_ref,
+                    typ: _,
+                    copy,
+                    move_exec_to_proof_okay,
+                    shadow_havoc: _,
+                },
             sub_pat,
         } => {
             check_binding(
@@ -3950,6 +3959,7 @@ fn check_stmt(
                         typ: _,
                         copy: _,
                         move_exec_to_proof_okay: _,
+                        shadow_havoc: _,
                     }),
                     None,
                 ) => {

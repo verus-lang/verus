@@ -166,6 +166,7 @@ fn pattern_to_decls_with_no_initializer(pattern: &Pattern, stmts: &mut Vec<Stmt>
                 typ: binding.typ.clone(),
                 copy: false,
                 move_exec_to_proof_okay: crate::ast::MoveExecToProofOkay::Yes,
+                shadow_havoc: false,
             });
             let v_pattern = SpannedTyped::new(&pattern.span, &binding.typ, v_patternx);
             stmts.push(Spanned::new(
@@ -742,6 +743,7 @@ fn simplify_one_stmt(ctx: &GlobalCtx, state: &mut State, stmt: &Stmt) -> Result<
                     typ: _,
                     copy: _,
                     move_exec_to_proof_okay: _,
+                    shadow_havoc: _,
                 }) => Ok(vec![stmt.clone()]),
                 _ => {
                     let mut stmts: Vec<Stmt> = Vec::new();
@@ -766,6 +768,7 @@ fn simplify_one_stmt(ctx: &GlobalCtx, state: &mut State, stmt: &Stmt) -> Result<
                     typ: _,
                     copy: _,
                     move_exec_to_proof_okay: _,
+                    shadow_havoc: _,
                 })
             ) =>
         {

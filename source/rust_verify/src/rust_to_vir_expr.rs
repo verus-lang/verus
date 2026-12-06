@@ -862,6 +862,7 @@ pub(crate) fn pattern_to_vir_unadjusted<'tcx>(
                 typ: var_typ.clone(),
                 copy: bctx.is_copy(node_type),
                 move_exec_to_proof_okay: bctx.is_proof_to_exec_move_okay(node_type),
+                shadow_havoc: false,
             };
             match subpat {
                 None => PatternX::Var(binding),
@@ -2072,7 +2073,7 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 let inner_place = inner.to_place(bctx, expr.span, inner_ty)?;
                 borrow_mut_vir(bctx, expr.span, &inner_place, AllowTwoPhase::No)
             } else {
-                inner.immut_bor(bctx, expr.span, inner_ty, false)?
+                inner.immut_bor(bctx, expr.span, inner_ty, true)?
             };
             let ref_inner_ty = bctx.ctxt.tcx.mk_ty_from_kind(TyKind::Ref(
                 bctx.ctxt.tcx.lifetimes.re_erased,
@@ -2092,9 +2093,15 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
         }
         Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Not)) => {
             // Similar to ExprKind::AddrOf
+            let is_obvious_borrow_deref = adjustment_idx >= 2
+                && matches!(
+                    &adjustments[adjustment_idx - 2].kind,
+                    Adjust::Deref(DerefAdjustKind::Builtin)
+                );
+            let is_addr_of = !is_obvious_borrow_deref; // conservatively assume true unless obviously &*
             let new_expr =
                 expr_to_vir_with_adjustments(bctx, expr, adjustments, adjustment_idx - 1)?
-                    .immut_bor(bctx, expr.span, get_inner_ty(), false)?;
+                    .immut_bor(bctx, expr.span, get_inner_ty(), is_addr_of)?;
             Ok(ExprOrPlace::Expr(new_expr))
         }
         Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Mut { allow_two_phase_borrow })) => {
