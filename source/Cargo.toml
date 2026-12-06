@@ -100,8 +100,8 @@ rustc_hir_analysis_verus = { path = "rustc_hir_analysis", package = "rustc_hir_a
 rustc_hir_typeck_verus = { path = "rustc_hir_typeck", package = "rustc_hir_typeck" }
 rustc_const_eval_verus = { path = "rustc_const_eval", package = "rustc_const_eval" }
 rust_verify_test_macros = { path = "rust_verify_test_macros" }
-verus_prettyplease = { version = "=0.0.0-2026-11-01-0251", path = "../dependencies/prettyplease" }
-verus_syn = { version = "=0.0.0-2026-11-01-0251", path = "../dependencies/syn", features = [
+verus_prettyplease = { version = "=0.0.0-2026-12-06-0432", path = "../dependencies/prettyplease" }
+verus_syn = { version = "=0.0.0-2026-12-06-0432", path = "../dependencies/syn", features = [
     "full",
     "visit",
     "visit-mut",
