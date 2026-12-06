@@ -1229,6 +1229,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             attrs,
             body,
             return_opaque_type_eqs,
+            opaque_type_impl_paths,
             extra_dependencies,
             hidden,
         } = &function.x;
@@ -1301,6 +1302,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 attrs: attrs.clone(),
                 body: R::get_opt(body),
                 return_opaque_type_eqs: R::get_vec_a(return_opaque_type_eqs),
+                opaque_type_impl_paths: opaque_type_impl_paths.clone(),
                 extra_dependencies: extra_dependencies.clone(),
                 hidden: hidden.clone(),
             })

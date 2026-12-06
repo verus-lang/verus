@@ -373,6 +373,7 @@ fn finish_autospec<'tcx>(
 
         body: Some(ret_clause.clone()),
         return_opaque_type_eqs: Arc::new(vec![]),
+        opaque_type_impl_paths: Arc::new(vec![]),
         require: function_main.x.require.clone(), // requires becomes recommends
         ensure: (Arc::new(vec![]), Arc::new(vec![])),
         returns: None,
@@ -2571,19 +2572,32 @@ pub(crate) fn finish_function<'tcx>(
     // computing the hidden equalities requires us to open opaque type
     // definitions, which in turn may invoke type-checking, which would
     // casue dependency issues if we did in `check_item_fn`.
-    let collect_hidden_type_eqs = has_opaque_types
-        && external_id.is_none()
-        && matches!(&body_id, CheckItemFnEither::BodyId(_))
-        && !vattrs.external_body
-        && !vattrs.external_fn_specification
-        && !is_external_const;
-    let return_opaque_type_eqs = if collect_hidden_type_eqs {
-        // We already collected the opaque types once, so we don't need
-        // to do it again (hence, passing a throw-away Vec for the output).
-        check_fn_opaque_ty(ctxt, &mut vec![], &def_id, sig.output_span(), None, true)?.1
-    } else {
-        vec![]
+    // The impls by which the hidden types satisfy the opaque types' bounds are collected
+    // wherever this crate has the body that fixes the hidden types: also for external_body
+    // functions, and for the `assume_specification` of a local function, since the call graph
+    // needs these impls (see vir::recursion::expand_call_graph); only the equalities, which
+    // reveal the hidden types to the function's own verification, are left out for those.
+    // (Another crate's function can only use that crate's impls, or impls for its own bounds,
+    // which its callers' impl paths contain.)
+    let hidden_types_fn = match external_id {
+        None if !vattrs.external_fn_specification => Some(def_id),
+        Some(id) if vattrs.external_fn_specification && id.is_local() => Some(id),
+        _ => None,
     };
+    let hidden_types = match hidden_types_fn {
+        Some(fn_id)
+            if has_opaque_types
+                && matches!(&body_id, CheckItemFnEither::BodyId(_))
+                && !is_external_const =>
+        {
+            // We already collected the opaque types once, so we don't need
+            // to do it again (hence, passing a throw-away Vec for the output).
+            check_fn_opaque_ty(ctxt, &mut vec![], &fn_id, sig.output_span(), None, true)?.1
+        }
+        _ => Default::default(),
+    };
+    let return_opaque_type_eqs =
+        if vattrs.external_body || external_id.is_some() { vec![] } else { hidden_types.eqs };
 
     let mut functionx = FunctionX {
         name,
@@ -2613,6 +2627,7 @@ pub(crate) fn finish_function<'tcx>(
         attrs,
         body,
         return_opaque_type_eqs: Arc::new(return_opaque_type_eqs),
+        opaque_type_impl_paths: Arc::new(hidden_types.impl_paths),
         extra_dependencies: header.extra_dependencies,
         hidden: Arc::new(header.hidden.clone()),
     };
@@ -2789,6 +2804,7 @@ fn check_external_fn_specification_trait_method_decl_typs(
             attrs: _,
             body,
             return_opaque_type_eqs: _,
+            opaque_type_impl_paths: _,
             extra_dependencies: _,
             hidden: _,
         } = func;
@@ -3645,6 +3661,7 @@ pub(crate) fn finish_const_or_static<'tcx>(
         attrs,
         body: if vattrs.external_body { None } else { Some(vir_body) },
         return_opaque_type_eqs: Arc::new(vec![]),
+        opaque_type_impl_paths: Arc::new(vec![]),
         extra_dependencies: vec![],
         hidden: Arc::new(header.hidden.clone()),
     };
@@ -3767,6 +3784,7 @@ pub(crate) fn check_foreign_item_fn<'tcx>(
         attrs: Default::default(),
         body: None,
         return_opaque_type_eqs: Arc::new(vec![]),
+        opaque_type_impl_paths: Arc::new(vec![]),
         extra_dependencies: vec![],
         hidden: Arc::new(vec![]),
     };

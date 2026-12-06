@@ -868,3 +868,213 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // a call through the function item of an async function returns the future; the ensures
+    // hold for the value that awaiting it produces
+    #[test] async_fn_item_ensures_after_await verus_code! {
+        use vstd::prelude::*;
+
+        async fn seven(x: &u64) -> (r: u64)
+            ensures r == 7,
+        {
+            7
+        }
+
+        async fn through_item(x: &u64) -> (r: u64)
+            ensures r == 7,
+        {
+            let f = seven;
+            let fut = f(x);
+            fut.await
+        }
+
+        struct C {
+            n: u64,
+        }
+
+        async fn set5(c: &mut C)
+            ensures final(c).n == 5,
+        {
+            c.n = 5;
+        }
+
+        async fn awaited(c: &mut C)
+            requires old(c).n == 0,
+        {
+            let f = set5;
+            f(c).await;
+            assert(c.n == 5);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] async_fn_item_ensures_not_before_await verus_code! {
+        use vstd::prelude::*;
+
+        struct C {
+            n: u64,
+        }
+
+        async fn set5(c: &mut C)
+            ensures final(c).n == 5,
+        {
+            c.n = 5;
+        }
+
+        fn never_awaited(c: &mut C)
+            requires old(c).n == 0,
+        {
+            let f = set5;
+            {
+                let _fut = f(c);
+            }
+            assert(c.n == 5); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] async_fn_item_diverging_body verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::exec_allows_no_decreases_clause]
+        async fn stuck()
+            ensures false,
+        {
+            loop {}
+        }
+
+        fn proves_false()
+            ensures false, // FAILS
+        {
+            let f = stuck;
+            let _fut = f();
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] join_all_of_async_fn_futures_from_map_closure verus_code! {
+        use core::future::Future;
+        use vstd::prelude::*;
+        use vstd::future::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        // A trusted model of `futures::future::join_all`: it turns `iter` into an iterator,
+        // runs the iterator to its end and awaits every future it yields, in order
+        #[verifier::external_body]
+        pub fn join_all<I: IntoIterator>(iter: I) -> (joined: Vec<<I::Item as Future>::Output>)
+            where
+                I::Item: Future,
+            ensures
+                exists|it: I::IntoIter| #[trigger] (I::into_iter).ensures((iter,), it) && (
+                    IteratorSpec::obeys_prophetic_iter_laws(&it) ==> {
+                        &&& joined@.len() == IteratorSpec::remaining(&it).len()
+                        &&& forall|i: int| #![trigger joined@[i]] 0 <= i < joined@.len() ==> {
+                            &&& IteratorSpec::produces(&it)[i]
+                            &&& IteratorSpec::remaining(&it)[i].awaited()
+                            &&& joined@[i] == IteratorSpec::remaining(&it)[i]@
+                        }
+                    }),
+        {
+            unimplemented!()
+        }
+
+        pub async fn acknowledged(i: u8) -> (r: u8)
+            ensures r == i,
+        {
+            i
+        }
+
+        // An async fn's futures returned from an iterator `map` closure (the closure's
+        // `FnOnce::Output` is the async fn's opaque future type)
+        pub fn map_to_async_fn_futures(v: Vec<u8>) {
+            let joined = join_all(v.into_iter().map(|i: u8| acknowledged(i)));
+            assert(joined@.len() == v@.len());
+        }
+
+        // The same futures pushed into a vector: the joined outputs are their awaited values
+        pub fn vec_of_async_fn_futures() {
+            let mut futures = Vec::new();
+            futures.push(acknowledged(3));
+            futures.push(acknowledged(4));
+            let joined = join_all(futures);
+            assert(joined@.len() == 2);
+            assert(joined@[0] == 3 && joined@[1] == 4);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] join_all_of_async_fn_futures_from_map_closure_fail verus_code! {
+        use core::future::Future;
+        use vstd::prelude::*;
+        use vstd::future::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        #[verifier::external_body]
+        pub fn join_all<I: IntoIterator>(iter: I) -> (joined: Vec<<I::Item as Future>::Output>)
+            where
+                I::Item: Future,
+            ensures
+                exists|it: I::IntoIter| #[trigger] (I::into_iter).ensures((iter,), it) && (
+                    IteratorSpec::obeys_prophetic_iter_laws(&it) ==> {
+                        &&& joined@.len() == IteratorSpec::remaining(&it).len()
+                        &&& forall|i: int| #![trigger joined@[i]] 0 <= i < joined@.len() ==> {
+                            &&& IteratorSpec::produces(&it)[i]
+                            &&& IteratorSpec::remaining(&it)[i].awaited()
+                            &&& joined@[i] == IteratorSpec::remaining(&it)[i]@
+                        }
+                    }),
+        {
+            unimplemented!()
+        }
+
+        pub async fn acknowledged(i: u8) -> (r: u8)
+            ensures r == i,
+        {
+            i
+        }
+
+        // The `map` closure has no postcondition, so nothing is known about the futures it
+        // returns or their outputs, as when the closure's future is awaited directly (below)
+        pub fn map_to_async_fn_futures(v: Vec<u8>) {
+            let joined = join_all(v.into_iter().map(|i: u8| acknowledged(i)));
+            assert(v@.len() > 0 ==> joined@[0] == v@[0]); // FAILS
+        }
+
+        pub async fn closure_future_awaited_directly() {
+            let c = |i: u8| acknowledged(i);
+            let v = c(1).await;
+            assert(v == 1); // FAILS
+        }
+
+        // A future that is dropped instead of joined gives no facts
+        pub fn dropped_future_not_awaited() {
+            let dropped = acknowledged(5);
+            let mut futures = Vec::new();
+            futures.push(acknowledged(1));
+            let joined = join_all(futures);
+            assert(joined@[0] == 1);
+            assert(dropped.awaited()); // FAILS
+        }
+
+        pub fn dropped_future_value() {
+            let dropped = acknowledged(5);
+            let mut futures = Vec::new();
+            futures.push(acknowledged(1));
+            let _joined = join_all(futures);
+            assert(dropped@ == 5); // FAILS
+        }
+
+        // Before the join, the futures' values are unknown
+        pub fn before_join() {
+            let mut futures = Vec::new();
+            futures.push(acknowledged(3));
+            assert(futures@[0]@ == 3); // FAILS
+            let _joined = join_all(futures);
+        }
+    } => Err(err) => assert_fails(err, 5)
+}

@@ -6,8 +6,8 @@ use crate::ast::{
 use crate::ast_to_sst::PreLocalDecl;
 use crate::ast_to_sst::expr_to_exp_skip_checks;
 use crate::ast_to_sst_func::params_to_pars;
-use crate::ast_util::undecorate_typ;
 use crate::ast_util::{air_unique_var, ident_var_binder, typ_to_diagnostic_str};
+use crate::ast_util::{typ_contains_opaque, undecorate_typ};
 use crate::context::Ctx;
 use crate::def::{
     FUEL_PARAM, FUEL_TYPE, Spanned, decrease_at_entry, rename_rec_param, unique_bound, unique_local,
@@ -711,6 +711,23 @@ pub(crate) fn expand_call_graph(
                 }
             }
             ExprX::StaticVar(fun) => call_graph.add_edge(f_node.clone(), Node::Fun(fun.clone())),
+            ExprX::ExecFnByName(fun) => {
+                // f --> f2 where f uses the function item f2 as a value (e.g., as the callable of
+                // a call_ensures, or only in a constructor) and f2's return type contains an
+                // opaque type: a value of that type, which f can get from the item, carries f2's
+                // hidden type's impls (see below). Other function items give no such value.
+                // (The FnDef axioms that ast_simplify adds to f2 name f2 itself, or its trait
+                // method, and add no dependency.)
+                let returns_opaque =
+                    func_map.get(fun).map_or(true, |f2| typ_contains_opaque(&f2.x.outer_ret.x.typ));
+                let own_method = match &function.x.kind {
+                    FunctionKind::TraitMethodImpl { method, .. } => Some(method),
+                    _ => None,
+                };
+                if returns_opaque && *fun != function.x.name && Some(fun) != own_method {
+                    call_graph.add_edge(f_node.clone(), Node::Fun(fun.clone()))
+                }
+            }
             ExprX::AssertAssumeUserDefinedTypeInvariant { is_assume: _, expr: _, fun } => {
                 call_graph.add_edge(f_node.clone(), Node::Fun(fun.clone()));
 
@@ -743,6 +760,25 @@ pub(crate) fn expand_call_graph(
 
     for fun in &function.x.extra_dependencies {
         call_graph.add_edge(f_node.clone(), Node::Fun(fun.clone()));
+    }
+
+    // f --> D: T where the hidden type of one of f's `impl Trait` return types satisfies the
+    // opaque type's bounds by D: T. A value of the opaque type carries these impls (in the
+    // dictionary encoding, f returns its hidden type packed with their dictionaries), and any
+    // code that has such a value got it from f (by a call, through FnDefImplPath(f), or by
+    // naming f as a value), so it depends on f and, through f, on these impls.
+    if function.x.opaque_type_impl_paths.len() > 0 {
+        let span_node = crate::recursive_types::new_span_info_node(
+            span_infos,
+            function.span.clone(),
+            ": function returning `impl Trait`, whose hidden type may depend on other trait \
+                implementations to satisfy the bounds of the `impl Trait`"
+                .to_string(),
+        );
+        call_graph.add_edge(f_node.clone(), span_node.clone());
+        for impl_path in function.x.opaque_type_impl_paths.iter() {
+            call_graph.add_edge(span_node.clone(), Node::TraitImpl(impl_path.clone()));
+        }
     }
 
     Ok(())
