@@ -5882,10 +5882,58 @@ pub(crate) fn rewrite_items_inner(
     }
     visitor.visit_items_post(items);
     let mut new_stream = TokenStream::new();
-    for item in items {
+    for item in items.iter() {
+        if visitor.erase_ghost.keep() {
+            if let Item::Macro(item_macro) = item {
+                if item_macro.ident.is_none() {
+                    let (begin, end) = item_macro_call_markers(item_macro);
+                    new_stream.extend(begin);
+                    item.to_tokens(&mut new_stream);
+                    new_stream.extend(end);
+                    continue;
+                }
+            }
+        }
         item.to_tokens(&mut new_stream);
     }
     proc_macro::TokenStream::from(new_stream)
+}
+
+/// The verus! macro cannot see the expansion of a macro call in item position,
+/// so the items produced by the call do not get the verus_macro attribute.
+/// Surround the call with begin and end markers so that rust_verify can recognize
+/// (and reject) the items between them, rather than silently treating them as external.
+/// The begin marker's first token is spanned at the start of the call and its last
+/// token at the end of the call, so that the begin marker's span covers the call
+/// (rust_verify uses this span to point at the call in error messages).
+fn item_macro_call_markers(item_macro: &verus_syn::ItemMacro) -> (TokenStream, TokenStream) {
+    let start = match &item_macro.mac.path.leading_colon {
+        Some(colon) => colon.spans[0],
+        None => match item_macro.mac.path.segments.first() {
+            Some(segment) => segment.ident.span(),
+            None => item_macro.mac.path.span(),
+        },
+    };
+    let end = match &item_macro.semi_token {
+        Some(semi) => semi.span,
+        None => match &item_macro.mac.delimiter {
+            verus_syn::MacroDelimiter::Paren(p) => p.span.close(),
+            verus_syn::MacroDelimiter::Brace(b) => b.span.close(),
+            verus_syn::MacroDelimiter::Bracket(b) => b.span.close(),
+        },
+    };
+    let mut begin = quote_spanned! { start =>
+        #[#VERUS_INTERNAL(item_macro_call_begin)]
+        #[verifier::external]
+        const _: () = ()
+    };
+    begin.extend(quote_spanned! { end => ; });
+    let end = quote_spanned! { end =>
+        #[#VERUS_INTERNAL(item_macro_call_end)]
+        #[verifier::external]
+        const _: () = ();
+    };
+    (begin, end)
 }
 
 pub(crate) fn rewrite_impl_items(
