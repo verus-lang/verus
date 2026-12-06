@@ -331,6 +331,16 @@ test_verify_one_file! {
         }
 
         #[verifier::shadow_data]
+        fn test_ref_binding_2(x: u8, y: u8)
+            requires
+                shadow_data(x) == shadow_data(y),
+        {
+            let ref xx = x;
+            let ref yy = y;
+            assert(shadow_data(xx) == shadow_data(yy)); // FAILS
+        }
+
+        #[verifier::shadow_data]
         proof fn test_match_ref(tracked r: &u64) {
             let tracked v: u64 = *r;
             match v {
@@ -347,7 +357,7 @@ test_verify_one_file! {
             let tracked z = v.self_ref();
             assert(shadow_data(z) == shadow_data(r)); // FAILS
         }
-    } => Err(err) => assert_fails(err, 3)
+    } => Err(err) => assert_fails(err, 4)
 }
 
 test_verify_one_file! {
