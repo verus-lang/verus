@@ -84,11 +84,14 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             TypX::Dyn(path, typs, impl_paths) => {
                 Arc::new(TypX::Dyn(self.trait_path(path), typs.clone(), impl_paths.clone()))
             }
-            TypX::Projection { trait_typ_args, trait_path, name } => Arc::new(TypX::Projection {
-                trait_typ_args: trait_typ_args.clone(),
-                trait_path: self.trait_path(trait_path),
-                name: name.clone(),
-            }),
+            TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+                Arc::new(TypX::Projection {
+                    trait_typ_args: trait_typ_args.clone(),
+                    trait_path: self.trait_path(trait_path),
+                    name: name.clone(),
+                    assoc_typ_args: assoc_typ_args.clone(),
+                })
+            }
             _ => typ,
         };
         Ok(typ)
@@ -209,6 +212,8 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             impl_path,
             typ_params,
             typ_bounds,
+            assoc_typ_params,
+            assoc_typ_bounds,
             trait_path,
             trait_typ_args,
             typ,
@@ -219,6 +224,8 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             impl_path: self.impl_path(impl_path),
             typ_params: typ_params.clone(),
             typ_bounds: Arc::new(self.visit_generic_bounds(typ_bounds)?),
+            assoc_typ_params: assoc_typ_params.clone(),
+            assoc_typ_bounds: Arc::new(self.visit_generic_bounds(assoc_typ_bounds)?),
             trait_path: self.trait_path(trait_path),
             trait_typ_args: Arc::new(self.visit_typs(trait_typ_args)?),
             typ: self.visit_typ(typ)?,
