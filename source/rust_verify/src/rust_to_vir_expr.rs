@@ -2465,7 +2465,7 @@ pub(crate) fn expr_cast_enum_int_to_vir<'tcx>(
         let guard =
             bctx.spanned_typed_new(expr.span, &bool_typ(), ExprX::Const(Constant::Bool(true)));
         let body = cast_to;
-        let vir_arm = bctx.spanned_new(expr.span, ArmX { pattern, guard, body });
+        let vir_arm = bctx.spanned_new(expr.span, ArmX { pre_check: None, pattern, guard, body });
         vir_arms.push(vir_arm);
     }
     unsupported_err_unless!(vir_arms.len() > 0, expr.span, "casting an enum with no variants");
@@ -2512,7 +2512,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             let pattern = pattern_to_vir(bctx, pat)?;
             let guard =
                 bctx.spanned_typed_new(expr.span, &bool_typ(), ExprX::Const(Constant::Bool(true)));
-            let vir_arm = ArmX { pattern, guard, body: lhs_body };
+            let vir_arm = ArmX { pre_check: None, pattern, guard, body: lhs_body };
             vir_arms.push(bctx.spanned_new(lhs_span, vir_arm));
         }
         /* rhs */
@@ -2521,7 +2521,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             let pattern = bctx.spanned_typed_new(cond.span, &pat_typ, PatternX::Wildcard);
             let guard =
                 bctx.spanned_typed_new(expr.span, &bool_typ(), ExprX::Const(Constant::Bool(true)));
-            let vir_arm = ArmX { pattern, guard, body: rhs_body };
+            let vir_arm = ArmX { pre_check: None, pattern, guard, body: rhs_body };
             vir_arms.push(bctx.spanned_new(rhs_span, vir_arm));
         }
         Ok(ExprX::Match(vir_place, Arc::new(vir_arms), false))
@@ -3567,7 +3567,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     Some(guard_expr) => expr_to_vir_consume(bctx, guard_expr)?,
                 };
                 let body = expr_to_vir_consume(bctx, &arm.body)?;
-                let vir_arm = ArmX { pattern, guard, body };
+                let vir_arm = ArmX { pre_check: None, pattern, guard, body };
                 vir_arms.push(bctx.spanned_new(arm.span, vir_arm));
             }
             mk_expr(ExprX::Match(vir_place, Arc::new(vir_arms), false))
