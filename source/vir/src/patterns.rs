@@ -103,7 +103,7 @@ fn read_place(place: &Place) -> Expr {
         ExprX::ReadPlace(
             place.clone(),
             UnfinalizedReadKind {
-                preliminary_kind: ReadKind::ImmutBor { is_expr_addr_of: false },
+                preliminary_kind: ReadKind::ImmutBor { shadow_havoc: false },
                 id: 0,
             },
         ),

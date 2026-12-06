@@ -228,12 +228,12 @@ impl ExprOrPlace {
         bctx: &BodyCtxt<'tcx>,
         span: Span,
         inner_ty: rustc_middle::ty::Ty<'tcx>,
-        is_expr_addr_of: bool,
+        shadow_havoc: bool,
     ) -> Result<vir::ast::Expr, VirErr> {
         // We always need to create a Temporary here,
         // since the expression might require resolution.
         let p = self.to_place(bctx, span, inner_ty)?;
-        let rk = vir::ast::ReadKind::ImmutBor { is_expr_addr_of };
+        let rk = vir::ast::ReadKind::ImmutBor { shadow_havoc };
         let rk = UnfinalizedReadKind { preliminary_kind: rk, id: bctx.ctxt.unique_read_kind_id() };
         let typ = Arc::new(TypX::Decorate(vir::ast::TypDecoration::Ref, None, p.typ.clone()));
         Ok(bctx.ctxt.spanned_typed_new_vir(&p.span, &typ, ExprX::ReadPlace(p.clone(), rk)))
@@ -2098,10 +2098,10 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                     &adjustments[adjustment_idx - 2].kind,
                     Adjust::Deref(DerefAdjustKind::Builtin)
                 );
-            let is_addr_of = !is_obvious_borrow_deref; // conservatively assume true unless obviously &*
+            let shadow_havoc = !is_obvious_borrow_deref; // conservatively assume true unless obviously &*
             let new_expr =
                 expr_to_vir_with_adjustments(bctx, expr, adjustments, adjustment_idx - 1)?
-                    .immut_bor(bctx, expr.span, get_inner_ty(), is_addr_of)?;
+                    .immut_bor(bctx, expr.span, get_inner_ty(), shadow_havoc)?;
             Ok(ExprOrPlace::Expr(new_expr))
         }
         Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Mut { allow_two_phase_borrow })) => {

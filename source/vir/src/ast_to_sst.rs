@@ -3914,7 +3914,7 @@ pub(crate) fn expr_to_stm_opt(
                 ExprX::ReadPlace(
                     _,
                     UnfinalizedReadKind {
-                        preliminary_kind: ReadKind::ImmutBor { is_expr_addr_of: true },
+                        preliminary_kind: ReadKind::ImmutBor { shadow_havoc: true },
                         ..
                     },
                 ) => {

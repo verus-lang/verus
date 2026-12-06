@@ -1416,7 +1416,7 @@ pub enum ReadKind {
     /// A copy. (Not a move.)
     Copy,
     /// Take a shared borrow (&). (Not a move.)
-    ImmutBor { is_expr_addr_of: bool },
+    ImmutBor { shadow_havoc: bool },
     /// For an expression that goes unused, e.g., in the statement `foo(x, y);` the return
     /// value of `foo` goes unused. Even though this is technically a move, we can ignore
     /// it for the purposes of resolution analysis.
