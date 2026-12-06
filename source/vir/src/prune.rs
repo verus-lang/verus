@@ -954,6 +954,69 @@ pub struct UsedBuiltins {
 //  - collect_monotyps: if true, return a Vec<MonoTyp>; otherwise, return None
 //    this should only be done post-simplification
 
+// Functions directly called by `e` - what the interpreter might need
+// bodies for if it evaluates `e` itself.
+fn direct_calls(e: &Expr, out: &mut HashSet<Fun>) {
+    crate::ast_visitor::expr_visitor_check::<(), _>(e, &mut |_scope_map, e: &Expr| {
+        match &e.x {
+            ExprX::Call { target: CallTarget::Fun(kind, name, ..), .. } => {
+                out.insert(name.clone());
+                if let crate::ast::CallTargetKind::DynamicResolved { resolved, .. } = kind {
+                    out.insert(resolved.clone());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+    .expect("expr_visitor_check failed unexpectedly");
+}
+
+// The interpreter ignores opaqueness entirely, so `assert(e) by (compute)` needs
+// the body of every function transitively called from `e`, regardless of reveal/fuel.
+// Bodies that pruning strips for other reasons (not visible, closed, not spec) are
+// never available to the interpreter, so the walk doesn't look inside them.
+fn functions_reachable_for_compute(
+    function_by_name: &HashMap<&Fun, &Function>,
+    module: &Path,
+    e: &Expr,
+) -> HashSet<Fun> {
+    let mut reached: HashSet<Fun> = HashSet::new();
+    let mut worklist: Vec<Fun> = Vec::new();
+    let mut seed: HashSet<Fun> = HashSet::new();
+    direct_calls(e, &mut seed);
+    worklist.extend(seed);
+    while let Some(f) = worklist.pop() {
+        if reached.insert(f.clone()) {
+            if let Some(function) = function_by_name.get(&f) {
+                let keeps_body = is_visible_to(&function.x.visibility, module)
+                    && is_body_visible_to(&function.x.body_visibility, module)
+                    && function.x.mode == Mode::Spec;
+                if let (true, Some(body)) = (keeps_body, &function.x.body) {
+                    let mut callees: HashSet<Fun> = HashSet::new();
+                    direct_calls(body, &mut callees);
+                    worklist.extend(callees);
+                }
+            }
+        }
+    }
+    reached
+}
+
+/// True if `body` contains an `assert(..) by (compute)`/`by (compute_only)`
+/// anywhere, even nested - see buckets::needs_own_bucket.
+pub fn contains_assert_by_compute(body: &Expr) -> bool {
+    let mut found = false;
+    crate::ast_visitor::expr_visitor_check::<(), _>(body, &mut |_scope_map, e: &Expr| {
+        if let ExprX::AssertCompute(..) = &e.x {
+            found = true;
+        }
+        Ok(())
+    })
+    .expect("expr_visitor_check failed unexpectedly");
+    found
+}
+
 pub struct PruneInfo {
     pub mono_abstract_datatypes: Option<Vec<MonoTyp>>,
     pub spec_fn_types: Vec<usize>,
@@ -1064,6 +1127,9 @@ pub fn prune_krate_for_module_or_krate(
         }
     }
 
+    // Built only when a root function contains `by (compute)`
+    let mut function_by_name: Option<HashMap<&Fun, &Function>> = None;
+
     // Collect all functions that our module reveals:
     let mut revealed_functions: HashSet<Fun> = HashSet::new();
     let mut assert_by_compute = false;
@@ -1077,8 +1143,21 @@ pub fn prune_krate_for_module_or_krate(
                             ExprX::Fuel(path, fuel, _is_broadcast_use) if *fuel > 0 => {
                                 revealed_functions.insert(path.clone());
                             }
-                            ExprX::AssertCompute(..) => {
+                            ExprX::AssertCompute(computed, _) => {
                                 assert_by_compute = true;
+                                // Not just in the function's own bucket: its module's bucket
+                                // also lowers its body to SST, which runs the interpreter
+                                if let Some(module) = &module {
+                                    let function_by_name =
+                                        function_by_name.get_or_insert_with(|| {
+                                            krate.functions.iter().map(|f| (&f.x.name, f)).collect()
+                                        });
+                                    revealed_functions.extend(functions_reachable_for_compute(
+                                        function_by_name,
+                                        module,
+                                        computed,
+                                    ));
+                                }
                             }
                             _ => {}
                         }
