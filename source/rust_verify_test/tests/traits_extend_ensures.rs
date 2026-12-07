@@ -1162,3 +1162,24 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cyclic dependency")
 }
+
+// Nor an atomic specification, which no trait method implementation can declare
+test_verify_one_file! {
+    #[test] test_impls_cannot_extend_spec_impl_no_add_atomic_spec verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        trait T {
+            #[verifier::impls_cannot_extend_spec]
+            fn f(x: u8) -> bool;
+        }
+        struct D {}
+        impl T for D {
+            fn f(x: u8) -> (r: bool)
+                atomically (atomic_update) {} // must be rejected
+            {
+                assume(false);
+                true
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare an atomic specification")
+}

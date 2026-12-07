@@ -21,7 +21,7 @@ use crate::verus_items::{
 use crate::{err_unless, internal_err_unless, unsupported_err};
 use air::ast_util::str_ident;
 use rustc_ast::LitKind;
-use rustc_hir::{Block, BlockCheckMode, Expr, ExprKind, QPath, StmtKind};
+use rustc_hir::{Block, Expr, ExprKind, QPath};
 use rustc_middle::ty::{GenericArg, GenericArgKind, Mutability, TyKind, TypingEnv};
 use rustc_mir_build_verus::verus::BodyErasure;
 use rustc_span::Span;
@@ -958,11 +958,8 @@ fn verus_item_to_vir<'tcx, 'a>(
                     // }
                     //
                     // #[verus::internal(logatom_function_call)]
-                    // function(x1, x2, x3, ::vstd::atomic::atomically({
-                    //     let _verus_internal_identifier_for_closures = ::vstd::prelude::dummy_capture_new();
+                    // function(x1, x2, x3, ::vstd::atomic::atomically(
                     //     |update, atomic_update| {
-                    //         ::vstd::prelude::dummy_capture_consume(_verus_internal_identifier_for_closures);
-                    //
                     //         #[verifier::internal(spec)]
                     //         let _ = atomic_update;
                     //
@@ -970,7 +967,7 @@ fn verus_item_to_vir<'tcx, 'a>(
                     //             { ... }
                     //         }
                     //     }
-                    // }))
+                    // ))
                     //
                     // Most of the structure is enforced by the type checker, we need to identify the
                     // let binding and use it to construct the correct function predicate type
@@ -982,16 +979,7 @@ fn verus_item_to_vir<'tcx, 'a>(
 
                     assert!(bctx.atomically.is_none());
 
-                    let [
-                        Expr {
-                            kind: ExprKind::Block(Block { expr: Some(inner), .. }, None), ..
-                        },
-                    ] = args.as_slice()
-                    else {
-                        return malformed_err(expr);
-                    };
-
-                    let Expr { kind: ExprKind::Closure(closure), .. } = inner else {
+                    let [Expr { kind: ExprKind::Closure(closure), .. }] = args.as_slice() else {
                         return malformed_err(expr);
                     };
 
@@ -2374,7 +2362,6 @@ fn verus_item_to_vir<'tcx, 'a>(
         }
         VerusItem::ErasedGhostValue
         | VerusItem::ShadowGhostValue
-        | VerusItem::DummyCapture(_)
         | VerusItem::MutableReferenceTie
         | VerusItem::TwoPhaseMutableReferenceTie
         | VerusItem::GetFirst => {
@@ -2542,7 +2529,6 @@ fn uncompilable_verus_fn(verus_item: &VerusItem) -> bool {
         | VerusItem::MutableReferenceTie
         | VerusItem::TwoPhaseMutableReferenceTie
         | VerusItem::GetFirst
-        | VerusItem::DummyCapture(_)
         | VerusItem::MutRefTracked => true,
 
         VerusItem::CompilableOpr(_) => false,
@@ -2953,29 +2939,6 @@ fn skip_closure_coercion<'tcx>(bctx: &BodyCtxt<'tcx>, expr: &'tcx Expr<'tcx>) ->
             }
             _ => {}
         },
-        ExprKind::Block(
-            Block {
-                stmts,
-                expr: Some(e),
-                hir_id: _,
-                rules: BlockCheckMode::DefaultBlock,
-                span: _,
-                targeted_by_break: false,
-            },
-            None,
-        ) => {
-            if stmts.len() == 1 {
-                match &stmts[0].kind {
-                    StmtKind::Let(rustc_hir::LetStmt { init: Some(init), .. }) => {
-                        if crate::rust_to_vir_expr::is_ignorable_dummy_capture_operation(bctx, init)
-                        {
-                            return skip_closure_coercion(bctx, e);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
         _ => {}
     }
 

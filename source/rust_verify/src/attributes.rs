@@ -306,6 +306,10 @@ pub(crate) enum Attr {
     ExtEqual,
     // Rust ghost block
     GhostBlock(GhostBlockAttr),
+    // The type of this expression (or of the variables declared by this let statement)
+    // may be determined by ghost code; it may only be used by ghost code
+    // (see `ghost_determined_type_attrs` in identify_ghost_code)
+    GhostDeterminedType,
     // proof block inside spec-mode code
     ProofInSpec,
     // use for loop_isolation_boundary, should be in a block surrounding a loop
@@ -886,6 +890,9 @@ pub(crate) fn parse_attrs(
                     }
                     AttrTree::Fun(_, arg, None) if arg == "ghost_wrapper" => {
                         v.push(Attr::GhostBlock(GhostBlockAttr::Wrapper))
+                    }
+                    AttrTree::Fun(_, arg, None) if arg == "ghost_determined_type" => {
+                        v.push(Attr::GhostDeterminedType)
                     }
                     AttrTree::Fun(_, arg, None) if arg == "external_body" => {
                         v.push(Attr::ExternalBody)
@@ -1749,7 +1756,6 @@ pub(crate) fn get_verifier_attrs_maybe_check(
 // rustc_promotable (see https://github.com/rust-lang/const-eval/blob/master/promotion.md)
 // rustc_reservation_impl (see https://github.com/rust-lang/rust/issues/64631)
 // rustc_never_returns_null_ptr
-// rustc_nonnull_optimization_guaranteed
 // rustc_safe_intrinsic
 // rustc_const_panic_str
 // rustc_do_not_const_check
@@ -1814,6 +1820,15 @@ pub(crate) fn forbid_unsafe_attributes<'tcx>(
     if !allow {
         for attr in attrs.iter() {
             match attr {
+                Attribute::Parsed(AttributeKind::RustcNonnullOptimizationGuaranteed) => {
+                    if !nonnull_optimization_guaranteed_allowed(ctxt, owner_id) {
+                        let span = tcx.hir_span(owner_id.into());
+                        errors.push(err_span_bare(
+                            span,
+                            "Verus supports the `rustc_nonnull_optimization_guaranteed` attribute only on `NonNull` and `NonZero` in the core crate",
+                        ));
+                    }
+                }
                 Attribute::Parsed(kind) => {
                     let (unsupported, is_unsafe) = attr_is_unsupported(kind);
                     if let Some(name) = unsupported {
@@ -1834,6 +1849,27 @@ pub(crate) fn forbid_unsafe_attributes<'tcx>(
             }
         }
     }
+}
+
+// `rustc_nonnull_optimization_guaranteed` promises that a value of `Self` is never 0 (or null),
+// so `Option<Self>` can store `None` as 0 and be the same size as `Self`.
+// So that specs can rely on this promise, we allow the attribute only where it holds:
+// on core's `NonNull` (identified by its lang item) and `NonZero` (identified by its diagnostic item).
+// Lang items and diagnostic items are each defined by at most one crate in the crate graph.
+fn nonnull_optimization_guaranteed_allowed<'tcx>(
+    ctxt: &crate::context::Context<'tcx>,
+    owner_id: rustc_hir::OwnerId,
+) -> bool {
+    if ctxt.crate_name != vir::ast::CrateId::Core {
+        return false;
+    }
+    let tcx = ctxt.tcx;
+    let def_id = owner_id.to_def_id();
+    let non_null =
+        rustc_hir::attrs::lang_items::LangItem::from_name(rustc_span::Symbol::intern("non_null"))
+            .and_then(|item| tcx.lang_items().get(item));
+    non_null == Some(def_id)
+        || tcx.is_diagnostic_item(rustc_span::Symbol::intern("NonZero"), def_id)
 }
 
 fn attr_is_unsupported(kind: &AttributeKind) -> (Option<&'static str>, bool) {
@@ -1857,6 +1893,10 @@ fn attr_is_unsupported(kind: &AttributeKind) -> (Option<&'static str>, bool) {
         EiiImpl(..) => (Some("eii_impl"), false),
         Marker => (Some("marker"), false),
         AlwaysGca => (Some("rustc_always_gca"), false),
+        // Allowed only in specific places; see `nonnull_optimization_guaranteed_allowed`
+        RustcNonnullOptimizationGuaranteed => {
+            (Some("rustc_nonnull_optimization_guaranteed"), false)
+        }
 
         // safe
         | AllowInternalUnsafe(..)
@@ -2002,7 +2042,6 @@ fn attr_is_unsupported(kind: &AttributeKind) -> (Option<&'static str>, bool) {
         | RustcNoMirInline
         | RustcNoWritable
         | RustcNonConstTraitMethod
-        | RustcNonnullOptimizationGuaranteed
         | RustcNounwind
         | RustcObjcClass { .. }
         | RustcObjcSelector { .. }

@@ -2931,7 +2931,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] count_ones_values verus_code! {
         use vstd::prelude::*;
-        use vstd::std_specs::bits::nat_count_ones;
+        use vstd::bits::nat_count_ones;
 
         fn test_small_values() {
             assert(1u32.count_ones() == 1);
@@ -3628,4 +3628,99 @@ test_verify_one_file! {
             assert(<W as PartialEqSpec>::obeys_eq_spec()); // FAILS
         }
     } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialord_obeys_spec_default_false verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialOrdSpec, OrdSpec};
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct W { pub x: u8 }
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct G<A> { pub a: A }
+
+        proof fn test() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<G<u8> as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<W as OrdSpec>::obeys_cmp_spec());
+            assert(!<G<u8> as OrdSpec>::obeys_cmp_spec());
+        }
+
+        proof fn test_fail1() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+
+        proof fn test_fail2() {
+            assert(<W as OrdSpec>::obeys_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialord_obeys_spec_user_override verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialOrdSpec;
+
+        #[derive(PartialEq, PartialOrd)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::PartialOrdSpecImpl for W {
+            open spec fn obeys_partial_cmp_spec() -> bool { true }
+            open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                vstd::std_specs::cmp::PartialOrdSpec::partial_cmp_spec(&self.x, &other.x)
+            }
+        }
+
+        proof fn test() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec());
+        }
+
+        proof fn test_fails() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] manual_partialord_obeys_spec_no_default verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialOrdSpec;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        impl PartialOrd for W {
+            #[verifier::external_body]
+            fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                self.x.partial_cmp(&other.x)
+            }
+        }
+
+        // Not automatically derived, so obeys_partial_cmp_spec is uninterpreted
+        proof fn test_false() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+
+        proof fn test_true() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_ord_with_wrong_user_provided_spec verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::OrdSpecImpl for W {
+            open spec fn obeys_cmp_spec() -> bool { true }
+            open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+                core::cmp::Ordering::Equal
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }

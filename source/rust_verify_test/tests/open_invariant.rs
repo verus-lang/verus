@@ -987,7 +987,7 @@ test_verify_one_file! {
 
         fn hello(Tracked(l): Tracked<LocalInvariant<(), X, P>>) {
             open_local_invariant!(&l => i => {
-                consume_and_never(Tracked(l));
+                consume_and_never(Tracked::<LocalInvariant<(), X, P>>(l));
             });
         }
     } => Err(err) => assert_rust_error_msg(err, "cannot move out of `l` because it is borrowed")

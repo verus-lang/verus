@@ -862,43 +862,47 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             if let Some(_) = &spec_attr.spec.with {
                 return quote_spanned! {spec_attr.span() => ::core::compile_error!("`with` does not support closure")}.into();
             }
+            let mut signature = closure_to_fn_sig(&closure);
+            // A type in `$ret: $type =>` is used only for the specification.
+            // We do not add it to the closure itself, because the compiled program
+            // (where this attribute is erased) would not see it,
+            // and the two programs could infer different types for the closure body.
             if let Some((verus_syn::Pat::Type(pat_ty), ar)) = spec_attr.ret_pat {
                 spec_attr.ret_pat = Some((*pat_ty.pat.clone(), ar));
-                closure.output = syn::ReturnType::Type(
+                signature.output = syn::ReturnType::Type(
                     syn::Token![->](pat_ty.span()),
                     Box::new(syn::Type::Verbatim(pat_ty.ty.to_token_stream())),
                 );
             }
-            if matches!(closure.output, syn::ReturnType::Default) {
+            if matches!(signature.output, syn::ReturnType::Default) {
                 return quote_spanned! {closure.span() =>
                     ::core::compile_error!("Closure must have a return type, or add `$ret: $type =>` in verus_spec");
                 }.into();
             }
-            let mut signature = closure_to_fn_sig(&closure);
             let spec_stmts = syntax::sig_specs_attr(erase, spec_attr, &mut signature, false, true);
             let body = &closure.body;
-            let dcc = if erase.keep() {
-                Some(stmt_with_semi!(builtin, closure.span() =>
-                    #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures)
-                ))
-            } else {
-                None
-            };
-            let new_body = quote_spanned!(closure.body.span() =>
-                #dcc
+            let body_span = closure.body.span();
+            let new_body = quote_spanned!(body_span =>
                 #(#spec_stmts)*
                 {#body}
             );
-            *closure.body = Expr::Verbatim(new_body);
-            let toks = closure.to_token_stream();
-            let toks = if erase.keep() {
-                quote_spanned_builtin!(builtin, closure.span() =>
-                    { let _verus_internal_identifier_for_closures = #builtin::dummy_capture_new(); #toks }
-                )
-            } else {
-                toks
-            };
-            toks.into()
+            // Construct an explicit block (rather than leaving the body as Verbatim) so that
+            // syn does not wrap the body in braces with call_site spans when printing a closure
+            // with a return type. A call_site span at the end of the closure would cause rustc
+            // to give the whole closure the macro's span, and hence the edition of
+            // builtin_macros rather than the user's edition, which affects closure capture
+            // semantics (see https://github.com/verus-lang/verus/issues/2997).
+            // The explicit block is also needed when the closure has no return type,
+            // since the body then must be a single expression.
+            *closure.body = Expr::Block(syn::ExprBlock {
+                attrs: vec![],
+                label: None,
+                block: syn::Block {
+                    brace_token: syn::token::Brace(body_span),
+                    stmts: vec![syn::Stmt::Expr(Expr::Verbatim(new_body), None)],
+                },
+            });
+            closure.to_token_stream().into()
         }
         AnyFnOrLoop::TraitMethod(mut method) => {
             // Note: default trait methods appear in the AnyFnOrLoop::Fn case, not here

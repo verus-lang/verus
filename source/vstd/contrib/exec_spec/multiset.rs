@@ -95,7 +95,9 @@ impl<T: ExecSpecKey + DeepViewClone> DeepViewClone for ExecMultiset<T> {
     }
 }
 
-impl<'a, T: ExecSpecKey + DeepViewClone> ExecSpecLen for &'a ExecMultiset<T> {
+impl<'a, T: ExecSpecKey + DeepViewClone> ExecSpecMultisetLen for &'a ExecMultiset<T> {
+    type Elem = T;
+
     #[inline(always)]
     #[verifier::external_body]
     fn exec_len(self) -> (res: usize)
@@ -113,6 +115,19 @@ impl<'a, T: ExecSpecKey + DeepViewClone> ExecSpecLen for &'a ExecMultiset<T> {
 //
 // Trait definitions for methods
 //
+/// Spec for executable version of [`Multiset::len`].
+///
+/// Unlike [`ExecSpecLen`], this requires the length to fit in a `usize`: the
+/// length of an `ExecMultiset` is a sum of `usize` counts, which can overflow.
+pub trait ExecSpecMultisetLen: Sized + DeepView<V = Multiset<<Self::Elem as DeepView>::V>> {
+    type Elem: DeepView;
+
+    fn exec_len(self) -> usize
+        requires
+            self.deep_view().len() <= usize::MAX,
+    ;
+}
+
 /// Spec for executable version of [`Multiset::count`].
 pub trait ExecSpecMultisetCount: Sized + DeepView {
     type Elem;
@@ -133,8 +148,16 @@ pub trait ExecSpecMultisetSingleton: Sized {
 }
 
 /// Spec for executable version of [`Multiset::add`].
-pub trait ExecSpecMultisetAdd<'a, Out: Sized + DeepView>: Sized + DeepView + ToOwned<Out> {
-    fn exec_add(self, m2: Self) -> Out;
+///
+/// Requires every resulting count to fit in a `usize`.
+pub trait ExecSpecMultisetAdd<'a, Out: Sized + DeepView<V = Multiset<<Self::Elem as DeepView>::V>>>:
+    Sized + DeepView + ToOwned<Out> {
+    type Elem: DeepView;
+
+    fn exec_add(self, m2: Self) -> Out
+        requires
+            forall|v| #[trigger] self.deep_view().add(m2.deep_view()).count(v) <= usize::MAX,
+    ;
 }
 
 /// Spec for executable version of [`Multiset::sub`].
@@ -190,6 +213,8 @@ impl<T: ExecSpecKey + DeepViewClone> ExecSpecMultisetSingleton for ExecMultiset<
 impl<'a, T> ExecSpecMultisetAdd<'a, ExecMultiset<T>> for &'a ExecMultiset<T> where
     T: ExecSpecKey + DeepViewClone,
  {
+    type Elem = T;
+
     #[verifier::external_body]
     #[inline(always)]
     fn exec_add(self, m2: Self) -> (res: ExecMultiset<T>)

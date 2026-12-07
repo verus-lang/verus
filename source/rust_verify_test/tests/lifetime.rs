@@ -611,7 +611,7 @@ test_verify_one_file! {
 
         fn test<'a>() -> Rc<Tracked<&'a X>> {
             let tracked x = X { };
-            let y = Rc::new(Tracked(&x));
+            let y: Rc<Tracked<&X>> = Rc::new(Tracked(&x));
             let z = y.clone();
             z
         }
@@ -627,7 +627,7 @@ test_verify_one_file! {
 
         fn test<'a>() -> Arc<Tracked<&'a X>> {
             let tracked x = X { };
-            let y = Arc::new(Tracked(&x));
+            let y: Arc<Tracked<&X>> = Arc::new(Tracked(&x));
             let z = y.clone();
             z
         }

@@ -68,8 +68,8 @@ use crate::rust_to_vir_base::{
 use crate::rust_to_vir_ctor::{resolve_braces_ctor, resolve_ctor};
 use crate::util::{err_span, slice_vec_map_result, vec_map_result};
 use crate::verus_items::{
-    self, CompilableOprItem, DummyCaptureItem, OpenAtomicUpdateItem, OpenInvariantBlockItem,
-    RustItem, SpecGhostTrackedItem, UnaryOpItem, VerusItem,
+    self, CompilableOprItem, OpenAtomicUpdateItem, OpenInvariantBlockItem, RustItem,
+    SpecGhostTrackedItem, UnaryOpItem, VerusItem,
 };
 use crate::{internal_err_unless, unsupported_err, unsupported_err_unless};
 use air::ast::Binder;
@@ -4578,11 +4578,6 @@ pub(crate) fn stmt_to_vir<'tcx>(
 
     match &stmt.kind {
         StmtKind::Expr(expr) | StmtKind::Semi(expr) => {
-            if is_ignorable_dummy_capture_operation(bctx, expr) {
-                record_ignore_dummy_capture_operation(bctx, expr);
-                return Ok(vec![]);
-            }
-
             let ep = expr_to_vir(bctx, expr)?;
             let vir_expr = match &ep {
                 ExprOrPlace::Expr(expr) if matches!(&expr.x, ExprX::Header(..)) => expr.clone(),
@@ -4653,13 +4648,6 @@ pub(crate) fn stmt_to_vir<'tcx>(
             }
         }
         StmtKind::Let(LetStmt { pat, ty: _, init, els, .. }) => {
-            if let Some(init) = init {
-                if is_ignorable_dummy_capture_operation(bctx, init) {
-                    record_ignore_dummy_capture_operation(bctx, init);
-                    return Ok(vec![]);
-                }
-            }
-
             let_stmt_to_vir(bctx, pat, init, els, bctx.ctxt.tcx.hir_attrs(stmt.hir_id))
         }
     }
@@ -4699,40 +4687,6 @@ pub(crate) fn stmts_to_vir<'tcx>(
     } else {
         Ok(None)
     }
-}
-
-pub(crate) fn is_ignorable_dummy_capture_operation<'tcx>(
-    bctx: &BodyCtxt<'tcx>,
-    expr: &Expr<'tcx>,
-) -> bool {
-    match &expr.kind {
-        ExprKind::Call(fun, args) => match &fun.kind {
-            ExprKind::Path(QPath::Resolved(
-                None,
-                rustc_hir::Path { res: Res::Def(_, fun_id), .. },
-            )) => {
-                let verus_item = bctx.ctxt.get_verus_item(*fun_id);
-                matches!(
-                    verus_item,
-                    Some(VerusItem::DummyCapture(
-                        DummyCaptureItem::New | DummyCaptureItem::Consume
-                    ))
-                ) && args.iter().all(|arg| match &arg.kind {
-                    ExprKind::Path(QPath::Resolved(None, p)) => matches!(p.res, Res::Local(_)),
-                    _ => false,
-                })
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-pub(crate) fn record_ignore_dummy_capture_operation<'tcx>(
-    bctx: &BodyCtxt<'tcx>,
-    expr: &Expr<'tcx>,
-) {
-    crate::fn_call_to_vir::record_call(bctx, expr, ResolvedCall::MiscEraseAbsolutely);
 }
 
 pub(crate) fn closure_to_vir<'tcx>(
@@ -4832,7 +4786,11 @@ pub(crate) fn closure_to_vir<'tcx>(
                     if !types_equal(&ensures_typ, &ret_typ) {
                         return err_span(
                             closure_expr.span,
-                            "return type given in `ensures` clause should match the actual closure return type",
+                            format!(
+                                "return type given in `ensures` clause should match the actual closure return type (`ensures` clause type: `{}`, closure return type: `{}`)",
+                                typ_to_diagnostic_str(&ensures_typ),
+                                typ_to_diagnostic_str(&ret_typ),
+                            ),
                         );
                     }
                     id

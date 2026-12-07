@@ -1150,6 +1150,41 @@ fn check_function_inner(
             .secondary_span(&orig_decl.span));
         }
 
+        // An atomic specification (`atomically`) adds a last parameter, the atomic update, whose
+        // type names a predicate type generated for this function. rustc compares an impl's
+        // signature with the trait's (E0050, E0053) only when it checks the erased program, after
+        // verification (and not at all with --no-lifetime). So nothing here would relate an
+        // impl's atomic specification (its own predicate type) to the trait's, which is all that
+        // callers through the trait establish.
+        if function.x.atomic_update.is_some() {
+            return Err(error(
+                &function.span,
+                "trait method implementation cannot declare an atomic specification (`atomically`)",
+            )
+            .secondary_span(&orig_decl.span));
+        }
+        // modes and later passes assume that the impl's parameters match the declaration's.
+        // Before rustc checks the erased program, they can differ because of an atomic
+        // specification on the declaration (a provided method), or because of an ordinary
+        // mismatch that rustc would report only later.
+        let (n_impl, n_decl) = (function.x.params.len(), orig_decl.x.params.len());
+        if n_impl != n_decl {
+            let decl_atomic = n_decl == n_impl + 1
+                && orig_decl.x.params.last().is_some_and(|p| {
+                    matches!(&*undecorate_typ(&p.x.typ), TypX::Datatype(Dt::Path(path), _, _)
+                        if *path == crate::def::au_type_path())
+                });
+            let msg = if decl_atomic {
+                "trait method implementation cannot override a trait method that has an atomic specification (`atomically`)".to_string()
+            } else {
+                let s = if n_impl == 1 { "" } else { "s" };
+                format!(
+                    "trait method implementation has {n_impl} parameter{s}, but the trait method declaration has {n_decl}"
+                )
+            };
+            return Err(error(&function.span, msg).secondary_span(&orig_decl.span));
+        }
+
         if orig_decl.x.attrs.impls_cannot_extend_spec {
             if function.x.ensure.0.len() + function.x.ensure.1.len() > 0 {
                 return Err(error(

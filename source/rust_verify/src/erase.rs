@@ -6,7 +6,7 @@ use crate::context::ErasureInfo;
 use vir::ast::{Datatype, Fun, FunctionStub, Mode, Path};
 use vir::modes::ErasureModes;
 
-use crate::verus_items::{DummyCaptureItem, VerusItem, VerusItems};
+use crate::verus_items::{VerusItem, VerusItems};
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::ty::TyCtxt;
 use rustc_mir_build_verus::verus::{
@@ -449,10 +449,6 @@ pub(crate) fn setup_verus_ctxt_for_thir_erasure<'tcx>(
             .name_to_id
             .get(&VerusItem::ShadowGhostValue)
             .unwrap(),
-        dummy_capture_struct_def_id: *verus_items
-            .name_to_id
-            .get(&VerusItem::DummyCapture(DummyCaptureItem::Struct))
-            .unwrap(),
         mutable_reference_tie_fn_def_id: *verus_items
             .name_to_id
             .get(&VerusItem::MutableReferenceTie)
@@ -605,69 +601,57 @@ pub(crate) fn prepare_local_def_id<'tcx>(
     }
 }
 
-/// Should a call to the given verus item be erased in full-erasure mode?
-/// (See `FullErasureCtxt` in rustc_mir_build/verus.rs)
+/// Does a call to the given verus item mark the boundary between non-ghost code and ghost code?
+/// Such a call (along with its arguments) is ghost code, and it is erased in full-erasure mode.
+/// (See `GhostDetectionCtxt` in identify_ghost_code and `FullErasureCtxt` in
+/// rustc_mir_build/verus.rs.)
+///
+/// Other verus items (e.g., `Ghost::view` or `spec_add`) only appear inside ghost code anyway,
+/// so they are not needed to identify ghost code.
+/// None of these items may be callable with method-call syntax
+/// (the rustc_hir_typeck fork checks this).
 fn full_erasure_erases_call(verus_item: &VerusItem) -> bool {
-    use crate::verus_items::{BuiltinFunctionItem, CompilableOprItem};
+    use crate::verus_items::CompilableOprItem;
     match verus_item {
-        // Replaced by its compiled argument (see `FullErasureCtxt`)
-        VerusItem::BuiltinFunction(BuiltinFunctionItem::ProofWithCallee) => false,
+        VerusItem::Spec(_) | VerusItem::Assert(_) | VerusItem::Directive(_) => true,
 
+        // These get replaced by `Ghost::assume_new()` or `Tracked::assume_new()`
+        // (they are used for `Ghost(...)` and `Tracked(...)` in non-ghost code)
+        VerusItem::CompilableOpr(CompilableOprItem::GhostExec | CompilableOprItem::TrackedExec) => {
+            true
+        }
+
+        // These only take and return tracked values; the exec code of an invariant block
+        // or atomic update block appears between the begin and end calls, not inside them.
+        // (In the compiled program, these calls are removed by `cfg(verus_keep_ghost_body)`.)
+        VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_) => true,
+
+        _ => false,
+    }
+}
+
+/// Is the given verus item a "pure spec" function (see `pure_spec_fns` in `GhostDetectionCtxt`)?
+/// These are the functions whose calls are recorded with `record_spec_fn_pure_args_only`
+/// or `record_loop_spec` in fn_call_to_vir.rs.
+fn is_pure_spec_fn(verus_item: &VerusItem) -> bool {
+    use crate::verus_items::{ExprItem, SpecItem};
+    match verus_item {
+        // `atomically` contains the exec code of an atomic function call
+        VerusItem::Spec(SpecItem::Atomically) => false,
         VerusItem::Spec(_)
         | VerusItem::Quant(_)
         | VerusItem::Directive(_)
-        | VerusItem::Expr(_)
-        | VerusItem::BinaryOp(_)
-        | VerusItem::UnaryOp(_)
-        | VerusItem::Chained(_)
         | VerusItem::Assert(_)
-        | VerusItem::UseTypeInvariant
-        | VerusItem::WithTriggers
-        | VerusItem::BuiltinFunction(_)
-        | VerusItem::BuiltinDeref(_)
         | VerusItem::HasResolved
-        | VerusItem::HasResolvedUnsized
-        | VerusItem::MutRefCurrent
-        | VerusItem::MutRefFuture
-        | VerusItem::Final
-        | VerusItem::AfterBorrow
-        | VerusItem::MutRefTracked => true,
-
-        // These get replaced by `Ghost::assume_new()` or `Tracked::assume_new()`
-        VerusItem::CompilableOpr(
-            CompilableOprItem::GhostExec
-            | CompilableOprItem::GhostNew
-            | CompilableOprItem::TrackedNew
-            | CompilableOprItem::TrackedExec,
+        | VerusItem::HasResolvedUnsized => true,
+        VerusItem::Expr(
+            ExprItem::Choose
+            | ExprItem::ChooseTuple
+            | ExprItem::Old
+            | ExprItem::ForcePureAndNonProphetic
+            | ExprItem::ClosureToFnSpec,
         ) => true,
-        // These only appear in ghost code anyway
-        VerusItem::CompilableOpr(
-            CompilableOprItem::TrackedGet
-            | CompilableOprItem::TrackedBorrow
-            | CompilableOprItem::TrackedBorrowMut,
-        ) => true,
-        VerusItem::CompilableOpr(
-            CompilableOprItem::Implies | CompilableOprItem::TrackedExecBorrow,
-        ) => false,
-
-        // These contain exec code
-        VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_) => false,
-
-        // These are only introduced by (normal) erasure or by closure encoding
-        VerusItem::ErasedGhostValue
-        | VerusItem::ShadowGhostValue
-        | VerusItem::MutableReferenceTie
-        | VerusItem::TwoPhaseMutableReferenceTie
-        | VerusItem::GetFirst
-        | VerusItem::DummyCapture(_) => false,
-
-        VerusItem::Vstd(_, _)
-        | VerusItem::RustPrivate(_)
-        | VerusItem::Marker(_)
-        | VerusItem::BuiltinType(_)
-        | VerusItem::BuiltinTrait(_)
-        | VerusItem::Global(_)
-        | VerusItem::External(_) => false,
+        _ => false,
     }
 }
 
@@ -682,6 +666,25 @@ fn full_erasure_is_ghost_attrs(attrs: &[rustc_hir::Attribute]) -> bool {
         Attr::UnwrapParameter => true,
         _ => false,
     })
+}
+
+/// For a ghost `let` statement (see `full_erasure_is_ghost_attrs`), the mode of the variables
+/// it declares, if the attributes determine it.
+fn ghost_let_var_mode(attrs: &[rustc_hir::Attribute]) -> Option<identify_ghost_code::GhostVarMode> {
+    use crate::attributes::Attr;
+    use identify_ghost_code::GhostVarMode;
+    let attrs = crate::attributes::parse_attrs_opt(attrs, None);
+    if attrs.iter().any(|attr| matches!(attr, Attr::Mode(Mode::Spec))) {
+        Some(GhostVarMode::Spec)
+    } else if attrs.iter().any(|attr| matches!(attr, Attr::Mode(Mode::Proof))) {
+        Some(GhostVarMode::Proof)
+    } else if attrs.iter().any(|attr| matches!(attr, Attr::InferMode)) {
+        // `infer_mode` is used for the variables of `let tracked` in exec code
+        Some(GhostVarMode::Proof)
+    } else {
+        // e.g., `header_unwrap_parameter`, which is used for both `Ghost(x)` and `Tracked(x)`
+        None
+    }
 }
 
 /// Set up the information needed for full erasure, which is used for const evaluation.
@@ -713,23 +716,65 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
         .filter(|(_, verus_item)| full_erasure_erases_call(verus_item))
         .map(|(def_id, _)| *def_id)
         .collect();
+    let ghost_stmt_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| {
+            matches!(verus_item, VerusItem::OpenInvariantBlock(_) | VerusItem::OpenAtomicUpdate(_))
+        })
+        .map(|(def_id, _)| *def_id)
+        .collect();
+    let pure_spec_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| is_pure_spec_fn(verus_item))
+        .map(|(def_id, _)| *def_id)
+        .collect();
+    let no_shadow_check_fns = verus_items
+        .id_to_name
+        .iter()
+        .filter(|(_, verus_item)| {
+            use crate::verus_items::ExprItem;
+            // (see `shadow_check` in rust_to_vir_expr.rs)
+            matches!(
+                verus_item,
+                VerusItem::Expr(ExprItem::Old)
+                    | VerusItem::AfterBorrow
+                    | VerusItem::HasResolved
+                    | VerusItem::HasResolvedUnsized
+            )
+        })
+        .map(|(def_id, _)| *def_id)
+        .collect();
     let proof_with_callee_fn_def_id = verus_items
         .name_to_id
         .get(&VerusItem::BuiltinFunction(BuiltinFunctionItem::ProofWithCallee))
         .copied()
         .expect("proof_with_callee function");
 
-    let ghost_detection = rustc_mir_build_verus::verus::GhostDetectionCtxt {
+    let ghost_detection = identify_ghost_code::GhostDetectionCtxt {
         erase_call_fns,
+        ghost_stmt_fns,
+        pure_spec_fns,
+        no_shadow_check_fns,
         ghost_struct_def_id: *ghost,
         tracked_struct_def_id: *tracked,
         ghost_assume_new_fn_def_id: find_assume_new(*ghost),
         tracked_assume_new_fn_def_id: find_assume_new(*tracked),
         is_ghost_attrs: full_erasure_is_ghost_attrs,
+        ghost_var_mode: ghost_let_var_mode,
+        is_ghost_determined_type_attrs: |attrs| {
+            crate::attributes::parse_attrs_opt(attrs, None)
+                .contains(&crate::attributes::Attr::GhostDeterminedType)
+        },
     };
+    let ghost_detection = Arc::new(ghost_detection);
+    // Used by the rustc_hir_typeck fork (to delay type-checking ghost code)
+    // and by the rustc_mir_build fork
+    identify_ghost_code::set_ghost_detection_ctxt(ghost_detection.clone());
     rustc_mir_build_verus::verus::set_full_erasure_ctxt(Arc::new(
         rustc_mir_build_verus::verus::FullErasureCtxt {
-            ghost_detection: Arc::new(ghost_detection),
+            ghost_detection,
             proof_with_callee_fn_def_id,
         },
     ));
