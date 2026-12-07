@@ -175,6 +175,34 @@ keep a central key list,
 and have a CI scan fail on any `lang_items().X()`, `get_diagnostic_item(sym::Y)` or `get_rust_item_str` path not in it.
 Same coverage, but a weaker guarantee that new special cases are added.
 
+### Alternative: verification doesn't change exec code
+
+Require the exec code Verus sees (after erasing ghost code, under `cfg(verus_verify_core)`)
+to match upstream `library-1.100.0`, checked against a known hash of the upstream release.
+Then the trusted items' source is upstream's,
+and trusting Verus's model of them is the same trust Verus places in its model of std without `--is-core`.
+
+This covers:
+- source edits to items Verus models itself, like the `MAX` example
+  (and `MIN` / `BITS`, `Box`, `Clone::clone`, `Try::branch`, `into_iter`, ...);
+- step 2: unchanged upstream declarations have the right shape;
+- the source-hash part of step 4, for exec bodies.
+
+It doesn't cover specs and attributes, which aren't exec code:
+- the raw-pointer example edits only the spec (`returns true`); the body is upstream's.
+  This needs its own fix: Verus treats primitive pointer comparison as a primitive,
+  so the body is checked against the spec,
+  or these specs are listed as trusted;
+- any other spec on an item with built-in meaning that Verus uses without checking.
+  Step 1's classification is still needed to find these, but only for non-exec annotations.
+
+Also:
+- the comparison runs on the code Verus sees, not only on the compiled build,
+  since an item replaced under `cfg(verus_verify_core)` (like `ExDestruct` in §3) can differ between the two;
+- the comparison tool joins the remaining trust.
+
+Remaining gap: unchecked specs on items with built-in meaning, plus the comparison.
+
 ## 2. The embedded `vstd` and `verus_builtin` are trusted by name
 
 Under `--is-core`, `verus_builtin` isn't passed as an extern ([driver.rs:273](source/rust_verify/src/driver.rs#L273));
@@ -248,3 +276,36 @@ To check:
   so Verus should require exactly `verus_verify_core`.
 - How long the `depends on` list is.
   Many entries may be `assume_specification` targets that `--is-core` doesn't use (same question as §1).
+
+### Alternative: mark vstd's unchecked items trusted
+
+Drop the special treatment of the embedded modules
+(`is_vstd_in_core` in `no_cheating.rs` and the `CrateId::Core` case in `assumptions_allowed`),
+leave `mod vstd` / `mod verus_builtin` untrusted by default,
+and mark each unchecked item in vstd `#[cfg_attr(verus_verify_core, verus::trusted)]`:
+axioms, `external_body`, `assume_specification`, `external_*_specification`.
+Under `--is-core`, also cfg out the `assume_specification`s that core verifies itself (most of `std_specs/`).
+
+(Marking `mod vstd` trusted and the checked parts `#[verus::untrusted]` doesn't work:
+`untrusted` locks its subtree, so nothing inside could opt back in,
+and a newly added unmarked item would be trusted by default.)
+
+This uses the existing `--no-cheating` mechanism:
+- an unmarked axiom fails `--no-cheating`, like any local axiom,
+  so an inline `mod vstd { <axiom> }` needs no hash to be caught;
+- the trusted-closure check walks only the marked items,
+  so a local item an axiom's spec depends on must be marked trusted (step 4 without new code),
+  and verified vstd code isn't walked;
+- the snapshot lists the marked items, which is what's actually trusted,
+  rather than a hash of all of vstd.
+
+Costs and open points:
+- The closure pulls in vstd's spec layer (open spec fns, types like `Seq`, spec-mode traits)
+  that the axioms mention.
+- Snapshot size: vstd has roughly a thousand trust markers, mostly `assume_specification`s in `std_specs/`.
+  Cfg-ing those out leaves a few hundred `external_body` items plus the closure.
+- `verus_builtin` is nearly all trusted, so it could keep one module-level marker,
+  but its references to core items (marker traits, `Sized`) must then be trusted too.
+- `verus::*` diagnostic items must be on trusted items,
+  so verified vstd functions with built-in meaning get marked (consistent with §1).
+- Removing a marker is safe (verification fails); adding one widens trust and shows up in the snapshot diff.

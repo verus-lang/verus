@@ -237,3 +237,21 @@ the rest are for later.
     Then `Iterator::next_chunk`'s `Err(e)` case can state `IteratorSpec::remaining(&e) == old(self).remaining()`
     (through an uninterpreted `next_chunk_err_post` outside the trait if Verus reports a cyclic dependency, as with `map_post`).
     Verifying `array::IntoIter`'s `next` / `next_back` (over `PolymorphicIter<[MaybeUninit<T>; N]>`) is a larger, separate task.
+22. **Restore the realloc path in `Global::grow_verus`** (rustlib `alloc/src/alloc.rs`):
+    it always does alloc + copy + dealloc,
+    so every Vec growth copies and large Vecs lose in-place growth (the calloc path is back).
+    Would need a trusted `realloc_verus`:
+    it takes the old block's permission (the same requires as `dealloc_verus`) and a new size with the same alignment;
+    on success it ensures a fresh global provenance with `alloc_len == orig_size == new_size`,
+    the same alignment, bytes `0..min(old, new)` preserved and the rest uninit;
+    on failure it consumes the permission (the block leaks, as with `grow_verus` today).
+    `grow_verus` would call it when the alignments match, as upstream does.
+    Its const branch would put `const_allocate` + copy + `const_deallocate` in trusted code.
+23. **Check `Global`'s `const fn`s with a real build**:
+    `make alloc` runs Verus without `--compile`,
+    so rustc's const checking of the new `const fn`s on the `Allocator for Global` path hasn't been exercised.
+24. **Remove the `is_null` workaround** (rustlib `core/src/ptr/const_ptr.rs`):
+    `<*const T>::is_null` is `#[verus::trusted] #[verifier::external_body]  // workaround - const_eval_select`
+    with `ensures result == (self@.addr == 0)`,
+    and `<*const T>::addr`, `guaranteed_eq` and `ptr::null_mut` are `#[verus::trusted(spec)]` so its body is in the trusted closure.
+    Verify it once Verus can handle `const_eval_select` (as for `align_const_eval_select` in `str/validations.rs`).
