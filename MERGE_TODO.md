@@ -13,8 +13,9 @@ the rest are for later.
 
 15. **`--is-core` with `--no-cheating`: trust core's embedded vstd by marker instead of by name**
     (plan and PR split: `IS_CORE_NO_CHEATING.md` §4):
-    - vstd cfg-outs PR: cfg out, under `verus_verify_core`, every `assume_specification` nothing depends on
-      (with rustlib item 1, which syncs rustlib's specs).
+    - vstd cfg-outs PR: cfg out, under `verus_verify_core`, every `assume_specification`, external type spec and external trait spec,
+      keeping only `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`)
+      (with rustlib item 1, which gives rustlib its own specs for whatever rustlib or vstd needs).
     - no-cheating PR (7c), with rustlib item 26: remove `is_vstd_in_core` (`no_cheating.rs`);
       require every local item with a `verus::*` diagnostic item to be trusted, under every `--no-cheating` run;
       mark each remaining unchecked vstd item `#[cfg_attr(verus_verify_core, verus::trusted)]`,

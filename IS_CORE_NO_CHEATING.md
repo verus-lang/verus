@@ -285,7 +285,7 @@ Drop the special treatment of the embedded modules
 leave `mod vstd` / `mod verus_builtin` untrusted by default,
 and mark each unchecked item in vstd `#[cfg_attr(verus_verify_core, verus::trusted)]`:
 axioms, `external_body`, `assume_specification`, `external_*_specification`.
-Under `--is-core`, also cfg out the `assume_specification`s that nothing in vstd or rustlib depends on.
+Under `--is-core`, also cfg out vstd's specs for core items (§4).
 
 (Marking `mod vstd` trusted and the checked parts `#[verus::untrusted]` doesn't work:
 `untrusted` locks its subtree, so nothing inside could opt back in,
@@ -325,9 +325,12 @@ Costs and open points:
   Each unchecked vstd item gets `#[cfg_attr(verus_verify_core, verus::trusted)]`;
   `verus_builtin` gets one module-level marker.
   vstd keeps its macros; the macros that generate trusted items are marked trusted.
-- **vstd's `assume_specification`s under `verus_verify_core`:** cfg out every one that nothing depends on.
-  rustlib must not depend on vstd's trusted specs implicitly:
-  where rustlib needs a spec for a core item, it has its own (verified, or marked trusted in rustlib).
+- **vstd's specs for core items under `verus_verify_core`:** cfg out every `assume_specification`,
+  external type spec and external trait spec,
+  keeping only `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`),
+  which rustlib uses rather than duplicating.
+  Neither rustlib nor vstd depends on vstd's trusted specs for core items implicitly:
+  where either needs one, rustlib has its own (verified, or marked trusted in rustlib), equivalent to vstd's.
 - **Unchecked specs on items with built-in meaning** are marked `#[verus::trusted(spec)]` in rustlib.
   First case: raw-pointer `lt` / `le` / `gt` / `ge`, and `eq` / `ne` once vstd's `ptr_specs.rs` specs are cfg'd out.
 - **Diagnostic items:** under every `--no-cheating` run (not only `--is-core`),
@@ -343,8 +346,8 @@ Two pairs, each a Verus PR with a rustlib PR that lands with it, then the rest:
 
 | PR | Repo | Contents |
 |---|---|---|
-| vstd cfg-outs | Verus | cfg out, under `verus_verify_core`, the `assume_specification`s nothing depends on. Only affects `--is-core` builds. |
-| sync specs | rustlib | with the cfg-outs: rustlib's own specs for the core items rustlib needs, equivalent to vstd's. |
+| vstd cfg-outs | Verus | cfg out, under `verus_verify_core`, vstd's specs for core items (all but the spec-extension traits and their axioms). Only affects `--is-core` builds. |
+| sync specs | rustlib | with the cfg-outs: rustlib's own specs for the core items rustlib or vstd needs, equivalent to vstd's. |
 | no-cheating (7c) | Verus | allow `--is-core` with `--no-cheating`; remove `is_vstd_in_core`; the diagnostic-item rule; markers on vstd's remaining unchecked items, on the macros that generate them, and on `verus_builtin`; document what's trusted. |
 | built-in specs | rustlib | with 7c: `trusted(spec)` on pointer comparison and on whatever the audit finds. |
 | exec check | rustlib | the CI check above |
@@ -374,12 +377,13 @@ Rough keyword counts over the files built into rustlib core (one item can carry 
 
 About 80 more are already cfg'd out under `verus_verify_core`.
 
-`std_specs` keeps its spec-extension traits (`external_trait_extension`: `IteratorSpec`, `FromSpec`, `PartialEqSpec`, ...; about 20),
+`std_specs` keeps its spec-extension traits (`external_trait_extension`: `IteratorSpec`, `FromSpec`, `PartialEqSpec`, ...; about 20)
+and the axioms about them (e.g. `group_iter_axioms`),
 which rustlib and the rest of vstd use;
-everything else in it is cfg'd out where nothing depends on it.
-Some of the ~50 `assume_specification`s outside `std_specs` (`raw_ptr/ptr_specs.rs`, `layout.rs`, `string.rs`, `slice.rs`) can go too.
+its specs for core items are cfg'd out,
+as are the ~50 `assume_specification`s and ~20 external specs outside it (`raw_ptr/ptr_specs.rs`, `layout.rs`, `string.rs`, `slice.rs`, ...).
 
-That leaves roughly 400–450 markers, one attribute line each, across about 50 files,
+That leaves roughly 350–400 markers, one attribute line each, across about 40 files,
 almost all outside `std_specs`.
 The trusted closure adds the spec fns, types and traits the marked items mention (`Seq`, `Map`, ...).
 The snapshot also holds all of `verus_builtin` (~2,700 lines) and the full text of every trusted macro.
