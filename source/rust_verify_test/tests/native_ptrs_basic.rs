@@ -681,7 +681,7 @@ test_verify_one_file! {
             }
             assert(!m.is_init());
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot modify the permission `*m` here, since it was used to look up the length of a slice earlier in this place expression")
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m`")
 }
 
 test_verify_one_file! {
@@ -710,7 +710,7 @@ test_verify_one_file! {
             let tracked m2 = m2;
             unsafe { let x = (*(*a)[0])[{ proof { deinit(m1); } 0 }]; }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot modify the permission `*m1` here, since it was used to look up the length of a slice earlier in this place expression")
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
 }
 
 test_verify_one_file! {
@@ -800,6 +800,139 @@ test_verify_one_file! {
             unsafe {
                 let x = (*a)[0][{ (*a)[0][1] = 5; 1 }];
                 assert(x == 5);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_box_in_permission verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut Box<[[u64; 2]]>,
+            b: Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<Box<[[u64; 2]]>>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+                b@.len() == 0,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                // The slice-length lookup for `(**a)[0]` reads the Box (in the permission contents);
+                // the second index expression overwrites it with an empty slice
+                let x = (**a)[0][{ *a = b; 0 }];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m`")
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_ref_in_permission verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test<'b>(
+            a: *mut &'b [[u64; 2]],
+            b: &'b [[u64; 2]],
+            Tracked(m): Tracked<&mut PointsTo<&'b [[u64; 2]]>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+                b@.len() == 0,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                let x = (**a)[0][{ *a = b; 0 }];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m`")
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_allows_writing_box_contents verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<Box<[[u64; 2]]>>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                let x = (**a)[0][{ (**a)[0][1] = 5; 1 }];
+                assert(x == 5);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_union_variant verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        union U { s: *mut [[u64; 2]], t: u64 }
+        struct S { u: U }
+
+        fn test(
+            a: *mut S,
+            Tracked(m1): Tracked<&mut PointsTo<S>>,
+            Tracked(m2): Tracked<&PointsTo<[[u64; 2]]>>,
+        )
+            requires
+                old(m1).is_init(), old(m1).ptr() == a,
+                is_variant(points_to_contents(*old(m1)).u, "s"),
+                m2.is_init(), m2.ptr() == get_union_field::<U, *mut [[u64; 2]]>(points_to_contents(*old(m1)).u, "s"),
+                points_to_contents(*m2)@.len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a.u.s")]
+            let tracked m2 = m2;
+            unsafe {
+                let x = (*(*a).u.s)[0][{ (*a).u.t = 7; 0 }];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_allows_writing_disjoint_field verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        union U { s: *mut [[u64; 2]], t: u64 }
+        struct S { u: U, other: u64 }
+
+        fn test(
+            a: *mut S,
+            Tracked(m1): Tracked<&mut PointsTo<S>>,
+            Tracked(m2): Tracked<&PointsTo<[[u64; 2]]>>,
+        )
+            requires
+                old(m1).is_init(), old(m1).ptr() == a,
+                is_variant(points_to_contents(*old(m1)).u, "s"),
+                m2.is_init(), m2.ptr() == get_union_field::<U, *mut [[u64; 2]]>(points_to_contents(*old(m1)).u, "s"),
+                points_to_contents(*m2)@.len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a.u.s")]
+            let tracked m2 = m2;
+            unsafe {
+                let x = (*(*a).u.s)[0][{ (*a).other = 7; 0 }];
             }
         }
     } => Ok(())

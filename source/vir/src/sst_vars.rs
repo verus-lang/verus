@@ -125,49 +125,81 @@ pub(crate) fn find_overlapping_assignment(stm: &Stm, loc: &Exp) -> Option<Span> 
     .err()
 }
 
-/// Find any assignment that modifies the given permission (`PointsTo`) loc, other than
-/// assignments into the permission's contents (which don't change the pointer or
-/// whether the permission is initialized).
-pub(crate) fn find_assignment_modifying_permission(stm: &Stm, perm_loc: &Exp) -> Option<Span> {
+/// Find any assignment that might invalidate the given "frozen" location (see
+/// "Freezing permissions" in place_preconditions.rs).
+/// This is a "shallow" freeze: assigning to the location or to any location containing it
+/// is disallowed, but assigning strictly *inside* the location is allowed (e.g., assigning to
+/// a slice element doesn't change the slice's length).
+pub(crate) fn find_assignment_invalidating_frozen(stm: &Stm, frozen: &Exp) -> Option<Span> {
     crate::sst_visitor::stm_visitor_check(&stm, &mut |stm| match stm_get_assignment_shallow(stm) {
-        Some(assigned_loc)
-            if locs_may_overlap(assigned_loc, perm_loc)
-                && !loc_is_inside_points_to_contents(assigned_loc, perm_loc) =>
-        {
-            Err(stm.span.clone())
-        }
+        Some(assigned) if assignment_invalidates_frozen(assigned, frozen) => Err(stm.span.clone()),
         _ => Ok(()),
     })
     .err()
 }
 
-/// Is `loc` (possibly) inside `points_to_contents(perm_loc)`?
-fn loc_is_inside_points_to_contents(loc: &Exp, perm_loc: &Exp) -> bool {
-    let perm_loc = match &perm_loc.x {
+/// Returns the root variable and the projections of a loc, from the root outward
+fn loc_projections(e: &Exp) -> (&VarIdent, Vec<&Exp>) {
+    let mut e = match &e.x {
         ExpX::Loc(l) => l,
-        _ => perm_loc,
+        _ => e,
     };
-    let (perm_depth, _) = loc_depth(perm_loc);
-    let mut e = match &loc.x {
-        ExpX::Loc(l) => l,
-        _ => loc,
-    };
+    let mut projs = vec![];
     loop {
         match &e.x {
-            ExpX::Unary(UnaryOp::PointsToContents, inner) => {
-                if loc_depth(inner).0 == perm_depth && locs_may_overlap(inner, perm_loc) {
-                    return true;
-                }
-                e = inner;
+            ExpX::Var(x) | ExpX::VarLoc(x) => {
+                projs.reverse();
+                return (x, projs);
             }
-            ExpX::Unary(UnaryOp::MutRefCurrent, inner)
-            | ExpX::UnaryOpr(UnaryOpr::Field { .. }, inner)
-            | ExpX::Binary(BinaryOp::Index(..), inner, _) => {
-                e = inner;
+            ExpX::Unary(UnaryOp::MutRefCurrent | UnaryOp::PointsToContents, x)
+            | ExpX::UnaryOpr(UnaryOpr::Field { .. }, x)
+            | ExpX::Binary(BinaryOp::Index(..), x, _) => {
+                projs.push(e);
+                e = x;
             }
-            _ => return false,
+            _ => panic!("lhs {:?} unsupported", e),
         }
     }
+}
+
+fn assignment_invalidates_frozen(assigned: &Exp, frozen: &Exp) -> bool {
+    let (x1, projs1) = loc_projections(assigned);
+    let (x2, projs2) = loc_projections(frozen);
+    if x1 != x2 {
+        return false;
+    }
+    for (p1, p2) in projs1.iter().zip(projs2.iter()) {
+        match (&p1.x, &p2.x) {
+            (ExpX::Unary(UnaryOp::MutRefCurrent, _), ExpX::Unary(UnaryOp::MutRefCurrent, _))
+            | (
+                ExpX::Unary(UnaryOp::PointsToContents, _),
+                ExpX::Unary(UnaryOp::PointsToContents, _),
+            ) => {}
+            // The indices might be equal
+            (ExpX::Binary(BinaryOp::Index(..), ..), ExpX::Binary(BinaryOp::Index(..), ..)) => {}
+            (
+                ExpX::UnaryOpr(UnaryOpr::Field(FieldOpr { variant: v1, field: f1, .. }), _),
+                ExpX::UnaryOpr(UnaryOpr::Field(FieldOpr { variant: v2, field: f2, .. }), _),
+            ) => {
+                if v1 != v2 {
+                    // Different variants of the same datatype: in a place, this can only
+                    // happen for a union (whose fields are modeled as variants).
+                    // Writing to one union field changes the variant, which invalidates
+                    // any variant check on the other.
+                    return true;
+                }
+                if f1 != f2 {
+                    // Disjoint fields
+                    return false;
+                }
+            }
+            // Shouldn't happen for well-typed locs with the same root
+            _ => return true,
+        }
+    }
+    // The paths agree on their common prefix. The assignment is a problem if it's at or
+    // above the frozen location.
+    projs1.len() <= projs2.len()
 }
 
 /// Number of projections from the root variable of a loc

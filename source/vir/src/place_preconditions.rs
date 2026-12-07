@@ -73,10 +73,23 @@ the length of `*a` checks that the permission for `a` is initialized. If `IDX2` 
 modify that permission (e.g., by de-initializing it), then the final access would read through
 a permission that is no longer valid, and we would never re-check it.
 
-Therefore, after each slice-length lookup, we "freeze" all the permissions used to perform
-that lookup until the end of the place expression: any later index expression in the same place
-expression that assigns to (or mutably borrows) a frozen permission is an error
-(see `PlacePermissions` in ast_to_sst.rs).
+Modifying the permission's *contents* can be just as bad. In `(**a)[0][IDX2]`, where `a` is a raw
+pointer to a `Box<[T]>`, the slice length comes from the Box stored in the permission's contents,
+so `IDX2` must not overwrite `*a` with a different Box.
+
+Therefore, after each slice-length lookup, we "freeze" the locations the lookup depended on,
+until the end of the place expression (see `PlacePermissions` in ast_to_sst.rs):
+
+ * For the last raw dereference before the lookup: the permission's contents, plus all the
+   projections applied after the dereference (i.e., the l-value of the slice place itself).
+ * For each earlier raw dereference: the permission's contents, plus the projections leading
+   to the pointer used by the next raw dereference.
+
+A later index expression in the same place expression may not assign to (or mutably borrow)
+a frozen location or any location containing it. Like Rust's fake borrows for bounds checks,
+this is a "shallow" freeze: assigning strictly *inside* a frozen location (e.g., to a slice
+element) is allowed, as it can't affect the lookup. Assigning to a different field of a union
+is not allowed, since it changes the union's variant.
 
 ### How is the length computed?
 

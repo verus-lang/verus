@@ -4529,84 +4529,103 @@ fn place_to_exp_pair(
     place: &Place,
 ) -> Result<(Vec<Stm>, Maybe<(Exp, Exp, Vec<Obligation>)>), VirErr> {
     let mk_exp = |expx: ExpX| SpannedTyped::new(&place.span, &place.typ, expx);
-    let mut perms = PlacePermissions::default();
-    let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, place, &mut perms)?;
+    let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, place)?;
     let exps = match exps {
         Maybe::Never => Maybe::Never,
-        Maybe::Some((e1, e2, obligations, wf)) => {
+        Maybe::Some(PlaceExps { e_l, e_r, obligations, wf, perms: _ }) => {
             stms.extend(wf);
-            let e1 = mk_exp(ExpX::Loc(e1));
-            Maybe::Some((e1, e2, obligations))
+            let e_l = mk_exp(ExpX::Loc(e_l));
+            Maybe::Some((e_l, e_r, obligations))
         }
     };
     Ok((stms, exps))
 }
 
-/// The permissions used by the raw pointer dereferences in a place expression,
-/// in evaluation order (innermost first).
-/// See "freezing permissions" in place_preconditions.rs.
+/// Result of `place_to_exp_pair_rec`
+struct PlaceExps {
+    /// place as an l-value (sst loc)
+    e_l: Exp,
+    /// place as an r-value (normal Exp)
+    e_r: Exp,
+    /// type invariant obligations that must be satisfied after the loc is written to
+    obligations: Vec<Obligation>,
+    /// assertions to check well-formedness of the place
+    /// (those that aren't already discharged in the Stms).
+    /// See place_preconditions.rs for more information on handling these.
+    wf: Vec<Stm>,
+    /// Tracking for the locations that slice-length lookups depend on
+    perms: PlacePermissions,
+}
+
+/// Tracks the locations that the well-formedness of the slice-length lookups in a place
+/// expression depends on, so that we can check they don't get modified before the end of the
+/// place expression. See "Freezing permissions" in place_preconditions.rs.
 #[derive(Default)]
 struct PlacePermissions {
-    /// The l-value of each permission, along with the permission place (for error messages)
-    perms: Vec<(Exp, Place)>,
-    /// `perms[..frozen]` were needed to look up the length of a slice, so they
-    /// must not be modified until the end of the place expression.
-    frozen: usize,
-    /// The span of the most recent slice-length lookup
-    frozen_span: Option<Span>,
+    /// For each raw pointer dereference so far (innermost first): a location that
+    /// the dereference depends on, along with the permission place (for error messages).
+    ///
+    /// For each dereference except the last, the location is the place (inside the previous
+    /// permission's contents) holding the pointer for the next dereference.
+    /// For the last dereference, the location is the permission's contents plus all the
+    /// projections applied to it so far; i.e., it is always equal to the l-value
+    /// of the place expression being built. (We keep "stacking" projections on it.)
+    stacked: Vec<(Exp, Place)>,
+    /// Locations which must not be modified until the end of the place expression,
+    /// along with the permission place, and the span of the slice-length lookup that
+    /// required it.
+    frozen: Vec<(Exp, Place, Span)>,
 }
 
 impl PlacePermissions {
+    /// Apply a projection: the l-value of the place expression is now `e_l`
+    fn stack(&mut self, e_l: &Exp) {
+        if let Some((loc, _)) = self.stacked.last_mut() {
+            *loc = e_l.clone();
+        }
+    }
+
+    /// Freeze all the locations needed so far (the current l-value is about to be used
+    /// for a slice-length lookup)
+    fn freeze_all(&mut self, lookup_span: &Span) {
+        for (loc, perm_place) in self.stacked.iter() {
+            self.frozen.push((loc.clone(), perm_place.clone(), lookup_span.clone()));
+        }
+    }
+
     /// Check that the given statements (which run in the middle of the place expression)
-    /// don't modify any frozen permission.
+    /// don't modify any frozen location.
     fn check_not_modified(&self, stms: &Vec<Stm>) -> Result<(), VirErr> {
-        for (perm_loc, perm_place) in self.perms[..self.frozen].iter() {
+        for (loc, perm_place, lookup_span) in self.frozen.iter() {
             for stm in stms.iter() {
-                if let Some(span) =
-                    crate::sst_vars::find_assignment_modifying_permission(stm, perm_loc)
-                {
-                    let mut err = error(
+                if let Some(span) = crate::sst_vars::find_assignment_invalidating_frozen(stm, loc) {
+                    return Err(error(
                         &span,
                         format!(
-                            "cannot modify the permission `{:}` here, since it was used to look up the length of a slice earlier in this place expression",
+                            "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `{:}`",
                             crate::points_to::permission_place_to_friendly_string(perm_place)
                         ),
-                    );
-                    if let Some(frozen_span) = &self.frozen_span {
-                        err = err.secondary_label(frozen_span, "slice length looked up here");
-                    }
-                    return Err(err);
+                    )
+                    .secondary_label(lookup_span, "slice length looked up here"));
                 }
             }
         }
         Ok(())
     }
-
-    /// Freeze all the permissions used so far
-    fn freeze_all(&mut self, span: &Span) {
-        self.frozen = self.perms.len();
-        self.frozen_span = Some(span.clone());
-    }
 }
 
-/// Returns:
-/// (1) place as an l-value (sst loc)
-/// (2) place as an r-value (normal Exp)
-/// (3) type invariant obligations that must be satisfied after the loc is written to
-/// (4) assertions to check well-formedness of the place
-///     (those that aren't already discharged in the Stms).
-///     See place_preconditions.rs for more information on handling these.
+/// Returns the Stms to evaluate the place, and the place's PlaceExps (see `PlaceExps`)
 fn place_to_exp_pair_rec(
     ctx: &Ctx,
     state: &mut State,
     place: &Place,
-    perms: &mut PlacePermissions,
-) -> Result<(Vec<Stm>, Maybe<(Exp, Exp, Vec<Obligation>, Vec<Stm>)>), VirErr> {
+) -> Result<(Vec<Stm>, Maybe<PlaceExps>), VirErr> {
     let mk_exp = |expx: ExpX| SpannedTyped::new(&place.span, &place.typ, expx);
     match &place.x {
         PlaceX::Field(field_opr, p) => {
-            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
-            let (e1, e2, mut obligations, mut wf) = unwrap_or_return_never!(exps, stms);
+            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let PlaceExps { e_l, e_r, mut obligations, mut wf, mut perms } =
+                unwrap_or_return_never!(exps, stms);
             if matches!(&p.x, PlaceX::UserDefinedTypInvariantObligation(..)) {
                 // the obligation `p` pushed last is about the datatype this field belongs to
                 if let Some(o) = obligations.last_mut() {
@@ -4617,14 +4636,14 @@ fn place_to_exp_pair_rec(
             let check = match field_opr.check {
                 VariantCheck::Union => {
                     let (condition, msg) =
-                        crate::place_preconditions::sst_field_check(&place.span, &e2, field_opr);
+                        crate::place_preconditions::sst_field_check(&place.span, &e_r, field_opr);
                     Some((condition, msg, true))
                 }
                 // `get_variant` accessors are total - just give a recommends-only hint.
                 VariantCheck::Recommends => {
                     let (condition, msg) = crate::place_preconditions::sst_field_recommends_check(
                         &place.span,
-                        &e2,
+                        &e_r,
                         field_opr,
                     );
                     Some((condition, msg, false))
@@ -4644,23 +4663,30 @@ fn place_to_exp_pair_rec(
 
             let field_opr = FieldOpr { check: VariantCheck::None, ..field_opr.clone() };
 
-            let e1 = mk_exp(ExpX::UnaryOpr(UnaryOpr::Field(field_opr.clone()), e1));
-            let e2 = mk_exp(ExpX::UnaryOpr(UnaryOpr::Field(field_opr), e2));
-            Ok((stms, Maybe::Some((e1, e2, obligations, wf))))
+            let e_l = mk_exp(ExpX::UnaryOpr(UnaryOpr::Field(field_opr.clone()), e_l));
+            let e_r = mk_exp(ExpX::UnaryOpr(UnaryOpr::Field(field_opr), e_r));
+            perms.stack(&e_l);
+            Ok((stms, Maybe::Some(PlaceExps { e_l, e_r, obligations, wf, perms })))
         }
         PlaceX::DerefMut(p) => {
-            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
-            let (e1, e2, obligations, wf) = unwrap_or_return_never!(exps, stms);
-            let e1 = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e1));
-            let e2 = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e2));
-            Ok((stms, Maybe::Some((e1, e2, obligations, wf))))
+            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let PlaceExps { e_l, e_r, obligations, wf, mut perms } =
+                unwrap_or_return_never!(exps, stms);
+            let e_l = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e_l));
+            let e_r = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e_r));
+            perms.stack(&e_l);
+            Ok((stms, Maybe::Some(PlaceExps { e_l, e_r, obligations, wf, perms })))
         }
         PlaceX::Local(x) => {
             let unique_id = state.get_var_unique_id(&x);
             let e_l = mk_exp(ExpX::VarLoc(unique_id.clone()));
             let e_r = mk_exp(ExpX::Var(unique_id));
             let e_r = mk_exp(ExpX::Unary(UnaryOp::MustBeFinalized, e_r));
-            Ok((vec![], Maybe::Some((e_l, e_r, vec![], vec![]))))
+            let perms = PlacePermissions::default();
+            Ok((
+                vec![],
+                Maybe::Some(PlaceExps { e_l, e_r, obligations: vec![], wf: vec![], perms }),
+            ))
         }
         PlaceX::Temporary(e) => {
             let (mut stms, v) = expr_to_stm_opt(ctx, state, e)?;
@@ -4671,22 +4697,24 @@ fn place_to_exp_pair_rec(
             stms.push(init_var(&exp.span, &temp_id, &exp));
 
             let e_l = mk_exp(ExpX::VarLoc(temp_id.clone()));
-
-            Ok((stms, Maybe::Some((e_l, temp_var, vec![], vec![]))))
+            let perms = PlacePermissions::default();
+            let exps = PlaceExps { e_l, e_r: temp_var, obligations: vec![], wf: vec![], perms };
+            Ok((stms, Maybe::Some(exps)))
         }
         PlaceX::WithExpr(e, p) => {
             let (mut stms, v) = expr_to_stm_opt(ctx, state, e)?;
             let _e = unwrap_or_return_never!(v, stms);
 
-            let (mut stms2, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
+            let (mut stms2, exps) = place_to_exp_pair_rec(ctx, state, p)?;
             stms.append(&mut stms2);
 
             Ok((stms, exps))
         }
-        PlaceX::ModeUnwrap(p, _mode) => place_to_exp_pair_rec(ctx, state, p, perms),
+        PlaceX::ModeUnwrap(p, _mode) => place_to_exp_pair_rec(ctx, state, p),
         PlaceX::Index(p, idx, kind, bounds_check) => {
-            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
-            let (e1, e2, obligations, mut wf) = unwrap_or_return_never!(exps, stms);
+            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let PlaceExps { e_l, e_r, obligations, mut wf, mut perms } =
+                unwrap_or_return_never!(exps, stms);
 
             let (mut stms2, idx_v) = expr_to_stm_opt(ctx, state, idx)?;
             perms.check_not_modified(&stms2)?;
@@ -4705,7 +4733,7 @@ fn place_to_exp_pair_rec(
                     }
                     let (condition, msg) = crate::place_preconditions::sst_index_bound(
                         &place.span,
-                        &e2,
+                        &e_r,
                         &idx_exp,
                         *kind,
                     );
@@ -4722,25 +4750,29 @@ fn place_to_exp_pair_rec(
             }
 
             let op = sst::BinaryOp::Index(*kind);
-            let e_l = mk_exp(ExpX::Binary(op, e1, idx_exp.clone()));
-            let e_r = mk_exp(ExpX::Binary(op, e2, idx_exp));
+            let e_l = mk_exp(ExpX::Binary(op, e_l, idx_exp.clone()));
+            let e_r = mk_exp(ExpX::Binary(op, e_r, idx_exp));
+            perms.stack(&e_l);
 
-            Ok((stms, Maybe::Some((e_l, e_r, obligations, wf))))
+            Ok((stms, Maybe::Some(PlaceExps { e_l, e_r, obligations, wf, perms })))
         }
         PlaceX::UserDefinedTypInvariantObligation(p, fun) => {
-            let (stms, mut exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
-            if let Maybe::Some((_e1, e2, obligations, _wf)) = &mut exps {
-                obligations.push(Obligation { fun: fun.clone(), exp: e2.clone(), field: None });
+            let (stms, mut exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            if let Maybe::Some(PlaceExps { e_r, obligations, .. }) = &mut exps {
+                obligations.push(Obligation { fun: fun.clone(), exp: e_r.clone(), field: None });
             }
             Ok((stms, exps))
         }
         PlaceX::DerefRaw(p, permission_place) => {
-            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
+            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
             // We can ignore the l-value and all the obligations up to this point,
             // because the place containing the pointer will not be modified.
-            let (_e1, e2, _obligations, mut wf) = unwrap_or_return_never!(exps, stms);
+            // (The last location in `perms.stacked` is the place containing the pointer;
+            // it stays there, and we don't stack any more projections on it.)
+            let PlaceExps { e_l: _, e_r, obligations: _, mut wf, mut perms } =
+                unwrap_or_return_never!(exps, stms);
 
-            let checks = sst_raw_deref_check(ctx, state, &place.span, &e2, &permission_place, p);
+            let checks = sst_raw_deref_check(ctx, state, &place.span, &e_r, &permission_place, p);
             for (condition, msg) in checks {
                 wf.extend(place_check_stms(ctx, state, &place.span, condition, msg, true));
             }
@@ -4751,25 +4783,35 @@ fn place_to_exp_pair_rec(
                 let stm = assume_has_typ(&var_ident, &place.typ, &place.span);
                 stms.push(stm);
                 let e_l = mk_exp(ExpX::VarLoc(var_ident.clone()));
-                return Ok((stms, Maybe::Some((e_l, e_r, vec![], wf))));
+                let exps = PlaceExps { e_l, e_r, obligations: vec![], wf, perms };
+                return Ok((stms, Maybe::Some(exps)));
             };
 
-            let mut perm_perms = PlacePermissions::default();
-            let (stms1, exps) =
-                place_to_exp_pair_rec(ctx, state, permission_place, &mut perm_perms)?;
-            let Maybe::Some((perm_l, perm_r, perm_obligations, perm_wf)) = exps else {
+            let (stms1, exps) = place_to_exp_pair_rec(ctx, state, permission_place)?;
+            let Maybe::Some(PlaceExps {
+                e_l: perm_l,
+                e_r: perm_r,
+                obligations: perm_obligations,
+                wf: perm_wf,
+                perms: perm_perms,
+            }) = exps
+            else {
                 crate::internal_err!(place.span.clone(), "never-return DerefRaw permissions place");
             };
-            if stms1.len() > 0 || perm_obligations.len() > 0 || perm_wf.len() > 0 {
+            if stms1.len() > 0
+                || perm_obligations.len() > 0
+                || perm_wf.len() > 0
+                || perm_perms.stacked.len() > 0
+            {
                 crate::internal_err!(place.span.clone(), "complex DerefRaw permissions place");
             }
 
-            perms.perms.push((perm_l.clone(), permission_place.clone()));
-
             let value_l = crate::points_to::sst_get_contents(&perm_l);
             let value_r = crate::points_to::sst_get_contents(&perm_r);
+            perms.stacked.push((value_l.clone(), permission_place.clone()));
 
-            Ok((stms, Maybe::Some((value_l, value_r, vec![], wf))))
+            let exps = PlaceExps { e_l: value_l, e_r: value_r, obligations: vec![], wf, perms };
+            Ok((stms, Maybe::Some(exps)))
         }
     }
 }
