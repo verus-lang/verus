@@ -76,20 +76,12 @@ pub fn is_automatically_derived<'tcx>(
         })
 }
 
-/// Returns true if the item `def_id` was produced by expanding one of Verus's own
-/// derive macros (from `verus_builtin_macros`, e.g. `#[derive(StructuralEq)]`).
-/// Like rustc's built-in derives, these are trusted to generate well-formed items,
-/// so their output inherits the Verus attributes of the type it was derived for.
-/// Note that this does not depend on `#[automatically_derived]`.
-pub fn is_verus_derive_output<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> bool {
-    let expn_data = tcx.expn_that_defined(def_id).expn_data();
-    matches!(expn_data.kind, ExpnKind::Macro(MacroKind::Derive, _))
-        && expn_data.macro_def_id.is_some_and(|macro_def_id| {
-            tcx.crate_name(macro_def_id.krate).as_str() == "verus_builtin_macros"
-        })
-}
-
-fn has_automatically_derived_attr(attrs: &[rustc_hir::Attribute]) -> bool {
+/// Returns true if the item is marked `#[automatically_derived]`,
+/// regardless of where the attribute came from.
+/// This may be hand-written, so it must only be used for decisions that don't weaken
+/// verification (e.g., inheriting the Verus attributes of the type the item is derived for);
+/// use `is_automatically_derived` for anything that trusts the item.
+pub fn has_automatically_derived_attr(attrs: &[rustc_hir::Attribute]) -> bool {
     for attr in attrs.iter() {
         match attr {
             rustc_hir::Attribute::Unparsed(item) => match &item.path.segments[..] {
