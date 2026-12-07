@@ -3590,7 +3590,15 @@ fn check_expr(
             Ok((mode, Proph::No))
         }
         ExprX::Nondeterministic => {
-            panic!("Nondeterministic is not created by user code right now");
+            // A C-string literal (`c"..."`), whose contents are not modelled: an unconstrained
+            // exec value. Spec code must not have it (each use would be a different value).
+            if expect.0 == Mode::Spec || outer_mode == Mode::Spec || typing.in_pure {
+                return Err(error(
+                    &expr.span,
+                    "an unconstrained value, such as a C-string literal, cannot be used in spec code",
+                ));
+            }
+            Ok((Mode::Exec, Proph::No))
         }
         ExprX::ImplicitReborrowOrSpecRead(place, _, _)
             if expect.0 == Mode::Spec || outer_mode == Mode::Spec || typing.in_pure =>

@@ -633,6 +633,10 @@ pub(crate) fn patexpr_to_vir<'tcx>(
     let tcx = bctx.ctxt.tcx;
     match pat_expr.kind {
         PatExprKind::Lit { lit, negated } => {
+            if let LitKind::CStr(..) = lit.node {
+                // a C-string literal is an unconstrained value, which a pattern cannot test
+                unsupported_err!(span, "C-string literal patterns");
+            }
             patexpr_unsupported_type_err(bctx, span, pat)?;
             Ok(PatternX::Expr(lit_to_vir(bctx, span, lit, negated, pat_typ, None)?))
         }
@@ -4161,6 +4165,11 @@ fn lit_to_vir<'tcx>(
                 }
             }
             return err_span(span, "unsupported floating point literal");
+        }
+        LitKind::CStr(..) => {
+            // `c"..."`, a `&'static CStr`: its contents are not modelled, so the literal is an
+            // unconstrained value of its type
+            mk_expr(ExprX::Nondeterministic)
         }
         _ => {
             return err_span(span, "unsupported constant type");
