@@ -9,6 +9,8 @@ vstd = { path = "../../../../../vstd" }
 
 [package.metadata.verus]
 verify = true
-trusted_crates = ["vstd"]
 
 [workspace]
+
+[workspace.metadata.verus]
+trusted_crates = ["vstd"]
