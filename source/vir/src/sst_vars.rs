@@ -126,6 +126,78 @@ pub(crate) fn find_overlapping_assignment(stm: &Stm, loc: &Exp) -> Option<Span> 
     .err()
 }
 
+/// Find any assignment that modifies the given permission (`PointsTo`) loc, other than
+/// assignments into the permission's contents (which don't change the pointer or
+/// whether the permission is initialized).
+pub(crate) fn find_assignment_modifying_permission(stm: &Stm, perm_loc: &Exp) -> Option<Span> {
+    crate::sst_visitor::stm_visitor_check(&stm, &mut |stm| match stm_get_assignment_shallow(stm) {
+        Some(assigned_loc)
+            if locs_may_overlap(assigned_loc, perm_loc)
+                && !loc_is_inside_points_to_contents(assigned_loc, perm_loc) =>
+        {
+            Err(stm.span.clone())
+        }
+        _ => Ok(()),
+    })
+    .err()
+}
+
+/// Is `loc` (possibly) inside `points_to_contents(perm_loc)`?
+fn loc_is_inside_points_to_contents(loc: &Exp, perm_loc: &Exp) -> bool {
+    let perm_loc = match &perm_loc.x {
+        ExpX::Loc(l) => l,
+        _ => perm_loc,
+    };
+    let (perm_depth, _) = loc_depth(perm_loc);
+    let mut e = match &loc.x {
+        ExpX::Loc(l) => l,
+        _ => loc,
+    };
+    loop {
+        match &e.x {
+            ExpX::Unary(UnaryOp::PointsToContents, inner) => {
+                if loc_depth(inner).0 == perm_depth && locs_may_overlap(inner, perm_loc) {
+                    return true;
+                }
+                e = inner;
+            }
+            ExpX::Unary(UnaryOp::MutRefCurrent, inner)
+            | ExpX::UnaryOpr(UnaryOpr::Field { .. }, inner)
+            | ExpX::Binary(BinaryOp::Index(..), inner, _) => {
+                e = inner;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Number of projections from the root variable of a loc
+fn loc_depth(e: &Exp) -> (usize, &VarIdent) {
+    let mut e = e;
+    let mut d = 0;
+    loop {
+        match &e.x {
+            ExpX::Var(x) | ExpX::VarLoc(x) => {
+                return (d, x);
+            }
+            ExpX::Unary(UnaryOp::MutRefCurrent, x) => {
+                e = x;
+            }
+            ExpX::Unary(UnaryOp::PointsToContents, x) => {
+                e = x;
+            }
+            ExpX::UnaryOpr(UnaryOpr::Field { .. }, x) => {
+                e = x;
+            }
+            ExpX::Binary(BinaryOp::Index(..), x, _idx) => {
+                e = x;
+            }
+            _ => panic!("lhs {:?} unsupported", e),
+        }
+        d += 1;
+    }
+}
+
 pub(crate) fn locs_may_overlap(loc1: &Exp, loc2: &Exp) -> bool {
     let loc1 = match &loc1.x {
         ExpX::Loc(loc1) => loc1,
@@ -135,32 +207,6 @@ pub(crate) fn locs_may_overlap(loc1: &Exp, loc2: &Exp) -> bool {
         ExpX::Loc(loc2) => loc2,
         _ => loc2,
     };
-
-    fn get_depth(e: &Exp) -> (usize, &VarIdent) {
-        let mut e = e;
-        let mut d = 0;
-        loop {
-            match &e.x {
-                ExpX::Var(x) | ExpX::VarLoc(x) => {
-                    return (d, x);
-                }
-                ExpX::Unary(UnaryOp::MutRefCurrent, x) => {
-                    e = x;
-                }
-                ExpX::Unary(UnaryOp::PointsToContents, x) => {
-                    e = x;
-                }
-                ExpX::UnaryOpr(UnaryOpr::Field { .. }, x) => {
-                    e = x;
-                }
-                ExpX::Binary(BinaryOp::Index(..), x, _idx) => {
-                    e = x;
-                }
-                _ => panic!("lhs {:?} unsupported", e),
-            }
-            d += 1;
-        }
-    }
 
     fn skip(e: &Exp, d: usize) -> &Exp {
         let mut e = e;
@@ -184,8 +230,8 @@ pub(crate) fn locs_may_overlap(loc1: &Exp, loc2: &Exp) -> bool {
         e
     }
 
-    let (d1, x1) = get_depth(loc1);
-    let (d2, x2) = get_depth(loc2);
+    let (d1, x1) = loc_depth(loc1);
+    let (d2, x2) = loc_depth(loc2);
     if x1 != x2 {
         return false;
     }

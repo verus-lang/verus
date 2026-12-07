@@ -653,3 +653,154 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_fails(err, 1)
 }
+
+// Permissions used to look up a slice length are frozen until the end of the place expression
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_permission verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(a: *mut [[u64; 2]], Tracked(m): Tracked<&mut PointsTo<[[u64; 2]]>>)
+            requires
+                old(m).is_init(),
+                old(m).ptr() == a,
+                points_to_contents(*old(m)).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+
+            unsafe {
+                // The slice-length lookup for `(*a)[0]` checks that `m` is initialized,
+                // but the second index expression uninitializes `m` before the read happens.
+                let x = (*a)[0][{ proof { deinit(m); } 0 }];
+            }
+            assert(!m.is_init());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify the permission `*m` here, since it was used to look up the length of a slice earlier in this place expression")
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_permission_nested verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(
+            a: *mut [*mut [u64]],
+            Tracked(m1): Tracked<&mut PointsTo<[*mut [u64]]>>,
+            Tracked(m2): Tracked<&mut PointsTo<[u64]>>,
+        )
+            requires
+                old(m1).is_init(), old(m1).ptr() == a, points_to_contents(*old(m1)).len() == 1,
+                old(m2).is_init(), old(m2).ptr() == points_to_contents(*old(m1))@[0],
+                points_to_contents(*old(m2)).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a[?]")]
+            let tracked m2 = m2;
+            unsafe { let x = (*(*a)[0])[{ proof { deinit(m1); } 0 }]; }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify the permission `*m1` here, since it was used to look up the length of a slice earlier in this place expression")
+}
+
+test_verify_one_file! {
+    #[test] modify_permission_before_slice_len_lookup verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(a: *mut [[u64; 2]], Tracked(m): Tracked<&mut PointsTo<[[u64; 2]]>>)
+            requires old(m).is_init(), old(m).ptr() == a, points_to_contents(*old(m)).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe { let x = (*a)[{ proof { deinit(m); } 0 }][0]; } // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    #[test] modify_permission_before_slice_len_lookup_nested verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(
+            a: *mut [*mut [u64]],
+            Tracked(m1): Tracked<&mut PointsTo<[*mut [u64]]>>,
+            Tracked(m2): Tracked<&mut PointsTo<[u64]>>,
+        )
+            requires
+                old(m1).is_init(), old(m1).ptr() == a, points_to_contents(*old(m1)).len() == 1,
+                old(m2).is_init(), old(m2).ptr() == points_to_contents(*old(m1))@[0],
+                points_to_contents(*old(m2)).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a[?]")]
+            let tracked m2 = m2;
+            unsafe { let x = (*(*a)[0])[{ proof { deinit(m2); } 0 }]; } // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    #[test] array_index_does_not_freeze_permission verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(a: *mut [[u64; 2]; 1], Tracked(m): Tracked<&mut PointsTo<[[u64; 2]; 1]>>)
+            requires old(m).is_init(), old(m).ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe { let x = (*a)[0][{ proof { deinit(m); } 0 }]; } // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    #[test] slice_len_lookup_allows_writing_contents verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        #[verifier::external_body]
+        proof fn deinit<T: ?Sized>(tracked m: &mut PointsTo<T>)
+            ensures final(m).ptr() == old(m).ptr(), !final(m).is_init(),
+        { unimplemented!() }
+
+        fn test(a: *mut [[u64; 2]], Tracked(m): Tracked<&mut PointsTo<[[u64; 2]]>>)
+            requires old(m).is_init(), old(m).ptr() == a, points_to_contents(*old(m)).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                let x = (*a)[0][{ (*a)[0][1] = 5; 1 }];
+                assert(x == 5);
+            }
+        }
+    } => Ok(())
+}
