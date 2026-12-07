@@ -10,6 +10,8 @@ Line numbers refer to `pr-is-core-no-cheating`.
 
 ## 1. Items with built-in meaning are user source
 
+**Status:** left as is for now, since many of the `RustItem`s will be deleted soon.
+
 Under `--is-core`, the check that rejects local lang items is skipped
 ([verifier.rs:2697-2722](source/rust_verify/src/verifier.rs#L2697)),
 and every item Verus gives built-in meaning to is local source.
@@ -68,12 +70,54 @@ Trusted items, as far as we know:
 | `Clone::clone`, `clone_from`, `TrivialClone` | special handling ([fn_call_to_vir.rs:82](source/rust_verify/src/fn_call_to_vir.rs#L82), [rust_to_vir_impl.rs:344](source/rust_verify/src/rust_to_vir_impl.rs#L344)) |
 | `Try::branch`, `FromResidual::from_residual` | the model of `?` ([fn_call_to_vir.rs:2964](source/rust_verify/src/fn_call_to_vir.rs#L2964)) |
 | `into_iter`, `into_future` | lowering of `for` and `.await` |
-| raw-pointer `PartialEq` / `PartialOrd` impls | they match primitive comparison |
+| raw-pointer `PartialOrd` impls | their specs match primitive comparison (the bodies call themselves, see below); `PartialEq`'s specs are vstd's |
 | `PartialEq`, `Eq`, `PartialOrd`, `Ord` | not yet checked |
 | `Vec`, `Debug`, `Hash`, `Default`, `Any`, slice `Sealed` | probably recognition only; not yet checked |
 
-Example (not tested): an `--is-core` crate that defines `u32::MAX` wrongly still verifies,
-since Verus substitutes the literal while the compiled code uses the crate's definition.
+Two examples, tested on rustlib core (`make core`, which passes `--is-core --no-cheating`).
+Both edits verify with 0 errors.
+
+`MAX` (a `RustItem`), where the compiled code uses the source and Verus ignores it.
+Changing `uint_macros.rs`'s `pub const MAX: Self = !0;` to `!0 - 1` and adding
+
+```rust
+fn is_core_unreachable()
+    requires
+        false,
+{
+}
+
+fn is_core_max_test() {
+    if u32::MAX != 4294967295 {
+        is_core_unreachable();
+    }
+}
+```
+
+verifies, since Verus substitutes the literal and treats the branch as dead.
+At runtime `u32::MAX` is `4294967294`, so the branch is taken.
+
+Raw-pointer comparison (a direct `lang_items()` check), where Verus uses the source and the compiled code ignores it.
+Rustlib's `impl PartialOrd for *const T` (`core/src/ptr/const_ptr.rs`) is verified code,
+and `lt`'s body is `*self < *other`.
+Verus checks that body as a call to `lt` itself
+(hence `#[verifier::exec_allows_no_decreases_clause]`),
+so it verifies against any `returns` clause.
+Changing `lt`'s `returns self@.addr < other@.addr` to `returns true` and adding
+
+```rust
+fn is_core_ptr_lt_test(p: *const u8) {
+    if !(p < p) {
+        is_core_unreachable();
+    }
+}
+```
+
+verifies, since Verus believes `p < p`.
+At runtime `p < p` is the primitive comparison, which is false, so the branch is taken.
+So rustlib's `lt` / `le` / `gt` / `ge` specs for raw pointers are trusted today without being listed.
+(`==` / `!=` are different: their specs come from vstd's `assume_specification`s in `raw_ptr/ptr_specs.rs`,
+which §3 covers.)
 
 Marking these items `#[verus::trusted]` doesn't work:
 lang-item functions call verified code, so they'd fail the trusted-closure check,
