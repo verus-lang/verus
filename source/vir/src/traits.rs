@@ -831,6 +831,7 @@ pub(crate) fn trait_method_impl_shell(
         attrs: Arc::new(crate::ast::FunctionAttrsX::default()),
         body: override_body,
         return_opaque_type_eqs: Arc::new(vec![]),
+        opaque_type_impl_paths: Arc::new(vec![]),
         extra_dependencies: vec![],
         hidden: Arc::new(vec![]),
     };
@@ -2138,6 +2139,7 @@ fn check_dyn_spec(f: &Function) -> Result<(), ()> {
         attrs: _,
         body: _,
         return_opaque_type_eqs: _,
+        opaque_type_impl_paths: _,
         extra_dependencies: _,
         hidden: _,
     } = &f.x;

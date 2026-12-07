@@ -287,7 +287,23 @@ fn async_future_spec_call(
     )
 }
 
-fn rewrite_async_ens_vir(function: &Function, specs: &Vec<Expr>) -> Result<Vec<Expr>, VirErr> {
+/// `outer.obeys_future_laws()`: an async function's future obeys the vstd FutureSpec rules
+pub(crate) fn async_obeys_future_laws_vir(function: &Function) -> Expr {
+    async_future_spec_call(
+        function,
+        &function.span,
+        fun!(CrateId::Vstd => "future", "FutureSpec"; "obeys_future_laws"),
+        &Arc::new(TypX::Bool),
+        None,
+    )
+}
+
+/// An async function's ensures, as a property of the future it returns:
+/// `outer.awaited() ==> { let inner = outer@; ensures_clause }` for each clause
+pub(crate) fn rewrite_async_ens_vir(
+    function: &Function,
+    specs: &Vec<Expr>,
+) -> Result<Vec<Expr>, VirErr> {
     let mut exprs: Vec<Expr> = Vec::new();
 
     for e in specs {
@@ -383,13 +399,7 @@ pub fn func_decl_to_sst(
     let (_, enss1) = req_ens_to_sst(ctx, diagnostics, function, &function.x.ensure.1, false)?;
     if function.x.attrs.is_async {
         // Async functions return futures that obey the vstd FutureSpec rules.
-        let obeys = async_future_spec_call(
-            function,
-            &function.span,
-            fun!(CrateId::Vstd => "future", "FutureSpec"; "obeys_future_laws"),
-            &Arc::new(TypX::Bool),
-            None,
-        );
+        let obeys = async_obeys_future_laws_vir(function);
         enss0.push(expr_to_exp_skip_checks(ctx, diagnostics, &ens_pars, &obeys)?);
     }
 

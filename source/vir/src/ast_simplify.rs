@@ -1288,7 +1288,19 @@ fn add_fndef_axioms_to_function(
         name: function.x.outer_ret.x.name.clone(),
         a: function.x.outer_ret.x.typ.clone(),
     });
-    let (mut closure_enss, default_enss) = function.x.ensure.clone();
+    let (mut closure_enss, mut default_enss) = function.x.ensure.clone();
+    if function.x.attrs.is_async {
+        // The fn item returns the future; the ensures hold for the value that awaiting it
+        // produces, and the future obeys the FutureSpec rules, as for a call of the function
+        // (see ast_to_sst_func::func_decl_to_sst)
+        let mut enss = crate::ast_to_sst_func::rewrite_async_ens_vir(function, &closure_enss)?;
+        if !inherit {
+            enss.push(crate::ast_to_sst_func::async_obeys_future_laws_vir(function));
+        }
+        closure_enss = Arc::new(enss);
+        default_enss =
+            Arc::new(crate::ast_to_sst_func::rewrite_async_ens_vir(function, &default_enss)?);
+    }
     if inherit {
         assert!(closure_enss.len() + default_enss.len() == 0);
         let (_, tuple_var) = exec_closure_spec_param(state, &function.span, &params);
