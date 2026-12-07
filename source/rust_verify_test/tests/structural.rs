@@ -68,7 +68,7 @@ test_verify_one_file! {
         struct Thing {
             o: Other,
         }
-    } => Err(err) => assert_rust_error_msg(err, "the trait bound `Other: verus_builtin::Structural` is not satisfied")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` impl requires every field type to be `Structural`, but field `o` has type `Other`")
 }
 
 test_verify_one_file! {
@@ -192,5 +192,99 @@ test_verify_one_file_with_options! {
             }
         }
 
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3178
+    // A hand-written Structural impl must check that every field is Structural
+    #[test] test_structural_manual_impl_float_field verus_code! {
+        #[derive(PartialEq)]
+        pub struct W { f: f64 }
+
+        unsafe impl Structural for W {}
+
+        pub fn test(x: f64) -> (r: bool)
+            ensures r,
+        {
+            let a = W { f: x };
+            a == a
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` impl requires every field type to be `Structural`")
+}
+
+test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3178
+    #[test] test_structural_manual_impl_non_structural_field verus_code! {
+        pub struct Weird { x: u8 }
+
+        impl PartialEq for Weird {
+            fn eq(&self, other: &Self) -> bool { false }
+        }
+
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for Weird {
+            open spec fn obeys_eq_spec() -> bool { false }
+            open spec fn eq_spec(&self, other: &Self) -> bool { false }
+        }
+
+        #[derive(PartialEq)]
+        pub struct W { w: Weird }
+
+        unsafe impl Structural for W {}
+
+        fn test() -> (r: bool)
+            ensures r,
+        {
+            let a = W { w: Weird { x: 0 } };
+            a == a
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` impl requires every field type to be `Structural`")
+}
+
+test_verify_one_file! {
+    // A hand-written Structural impl is fine when every field is Structural,
+    // including under the impl's where-clauses
+    #[test] test_structural_manual_impl_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Structural)]
+        pub struct Inner { x: u8 }
+
+        #[derive(PartialEq)]
+        pub struct W<A> { a: A, i: Inner, b: bool }
+
+        unsafe impl<A: Structural> Structural for W<A> {}
+
+        fn test(a: W<u64>) -> (r: bool)
+            ensures r,
+        {
+            a == a
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_structural_manual_impl_missing_bound verus_code! {
+        #[derive(PartialEq)]
+        pub struct W<A> { a: A }
+
+        unsafe impl<A: PartialEq> Structural for W<A> {}
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` impl requires every field type to be `Structural`")
+}
+
+test_verify_one_file! {
+    // Structural derive inside verus! with generic and nested fields
+    #[test] test_structural_derive_generic verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct Inner { x: u8 }
+
+        #[derive(PartialEq, Eq, Structural)]
+        pub enum E<A> { X(A), Y(Inner) }
+
+        fn test(a: E<u64>) -> (r: bool)
+            ensures r,
+        {
+            a == a
+        }
     } => Ok(())
 }

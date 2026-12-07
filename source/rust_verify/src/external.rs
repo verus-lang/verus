@@ -663,7 +663,10 @@ fn get_attributes_for_automatic_derive<'tcx>(
         );
     };
 
-    if !crate::automatic_derive::is_automatically_derived(attrs) {
+    let def_id = general_item.id().owner_id().to_def_id();
+    if !crate::automatic_derive::is_automatically_derived(ctxt.tcx, def_id, attrs)
+        && !crate::automatic_derive::is_verus_derive_output(ctxt.tcx, def_id)
+    {
         return None;
     }
 
