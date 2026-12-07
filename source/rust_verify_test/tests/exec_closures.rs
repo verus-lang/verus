@@ -2338,28 +2338,6 @@ test_verify_one_file_with_options! {
     } => Err(e) => assert_rust_error_msg(e, "use of moved value: `p.1`")
 }
 
-test_verify_one_file! {
-    #[test] dummy_capture_consume_with_return_arg verus_code! {
-        fn f() -> (r: u64)
-            ensures r == 0,
-        {
-            dummy_capture_consume({ return 1; });
-            0
-        }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use `verus_builtin::dummy_capture_consume`")
-}
-
-test_verify_one_file! {
-    #[test] dummy_capture_consume_with_return_arg verus_code! {
-        fn f() -> (r: u64)
-            ensures r == 0,
-        {
-            dummy_capture_consume({ return 1; });
-            0
-        }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use `verus_builtin::dummy_capture_consume`")
-}
-
 test_verify_one_file_with_options! {
     #[test] spec_only_capture_issue3003_edition2018 ["--edition 2018"] => verus_code! {
         use vstd::prelude::*;
@@ -2388,7 +2366,7 @@ test_verify_one_file_with_options! {
         pub fn ghost_capture_panics2() {
             let x = X {};
 
-            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1 };
+            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1u64 };
 
             let y = x;
             closure();
@@ -2424,7 +2402,7 @@ test_verify_one_file_with_options! {
         pub fn ghost_capture_panics2() {
             let x = X {};
 
-            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1 };
+            let closure = #[verus_spec(result: u64 => ensures x == x)] || { 1u64 };
 
             let y = x;
             closure();
