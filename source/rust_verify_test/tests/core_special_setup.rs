@@ -10,9 +10,12 @@ test_verify_one_file_with_options! {
         #![allow(dead_code)]
         #![allow(unused_attributes)]
         #![allow(unused_variables)]
+        #![feature(trusted_random_access)]
 
+        #![cfg_attr(verus_keep_ghost, feature(atomic_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
         #![cfg_attr(verus_keep_ghost, feature(core_intrinsics))]
-        #![cfg_attr(verus_keep_ghost, feature(allocator_api))]
+        #![cfg_attr(verus_keep_ghost, feature(allocator_ext))]
         #![cfg_attr(verus_keep_ghost, feature(step_trait))]
         #![cfg_attr(verus_keep_ghost, feature(ptr_metadata))]
 
@@ -22,6 +25,15 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(sized_hierarchy))]
         #![cfg_attr(verus_keep_ghost, feature(const_destruct))]
         #![cfg_attr(verus_keep_ghost, feature(derive_eq_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(nonzero_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(try_trait_v2_residual))]
+        #![feature(hint_must_use)]
+        #![cfg_attr(verus_keep_ghost, feature(fmt_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(fmt_arguments_from_str))]
+        #![cfg_attr(verus_keep_ghost, feature(fmt_helpers_for_derive))]
+        #![cfg_attr(verus_keep_ghost, feature(panic_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
+        #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
         #![cfg_attr(
             verus_keep_ghost,
             feature(fn_traits),
@@ -65,6 +77,40 @@ test_verify_one_file_with_options! {
             #[verifier::accept_recursive_types(T)]
             #[verifier::reject_recursive_types_in_ground_variants(E)]
             pub struct ExResult<T, E>(core::result::Result<T, E>);
+
+            // In --is-core mode, vstd leaves the Deref traits' specs to core.
+            #[verifier::external_trait_specification]
+            pub trait ExDeref: core::marker::PointeeSized {
+                type ExternalTraitSpecificationFor: core::ops::Deref;
+
+                type Target: ?Sized;
+
+                fn deref(&self) -> &Self::Target;
+            }
+
+            #[verifier::external_trait_specification]
+            pub trait ExDerefMut: core::ops::Deref + core::marker::PointeeSized {
+                type ExternalTraitSpecificationFor: core::ops::DerefMut;
+
+                fn deref_mut(&mut self) -> &mut Self::Target;
+            }
+
+            // In --is-core mode, vstd leaves NonZero's specs and View impl to core.
+            #[verifier::external_trait_specification]
+            pub trait ExZeroablePrimitive: Sized + Copy {
+                type ExternalTraitSpecificationFor: core::num::ZeroablePrimitive;
+            }
+
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExNonZero<T: core::num::ZeroablePrimitive>(core::num::NonZero<T>);
+
+            impl<T: core::num::ZeroablePrimitive> View for core::num::NonZero<T> {
+                type V = T;
+
+                uninterp spec fn view(&self) -> Self::V;
+            }
 
             #[verifier::inline]
             pub open spec fn spec_unwrap<T>(option: Option<T>) -> T

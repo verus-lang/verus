@@ -9,8 +9,6 @@ use crate::vstd::group_vstd_default;
 use crate::vstd::layout::{self, *};
 use crate::vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
-use crate::vstd::set_lib::set_int_range;
-#[cfg(verus_keep_ghost)]
 use crate::vstd::type_representation::*;
 
 verus! {
@@ -37,12 +35,11 @@ pub tracked struct PointsToRaw {
 }
 
 impl PointsToRaw {
-    /// The domain is finite, and each byte permission is at its key's address,
+    /// Each byte permission is at its key's address,
     /// with this permission's provenance, and is `wf_basic`.
     #[verifier::type_invariant]
     spec fn inv(self) -> bool {
-        &&& self.bytes.dom().finite()
-        &&& forall|a: int| #[trigger]
+        forall|a: int| #[trigger]
             self.bytes.dom().contains(a) ==> {
                 &&& self.bytes[a].ptr()@.addr == a
                 &&& self.bytes[a].ptr()@.provenance == self.provenance@
@@ -77,12 +74,12 @@ impl PointsToRaw {
 
     /// Returns `true` if the domain of this permission is exactly the range `[start, start + len)`.
     pub open spec fn is_range(self, start: int, len: int) -> bool {
-        set_int_range(start, start + len) =~= self.dom()
+        Set::range(start, start + len) =~= self.dom()
     }
 
     /// Returns `true` if the domain of this permission contains the range `[start, start + len)`.
     pub open spec fn contains_range(self, start: int, len: int) -> bool {
-        set_int_range(start, start + len) <= self.dom()
+        Set::range(start, start + len) <= self.dom()
     }
 
     /// The contents of `[start, start + len)` as a sequence.
@@ -244,7 +241,7 @@ impl PointsToRaw {
                     &&& perms[i].wf_basic()
                 },
         ensures
-            m.dom() == set_int_range(start, start + perms.len()),
+            m.dom() == Set::range(start, start + perms.len()),
             forall|i: int| 0 <= i < perms.len() ==> m[start + i] == #[trigger] perms[i],
             forall|a: int| #[trigger]
                 m.dom().contains(a) ==> {
@@ -264,7 +261,7 @@ impl PointsToRaw {
             let tracked last = rest.tracked_pop();
             let tracked mut m = Self::map_from_seq(rest, start, provenance);
             m.tracked_insert(start + rest.len(), last);
-            assert(m.dom() =~= set_int_range(start, start + perms.len()));
+            assert(m.dom() =~= Set::range(start, start + perms.len()));
             assert forall|i: int| 0 <= i < perms.len() implies m[start + i]
                 == #[trigger] perms[i] by {
                 if i < rest.len() {
@@ -282,7 +279,7 @@ impl PointsToRaw {
         len: nat,
     ) -> (tracked perms: Seq<PointsToByte>)
         requires
-            set_int_range(start, start + len) <= m.dom(),
+            Set::range(start, start + len) <= m.dom(),
         ensures
             perms.len() == len,
             forall|i: int| 0 <= i < len ==> #[trigger] perms[i] == m[start + i],
@@ -1351,7 +1348,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             assert(old_perms[0].wf());
             assert(old_perms[0].is_valid());
-            let tracked (first, rest) = perms.tracked_split_borrow_mut(1);
+            let tracked (first, rest) = perms.tracked_borrow_mut_split(1);
             assert(first[0] == old_perms[0]);
             let tracked elt = first.tracked_borrow_mut(0);
             let elt_ref = elt;
@@ -1814,14 +1811,16 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             let i = perms.len() - 1;
             assert(old_perms[i].wf());
-            let tracked (init, last1) = perms.tracked_split_borrow_mut(i);
+            let tracked (init, last1) = perms.tracked_borrow_mut_split(i);
             let init_ref = init;
             assert forall|k: int| 0 <= k < init.len() implies {
                 &&& #[trigger] init[k].wf()
                 &&& init[k].ptr()@.addr == base@.addr + k * size_of::<T>()
                 &&& init[k].ptr()@.provenance == base@.provenance
                 &&& init[k].ptr()@.is_real
-            } by {}
+            } by {
+                assert(init[k] == old_perms[k]);
+            }
 
             // The prefix, joined
             let tracked a = Self::untyped_mut_join(init, base);
@@ -2014,7 +2013,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let perms_ref = perms;
             let k = perms.len() - 1;
             assert(old_perms[k].wf());
-            let tracked (init, last) = perms.tracked_split_borrow_mut(k);
+            let tracked (init, last) = perms.tracked_borrow_mut_split(k);
             let init_ref = init;
             assert forall|i: int| 0 <= i < init.len() implies {
                 &&& #[trigger] init[i].wf()
@@ -2023,6 +2022,8 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
                 &&& init[i].ptr()@.is_real
             } by {
                 assert(init[i] == old_perms[i]);
+                assert(old_perms[i].wf());
+                assert(old_perms[i].ptr()@.addr == base@.addr + i * size_of::<T>());
             }
 
             // The prefix

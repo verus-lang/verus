@@ -3,7 +3,7 @@
 use verus_builtin::*;
 use verus_builtin_macros::*;
 use vstd::atomic_ghost::*;
-use vstd::map::*;
+use vstd::imap::*;
 use vstd::multiset::*;
 use vstd::prelude::*;
 
@@ -23,8 +23,8 @@ tokenized_state_machine!{
             #[sharding(variable)]
             pub exc_locked: bool,
 
-            #[sharding(map)]
-            pub ref_counts: Map<int, int>,
+            #[sharding(imap)]
+            pub ref_counts: IMap<int, int>,
 
             #[sharding(option)]
             pub exc_pending: Option<int>,
@@ -45,7 +45,7 @@ tokenized_state_machine!{
                 init rc_width = rc_width;
                 init storage = Option::Some(init_t);
                 init exc_locked = false;
-                init ref_counts = Map::new(
+                init ref_counts = IMap::new(
                     |i| 0 <= i < rc_width,
                     |i| 0,
                 );
@@ -322,7 +322,7 @@ struct_with_invariants!{
 
 impl<T> RwLock<T> {
     #[verifier::spinoff_prover]
-    fn new(rc_width: usize, t: T) -> (s: Self)
+    fn new(rc_width: usize, Tracked(t): Tracked<T>) -> (s: Self)
         requires
             0 < rc_width,
         ensures
@@ -399,6 +399,13 @@ impl<T> RwLock<T> {
         }
         let s = RwLock { inst: Tracked(inst), exc_locked: exc_locked_atomic, ref_counts: v };
         assert(s.inst@.rc_width() == s.ref_counts@.len());
+        assert forall|j: int| 0 <= j < s.ref_counts@.len() implies {
+            &&& #[trigger] s.ref_counts@[j].well_formed()
+            &&& s.ref_counts@[j].constant() == (s.inst, j)
+            &&& s.ref_counts@[j].constant().0 == s.inst
+            &&& s.ref_counts@[j].constant().1 == j
+        } by {}
+        assert(s.exc_locked.well_formed() && s.exc_locked.constant() == s.inst);
         s
     }
 }

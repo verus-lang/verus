@@ -6,10 +6,13 @@ on verification but on the assumptions being made.
 
 Assumptions can be introduced through the following mechanisms:
 
- * As [`assume`](./requires_ensures.md) statement
+ * An [`assume`](./requires_ensures.md) statement
  * An axiom - any function introduced with [`#[verifier::external_body]`](./calling-unverified-from-verified.md) or declared as an `axiom fn`
- * An axiomatic specification - any exec function introduced with `#[verifier::external_body]` or `#[verifier::external_fn_specification]`
+ * An axiomatic specification - any exec function introduced with `#[verifier::external_body]`, `#[verifier::external_fn_specification]`, or `assume_specification`.
  * `#[verifier::external]` (See below.)
+
+The `--no-cheating` command-line flag can help identify and control such assumptions
+in your code base.
 
 Types (structs and enums) can also be marked as `#[verifier::external_body]`,
 though to be pedantic, this does not introduce a new assumption _per se_.
@@ -57,9 +60,17 @@ explicitly allowed:
  * [`#[verifier::external_body]`](./calling-unverified-from-verified.md) on functions (including axioms)
  * [`assume_specification`](./reference-assume-specification.md) and `#[verifier::external_fn_specification]`
  * [`#[verifier::assume_termination]`](./reference-attributes.md#verifierassume_termination)
+ * [`#[verifier::assume_external_impl]`](./reference-attributes.md#verifierassume_external_impl)
  * calls enabled by `externals_available_without_declaration`
+ * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
+ * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
+
+`--no-cheating` also refuses command-line options that skip checks or restrict verification to part of the crate:
+`--verify-root`, `--verify-module`, `--verify-only-module`, `--verify-function`,
+`--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
+`-V allow-inline-air` and `-V ignore-unexpected-smt`.
 
 ### Marking trusted code
 

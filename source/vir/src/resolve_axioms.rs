@@ -12,7 +12,7 @@ use air::ast::{Axiom, Command, CommandX, DeclX};
 use air::ast_util::str_ident;
 use air::node;
 use air::printer::{macro_push_node, str_to_node};
-use sise::Node;
+use sise::TreeNode as Node;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -82,7 +82,8 @@ impl ResolvedTypeCollection {
                     | TypDecoration::Arc
                     | TypDecoration::Ghost
                     | TypDecoration::Never
-                    | TypDecoration::ConstPtr => {
+                    | TypDecoration::ConstPtr
+                    | TypDecoration::AutoTrait(_) => {
                         // trivial resolve
                     }
 
@@ -210,8 +211,8 @@ pub fn resolve_decoration_axiom(dec: &TypDecoration) -> Node {
                         ([resolved] d t x)
                     )
                     :pattern (([resolved] ([decorate_box] d1 t1 d) t x))
-                    :qid prelude_resolved_tracked_decoration
-                    :skolemid skolem_prelude_resolved_tracked_decoration
+                    :qid prelude_resolved_box_decoration
+                    :skolemid skolem_prelude_resolved_box_decoration
                 )))
             )
         }

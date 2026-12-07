@@ -226,6 +226,23 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_call_ensures_after_call verus_code! {
+        #[verifier::shadow_data]
+        fn f(a: &bool) -> (r: bool)
+            ensures
+                r,
+        {
+            true
+        }
+        fn test(a: &bool) {
+            let r = f(a);
+            // call_ensures is over the original parameters only, not the shadow ones
+            assert(call_ensures(f, (a,), r));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_option verus_code! {
         use vstd::prelude::*;
 
@@ -365,6 +382,38 @@ test_verify_one_file! {
         proof fn test_generic<T: SelfRef>(tracked r: &T) {
             let tracked z = r.self_ref();
             assert(shadow_data(z) == shadow_data(r));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_shadow_data_of_non_copy verus_code! {
+        // `shadow_data(b)` reads a non-`Copy` tracked variable in spec mode, so `b` can still be moved
+        // (this used to panic in resolution inference)
+        pub tracked struct S {}
+
+        #[verifier::shadow_data]
+        proof fn test_proof(tracked b: S) -> (tracked out: S)
+            ensures
+                shadow_data(out) == shadow_data(b),
+        {
+            let s = shadow_data(b);
+            assert(s == shadow_data(b));
+            b
+        }
+
+        pub struct E {
+            x: u64,
+        }
+
+        #[verifier::shadow_data]
+        fn test_exec(b: E) -> (out: E)
+            ensures
+                shadow_data(out) == shadow_data(b),
+        {
+            let ghost s = shadow_data(b);
+            assert(s == shadow_data(b));
+            b
         }
     } => Ok(())
 }

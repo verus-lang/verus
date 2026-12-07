@@ -294,7 +294,7 @@ test_verify_one_file! {
         fn test() {
             let x = foo;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it as mode 'exec'")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it has mode `exec`")
 }
 
 test_verify_one_file! {
@@ -304,7 +304,7 @@ test_verify_one_file! {
         fn test() {
             let x = foo;
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it as mode 'exec'")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it has mode `exec`")
 }
 
 test_verify_one_file! {
@@ -314,7 +314,7 @@ test_verify_one_file! {
         spec fn test() -> bool {
             call_requires(foo, ())
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it as mode 'exec'")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use a function as a value unless it has mode `exec`")
 }
 
 test_verify_one_file! {
@@ -373,6 +373,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion2 verus_code! {
+        #[verifier::prophetic]
         spec fn s(x: u8) -> bool {
             call_requires(test, (x,))
         }
@@ -386,6 +387,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion3 verus_code! {
+        #[verifier::prophetic]
         spec fn s(x: u8) -> bool {
             call_requires(test, (x,))
         }
@@ -399,6 +401,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion4 verus_code! {
+        #[verifier::prophetic]
         spec fn s(x: u8) -> bool {
             call_ensures(test, (x,), ())
         }
@@ -424,6 +427,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion6_via_fn_once verus_code! {
+        use vstd::prelude::*;
+        #[verifier::prophetic]
         spec fn foo<F: FnOnce(u8) -> bool>(f: F) -> bool {
             call_requires(f, (0,))
         }
@@ -438,6 +443,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion7_via_fn_once verus_code! {
+        use vstd::prelude::*;
+        #[verifier::prophetic]
         spec fn foo<F: FnOnce<(u8,)>>(f: F) -> bool {
             call_requires(f, (0,))
         }
@@ -452,6 +459,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion8_via_fn_once verus_code! {
+        use vstd::prelude::*;
         spec fn foo<F: FnOnce(u8) -> bool>(f: F) -> bool;
 
         fn test(x: u8) -> bool
@@ -464,6 +472,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion9_via_fn_once_with_ref verus_code! {
+        use vstd::prelude::*;
         spec fn foo<F: FnOnce(u8) -> bool>(f: F) -> bool;
 
         fn test(x: u8) -> bool
@@ -476,6 +485,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion10_via_fn verus_code! {
+        use vstd::prelude::*;
+        #[verifier::prophetic]
         spec fn foo<F: Fn(u8)>(f: F) -> bool {
             call_requires(f, (0,))
         }
@@ -489,6 +500,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion11_via_fn_mut verus_code! {
+        use vstd::prelude::*;
+        #[verifier::prophetic]
         spec fn foo<F: FnMut(u8)>(f: F) -> bool {
             call_requires(f, (0,))
         }
@@ -503,6 +516,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] recursion12_via_trait_impl_in_function_generics verus_code! {
         trait Tr {
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool;
         }
 
@@ -513,11 +527,13 @@ test_verify_one_file! {
           where T: Qr
         {
             // cyclic dependency with alpaca
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool {
                 alpaca(*self)
             }
         }
 
+        #[verifier::prophetic]
         spec fn alpaca<T: Qr>(qr: T) -> bool {
             // depends on the bound `T: Tr`
             // which depends on the implementation `T: Qr --> T: Tr`
@@ -535,6 +551,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] recursion13_via_trait_impl_in_function_generics verus_code! {
         trait Tr {
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool;
         }
 
@@ -543,11 +560,13 @@ test_verify_one_file! {
         impl Tr for X
         {
             // cyclic dependency with alpaca
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool {
                 alpaca()
             }
         }
 
+        #[verifier::prophetic]
         spec fn alpaca() -> bool {
             // depends on the bound `X: Tr`
             // which depends on the above trait impl
@@ -566,6 +585,7 @@ test_verify_one_file! {
     #[test] recursion14_via_fn_with_requires_ensures verus_code! {
         use vstd::prelude::*;
 
+        #[verifier::prophetic]
         spec fn foo<F: FnWithRequiresEnsures<(u8,), ()>>(f: F) -> bool {
             f.requires((0,))
         }
@@ -581,6 +601,7 @@ test_verify_one_file! {
     #[test] recursion15_via_fn_with_requires_ensures verus_code! {
         use vstd::prelude::*;
 
+        #[verifier::prophetic]
         spec fn foo<F: FnWithRequiresEnsures<(u8,), ()>>(f: F) -> bool {
             f.requires((0,))
         }
@@ -597,6 +618,7 @@ test_verify_one_file! {
         use vstd::prelude::*;
 
         trait Tr {
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool;
         }
 
@@ -605,11 +627,13 @@ test_verify_one_file! {
         impl Tr for X
         {
             // cyclic dependency with alpaca
+            #[verifier::prophetic]
             spec fn stuff(&self) -> bool {
                 alpaca()
             }
         }
 
+        #[verifier::prophetic]
         spec fn alpaca() -> bool {
             // depends on the bound `X: Tr`
             // which depends on the above trait impl
@@ -626,6 +650,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] recursion17_via_const verus_code! {
+        #[verifier::prophetic]
         spec const x: bool = call_requires(f, (0,));
 
         fn f(y: u8)
@@ -727,7 +752,7 @@ test_verify_one_file! {
         fn b(i: u8)
         {
         }
-    } => Err(err) => assert_vir_error_msg(err, "Non-static calls are not supported with --no-vstd")
+    } => Err(err) => assert_vir_error_msg(err, "non-static calls are not supported with `--no-vstd`")
 }
 
 test_verify_one_file! {
@@ -2036,4 +2061,262 @@ test_verify_one_file_with_options! {
             }
         }
     } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // Regression test for a panic due to fndef impl path collision across
+    // crates.
+    //
+    // The test defines 12 `Clone` impls in the crate root, which are enough to
+    // collide with the `Clone` impls for `Ghost` and `Tracked` in
+    // `verus_builtin` at the same disambiguator (brought in by `["vstd"]`).
+    #[test] fndef_impl_path_includes_crate ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+
+        struct S0;  impl Clone for S0  { fn clone(&self) -> Self { S0  } }
+        struct S1;  impl Clone for S1  { fn clone(&self) -> Self { S1  } }
+        struct S2;  impl Clone for S2  { fn clone(&self) -> Self { S2  } }
+        struct S3;  impl Clone for S3  { fn clone(&self) -> Self { S3  } }
+        struct S4;  impl Clone for S4  { fn clone(&self) -> Self { S4  } }
+        struct S5;  impl Clone for S5  { fn clone(&self) -> Self { S5  } }
+        struct S6;  impl Clone for S6  { fn clone(&self) -> Self { S6  } }
+        struct S7;  impl Clone for S7  { fn clone(&self) -> Self { S7  } }
+        struct S8;  impl Clone for S8  { fn clone(&self) -> Self { S8  } }
+        struct S9;  impl Clone for S9  { fn clone(&self) -> Self { S9  } }
+        struct S10; impl Clone for S10 { fn clone(&self) -> Self { S10 } }
+        struct S11; impl Clone for S11 { fn clone(&self) -> Self { S11 } }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_broadcast ["vstd"] => verus_code! {
+        // Tests type invariant is emitted
+
+        uninterp spec fn a<T>(x: T) -> bool;
+        uninterp spec fn b<T>(x: T) -> bool;
+
+        broadcast axiom fn test1<T>(x: T)
+            requires #[trigger] a(x),
+            ensures b(x);
+
+        fn some_func() { }
+
+        fn test() {
+            broadcast use test1;
+            let f = some_func;
+            assume(a(f));
+            assert(b(f));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_broadcast_with_generics ["vstd"] => verus_code! {
+        uninterp spec fn a<T>(x: T) -> bool;
+        uninterp spec fn b<T>(x: T) -> bool;
+
+        broadcast axiom fn test1<T>(x: T)
+            requires #[trigger] a(x),
+            ensures b(x);
+
+        fn some_func<U>() { }
+
+        fn test() {
+            broadcast use test1;
+            assume(a(some_func::<u64>));
+            assert(b(some_func::<u64>));
+        }
+
+        fn test_fails() {
+            broadcast use test1;
+            assume(a(some_func::<u64>));
+            assert(b(some_func::<u32>)); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    #[test] trait_method_generic_fndef verus_code! {
+        trait T<A> {
+            fn f<C>(c: C) -> C;
+        }
+
+        struct S<U>(U);
+
+        impl<U> T<u8> for S<U> {
+            fn f<D>(c: D) -> (r: D)
+                ensures r == c,
+            {
+                c
+            }
+        }
+
+        proof fn test<U>(r: bool)
+            requires call_ensures(<S<U> as T<u8>>::f::<bool>, (true,), r),
+        {
+            assert(r);
+            assert(!r); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] trait_method_generic_fndef_inherited verus_code! {
+        trait T {
+            fn f<C>(c: C) -> (r: C)
+                default_ensures r == c,
+            {
+                c
+            }
+        }
+
+        impl T for u8 {}
+
+        proof fn test(r: bool)
+            requires call_ensures(<u8 as T>::f::<bool>, (true,), r),
+        {
+            assert(r);
+            assert(!r); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_method_generic_fndef_fn_once ["vstd"] => verus_code! {
+        trait T {
+            fn f<C>(c: C) -> C;
+        }
+
+        impl T for u8 {
+            fn f<D>(c: D) -> (r: D)
+                ensures r == c,
+            {
+                c
+            }
+        }
+
+        fn apply<F: FnOnce<(u32,)>>(f: F) -> (r: F::Output)
+            requires call_requires(f, (3,)),
+            ensures call_ensures(f, (3,), r),
+        {
+            f(3)
+        }
+
+        fn test() {
+            let r = apply(<u8 as T>::f::<u32>);
+            assert(r == 3);
+            assert(r == 4); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] trait_method_impl_fndef_bounds verus_code! {
+        trait Foo {}
+        struct Yes;
+        struct No;
+        impl Foo for Yes {}
+        struct S<A>(A);
+
+        trait T {
+            fn m() -> u8;
+        }
+
+        impl<A: Foo> T for S<A> {
+            fn m() -> (r: u8)
+                ensures r == 1,
+            {
+                1
+            }
+        }
+
+        impl T for S<No> {
+            fn m() -> (r: u8)
+                ensures r == 2,
+            {
+                2
+            }
+        }
+
+        proof fn test(r1: u8, r2: u8)
+            requires
+                call_ensures(<S<Yes> as T>::m, (), r1),
+                call_ensures(<S<No> as T>::m, (), r2),
+        {
+            assert(r1 == 1);
+            assert(r2 == 2);
+            assert(r2 == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] call_requires_ensures_iff verus_code! {
+        uninterp spec fn r(x: u8) -> bool;
+        uninterp spec fn e(x: u8, y: u8) -> bool;
+
+        fn f(x: u8) -> (y: u8)
+            requires r(x),
+            ensures e(x, y),
+        {
+            assume(false);
+            0
+        }
+
+        proof fn test_fn(x: u8, y: u8) {
+            assert(call_requires(f, (x,)) <==> r(x));
+            assert(call_ensures(f, (x,), y) <==> e(x, y));
+        }
+
+        fn test_closure() {
+            let clos = |x: u8| -> (y: u8)
+                requires r(x),
+                ensures e(x, y),
+            {
+                assume(false);
+                0
+            };
+            proof {
+                assert(forall|x: u8| call_requires(clos, (x,)) <==> r(x));
+                assert(forall|x: u8, y: u8| call_ensures(clos, (x,), y) <==> e(x, y));
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] call_ensures_trait_method_not_iff verus_code! {
+        trait Tr: Sized {
+            spec fn ens(&self, i: u8, s: &Self) -> bool;
+
+            fn test(&self, i: u8) -> (s: Self)
+                ensures self.ens(i, &s);
+        }
+
+        struct X { j: u8 }
+
+        impl Tr for X {
+            spec fn ens(&self, i: u8, s: &Self) -> bool { true }
+
+            fn test(&self, i: u8) -> (s: Self)
+                ensures !(20 <= i < 30),
+            {
+                assume(false);
+                X { j: 0 }
+            }
+        }
+
+        // If the trait method's call_ensures axiom were an iff,
+        // this would combine with the extended ensures of X::test to prove false
+        proof fn trait_iff<T: Tr>(t: T, i: u8, r: T)
+            ensures t.ens(i, &r) ==> call_ensures(T::test, (&t, i), r), // FAILS
+        {
+        }
+
+        proof fn contra(x: X, r: X) {
+            trait_iff::<X>(x, 20, r);
+            assert(call_ensures(X::test, (&x, 20u8), r));
+            assert(false);
+        }
+    } => Err(err) => assert_one_fails(err)
 }

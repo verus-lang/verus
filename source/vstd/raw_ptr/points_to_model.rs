@@ -511,6 +511,7 @@ pub tracked enum TypedValue<T: ?Sized> {
     Valid(Tracked<T>),
 }
 
+// matches Valid(t) && t@ == ?
 impl<T: ?Sized> TypedValue<T> {
     /// Returns `true` if it is a [`TypedValue::Valid`] value.
     #[verifier::inline]

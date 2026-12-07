@@ -382,6 +382,20 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
+    #[test] closure_param_with_pattern [] => verus_code! {
+        use vstd::prelude::*;
+        fn closure_test() {
+            let clos = |(mut x, z): (u64, u64)| {
+                let y = &mut x;
+                assert(x == 0);
+                *y = 20;
+            };
+            clos((0, 0));
+        }
+    } => Err(err) => assert_spec_borrowed(err, "x")
+}
+
+test_verify_one_file_with_options! {
     #[test] double_closure_param [] => verus_code! {
         use vstd::prelude::*;
         fn closure_test() {
@@ -433,7 +447,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_spec_borrowed(err, "y")
+        // (y is captured, since `let ghost j = y;` isn't pure spec code)
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
 }
 
 test_verify_one_file_with_options! {
@@ -471,6 +486,83 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
+    } => Err(err) => assert_spec_borrowed(err, "y")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_capture_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        fn closure_test() {
+            let mut y = 0;
+            let y_ref = &mut y;
+
+            let clos = |x: u64| {
+                assert(y == 0);
+            };
+
+            *y_ref = 20;
+
+            clos(0);
+        }
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_capture_let_ghost_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        fn closure_test() {
+            let mut y = 0;
+            let y_ref = &mut y;
+
+            let clos = |x: u64| {
+                let ghost j = y;
+            };
+
+            *y_ref = 20;
+
+            clos(0);
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_capture_in_requires_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        fn closure_test() {
+            let mut y = 0;
+            let y_ref = &mut y;
+
+            let clos = |x: u64|
+                requires y == 0
+            {
+            };
+
+            *y_ref = 20;
+
+            clos(0);
+        }
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_capture_in_ensures_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        fn closure_test() {
+            let mut y = 0;
+            let y_ref = &mut y;
+
+            let clos = |x: u64|
+                ensures y == 0
+            {
+            };
+
+            *y_ref = 20;
+
+            clos(0);
+        }
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
     } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
@@ -626,7 +718,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             let ghost z = |t: u64| foo(t, y);
             *y_ref = 20;
@@ -639,7 +731,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             assert forall |t: u64| t > 0 implies foo(t, y) by { }
             *y_ref = 20;
@@ -1367,7 +1459,7 @@ test_verify_one_file_with_options! {
                 let t2 = s;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "The verifier does not yet support the following Rust feature: let expressions")
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `let` expressions in conditions")
 }
 
 test_verify_one_file_with_options! {
@@ -1798,4 +1890,138 @@ test_verify_one_file_with_options! {
             }
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] closure_without_block_and_mut_ref_body_issue2691 code! {
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        struct Item { marker: bool }
+
+        #[verus_verify(external_body)]
+        fn take(_x: Option<&mut Item>) -> u32 { unimplemented!() }
+
+        #[verus_verify]
+        fn caller(mut x: Option<&mut Item>, retry: bool) -> u32 {
+            let first = take(x.as_mut().map(|r| &mut **r));
+            if retry { take(x) } else { first }
+        }
+
+        fn main() {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] implicit_deref_mut_through_tracked verus_code! {
+        // `&mut x.0` borrows through `DerefMut for Tracked`.
+        proof fn through_tracked(tracked x: Tracked<(Ghost<int>, Ghost<int>)>)
+            ensures
+                false,
+        {
+            let tracked mut x = x;
+            let tracked y: &mut Ghost<int> = &mut x.0;
+            let ghost snap: int = x@.0@;
+            *y = Ghost(snap + 1);
+        }
+    } => Err(err) => assert_spec_borrowed(err, "x")
+}
+
+test_verify_one_file! {
+    #[test] implicit_deref_mut_through_vec verus_code! {
+        use vstd::prelude::*;
+
+        // `v.first_mut()` borrows through `DerefMut for Vec`.
+        fn through_vec()
+            ensures
+                false,
+        {
+            let mut v: Vec<Ghost<int>> = Vec::new();
+            v.push(Ghost(0));
+            match v.first_mut() {
+                Some(r) => {
+                    let ghost snap = v@;
+                    *r = Ghost(snap[0]@ + 1);
+                },
+                None => {},
+            }
+        }
+    } => Err(err) => assert_spec_borrowed(err, "v")
+}
+
+test_verify_one_file! {
+    #[test] spec_closure_in_exec_closure_with_ghost_capture_issue3567 verus_code! {
+        use vstd::prelude::*;
+        fn test() {
+            let mut g: Ghost<int> = Ghost(0);
+            let r = &mut g;
+            let f = || -> (z: Ghost<int>)
+                ensures
+                    z@ == g@,
+            {
+                let ghost h = |u: int| g@;
+                Ghost(h(0))
+            };
+            let z = f();
+            *r = Ghost(z@ + 1);
+            assert(false);
+        }
+    } => Err(err) => assert_spec_borrowed(err, "g")
+}
+
+// Uses inside `old`, `has_resolved`, and `after_borrow` don't need time-travel checks,
+// so they don't cause shadow uses where the closure is created
+
+test_verify_one_file_with_options! {
+    #[test] closure_old_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn param_ok(mut x: &mut u64)
+            requires *x == 0,
+        {
+            let y = &mut x;
+            let clos = || { assert(*old(x) == 0); };
+            **y = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_has_resolved_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn test() {
+            let mut x = 0u64;
+            let ref mut x_ref = x;
+            let clos = || { assert(has_resolved(x) || !has_resolved(x)); };
+            *x_ref = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_after_borrow_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn test() {
+            let mut x = 0u64;
+            let x_ref = &mut x;
+            let clos = || { assert(after_borrow(x) == after_borrow(x)); };
+            *x_ref = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_old_and_non_old_use [] => verus_code! {
+        use vstd::prelude::*;
+        fn param_fail(mut x: &mut u64)
+            requires *x == 0,
+        {
+            let y = &mut x;
+            let clos = || { assert(*old(x) == *x); };
+            **y = 20;
+            clos();
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `*(Verus spec x)` as immutable because it is also borrowed as mutable")
 }

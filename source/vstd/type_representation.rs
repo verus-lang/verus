@@ -573,7 +573,7 @@ proof fn lemma_bytes_to_endian_digits<B: DecodesToNat>(bytes: Seq<AbstractByte>,
             ),
     ensures
         AbstractByte::all_init(bytes),
-        EndianNat::<B>::in_bounds(digits.map(|i, d| d as int)),
+        EndianNat::<B>::in_bounds(digits.map(|i, d| digit_to_int(d))),
         bytes_to_endian(bytes).to_nat() == to_endian_from_digits(digits).to_nat(),
     decreases digits.len(),
 {
@@ -1507,11 +1507,20 @@ macro_rules! impl_type_representation_for_scalar_range_repr {
                 proof fn encoding_exists(tracked v: &Self, shadow_data: ShadowData<Self>) -> (b: Seq<AbstractByte>) {
                     <$name as ScalarRangeTypeRepresentation<$inner>>::valid_scalar_range_repr(v);
                     let tracked i = <$name as TransparentTypeRepresentation<$inner>>::to_inner_tracked(v);
-                    <$inner as TypeRepresentation>::encoding_exists(&i, arbitrary())
+                    let b = <$inner as TypeRepresentation>::encoding_exists(&i, arbitrary());
+                    // Workaround for a Verus ordering gap:
+                    // a trait method impl's query can come before the definitions
+                    // of the spec functions its trait-level postcondition uses,
+                    // here `$name`'s `encode` / `decode` (inherited from the default bodies).
+                    // Restating the postcondition makes this proof depend on those definitions directly.
+                    assert(<$name as TypeRepresentation>::encode(v, shadow_data, b));
+                    b
                 }
 
                 proof fn encoding_invertible(v: &Self, shadow_data: ShadowData<Self>, b: Seq<AbstractByte>) {
                     <$inner as TypeRepresentation>::encoding_invertible(&<$name as TransparentTypeRepresentation<$inner>>::to_inner(*v), arbitrary(), b);
+                    // Workaround for a Verus ordering gap (see `encoding_exists`)
+                    assert(<$name as TypeRepresentation>::decode(b, v, shadow_data));
                 }
 
                 $spec_mod spec fn encode_no_shadow_data(value: &Self, bytes: Seq<AbstractByte>) -> bool {
@@ -1528,7 +1537,11 @@ macro_rules! impl_type_representation_for_scalar_range_repr {
 
                 proof fn encoding_size(v: &Self, shadow_data: ShadowData<Self>, b: Seq<AbstractByte>) {
                     <$name as TransparentTypeRepresentation<$inner>>::layout_of_transparent_repr();
-                    <$inner as TypeRepresentation>::encoding_size(&<$name as TransparentTypeRepresentation<$inner>>::to_inner(*v), arbitrary(), b);
+                    let inner = <$name as TransparentTypeRepresentation<$inner>>::to_inner(*v);
+                    <$inner as TypeRepresentation>::encoding_size(&inner, arbitrary(), b);
+                    // Workaround for a Verus ordering gap (see `encoding_exists`)
+                    assert(<$name as TypeRepresentation>::encode(v, shadow_data, b) ==> <$inner as TypeRepresentation>::encode(&inner, arbitrary(), b));
+                    assert(<$name as TypeRepresentation>::decode(b, v, shadow_data) ==> <$inner as TypeRepresentation>::decode(b, &inner, arbitrary()));
                 }
 
                 proof fn encoding_independent_of_shadow_data(
@@ -1537,6 +1550,9 @@ macro_rules! impl_type_representation_for_scalar_range_repr {
                     shadow_data2: ShadowData<Self>,
                     b: Seq<AbstractByte>,
                 ) {
+                    // Workaround for a Verus ordering gap (see `encoding_exists`)
+                    assert(<$name as TypeRepresentation>::encode(v, shadow_data1, b) == <$name as TypeRepresentation>::encode(v, shadow_data2, b));
+                    assert(<$name as TypeRepresentation>::decode(b, v, shadow_data1) == <$name as TypeRepresentation>::decode(b, v, shadow_data2));
                 }
             }
         }
@@ -1650,13 +1666,15 @@ proof fn slice_encoding_exists_prefix<T: TypeRepresentation>(tracked v: &[T], n:
             ),
     decreases n,
 {
+    broadcast use super::slice::group_slice_axioms;
+
     let s = size_of::<T>() as int;
     lemma_mul_basics(s);
     if n == 0 {
         Seq::empty()
     } else {
         let prev = slice_encoding_exists_prefix(v, n - 1);
-        let tracked e = super::slice::tracked_slice_index(v, n - 1);
+        let tracked e = super::slice::tracked_borrow(v, n - 1);
         let e_bytes = T::encoding_exists(e, arbitrary());
         T::encoding_size(e, arbitrary(), e_bytes);
         let b = prev + e_bytes;

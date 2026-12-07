@@ -27,10 +27,13 @@
  - [`when_used_as_spec`](#verifierwhen_used_as_spec)
  - [`exec_allows_no_decreases_clause`](#verifierexec_allows_no_decreases_clause)
  - [`assume_termination`](#verifierassume_termination)
+ - [`assume_compatibility_with_trait_spec`](#verifierassume_compatibility_with_trait_spec)
+ - [`assume_unsupported_attributes`](#verifierassume_unsupported_attributes)
+ - [`assume_external_impl`](#verifierassume_external_impl)
 
 ## `#![all_triggers]`
 
-Applied to a quantifier, and instructs Verus to aggressively select trigger groups for
+Applies to a quantifier and instructs Verus to aggressively select trigger groups for
 the quantifier.
 See [the trigger specification procedure](./trigger-annotations.md#selecting-trigger-groups)
 for more information.
@@ -54,7 +57,7 @@ The `allow_complex_invariants` attribute enables this by transforming the invari
 **This attribute only applies when `loop_isolation` is false.** Using it with `loop_isolation(true)`
 (or the default) will produce an error.
 
-## `#![verifier::allow_in_spec]`
+## `#[verifier::allow_in_spec]`
 
 Can be applied to an executable function with a [`returns` clause](./reference-returns.md).
 This allows the function to be used in spec mode, where it is interpreted as equivalent
@@ -74,8 +77,8 @@ This attribute is used by `vstd`'s [trusted atomic types](https://verus-lang.git
 
 ## `#![auto]`
 
-Applied to a quantifier, and indicates intent for Verus to use heuristics to automatically 
-infer 
+Applies to a quantifier and indicates intent for Verus to use heuristics to automatically
+infer triggers.
 Technically has no effect on verification, but may impact verbose trigger logging.
 See [the trigger specification procedure](./trigger-annotations.md#selecting-trigger-groups)
 for more information.
@@ -89,12 +92,26 @@ reference the given item.
 
 This can have nontrivial implications for the TCB of a verified crate; see [here](./tcb.md).
 
+This attribute does not affect how the item is parsed:
+if the item is inside the `verus!` macro, then the item will still be parsed
+using `verus!` syntax, not bare Rust syntax.
+If you want bare Rust syntax, then you can simply define the item outside the `verus!` macro,
+and the item will be treated as external to Verus automatically,
+without needing to use `#[verifier::external]` at all.
+
 ## `#[verifier::external_body]`
 
 Tells Verus to only consider the function definition but not the function body, trusting that
 it correctly satisfies its specification.
 
 This can have nontrivial implications for the TCB of a verified crate; see [here](./tcb.md).
+
+This attribute does not affect how the function body is parsed:
+if the function is inside the `verus!` macro, then the function body will still be parsed
+using `verus!` syntax, not bare Rust syntax.
+If you want bare Rust syntax, then you can define the function outside the `verus!` macro,
+using `#[verus_spec]` [attribute syntax](./exec_attr.md) with `#[verifier::external_body]`,
+instead of `verus!` with `#[verifier::external_body]`.
 
 ## `#[verifier::ext_equal]`
 
@@ -108,7 +125,7 @@ for more information.
 ## `#[verifier::inline]`
 
 The attribute `#[verifier::inline]` can be applied to any _spec-mode_ function to indicate
-that that Verus should automatically expand its definition in the STM-LIB encoding.
+that Verus should automatically expand its definition in the SMT-LIB encoding.
 
 This has no effect on the semantics of the function but may impact triggering.
 
@@ -122,7 +139,7 @@ body (absent any loop invariants).
 
  * When set to `true`: Verus does not automatically infer anything inside the loop body,
    not even function preconditions.
- * When set the `false`: Verus automatically makes some facts from outside the loop body
+ * When set to `false`: Verus automatically makes some facts from outside the loop body
    available in the loop body. In particular, any assertion outside the loop body
    that depends only on variables not mutated by the loop body will also be available
    inside the loop.
@@ -130,7 +147,7 @@ body (absent any loop invariants).
 ## `#[verifier::memoize]`
 
 The attribute `#[verifier::memoize]` can be applied to any _spec-mode_ function to indicate
-that the [`by(compute)` and `by(compute_only)` prover-modes](./reference-assert-by-compute.md)
+that the [`by(compute)` and `by(compute_only)` prover-modes](./reference-prover-mode-compute.md)
 should "memoize" the results of this function.
 
 ## `#[verifier::opaque]`
@@ -241,9 +258,15 @@ applied to the solver for that function.
 The default `rlimit` is 10. The rlimit is roughly proportional to the amount of time taken
 by the solver before it gives up. The default, 10, is meant to be around 2 seconds.
 
-The rlmit may be set to `infinity` to remove the limit.
+The rlimit may be set to `infinity` to remove the limit.
 
 The rlimit can also be configured with the `--rlimit` command line option.
+
+## `#[verifier::spinoff_prover]`
+
+Runs the verification of the given proof or exec function in a fresh SMT solver instance,
+separate from the one used for the rest of its module.
+See [spinning off separate SMT solver instances](./spinoff_prover.md) for more information.
 
 ## `#[trigger]`
 
@@ -270,7 +293,7 @@ Note that the attribute is optional, even when truncation behavior is intended.
 The only effect of the attribute is to silence the recommends-check, which is
 already elided if the enclosing function body has no legitimate verification errors.
 
-**Aside.** When truncation is intended, [the bit-vector solver mode](./reference-assert-by-bit-vector.md) is often useful for writing proofs about truncation.
+**Aside.** When truncation is intended, [the bit-vector solver mode](./reference-prover-mode-bit-vector.md) is often useful for writing proofs about truncation.
 
 ## `#[verifier::type_invariant]`
 
@@ -297,3 +320,52 @@ Assumes that an `exec` function is guaranteed to terminate, even if it does not 
 This is currently unneeded, as `exec` termination checking does not check that callees also terminate.
 Because it introduces an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::assume_compatibility_with_trait_spec]`
+
+Applies to a method in a trait impl, when the trait's specification
+(for example, one declared with `#[verifier::external_trait_specification]`)
+does not include that method.
+Verus normally rejects such a method;
+with this attribute, it accepts the method
+and assumes, without checking, that the implementation is compatible with the trait's specification.
+Because it introduces an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the method is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::assume_unsupported_attributes]`
+
+Allows an item to carry Rust attributes that Verus does not support (for example, `#[no_mangle]`).
+Verus normally rejects these attributes, since it cannot check that they are used correctly;
+with this attribute, it assumes that they are.
+Because it introduces an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the item is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::assume_external_impl]`
+
+Applies to an impl of an [external trait extension](./external_trait_specifications.md#external-trait-extension-spec-helper-functions)
+trait such as `PartialEqSpecImpl` or `IteratorSpecImpl`.
+The spec functions in such an impl become part of the specification of the matching impl of
+the original trait (e.g. `PartialEq`).
+If that matching impl is not verified (because it is written outside `verus!`,
+marked `#[verifier::external]`, or only declared via `assume_specification` on its methods), nothing checks that it satisfies these specifications,
+so Verus requires this attribute to mark the specifications as trusted assumptions:
+
+```rust
+impl PartialEq for S { // outside verus!, not verified
+    fn eq(&self, other: &S) -> bool { self.x == other.x }
+}
+
+verus! {
+#[verifier::assume_external_impl]
+impl PartialEqSpecImpl for S {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &S) -> bool { self.x == other.x }
+}
+}
+```
+
+The attribute is rejected if the matching impl is verified.
+Because it introduces an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the impl is (directly or indirectly) [annotated as trusted](./tcb.md).
+A matching impl inside `verus!` counts as verified even if some of its methods are
+`#[verifier::external_body]`; those methods are already marked as assumptions.

@@ -1,0 +1,250 @@
+# What `--no-cheating` guarantees under `--is-core`
+
+PR 7c (branch `pr-is-core-no-cheating`) allows `--is-core` and `--is-stdlib-outside-of-core` with `--no-cheating`.
+Under `--is-core`, part of what Verus trusts is source in the crate being verified.
+`--no-cheating` can only promise "no assumptions beyond the trusted code"
+if that source is either checked or listed in the trusted-code snapshot (a planned follow-up PR).
+Three gaps, and proposals for each.
+
+Line numbers refer to `pr-is-core-no-cheating`.
+
+## 1. Items with built-in meaning are user source
+
+**Status:** left as is for now, since many of the `RustItem`s will be deleted soon.
+
+Under `--is-core`, the check that rejects local lang items is skipped
+([verifier.rs:2697-2722](source/rust_verify/src/verifier.rs#L2697)),
+and every item Verus gives built-in meaning to is local source.
+
+### Where Verus gives built-in meaning
+
+Mainly through `get_rust_item` ([verus_items.rs:968](source/rust_verify/src/verus_items.rs#L968)):
+
+- by lang item (`owned_box`, the `Fn` traits, `drop`, `eq`, `branch_fn`, `phantom_data`, ...);
+- by path, for items in `CrateId::Core` / `CrateId::Alloc` (`Clone::clone`, `Copy`, `Sized`, `Box::new`, ...),
+  which the local crate gets if it defines the `sized` lang item
+  ([rust_to_vir_path.rs:267](source/rust_verify/src/rust_to_vir_path.rs#L267));
+- `MIN` / `MAX` / `BITS` in inherent integer impls
+  ([verus_items.rs:936](source/rust_verify/src/verus_items.rs#L936), which doesn't check the crate).
+
+But also through direct `tcx.lang_items()` / `get_diagnostic_item` checks that bypass `RustItem`:
+
+- marker traits: `meta_sized`, `pointee_sized`, `tuple`, `pointee`, `unpin`, `copy`, `sync`, `Send`
+  ([rust_to_vir_base.rs:451](source/rust_verify/src/rust_to_vir_base.rs#L451),
+  [:1697](source/rust_verify/src/rust_to_vir_base.rs#L1697),
+  [rust_to_vir.rs:565](source/rust_verify/src/rust_to_vir.rs#L565));
+- `Deref` / `DerefMut` ([rust_to_vir_base.rs:548](source/rust_verify/src/rust_to_vir_base.rs#L548));
+- `future_output`, `fn_once_output`
+  ([rust_to_vir_func.rs:3972](source/rust_verify/src/rust_to_vir_func.rs#L3972),
+  [rust_to_vir_base.rs:2452](source/rust_verify/src/rust_to_vir_base.rs#L2452));
+- raw-pointer comparisons ([rust_to_vir_expr.rs:3155](source/rust_verify/src/rust_to_vir_expr.rs#L3155)):
+  rustc compiles them as primitives, but Verus dispatches them to core's `PartialEq` / `PartialOrd` impls;
+- second uses of `RustItem`s (`owned_box`, `Fn*`, `drop`, `clone`, `eq`, `destruct`).
+
+Lang items Verus doesn't recognize (most of core's ~174) aren't part of this gap:
+their calls are visible to Verus and verified,
+inserted by rustc on paths Verus proves unreachable,
+covered by Verus's `Drop` rules,
+or used only by codegen and the runtime.
+(To check: that every inserted panic is proven unreachable,
+and that drop glue never calls code with an unchecked precondition.)
+
+### Which items are trusted
+
+An item is trusted when Verus recognizes it,
+uses its own model in place of the item's source,
+and the compiled program follows the source rather than rustc's built-in rules.
+Items like `Sized` or `PhantomData` fail the last test:
+their source is a declaration, rustc implements the behavior, and Verus mirrors it,
+so only the declaration's shape matters.
+`Box` is mixed: rustc gives it built-in powers,
+but its fields, `Drop` impl and `Box::new` are ordinary source.
+
+Trusted items, as far as we know:
+
+| Item | What Verus assumes |
+|---|---|
+| `MIN` / `MAX` / `BITS` | the literal value |
+| `Box`, `Rc`, `Arc` | `Box<T>` behaves as `T` ([rust_to_vir_base.rs:743](source/rust_verify/src/rust_to_vir_base.rs#L743)) |
+| `Box::new`, `Rc::new`, `Arc::new` | ghost construction ([fn_call_to_vir.rs:70](source/rust_verify/src/fn_call_to_vir.rs#L70)) |
+| `Clone::clone`, `clone_from`, `TrivialClone` | special handling ([fn_call_to_vir.rs:82](source/rust_verify/src/fn_call_to_vir.rs#L82), [rust_to_vir_impl.rs:344](source/rust_verify/src/rust_to_vir_impl.rs#L344)) |
+| `Try::branch`, `FromResidual::from_residual` | the model of `?` ([fn_call_to_vir.rs:2964](source/rust_verify/src/fn_call_to_vir.rs#L2964)) |
+| `into_iter`, `into_future` | lowering of `for` and `.await` |
+| raw-pointer `PartialOrd` impls | their specs match primitive comparison (the bodies call themselves, see below); `PartialEq`'s specs are vstd's |
+| `PartialEq`, `Eq`, `PartialOrd`, `Ord` | not yet checked |
+| `Vec`, `Debug`, `Hash`, `Default`, `Any`, slice `Sealed` | probably recognition only; not yet checked |
+
+Two examples, tested on rustlib core (`make core`, which passes `--is-core --no-cheating`).
+Both edits verify with 0 errors.
+
+`MAX` (a `RustItem`), where the compiled code uses the source and Verus ignores it.
+Changing `uint_macros.rs`'s `pub const MAX: Self = !0;` to `!0 - 1` and adding
+
+```rust
+fn is_core_unreachable()
+    requires
+        false,
+{
+}
+
+fn is_core_max_test() {
+    if u32::MAX != 4294967295 {
+        is_core_unreachable();
+    }
+}
+```
+
+verifies, since Verus substitutes the literal and treats the branch as dead.
+At runtime `u32::MAX` is `4294967294`, so the branch is taken.
+
+Raw-pointer comparison (a direct `lang_items()` check), where Verus uses the source and the compiled code ignores it.
+Rustlib's `impl PartialOrd for *const T` (`core/src/ptr/const_ptr.rs`) is verified code,
+and `lt`'s body is `*self < *other`.
+Verus checks that body as a call to `lt` itself
+(hence `#[verifier::exec_allows_no_decreases_clause]`),
+so it verifies against any `returns` clause.
+Changing `lt`'s `returns self@.addr < other@.addr` to `returns true` and adding
+
+```rust
+fn is_core_ptr_lt_test(p: *const u8) {
+    if !(p < p) {
+        is_core_unreachable();
+    }
+}
+```
+
+verifies, since Verus believes `p < p`.
+At runtime `p < p` is the primitive comparison, which is false, so the branch is taken.
+So rustlib's `lt` / `le` / `gt` / `ge` specs for raw pointers are trusted today without being listed.
+(`==` / `!=` are different: their specs come from vstd's `assume_specification`s in `raw_ptr/ptr_specs.rs`,
+which §3 covers.)
+
+Marking these items `#[verus::trusted]` doesn't work:
+lang-item functions call verified code, so they'd fail the trusted-closure check,
+and it wouldn't cover path-based items.
+
+### Proposal
+
+1. **Classify in one place.**
+   Route the direct checks through `get_rust_item` (new variants `MetaSized`, `Deref`, `FutureOutput`, ...),
+   and label each variant in one exhaustive `match`:
+   `RustcDefined` (shape check), `Checked` (proof obligation) or `Trusted` (snapshot).
+   A new variant doesn't compile until it's labeled.
+   A clippy `disallowed-methods` rule rejects `lang_items()` / `get_diagnostic_item` outside `verus_items.rs`
+   (exempting `mk_crate_id` and the loop in `verifier.rs`).
+2. **Shape checks** for `RustcDefined` items:
+   expected kind, generics and members, nothing else.
+   E.g. `pub struct PhantomData<T: ?Sized>;` passes, `pub struct PhantomData<T: ?Sized>(pub u64);` doesn't.
+3. **Proof obligations** for `Checked` items:
+   `MIN` / `MAX` / `BITS` must equal the substituted literal (`!0u32 == 4294967295`).
+   Later candidates: pointer comparison,
+   and modeled functions verifiable against a vstd spec
+   (to check: which ones `--is-core` already verifies this way).
+4. **Snapshot** (follow-up PR): lists the `Trusted` items automatically, with def path and source hash,
+   e.g. `lang branch_fn core::ops::try_trait::Try::branch src-hash 81c2…`.
+   An edit shows up in the diff, and a reviewer checks that Verus's model still matches.
+5. **Documentation** (this PR): `--no-cheating` with `--is-core` trusts rustc's semantics and the `Trusted` items.
+
+Step 2 and the `MIN` / `MAX` / `BITS` obligation could go in this PR; step 1 is a separate PR.
+
+Remaining trust: rustc, the `Trusted` items (listed, not removed), and the labels and checks themselves.
+
+### Finding the built-in items
+
+The list is of stable keys, not `DefId`s:
+lang items, diagnostic symbols, paths (`"core::clone::Clone::clone"`), and integer constants.
+Resolving them to the crate's `DefId`s is mechanical
+(`tcx.lang_items()`, `get_diagnostic_item`, `def_id_to_stable_rust_path`, integer inherent impls).
+Keeping the list complete is not, since rustc can't report what Verus compares against.
+It starts from an audit (grep for the call forms above and path-string comparisons),
+and step 1's lint keeps it complete for those forms.
+Special handling through other forms (e.g. matching `tcx.item_name`, as for `MIN` / `MAX`) isn't caught automatically.
+
+### Downsides
+
+- Step 1 touches much of `rust_to_vir_*` and affects all users, for a benefit only `--is-core` (today, rustlib) sees.
+- Each new special case needs a label,
+  and toolchain updates break the match and shape checks when rustc restructures lang items
+  (e.g. the `Sized` → `MetaSized` / `PointeeSized` split).
+- `get_rust_item` builds a path string for non-lang items,
+  so routing cheap `DefId` comparisons through it may slow translation unless lang items are checked first.
+- Some obligations (e.g. pointer comparison, with provenance) may be hard to state and end up `Trusted`.
+
+Lighter alternative: leave the call sites alone,
+keep a central key list,
+and have a CI scan fail on any `lang_items().X()`, `get_diagnostic_item(sym::Y)` or `get_rust_item_str` path not in it.
+Same coverage, but a weaker guarantee that new special cases are added.
+
+## 2. The embedded `vstd` and `verus_builtin` are trusted by name
+
+Under `--is-core`, `verus_builtin` isn't passed as an extern ([driver.rs:273](source/rust_verify/src/driver.rs#L273));
+core embeds it and `vstd` as modules via `#[path]`.
+Any top-level module with those names is trusted:
+
+- `target_is_trusted` ([no_cheating.rs:377](source/rust_verify/src/no_cheating.rs#L377)), keyed on `Vstd::IsCore`;
+- `assumptions_allowed` ([well_formed.rs:46](source/vir/src/well_formed.rs#L46)), keyed on `CrateId::Core`.
+
+So an inline `mod vstd { <axiom> }`, or an edited copy of vstd, is trusted silently.
+The two tests also disagree for an `--is-core` crate that isn't `core` (in the safe direction).
+
+Also, `from_diagnostic_items` ([verus_items.rs:823](source/rust_verify/src/verus_items.rs#L823))
+accepts a `verus::vstd::*` or `verus::verus_builtin::*` diagnostic item on any local item.
+`rustc_attrs` is enabled for verified crates ([config.rs:539](source/rust_verify/src/config.rs#L539)),
+`--no-cheating` ignores `rustc_diagnostic_item`,
+and under `--is-core` no other crate defines these items, so rustc reports no duplicate.
+Similarly (not tested, not specific to this PR), a `--no-vstd` crate could define `verus::vstd::*` items.
+
+**Addressed by §3:**
+
+| Problem | Fix |
+|---|---|
+| inline or edited `mod vstd` | rejected by the source hash (step 1) |
+| the two tests disagree | replaced by one trusted set (step 3) |
+| `verus::*` diagnostic item on any local item | rejected (step 2) |
+| `--no-vstd` crate defining `verus::vstd::*` items | extension: under `--no-cheating`, `verus::*` diagnostic items must be in the real vstd / builtin crate or a module passing step 1 |
+
+## 3. Trusting the embedded vstd without flooding the snapshot
+
+Marking the embedded modules `#[verus::trusted]` would put all of vstd in the snapshot.
+Diffing them against stock vstd doesn't work either:
+`cfg(verus_verify_core)` changes 16 vstd files, so the diff is never empty.
+
+**Proposal.** Under `--is-core --no-cheating`:
+
+1. Every item in a top-level `mod vstd` / `mod verus_builtin` must come from Verus's own source files,
+   matching a hash vargo computes at build time.
+   (A path under the Verus root is weaker: releases needn't include the source.)
+2. Every `verus::*` diagnostic item must be defined inside those modules.
+3. The modules that pass replace both name-based tests.
+4. The trusted closure follows the modules' references into the rest of the crate.
+   The hash fixes vstd's text, not what its `core::...` paths resolve to,
+   so a vstd axiom ensuring `r == f(x)` depends on a local `f` the user controls.
+   So: walk the trusted items in the embedded modules
+   (axioms, `assume_specification`, `external_*_specification`, `external_body`),
+   collect the local items they reference outside vstd / builtin,
+   and add those to the closure with their own dependencies.
+   The walk runs on compiled items, so it follows only code active under `cfg(verus_verify_core)`
+   (e.g. `ExDestruct` in `std_specs/core.rs`, not the item it replaces).
+   Items referenced only from verified vstd code aren't followed, since verification checks those uses.
+
+The snapshot then holds:
+
+```
+embeds stock vstd / verus_builtin, hash X
+  depends on  core::marker::Destruct                  src-hash …
+  depends on  core::iter::TrustedRandomAccessNoCoerce src-hash …
+```
+
+An edit to the embedded copy changes the first line;
+an edit to a local item its trusted specs depend on changes a `depends on` line.
+The `cfg` difference doesn't matter, since the hash is over source files, not the items they produce.
+Cost: the hash only matches a Verus built from the same tree, which holds for rustlib.
+
+Remaining trust: vstd and builtin themselves, and the checks in steps 1, 2 and 4.
+
+To check:
+- Whether the crate can set other `cfg`s that change the embedded vstd.
+  The hash doesn't cover them and they change what step 4 follows,
+  so Verus should require exactly `verus_verify_core`.
+- How long the `depends on` list is.
+  Many entries may be `assume_specification` targets that `--is-core` doesn't use (same question as §1).

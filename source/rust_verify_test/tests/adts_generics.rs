@@ -5,7 +5,6 @@ use common::*;
 
 test_verify_one_file! {
     #[test] test_box_unbox_struct verus_code! {
-        #[derive(Eq, PartialEq)]
         struct Thing<A> {
             a: A,
         }
@@ -24,7 +23,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_box_enum verus_code! {
-        #[derive(Eq, PartialEq)]
         enum Thing<A> {
             First(A),
         }
@@ -37,6 +35,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_generic_adt_eq verus_code! {
+        use vstd::prelude::*;
         #[derive(Eq, PartialEq)]
         struct Thing<A> {
             a: A,
@@ -55,7 +54,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_generic_adt_u8 verus_code! {
-        #[derive(Eq, PartialEq)]
         struct Thing<A> {
             a: A,
         }
@@ -201,16 +199,16 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_erase1 verus_code! {
-        struct S1<A, B>(
-            #[verifier::spec] A,
-            #[verifier::exec] B,
+        tracked struct S1<A, B>(
+            ghost A,
+            tracked B,
         );
 
-        fn test() {
-            let x = S1::<bool, _>(true, false);
+        proof fn test() {
+            let tracked x = S1::<bool, _>(true, false);
             assert(x.0);
             assert(!x.1);
-            let S1(y, z) = x;
+            let tracked S1(y, z) = x;
             assert(y);
             assert(!z);
         }
@@ -219,16 +217,16 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_erase1_fail verus_code! {
-        struct S1<A, B>(
-            #[verifier::spec] A,
-            #[verifier::exec] B,
+        tracked struct S1<A, B>(
+            ghost A,
+            tracked B,
         );
 
-        fn test() {
-            let x = S1::<bool, _>(true, false);
+        proof fn test() {
+            let tracked x = S1::<bool, _>(true, false);
             assert(x.0);
             assert(!x.1);
-            let S1(y, z) = x;
+            let tracked S1(y, z) = x;
             assert(y);
             assert(z); // FAILS
         }
@@ -237,16 +235,16 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_erase2 verus_code! {
-        struct S1<A, B> {
-            #[verifier::spec] a: A,
-            #[verifier::exec] b: B,
+        tracked struct S1<A, B> {
+            ghost a: A,
+            exec b: B,
         }
 
-        fn test() {
-            let x = S1::<bool, _> { a: true, b: false };
+        proof fn test() {
+            let tracked x = S1::<bool, _> { a: true, b: false };
             assert(x.a);
             assert(!x.b);
-            let S1 { a: y, b: z } = x;
+            let tracked S1 { a: y, b: z } = x;
             assert(y);
             assert(!z);
         }

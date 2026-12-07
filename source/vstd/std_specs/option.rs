@@ -1,8 +1,7 @@
 #![allow(unused_imports)]
 use super::super::prelude::*;
 
-use super::iter::IteratorSpec;
-use core::option::{IntoIter, Option};
+use core::option::Option;
 
 verus! {
 
@@ -51,12 +50,12 @@ pub trait OptionAdditionalFns<T>: Sized {
     ;
 
     #[allow(deprecated)]
-    proof fn tracked_mut_borrow(tracked &mut self) -> (tracked t: &mut T)
+    proof fn tracked_borrow_mut(tracked &mut self) -> (tracked t: &mut T)
         requires
             self.is_Some(),
         ensures
-            final(self).is_Some(),
             *t == old(self)->0,
+            final(self).is_Some(),
             final(self)->0 == *final(t),
     ;
 
@@ -118,9 +117,12 @@ impl<T> OptionAdditionalFns<T> for Option<T> {
         }
     }
 
-    // If in the future Verus supports a mut ref binding in a pattern in proof mode,
-    // we can prove this instead of axiomatizing it
-    axiom fn tracked_mut_borrow(tracked &mut self) -> (tracked t: &mut T);
+    proof fn tracked_borrow_mut(tracked &mut self) -> (tracked t: &mut T) {
+        match self {
+            Option::Some(t) => t,
+            Option::None => proof_from_false(),
+        }
+    }
 
     /// Similar to `Option::take`
     #[verifier::tracked_take_option_primitive]
@@ -138,6 +140,7 @@ pub open spec fn is_some<T>(option: &Option<T>) -> bool {
 pub assume_specification<T>[ Option::<T>::is_some ](option: &Option<T>) -> (b: bool)
     ensures
         b == is_some(option),
+    no_unwind
 ;
 
 // is_none
@@ -150,6 +153,7 @@ pub open spec fn is_none<T>(option: &Option<T>) -> bool {
 pub assume_specification<T>[ Option::<T>::is_none ](option: &Option<T>) -> (b: bool)
     ensures
         b == is_none(option),
+    no_unwind
 ;
 
 // as_ref
@@ -157,6 +161,7 @@ pub assume_specification<T>[ Option::<T>::as_ref ](option: &Option<T>) -> (a: Op
     ensures
         a is Some <==> option is Some,
         a is Some ==> option->0 == a->0,
+    no_unwind
 ;
 
 // unwrap
@@ -190,6 +195,7 @@ pub open spec fn spec_unwrap_or<T>(option: Option<T>, default: T) -> T {
 pub assume_specification<T>[ Option::<T>::unwrap_or ](option: Option<T>, default: T) -> (t: T)
     ensures
         t == spec_unwrap_or(option, default),
+    no_unwind
 ;
 
 // expect
@@ -214,6 +220,7 @@ pub assume_specification<T>[ Option::<T>::take ](option: &mut Option<T>) -> (t: 
     ensures
         t == *old(option),
         *final(option) is None,
+    no_unwind
 ;
 
 // map
@@ -232,6 +239,16 @@ pub assume_specification<'a, T: Clone>[ Option::<&'a T>::cloned ](opt: Option<&'
     ensures
         opt.is_none() ==> res.is_none(),
         opt.is_some() ==> res.is_some() && cloned::<T>(*opt.unwrap(), res.unwrap()),
+;
+
+// copied
+pub assume_specification<'a, T: Copy>[ Option::<&'a T>::copied ](opt: Option<&'a T>) -> (res:
+    Option<T>)
+    ensures
+        res == match opt {
+            Some(x) => Some(*x),
+            None => None::<T>,
+        },
 ;
 
 // and_then
@@ -420,80 +437,6 @@ pub assume_specification<T>[ Option::get_or_insert ](option: &mut Option<T>, val
             None => value,
         }),
         *final(option) == Some(*final(res)),
-;
-
-// The `into_iter` method of an `Option` returns an iterator of type `IntoIter`,
-// so we specify that type here.
-#[verifier::external_type_specification]
-#[verifier::external_body]
-#[verifier::accept_recursive_types(A)]
-pub struct ExIntoIter<A>(IntoIter<A>);
-
-// To allow reasoning about the "contents" of the Option iterator, without using
-// a prophecy, we need a function that gives us the underlying value of the original Option.
-pub uninterp spec fn into_iter_opt<A>(i: IntoIter<A>) -> Option<A>;
-
-impl<A> super::iter::IteratorSpecImpl for IntoIter<A> {
-    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
-        true
-    }
-
-    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
-
-    uninterp spec fn will_return_none(&self) -> bool;
-
-    #[verifier::prophetic]
-    open spec fn initial_value_relation(&self, init: &Self) -> bool {
-        &&& IteratorSpec::remaining(init) == IteratorSpec::remaining(self)
-        &&& into_iter_opt(*self) is None ==> IteratorSpec::remaining(self).len() == 0
-        &&& into_iter_opt(*self) matches Some(a) ==> IteratorSpec::remaining(self) == seq![a]
-    }
-
-    uninterp spec fn decrease(&self) -> Option<nat>;
-
-    open spec fn peek(&self, index: int) -> Option<Self::Item> {
-        if index == 0 && into_iter_opt(*self) is Some {
-            Some(into_iter_opt(*self)->0)
-        } else {
-            None
-        }
-    }
-}
-
-// impl <A> super::iter::DoubleEndedIteratorSpecImpl for IntoIter<A> {
-//     open spec fn peek_back(&self, index: int) -> Option<Self::Item> {
-//         let len = into_iter_elts(*self).len();
-//         if 0 <= index < len {
-//             Some(into_iter_elts(*self)[len - index - 1])
-//         } else {
-//             None
-//         }
-//     }
-// }
-// To allow reasoning about the returned iterator when the executable
-// function `into_iter()` is invoked in a `for` loop header (e.g., in
-// `for x in it: o.into_iter() { ... }`), we need to specify the behavior of
-// the iterator in spec mode. To do that, we add
-// `#[verifier::when_used_as_spec(spec_into_iter)` to the specification for
-// the executable `into_iter` method and define that spec function here.
-pub uninterp spec fn spec_into_iter<A>(o: Option<A>) -> (iter: core::option::IntoIter<A>);
-
-//pub uninterp spec fn spec_into_iter_borrowed<A>(v: &Option<A>) -> (iter: <&Option<A> as core::iter::IntoIterator>::IntoIter);
-pub broadcast proof fn axiom_spec_into_iter<A>(o: Option<A>)
-    ensures
-        o is None ==> (#[trigger] spec_into_iter(o)).remaining().len() == 0,
-        o matches Some(a) ==> (#[trigger] spec_into_iter(o)).remaining() == seq![a],
-{
-    admit();
-}
-
-#[verifier::when_used_as_spec(spec_into_iter)]
-pub assume_specification<A>[ Option::<A>::into_iter ](o: Option<A>) -> (iter:
-    core::option::IntoIter<A>)
-    ensures
-        iter == spec_into_iter(o),
-        IteratorSpec::decrease(&iter) is Some,
-        IteratorSpec::initial_value_relation(&iter, &iter),
 ;
 
 } // verus!
