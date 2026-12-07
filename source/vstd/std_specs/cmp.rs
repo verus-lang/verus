@@ -52,6 +52,8 @@ pub struct ExAssertParamIsEq<T: Eq + PointeeSized>(core::cmp::AssertParamIsEq<T>
 pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized {
     type ExternalTraitSpecificationFor: PartialOrd<Rhs>;
 
+    /// Usually `true` for specific impls.
+    /// For `#[derive(PartialOrd)]` impls with no `PartialOrdSpecImpl` impl, Verus supplies `false`.
     spec fn obeys_partial_cmp_spec() -> bool;
 
     spec fn partial_cmp_spec(&self, other: &Rhs) -> Option<Ordering>;
@@ -126,6 +128,8 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
 pub trait ExOrd: Eq + PartialOrd + PointeeSized {
     type ExternalTraitSpecificationFor: Ord;
 
+    /// Usually `true` for specific impls.
+    /// For `#[derive(Ord)]` impls with no `OrdSpecImpl` impl, Verus supplies `false`.
     spec fn obeys_cmp_spec() -> bool;
 
     spec fn cmp_spec(&self, other: &Self) -> Ordering;

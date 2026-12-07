@@ -1335,6 +1335,16 @@ pub fn partial_eq_trait_path() -> Path {
     crate::path!(CrateId::Core => "cmp", "PartialEq")
 }
 
+/// `core::cmp::PartialOrd`
+pub fn partial_ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "PartialOrd")
+}
+
+/// `core::cmp::Ord`
+pub fn ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "Ord")
+}
+
 pub fn clone_spec_fn_name(path: &Path) -> Fun {
     let name = path.last_segment();
     let Segment::Impl(d) = name else { panic!("clone_spec_fn_name") };
