@@ -125,9 +125,6 @@ pub(crate) fn fn_call_to_vir<'tcx>(
                 bctx, args[0], vir_place, mk_expr, *ty,
             );
         }
-        Some(RustItem::CloneFrom) => {
-            return err_span(expr.span, "Verus does not currently support `clone_from`");
-        }
         _ => {}
     }
 
@@ -296,9 +293,10 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
                 // dyn T dispatch
                 vir::ast::CallTargetKind::Dynamic
             }
-            ResolutionResult::Builtin(b) => {
-                unsupported_err!(expr.span, format!("this built-in instance: {:?}", b));
-            }
+            ResolutionResult::Builtin(_) => unsupported_err!(
+                expr.span,
+                format!("compiler-generated `{}` implementations", tcx.item_name(tcx.parent(f)))
+            ),
             ResolutionResult::Unresolved => {
                 // Method is generic
                 vir::ast::CallTargetKind::Dynamic

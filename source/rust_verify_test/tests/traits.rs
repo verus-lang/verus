@@ -3983,6 +3983,95 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // A call to a trait default method through an impl Verus knows nothing about
+    // (external, no assume_specification) reports a targeted diagnostic instead of
+    // a mangled internal path.
+    #[test] unregistered_external_impl_default_call code! {
+        use vstd::prelude::*;
+
+        verus! {
+        pub trait Tr {
+            fn req(&self) -> u64;
+            fn g(&self) -> u64 { self.req() }
+        }
+
+        pub struct S;
+        } // verus!
+
+        impl Tr for S {
+            fn req(&self) -> u64 { 7 }
+        }
+
+        verus! {
+        fn call_it(s: &S) -> u64 { s.g() }
+
+        fn main() {}
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "cannot use the default implementation of trait method")
+}
+
+// Specialization can replace a `default` item, so the body Verus checks may not
+// be the one that runs.
+test_verify_one_file_with_options! {
+    #[test] default_fn_items_rejected ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> u64;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> u64 { 1 }
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default` items")
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_impl_rejected ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> u64;
+        }
+        pub struct S;
+        default impl T for S {
+            fn f(&self) -> u64 { 1 }
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default impl`")
+}
+
+// Inheriting a closed spec default does not narrow where its body is revealed.
+test_verify_one_file! {
+    #[test] closed_spec_default_keeps_reveal_scope verus_code! {
+        pub trait T {
+            closed spec fn f(&self) -> u64 { 5 }
+        }
+        pub(crate) trait U {
+            closed spec fn g(&self) -> u64 { 7 }
+        }
+        pub struct S;
+        mod m2 {
+            impl super::T for super::S {}
+            impl super::U for super::S {}
+        }
+        proof fn use_at_root(s: S) {
+            assert(s.f() == 5);
+            assert(s.g() == 7);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[ignore] #[test] associated_type_bound_lifetime_regression_955 verus_code! {
         use vstd::prelude::View;
 

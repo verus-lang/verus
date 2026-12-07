@@ -47,6 +47,12 @@ test_verify_one_file! {
             let b = m.contains_key(&3);
             assert(!b);
         }
+
+        fn clone_from_map(dest: &mut BTreeMap<u64, u64>, source: &BTreeMap<u64, u64>)
+            ensures final(dest)@ == source@,
+        {
+            dest.clone_from(source);
+        }
     } => Ok(())
 }
 
@@ -714,6 +720,11 @@ test_verify_one_file! {
         extern crate alloc;
         use alloc::collections::BTreeSet;
         use vstd::prelude::*;
+
+        fn clone_from_set_is_callable(dest: &mut BTreeSet<u64>, source: &BTreeSet<u64>) {
+            dest.clone_from(source);
+        }
+
         fn test()
         {
             let mut m = BTreeSet::<u32>::new();
@@ -1541,7 +1552,14 @@ test_verify_one_file! {
             let c = dup(m);
             assert(btree_map_wf(&c)); // FAILS
         }
-    } => Err(err) => assert_one_fails(err)
+
+        fn clone_from<K: Ord + Clone>(dest: &mut BTreeMap<K, u8>, source: &BTreeMap<K, u8>)
+            requires btree_map_wf(source),
+        {
+            dest.clone_from(source);
+            assert(btree_map_wf(dest)); // FAILS: K::clone can change the keys.
+        }
+    } => Err(err) => assert_fails(err, 2)
 }
 
 test_verify_one_file! {

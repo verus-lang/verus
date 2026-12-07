@@ -2,9 +2,9 @@ use crate::ast::{
     CallTarget, CallTargetKind, CrateId, Expr, ExprX, Fun, Function, FunctionKind, FunctionX,
     GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths, Krate, Mode,
     Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX, TraitX, Typ, TypX,
-    Typs, VirErr, Visibility,
+    Typs, VirErr,
 };
-use crate::ast_util::path_as_friendly_rust_name;
+use crate::ast_util::{path_as_friendly_rust_name, typ_to_diagnostic_str};
 use crate::ast_visitor::VisitorScopeMap;
 use crate::context::Ctx;
 use crate::def::Spanned;
@@ -674,13 +674,6 @@ pub fn inherit_default_bodies(
             // the blanket impl for an extension trait implements every method
             continue;
         }
-        if trait_impl.x.auto_imported && !extension_to_trait.contains_key(&trait_impl.x.trait_path)
-        {
-            // skip external impls
-            // (but extension trait spec functions can only be overridden by Verus code,
-            // so the default bodies are valid even for external types)
-            continue;
-        }
         // Each method to inherit, along with an optional body that overrides
         // the default method's body
         let mut inherit_methods: Vec<(&Function, Option<Expr>)> =
@@ -693,6 +686,24 @@ pub fn inherit_default_bodies(
         for (default_function, override_body) in inherit_methods {
             let impl_path = &trait_impl.x.impl_path;
             let method = &default_function.x.name;
+            // A missing VIR method does not prove inheritance: external overrides
+            // may have no specification. Check which defaults the impl inherits.
+            // (An override body is synthesized by Verus, not inherited from Rust.)
+            if override_body.is_none() && !trait_impl.x.inherited_default_methods.contains(method) {
+                continue;
+            }
+
+            // When we verified this default's body, we assumed the impl's other
+            // methods meet their specs. We never checked that for auto-imported
+            // impls. They can inherit a trusted external default_ensures, or a
+            // spec body from an extension trait, whose overrides are Verus code.
+            let trusted_bodyless_contract = default_function.x.proxy.is_some();
+            if trait_impl.x.auto_imported
+                && !trusted_bodyless_contract
+                && !extension_to_trait.contains_key(&trait_impl.x.trait_path)
+            {
+                continue;
+            }
             if !method_impls.contains(&(impl_path, method)) {
                 // Create a shell Function for trait_impl, with these purposes:
                 // - used as a recursion::Node::Fun in the call graph
@@ -855,14 +866,8 @@ pub(crate) fn trait_method_impl_shell(
         crate::ast_visitor::map_param_visitor(&method.x.outer_ret, &mut (), &ft).unwrap();
     let inner_ret =
         crate::ast_visitor::map_param_visitor(&method.x.inner_ret, &mut (), &ft).unwrap();
-    let visibility = Visibility {
-        restricted_to: method
-            .x
-            .visibility
-            .restricted_to
-            .clone()
-            .and(trait_impl.x.owning_module.clone()),
-    };
+    // An impl's copy of a trait method is visible wherever the trait method is.
+    let visibility = method.x.visibility.clone();
     let f_typ_params = f_typ_params.iter().map(rename_f_typ_param);
     let typ_params: Vec<Ident> =
         trait_impl.x.typ_params.iter().cloned().chain(f_typ_params).collect();
@@ -882,7 +887,6 @@ pub(crate) fn trait_method_impl_shell(
         name,
         proxy: None,
         kind,
-        // TODO: we could try to use the impl visibility and owning module for better pruning:
         visibility: visibility.clone(),
         body_visibility: if override_body.is_some() {
             // like an `open` spec fn
@@ -1020,6 +1024,10 @@ fn synthesize_extension_impls(
             trait_typ_arg_impls: ti.x.trait_typ_arg_impls.new_x(Arc::new(trait_typ_arg_impls)),
             owning_module: ti.x.owning_module.clone(),
             auto_imported: ti.x.auto_imported,
+            // This is an empty impl of the extension, so it inherits every default.
+            inherited_default_methods: Arc::new(
+                default_methods[extension].iter().map(|f| f.x.name.clone()).collect(),
+            ),
             external_trait_blanket: false,
             is_external: ti.x.is_external,
             assume_external_impl: false,
@@ -1046,6 +1054,7 @@ pub(crate) fn redirect_calls_in_default_methods(
         FunctionKind::TraitMethodImpl {
             trait_path: caller_trait,
             impl_path: caller_impl,
+            trait_typ_args: caller_trait_typ_args,
             inherit_body_from,
             ..
         },
@@ -1082,7 +1091,21 @@ pub(crate) fn redirect_calls_in_default_methods(
                     // which is ambiguous when T has merged in an external_trait_extension TSpec
                     // that declares a method with the same name as one of T's methods
                     // (see trait_extensions::eliminate_trait_extensions).
-                    let callee = trait_impl_map[&(callee, caller_impl.clone())].clone();
+                    let callee = trait_impl_map
+                        .get(&(callee.clone(), caller_impl.clone()))
+                        .cloned()
+                        .ok_or_else(|| {
+                            error(
+                                span,
+                                format!(
+                                    "cannot analyze inherited default method `{}`: the implementation of `{}` for `{}` has no specification",
+                                    path_as_friendly_rust_name(&f_trait.x.name.path),
+                                    path_as_friendly_rust_name(&callee.path),
+                                    typ_to_diagnostic_str(&caller_trait_typ_args[0]),
+                                ),
+                            )
+                            .help("add an `assume_specification` for this method implementation")
+                        })?;
 
                     // If we can directly resolve a call from f1 inside impl to f2 inside
                     // the same impl, then we don't try to pass a dictionary for impl from f1 to f2.
