@@ -10,10 +10,7 @@ use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hir::{ConstItemRhs, ImplItemKind, Item, QPath, Safety, TraitImplHeader, TraitRef};
-use rustc_middle::ty::{
-    AssocKind, Clause, ClauseKind, GenericArgKind, GenericArgs, GenericArgsRef, ParamEnv,
-    PseudoCanonicalInput, TyCtxt, TypingEnv, TypingMode,
-};
+use rustc_middle::ty::{AssocKind, GenericArgKind, GenericArgs, PseudoCanonicalInput, TypingEnv};
 use rustc_span::def_id::DefId;
 use rustc_span::hygiene::MacroKind;
 use rustc_span::{ExpnKind, Span, sym};
@@ -233,7 +230,7 @@ fn translate_assoc_type<'tcx>(
         trait_args,
     );
     let inst_bounds = bounds.instantiate(ctxt.tcx, assoc_args);
-    let typing_env = assoc_type_impl_typing_env(ctxt.tcx, impl_item_id, assoc_def_id, assoc_args);
+    let typing_env = TypingEnv::post_analysis(ctxt.tcx, impl_item_id);
     let inst_bounds = ctxt.tcx.normalize_erasing_regions(typing_env, inst_bounds);
 
     // Include the instantiated bounds of selected impls, not just the impls themselves.
@@ -259,28 +256,6 @@ fn translate_assoc_type<'tcx>(
         impl_paths,
     };
     Ok(ctxt.spanned_new(impl_item_span, assocx))
-}
-
-/// The impl item's environment plus the trait's where clauses on the associated type's own
-/// parameters, so that `<S as T>::X<A>` also normalizes for an impl that omits them
-fn assoc_type_impl_typing_env<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    impl_item_id: DefId,
-    assoc_def_id: DefId,
-    assoc_args: GenericArgsRef<'tcx>,
-) -> TypingEnv<'tcx> {
-    let typing_env = TypingEnv::post_analysis(tcx, impl_item_id);
-    let mut clauses: Vec<Clause<'tcx>> = typing_env.param_env.caller_bounds().collect();
-    for (clause, _) in tcx.clauses_of(assoc_def_id).instantiate_own(tcx, assoc_args) {
-        let clause = clause.skip_norm_wip();
-        // Both environments declare the type of each const parameter, and rustc expects at most
-        // one `ConstArgHasType` per const parameter in a param env; other clauses are kept as is
-        let is_const_ty = matches!(clause.kind().skip_binder(), ClauseKind::ConstArgHasType(..));
-        if !(is_const_ty && clauses.contains(&clause)) {
-            clauses.push(clause);
-        }
-    }
-    TypingEnv::new(ParamEnv::new(tcx, clauses), TypingMode::PostAnalysis)
 }
 
 /// A trait default method declared with `#[verus_spec(with ...)]` becomes two trait methods:

@@ -382,7 +382,7 @@ test_verify_one_file! {
         impl T for S {
             type X<A> = A;
         }
-    } => Err(err) => assert_vir_error_msg(err, "is not satisfied")
+    } => Err(err) => assert_rust_error_msg(err, "is not satisfied")
 }
 
 test_verify_one_file! {
@@ -419,7 +419,7 @@ test_verify_one_file! {
         impl T for S {
             type X<A> = (A, A);
         }
-    } => Err(err) => assert_vir_error_msg(err, "is not satisfied")
+    } => Err(err) => assert_rust_error_msg(err, "is not satisfied")
 }
 
 test_verify_one_file! {
@@ -558,7 +558,7 @@ test_verify_one_file! {
         impl T for S {
             type X<const N: usize> = W<N>;
         }
-    } => Err(err) => assert_vir_error_msg(err, "is not satisfied")
+    } => Err(err) => assert_rust_error_msg(err, "is not satisfied")
 }
 
 test_verify_one_file! {
