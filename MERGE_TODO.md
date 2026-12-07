@@ -11,14 +11,6 @@ the rest are for later.
 
 ### High priority (before the PRs into `main`)
 
-6. **Support `rustc_nonnull_optimization_guaranteed` safely** (PR 11 in `diff.md`),
-   in place of the unsafe-attributes workaround (`rust_verify/src/attributes.rs`, `RUSTC_ATTRS_OK_TO_IGNORE`).
-   Since Rust 1.100, rustlib uses only this attribute
-   (`core/src/num/nonzero.rs`, `core/src/ptr/non_null.rs`, and `std/src/os/`;
-   `rustc_layout_scalar_valid_range_start` / `_end` are gone from core; `NonNull` now uses a pattern type).
-   Allow it only on core's `NonNull` and `NonZero` (in `CrateId::Core`, identified by lang / diagnostic item).
-   Plan: `NONNULL_OPT_PLAN.md`. In 1.100 the workaround is dead code,
-   since rustc parses the attribute and parsed `rustc_*` attributes skip Verus's check entirely.
 15. **Revisit `--is-core` with `--no-cheating`: trust core's embedded vstd by attribute instead of by name**:
     under `--is-core --no-cheating`, any top-level module named `vstd` or `verus_builtin` is trusted
     (#2568: `target_is_trusted` in `no_cheating.rs`, `assumptions_allowed` in `well_formed.rs`).
