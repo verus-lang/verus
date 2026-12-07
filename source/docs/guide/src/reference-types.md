@@ -215,7 +215,7 @@ pieces of data:
 
  * `ptr.addr()` of type `usize`: The address of the pointer
  * `ptr@.metadata` of type [`<T as Pointee>::Metadata`](https://doc.rust-lang.org/std/ptr/trait.Pointee.html)
- * `ptr@.provenance` of abstract type [`Provenance`](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/struct.Provenance.html)
+ * `ptr@.provenance` of abstract type [`Provenance`](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/type.Provenance.html)
 
 > [!NOTE]
 > Verus treats `*const T` and `*mut T` identically. Though they differ
