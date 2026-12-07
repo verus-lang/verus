@@ -166,7 +166,7 @@ to be replicated for the shadow var.
 
 Inside a closure, we don't emit shadow vars for captured vars. Instead, those are
 emitted by the enclosing fn/closure at the point the closure is created.
-This is handled with the rest of closure-handling, in verus.rs.
+This is handled with the rest of closure-handling, in verus.rs (`closure_shadow_uses`).
 
 ### Pattern guards
 
@@ -1656,30 +1656,18 @@ fn shadow_apply_projection_inner<'tcx>(
     expr_id_from_kind(cx, borrow_kind, hir_expr.hir_id, hir_expr.span, ref_ty)
 }
 
-/// Get a shadow use as a statement.
-pub(crate) fn shadow_use_stmt<'tcx>(
+/// Get a shadow use (a shared borrow of the given shadow place) as an expression.
+pub(crate) fn shadow_use_expr<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
-    _erasure_ctxt: &VerusErasureCtxt,
     hir_expr: &'tcx hir::Expr<'tcx>,
     shadow_expr: ExprId,
-) -> StmtId {
+) -> ExprId {
     let ty = cx.thir.exprs[shadow_expr].ty;
 
     let kind = ExprKind::Borrow { borrow_kind: BorrowKind::Shared, arg: shadow_expr };
     let ref_ty =
         cx.tcx.mk_ty_from_kind(TyKind::Ref(cx.tcx.lifetimes.re_erased, ty, Mutability::Not));
-    let e = expr_id_from_kind(cx, kind, hir_expr.hir_id, hir_expr.span, ref_ty);
-
-    let stmt = Stmt {
-        kind: StmtKind::Expr {
-            scope: region::Scope {
-                local_id: hir_expr.hir_id.local_id,
-                data: region::ScopeData::Node,
-            },
-            expr: e,
-        },
-    };
-    cx.thir.stmts.push(stmt)
+    expr_id_from_kind(cx, kind, hir_expr.hir_id, hir_expr.span, ref_ty)
 }
 
 /// Sequence 2 unit expressions into a single unit expression.
@@ -1796,7 +1784,7 @@ fn insert_exprs_before<'tcx>(
     expr_id_from_kind(cx, kind, hir_block.hir_id, hir_block.span, ty)
 }
 
-fn insert_exprs_after_kind<'tcx>(
+pub(crate) fn insert_exprs_after_kind<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
     kind: rustc_middle::thir::ExprKind<'tcx>,
     ty: Ty<'tcx>,
