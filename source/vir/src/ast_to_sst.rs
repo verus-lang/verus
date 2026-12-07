@@ -4529,7 +4529,8 @@ fn place_to_exp_pair(
     place: &Place,
 ) -> Result<(Vec<Stm>, Maybe<(Exp, Exp, Vec<Obligation>)>), VirErr> {
     let mk_exp = |expx: ExpX| SpannedTyped::new(&place.span, &place.typ, expx);
-    let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, place)?;
+    let mut perms = PlacePermissions::default();
+    let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, place, &mut perms)?;
     let exps = match exps {
         Maybe::Never => Maybe::Never,
         Maybe::Some((e1, e2, obligations, wf)) => {
@@ -4539,6 +4540,53 @@ fn place_to_exp_pair(
         }
     };
     Ok((stms, exps))
+}
+
+/// The permissions used by the raw pointer dereferences in a place expression,
+/// in evaluation order (innermost first).
+/// See "freezing permissions" in place_preconditions.rs.
+#[derive(Default)]
+struct PlacePermissions {
+    /// The l-value of each permission, along with the permission place (for error messages)
+    perms: Vec<(Exp, Place)>,
+    /// `perms[..frozen]` were needed to look up the length of a slice, so they
+    /// must not be modified until the end of the place expression.
+    frozen: usize,
+    /// The span of the most recent slice-length lookup
+    frozen_span: Option<Span>,
+}
+
+impl PlacePermissions {
+    /// Check that the given statements (which run in the middle of the place expression)
+    /// don't modify any frozen permission.
+    fn check_not_modified(&self, stms: &Vec<Stm>) -> Result<(), VirErr> {
+        for (perm_loc, perm_place) in self.perms[..self.frozen].iter() {
+            for stm in stms.iter() {
+                if let Some(span) =
+                    crate::sst_vars::find_assignment_modifying_permission(stm, perm_loc)
+                {
+                    let mut err = error(
+                        &span,
+                        format!(
+                            "cannot modify the permission `{:}` here, since it was used to look up the length of a slice earlier in this place expression",
+                            crate::points_to::permission_place_to_friendly_string(perm_place)
+                        ),
+                    );
+                    if let Some(frozen_span) = &self.frozen_span {
+                        err = err.secondary_label(frozen_span, "slice length looked up here");
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Freeze all the permissions used so far
+    fn freeze_all(&mut self, span: &Span) {
+        self.frozen = self.perms.len();
+        self.frozen_span = Some(span.clone());
+    }
 }
 
 /// Returns:
@@ -4552,11 +4600,12 @@ fn place_to_exp_pair_rec(
     ctx: &Ctx,
     state: &mut State,
     place: &Place,
+    perms: &mut PlacePermissions,
 ) -> Result<(Vec<Stm>, Maybe<(Exp, Exp, Vec<Obligation>, Vec<Stm>)>), VirErr> {
     let mk_exp = |expx: ExpX| SpannedTyped::new(&place.span, &place.typ, expx);
     match &place.x {
         PlaceX::Field(field_opr, p) => {
-            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             let (e1, e2, mut obligations, mut wf) = unwrap_or_return_never!(exps, stms);
             if matches!(&p.x, PlaceX::UserDefinedTypInvariantObligation(..)) {
                 // the obligation `p` pushed last is about the datatype this field belongs to
@@ -4600,7 +4649,7 @@ fn place_to_exp_pair_rec(
             Ok((stms, Maybe::Some((e1, e2, obligations, wf))))
         }
         PlaceX::DerefMut(p) => {
-            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             let (e1, e2, obligations, wf) = unwrap_or_return_never!(exps, stms);
             let e1 = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e1));
             let e2 = mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, e2));
@@ -4629,17 +4678,18 @@ fn place_to_exp_pair_rec(
             let (mut stms, v) = expr_to_stm_opt(ctx, state, e)?;
             let _e = unwrap_or_return_never!(v, stms);
 
-            let (mut stms2, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (mut stms2, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             stms.append(&mut stms2);
 
             Ok((stms, exps))
         }
-        PlaceX::ModeUnwrap(p, _mode) => place_to_exp_pair_rec(ctx, state, p),
+        PlaceX::ModeUnwrap(p, _mode) => place_to_exp_pair_rec(ctx, state, p, perms),
         PlaceX::Index(p, idx, kind, bounds_check) => {
-            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             let (e1, e2, obligations, mut wf) = unwrap_or_return_never!(exps, stms);
 
             let (mut stms2, idx_v) = expr_to_stm_opt(ctx, state, idx)?;
+            perms.check_not_modified(&stms2)?;
             stms.append(&mut stms2);
             let idx_exp = to_exp_or_return_never!(idx_v, stms);
 
@@ -4651,6 +4701,7 @@ fn place_to_exp_pair_rec(
                     if kind.getting_len_requires_read() {
                         stms.extend(wf);
                         wf = vec![];
+                        perms.freeze_all(&p.span);
                     }
                     let (condition, msg) = crate::place_preconditions::sst_index_bound(
                         &place.span,
@@ -4677,14 +4728,14 @@ fn place_to_exp_pair_rec(
             Ok((stms, Maybe::Some((e_l, e_r, obligations, wf))))
         }
         PlaceX::UserDefinedTypInvariantObligation(p, fun) => {
-            let (stms, mut exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (stms, mut exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             if let Maybe::Some((_e1, e2, obligations, _wf)) = &mut exps {
                 obligations.push(Obligation { fun: fun.clone(), exp: e2.clone(), field: None });
             }
             Ok((stms, exps))
         }
         PlaceX::DerefRaw(p, permission_place) => {
-            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p)?;
+            let (mut stms, exps) = place_to_exp_pair_rec(ctx, state, p, perms)?;
             // We can ignore the l-value and all the obligations up to this point,
             // because the place containing the pointer will not be modified.
             let (_e1, e2, _obligations, mut wf) = unwrap_or_return_never!(exps, stms);
@@ -4703,13 +4754,17 @@ fn place_to_exp_pair_rec(
                 return Ok((stms, Maybe::Some((e_l, e_r, vec![], wf))));
             };
 
-            let (stms1, exps) = place_to_exp_pair_rec(ctx, state, permission_place)?;
+            let mut perm_perms = PlacePermissions::default();
+            let (stms1, exps) =
+                place_to_exp_pair_rec(ctx, state, permission_place, &mut perm_perms)?;
             let Maybe::Some((perm_l, perm_r, perm_obligations, perm_wf)) = exps else {
                 crate::internal_err!(place.span.clone(), "never-return DerefRaw permissions place");
             };
             if stms1.len() > 0 || perm_obligations.len() > 0 || perm_wf.len() > 0 {
                 crate::internal_err!(place.span.clone(), "complex DerefRaw permissions place");
             }
+
+            perms.perms.push((perm_l.clone(), permission_place.clone()));
 
             let value_l = crate::points_to::sst_get_contents(&perm_l);
             let value_r = crate::points_to::sst_get_contents(&perm_r);

@@ -64,9 +64,19 @@ For a union field, we want to check that the union is "in" the correct variant
 For a raw pointer, we check that the associated pointer permission object (`PointsTo`) has
 the right pointer and is in an initialized state.
 
-TODO(native_raw_ptrs): even though Rust will check that an access doesn't get invalidated
-by mutating the target place, it doesn't know about our permission objects, so we will have to check
-those ourselves.
+### Freezing permissions
+
+Even though Rust will check that a slice-length lookup doesn't get invalidated
+by mutating the target place, it doesn't know about our permission objects, so we have to check
+those ourselves. For example, in `(*a)[0][IDX2]` (where `*a` is a slice of arrays), the lookup of
+the length of `*a` checks that the permission for `a` is initialized. If `IDX2` were allowed to
+modify that permission (e.g., by de-initializing it), then the final access would read through
+a permission that is no longer valid, and we would never re-check it.
+
+Therefore, after each slice-length lookup, we "freeze" all the permissions used to perform
+that lookup until the end of the place expression: any later index expression in the same place
+expression that assigns to (or mutably borrows) a frozen permission is an error
+(see `PlacePermissions` in ast_to_sst.rs).
 
 ### How is the length computed?
 
