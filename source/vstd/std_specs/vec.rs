@@ -3,9 +3,9 @@ use super::iter::{FromIteratorSpecImpl, IteratorSpec};
 use verus_builtin::*;
 
 #[cfg(not(verus_verify_core))]
-use super::core::IndexSpec;
-#[cfg(not(verus_verify_core))]
 use super::super::slice::SliceIndexSpec;
+#[cfg(not(verus_verify_core))]
+use super::core::IndexSpec;
 use alloc::collections::TryReserveError;
 use alloc::vec::{IntoIter, Vec};
 use core::alloc::Allocator;

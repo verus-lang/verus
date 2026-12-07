@@ -122,7 +122,6 @@ pub exec fn slice_subrange<T, 'a>(slice: &'a [T], i: usize, j: usize) -> (out: &
 }
 
 } // verus!
-
 // rustlib's core defines its own SliceIndex specification.
 // The cfg is on the whole `verus!` block,
 // because `external_trait_extension` doesn't copy a trait's `cfg` to the traits it generates.
@@ -183,7 +182,6 @@ pub trait ExSliceIndex<T> where T: ?Sized {
 }
 
 } // verus!
-
 verus! {
 
 pub broadcast axiom fn axiom_slice_ext_equal<T>(a1: &[T], a2: &[T])
