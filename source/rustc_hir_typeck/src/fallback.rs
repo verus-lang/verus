@@ -527,7 +527,19 @@ fn compute_unsafe_infer_vars<'a, 'tcx>(
     }
 
     impl Visitor<'_> for UnsafeInferVarsVisitor<'_, '_> {
+        // verus: skip ghost code that hasn't been type-checked yet (see verus.rs)
+        fn visit_local(&mut self, local: &'_ hir::LetStmt<'_>) {
+            if !self.fcx.verus_is_unchecked_ghost(local.hir_id) {
+                hir::intravisit::walk_local(self, local);
+            }
+        }
+
         fn visit_expr(&mut self, ex: &'_ hir::Expr<'_>) {
+            // verus: skip ghost code that hasn't been type-checked yet (see verus.rs)
+            if self.fcx.verus_is_unchecked_ghost(ex.hir_id) {
+                return;
+            }
+
             let typeck_results = self.fcx.typeck_results.borrow();
 
             match ex.kind {

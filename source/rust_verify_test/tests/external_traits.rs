@@ -3,6 +3,114 @@
 mod common;
 use common::*;
 
+test_verify_crates! {
+    #[test] local_spec_impl_for_imported_external_impl [
+        "a" => code! {
+            use vstd::prelude::*;
+            pub trait T { fn f() -> bool; }
+            verus! { pub struct S; }
+            impl T for S { fn f() -> bool { true } }
+        },
+        "b" => verus_code! {
+            use a::{S, T};
+
+            #[verifier::external_trait_specification]
+            #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+            pub trait Ex {
+                type ExternalTraitSpecificationFor: T;
+                fn f() -> (r: bool) ensures r == Self::s();
+                spec fn s() -> bool;
+            }
+
+            // The extension is local even though the executable impl is imported.
+            impl TSpecImpl for S { open spec fn s() -> bool { true } }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "so the specifications in this impl are unverified assumptions")
+}
+
+test_verify_one_file! {
+    #[test] spec_impl_for_assume_specification_impl_requires_attr code! {
+        use vstd::prelude::*;
+        pub trait T {
+            fn f() -> bool;
+        }
+
+        verus! {
+        pub trait Obj {
+            fn value(&self) -> u8;
+        }
+        }
+
+        // dyn types are not auto-imported, so this impl is only declared via assume_specification
+        impl T for dyn Obj {
+            fn f() -> bool {
+                true
+            }
+        }
+
+        verus! {
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            fn f() -> (r: bool) ensures r == Self::s();
+            spec fn s() -> bool;
+        }
+
+        pub assume_specification[<dyn Obj as T>::f]() -> (r: bool)
+            ensures r;
+
+        impl TSpecImpl for dyn Obj {
+            open spec fn s() -> bool {
+                false
+            }
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "so the specifications in this impl are unverified assumptions")
+}
+
+test_verify_one_file! {
+    #[test] spec_impl_for_assume_specification_impl_with_attr code! {
+        use vstd::prelude::*;
+        pub trait T {
+            fn f() -> bool;
+        }
+
+        verus! {
+        pub trait Obj {
+            fn value(&self) -> u8;
+        }
+        }
+
+        // dyn types are not auto-imported, so this impl is only declared via assume_specification
+        impl T for dyn Obj {
+            fn f() -> bool {
+                true
+            }
+        }
+
+        verus! {
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            fn f() -> (r: bool) ensures r == Self::s();
+            spec fn s() -> bool;
+        }
+
+        pub assume_specification[<dyn Obj as T>::f]() -> (r: bool)
+            ensures r;
+
+        #[verifier::assume_external_impl]
+        impl TSpecImpl for dyn Obj {
+            open spec fn s() -> bool {
+                false
+            }
+        }
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] external_trait_supertrait_associated_type verus_code! {
         #[verifier::external]
@@ -468,7 +576,7 @@ test_verify_one_file_with_options! {
         pub trait ExIterator1 {
             type ExternalTraitSpecificationFor: core::iter::Iterator;
             type Item;
-            fn count(self) -> usize where Self: Sized;
+            fn max(self) -> Option<<Self as core::iter::Iterator>::Item> where Self: core::iter::Iterator, <Self as core::iter::Iterator>::Item: Ord, Self: Sized;
             #[verifier::impls_cannot_extend_spec]
             fn cmp<I>(self, other: I) -> core::cmp::Ordering where Self: core::iter::Iterator, I: core::iter::IntoIterator<Item = <Self as core::iter::Iterator>::Item>, <Self as core::iter::Iterator>::Item: Ord, Self: Sized;
         }
@@ -480,8 +588,8 @@ test_verify_one_file_with_options! {
             fn peekable(self) -> core::iter::Peekable<Self> where Self: Sized, Self: core::iter::Iterator requires false;
         }
 
-        fn test2<A: Iterator>(a: A) {
-            let x = a.count();
+        fn test2<A: Iterator>(a: A) where A::Item: Ord {
+            let x = a.max();
         }
 
         fn test3<A: Iterator>(a: A) {
@@ -690,6 +798,7 @@ test_verify_one_file! {
             fn f(&self, q: &Self, a: A, b: bool, x: Self::X) -> (r: usize)
                 ensures self.s(q, a, b, x)
                 ;
+            #[verifier::prophetic]
             spec fn s(&self, q: &Self, a: A, b: bool, x: Self::X) -> bool;
         }
 
@@ -701,6 +810,7 @@ test_verify_one_file! {
         }
 
         impl TSpecImpl<u8> for u32 {
+            #[verifier::prophetic]
             spec fn s(&self, q: &Self, a: u8, b: bool, x: u16) -> bool {
                 !call_ensures(Self::f, (self, q, a, b, x), 10)
             }
@@ -778,6 +888,7 @@ test_verify_one_file! {
         trait Ex {
             type ExternalTraitSpecificationFor: T;
         }
+        #[verifier::assume_external_impl]
         impl TSpecImpl for u32 {
         }
 
@@ -812,6 +923,7 @@ test_verify_one_file! {
         trait Ex {
             type ExternalTraitSpecificationFor: T;
         }
+        #[verifier::assume_external_impl]
         impl TSpecImpl for u32 {
         }
 
@@ -911,12 +1023,14 @@ test_verify_one_file! {
             spec fn s(&self) -> bool;
         }
 
+        #[verifier::assume_external_impl]
         impl<A> TSpecImpl<A> for A {
             spec fn s(&self) -> bool {
                 false
             }
         }
 
+        #[verifier::assume_external_impl]
         impl<A> TSpecImpl<A> for Ghost<A> {
             spec fn s(&self) -> bool {
                 false
@@ -1555,4 +1669,180 @@ test_verify_one_file_with_options! {
             fn bad(&self) { }
         }
     } => Err(err) => assert_any_vir_error_msg(err, "`#[verifier::assume_compatibility_with_trait_spec]` not allowed with `--no-cheating`")
+}
+
+test_verify_one_file! {
+    #[test] trait_extension_same_name_as_trait_method verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            fn f(&self) -> u8;
+            fn g(&self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait Ex {
+            type ExternalTraitSpecificationFor: T;
+            spec fn f(&self) -> bool;
+            fn g(&self) -> u8;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "spec function `f` in `external_trait_extension` has the same name as a member of trait `T`")
+}
+
+test_verify_one_file! {
+    #[test] trait_extension_same_name_as_separately_specified_method verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            fn m(&self) -> bool { true }
+            fn n(&self) -> bool { true }
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait Ex {
+            type ExternalTraitSpecificationFor: T;
+            spec fn m(&self) -> bool;
+            fn n(&self) -> (r: bool)
+                default_ensures r == self.m();
+        }
+
+        #[verifier::external_trait_specification]
+        pub trait Ex2 {
+            type ExternalTraitSpecificationFor: T;
+            fn m(&self) -> (r: bool)
+                default_ensures r;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "spec function `m` in `external_trait_extension` has the same name as a member of trait `T`")
+}
+
+test_verify_one_file! {
+    #[test] trait_extension_same_name_as_trait_const verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            const C: u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait Ex {
+            type ExternalTraitSpecificationFor: T;
+            spec fn C() -> bool;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "spec function `C` in `external_trait_extension` has the same name as a member of trait `T`")
+}
+
+test_verify_one_file! {
+    #[test] trait_extension_same_name_as_trait_type_ok verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            type X;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        pub trait Ex {
+            type ExternalTraitSpecificationFor: T;
+            type X;
+            #[allow(non_snake_case)]
+            spec fn X() -> bool;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] two_trait_extensions_same_trait verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            fn g(&self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec1 via TSpec1Impl)]
+        pub trait Ex1 {
+            type ExternalTraitSpecificationFor: T;
+            spec fn f(&self) -> bool;
+            fn g(&self) -> (r: u8)
+                ensures self.f() ==> r == 3;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec2 via TSpec2Impl)]
+        pub trait Ex2 {
+            type ExternalTraitSpecificationFor: T;
+            spec fn h(&self) -> bool;
+            open spec fn k(&self) -> bool { !self.h() }
+        }
+
+        struct S;
+        impl T for S {
+            fn g(&self) -> u8 { 3 }
+        }
+        impl TSpec1Impl for S {
+            open spec fn f(&self) -> bool { true }
+        }
+        impl TSpec2Impl for S {
+            open spec fn h(&self) -> bool { false }
+        }
+
+        struct R;
+        impl T for R {
+            fn g(&self) -> u8 { 3 }
+        }
+
+        // A: T implies A: TSpec1 and A: TSpec2
+        proof fn generic<A: T>(a: &A) -> (b: bool)
+            ensures b == (TSpec1::f(a) && TSpec2::k(a))
+        {
+            TSpec1::f(a) && TSpec2::k(a)
+        }
+
+        fn test(s: S, r: R) {
+            let x = s.g();
+            assert(x == 3);
+            proof {
+                let b = generic(&s);
+                assert(b);
+                let _ = generic(&r);
+            }
+            assert(TSpec2::k(&s));
+            assert(TSpec2::k(&r) == !TSpec2::h(&r));
+            assert(TSpec1::f(&r)); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] two_trait_extensions_same_trait_same_name verus_code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait T {
+            fn g(&self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec1 via TSpec1Impl)]
+        pub trait Ex1 {
+            type ExternalTraitSpecificationFor: T;
+            spec fn f(&self) -> bool;
+            fn g(&self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec2 via TSpec2Impl)]
+        pub trait Ex2 {
+            type ExternalTraitSpecificationFor: T;
+            spec fn f(&self) -> bool;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "spec function `f` is declared by more than one `external_trait_extension` for trait `test_crate::T`")
 }

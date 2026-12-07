@@ -132,7 +132,7 @@ test_verify_one_file_with_options! {
     #[test] test_loop_forever ["vstd"] => verus_code! {
         use vstd::prelude::*;
 
-        fn testfn() {
+        proof fn testfn() {
             let tracked f = proof_fn|y: u64|
                 requires y == 2
                 ensures false

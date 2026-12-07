@@ -714,7 +714,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             let ghost z = |t: u64| foo(t, y);
             *y_ref = 20;
@@ -727,7 +727,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             assert forall |t: u64| t > 0 implies foo(t, y) by { }
             *y_ref = 20;

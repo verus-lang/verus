@@ -1710,6 +1710,24 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] seq_to_sst_array_view_not_pruned_regression_3074 verus_code! {
+        use vstd::prelude::*;
+
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        spec fn mk(n: nat) -> Seq<int>
+            decreases n,
+        {
+            if n == 0 { Seq::empty() } else { mk((n - 1) as nat).push(n as int) }
+        }
+
+        proof fn test() {
+            assert(p(mk(4))) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
     #[test] inline_quant_shadows_outer_quant_var verus_code! {
         spec fn f(x: int) -> int { x }
 
@@ -1735,4 +1753,47 @@ test_verify_one_file! {
             assert(<Seq<u8> as MyLen>::len(Seq::<u8>::empty().push(1u8)) == 1) by (compute); // FAILS
         }
     } => Err(err) => assert_vir_error_msg(err, "which evaluates to false")
+}
+
+test_verify_one_file! {
+    #[test] str_literal_view_regression_3078 verus_code! {
+        use vstd::prelude::*;
+
+        // GitHub issue 3078: string literals used to stay symbolic, so `str::len`'s
+        // recursive spec over the literal's view unfolded forever
+        proof fn test() {
+            assert("abc".len() == 3) by (compute);
+            assert("héllo".len() == 6) by (compute);
+            assert("abc"@ =~= seq!['a', 'b', 'c']) by (compute_only);
+            assert("héllo"@[1] == 'é') by (compute_only);
+            assert(""@.len() == 0) by (compute_only);
+        }
+
+        proof fn bad() {
+            assert("abc".len() == 4) by (compute); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3078
+    #[test] depth_limit_on_symbolic_recursion verus_code! {
+        use vstd::prelude::*;
+
+        spec fn count(s: Seq<int>) -> int
+            decreases s.len(),
+        {
+            if s.len() == 0 { 0 } else { count(s.drop_first()) + 1 }
+        }
+
+        uninterp spec fn p(x: int) -> bool;
+
+        proof fn test(s: Seq<int>) {
+            // `s` is symbolic, so `count` unfolds until the interpreter's limit
+            assert(p(count(s))) by (compute);
+        }
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].rendered.contains("`assert_by_compute` exceeded maximum recursion depth"));
+    }
 }

@@ -325,6 +325,7 @@ pub(crate) enum OpenInvariantBlockItem {
 #[derive(PartialEq, Eq, Debug, Clone, Copy, Hash)]
 pub(crate) enum OpenAtomicUpdateItem {
     TryOpenAtomicUpdateBegin,
+    BindLifetimeInternal,
     TryOpenAtomicUpdateEnd,
 }
 
@@ -682,6 +683,7 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
         ("verus::vstd::invariant::open_invariant_end",          VerusItem::OpenInvariantBlock(OpenInvariantBlockItem::OpenInvariantEnd)),
 
         ("verus::vstd::atomic::try_open_atomic_update_begin",   VerusItem::OpenAtomicUpdate(OpenAtomicUpdateItem::TryOpenAtomicUpdateBegin)),
+        ("verus::vstd::atomic::bind_lifetime_internal",         VerusItem::OpenAtomicUpdate(OpenAtomicUpdateItem::BindLifetimeInternal)),
         ("verus::vstd::atomic::try_open_atomic_update_end",     VerusItem::OpenAtomicUpdate(OpenAtomicUpdateItem::TryOpenAtomicUpdateEnd)),
 
         ("verus::vstd::seq::Seq::empty",       VerusItem::Vstd(VstdItem::SeqFn(vir::interpreter::SeqFn::Empty   ), Some(Arc::new("seq::Seq::empty"      .to_owned())))),
@@ -931,6 +933,7 @@ pub(crate) enum RustItem {
     SliceSealed,
     Vec,
     Thin,
+    IntrinsicDiscriminantValue,
 }
 
 fn get_rust_int_intrinsic<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option<RustIntIntrinsicItem> {
@@ -1103,6 +1106,9 @@ pub(crate) fn get_rust_item_str(rust_path: Option<&str>) -> Option<RustItem> {
     }
     if rust_path == Some("core::any::Any") {
         return Some(RustItem::Any);
+    }
+    if rust_path == Some("core::intrinsics::discriminant_value") {
+        return Some(RustItem::IntrinsicDiscriminantValue);
     }
 
     None
