@@ -130,10 +130,9 @@ the rest are for later.
    For each one still built, add the spec in rustlib (verify it, or mark it `#[verus::trusted]`) and gate vstd's.
    Already gated during the Rust 1.100 update: `std_specs::{nonzero, bits, char, ptr}` (whole modules)
    and the `core::cmp::{min, max, min_by, max_by, min_by_key, max_by_key}` specs in `std_specs/cmp.rs`.
-   Gating `nonzero` broke `core_special_setup.rs`'s `test_is_core`:
-   `iter.rs`'s `advance_by` / `advance_back_by` specs use `NonZero`'s `View` (`e@`),
-   which only rustlib provides under `verus_verify_core`.
-   The test needs a `View for NonZero` (like its `Tracked` `Deref` impls), or the specs need another way to say it.
+   `core_special_setup.rs`'s `test_is_core` stands in for rustlib by declaring what the gating removes
+   (`Option`, `Result`, `Deref` / `DerefMut`, `ZeroablePrimitive`, `NonZero` and its `View`, `Tracked`'s `Deref` impls);
+   gating more of vstd may require adding more there.
 20. **Fill the gaps left by the vstd specs gated out under `verus_verify_core`** (compared 2026-12-03, rustlib `update-1.100.0`).
     Nothing in rustlib contradicts vstd, but many gated vstd specs have no rustlib replacement,
     usually because the function is outside `verus!` in rustlib, so verified code can't call it.

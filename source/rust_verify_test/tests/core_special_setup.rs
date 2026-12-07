@@ -78,6 +78,40 @@ test_verify_one_file_with_options! {
             #[verifier::reject_recursive_types_in_ground_variants(E)]
             pub struct ExResult<T, E>(core::result::Result<T, E>);
 
+            // In --is-core mode, vstd leaves the Deref traits' specs to core.
+            #[verifier::external_trait_specification]
+            pub trait ExDeref: core::marker::PointeeSized {
+                type ExternalTraitSpecificationFor: core::ops::Deref;
+
+                type Target: ?Sized;
+
+                fn deref(&self) -> &Self::Target;
+            }
+
+            #[verifier::external_trait_specification]
+            pub trait ExDerefMut: core::ops::Deref + core::marker::PointeeSized {
+                type ExternalTraitSpecificationFor: core::ops::DerefMut;
+
+                fn deref_mut(&mut self) -> &mut Self::Target;
+            }
+
+            // In --is-core mode, vstd leaves NonZero's specs and View impl to core.
+            #[verifier::external_trait_specification]
+            pub trait ExZeroablePrimitive: Sized + Copy {
+                type ExternalTraitSpecificationFor: core::num::ZeroablePrimitive;
+            }
+
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExNonZero<T: core::num::ZeroablePrimitive>(core::num::NonZero<T>);
+
+            impl<T: core::num::ZeroablePrimitive> View for core::num::NonZero<T> {
+                type V = T;
+
+                uninterp spec fn view(&self) -> Self::V;
+            }
+
             #[verifier::inline]
             pub open spec fn spec_unwrap<T>(option: Option<T>) -> T
                 recommends
