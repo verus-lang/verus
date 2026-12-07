@@ -77,3 +77,28 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // `with_capacity` and `reserve` panic if the new capacity exceeds `isize::MAX` bytes
+    #[test] vec_capacity_preconditions verus_code! {
+        use vstd::prelude::*;
+        fn ok(n: usize, v: &mut Vec<u64>)
+            requires n < 1000, old(v)@.len() < 1000,
+        {
+            let w: Vec<u64> = Vec::with_capacity(n);
+            v.reserve(n);
+            let z: Vec<()> = Vec::with_capacity(usize::MAX);
+        }
+        fn make(n: usize) -> Vec<u8> {
+            Vec::with_capacity(n) // FAILS
+        }
+        fn grow(v: &mut Vec<u8>, n: usize) {
+            v.reserve(n); // FAILS
+        }
+        fn grow_wide(v: &mut Vec<u64>, n: usize)
+            requires n <= isize::MAX,
+        {
+            v.reserve(n); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
