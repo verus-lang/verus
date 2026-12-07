@@ -342,3 +342,22 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "invalid trigger attribute: to provide a trigger expression, use the `#![trigger <expr>]` attribute")
 }
+
+test_verify_one_file! {
+    // Calls of user functions named `assert`, `assume` and `exists` were parsed as Verus syntax
+    #[test] user_functions_named_like_verus_syntax verus_code! {
+        fn assert<T: Send>() {}
+        fn assume<T>() {}
+        fn exists(x: u8) -> (r: bool)
+            ensures r == (x == 3)
+        {
+            x == 3
+        }
+        fn uses() {
+            assert::<u8>();
+            assume::<u8>();
+            let b = exists(3);
+            assert(b);
+        }
+    } => Ok(())
+}
