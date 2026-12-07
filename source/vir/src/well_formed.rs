@@ -1,9 +1,10 @@
 #![allow(clippy::unnecessary_map_on_constructor)]
 use crate::ast::{
     BodyVisibility, CallTarget, CallTargetKind, Constant, Datatype, DatatypeTransparency, Dt, Expr,
-    ExprX, FieldOpr, Fun, Function, FunctionKind, FunctionStub, Krate, MaskSpec, Mode, MultiOp,
-    Opaqueness, Path, Pattern, PatternX, Place, PlaceX, Stmt, StmtX, Trait, Typ, TypDecoration,
-    TypX, UnaryOp, UnaryOpr, UnwindSpec, VirErr, VirErrAs, Visibility,
+    ExprX, FieldOpr, Fun, Function, FunctionKind, FunctionStub, GenericBoundX, GenericBounds,
+    Krate, MaskSpec, Mode, MultiOp, Opaqueness, Path, Pattern, PatternX, Place, PlaceX, Stmt,
+    StmtX, Trait, Typ, TypDecoration, TypX, UnaryOp, UnaryOpr, UnwindSpec, VirErr, VirErrAs,
+    Visibility,
 };
 use crate::ast_util::{
     ast_expr_get_proof_note, dt_as_friendly_rust_name, fun_as_friendly_rust_name, get_field_or_err,
@@ -413,6 +414,26 @@ fn check_path_and_get_function<'a>(
     }
 
     Ok(f)
+}
+
+/// The types in generic bounds (`T: Store<S>` for an `S` that Verus ignores)
+fn check_generic_bounds(
+    ctxt: &Ctxt,
+    bounds: &GenericBounds,
+    span: &Span,
+    emit: &mut EmitErrorState,
+) -> Result<(), VirErr> {
+    for bound in bounds.iter() {
+        let typs: Vec<&Typ> = match &**bound {
+            GenericBoundX::Trait(_, ts) => ts.iter().collect(),
+            GenericBoundX::TypEquality(_, ts, _, t) => ts.iter().chain([t]).collect(),
+            GenericBoundX::ConstTyp(t1, t2) => vec![t1, t2],
+        };
+        for typ in typs {
+            check_typ(ctxt, typ, span, emit)?;
+        }
+    }
+    Ok(())
 }
 
 fn check_datatype_access(
@@ -1327,6 +1348,7 @@ fn check_function_inner(
 
     let outer_ret_name = user_local_name(&function.x.outer_ret.x.name);
     let inner_ret_name = user_local_name(&function.x.inner_ret.x.name);
+    check_generic_bounds(&ctxt, &function.x.typ_bounds, &function.span, emit)?;
     for p in function.x.params.iter() {
         check_typ(&ctxt, &p.x.typ, &p.span, emit)?;
         let param_name = user_local_name(&p.x.name);
@@ -1861,6 +1883,7 @@ fn check_function_inner(
 }
 
 fn check_datatype(ctxt: &Ctxt, dt: &Datatype, emit: &mut EmitErrorState) -> Result<(), VirErr> {
+    check_generic_bounds(ctxt, &dt.x.typ_bounds, &dt.span, emit)?;
     for variant in dt.x.variants.iter() {
         for field in variant.fields.iter() {
             let typ = &field.a.0;
@@ -2377,12 +2400,32 @@ fn check_all_but_functions(
                 errors.push(e);
             }
         }
+        if let Err(e) = check_generic_bounds(&ctxt, &tr_impl.x.typ_bounds, &tr_impl.span, &mut emit)
+        {
+            errors.push(e);
+        }
+    }
+    for tr in krate.traits.iter() {
+        for bounds in [&tr.x.typ_bounds, &tr.x.assoc_typs_bounds] {
+            if let Err(e) = check_generic_bounds(&ctxt, bounds, &tr.span, &mut emit) {
+                errors.push(e);
+            }
+        }
+    }
+    for opaque in krate.opaque_types.iter() {
+        if let Err(e) = check_generic_bounds(&ctxt, &opaque.x.typ_bounds, &opaque.span, &mut emit) {
+            errors.push(e);
+        }
     }
     for assoc_type_impl in krate.assoc_type_impls.iter() {
         for typ in assoc_type_impl.x.trait_typ_args.iter() {
             if let Err(e) = check_typ(&ctxt, typ, &assoc_type_impl.span, &mut emit) {
                 errors.push(e);
             }
+        }
+        let bounds = &assoc_type_impl.x.typ_bounds;
+        if let Err(e) = check_generic_bounds(&ctxt, bounds, &assoc_type_impl.span, &mut emit) {
+            errors.push(e);
         }
         if let Err(e) = check_typ(&ctxt, &assoc_type_impl.x.typ, &assoc_type_impl.span, &mut emit) {
             errors.push(e);
