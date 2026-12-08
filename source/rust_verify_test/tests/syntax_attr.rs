@@ -527,7 +527,10 @@ test_verify_one_file! {
             test_mut_tracked(0); // FAILS
         }
     } => Err(e) => {
-        assert!(e.errors[0].rendered.contains("with"));
+        assert_vir_error_msg(
+            e.clone(),
+            "Use `proof_with!(...)` before this call to pass the ghost arguments",
+        );
         assert_one_fails(e)
     }
 }
