@@ -516,7 +516,7 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 panic!("array length operation not allowed in `bit_vector` proofs")
             }
             UnaryOp::PointsToContents => {
-                panic!("ArrayLength operation not allowed in bitvector query")
+                panic!("PointsToContents operation not allowed in bitvector query")
             }
         },
         ExpX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), exp) => {

@@ -4463,7 +4463,7 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
         let PatternX::Var(binding) = &vir_pattern.x else {
             return err_span(
                 pattern.span,
-                "the #[verifier::permissions] attribute cannot apply to let-decl with nontrivial patterns",
+                "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns",
             );
         };
         let mut r = bctx.permission_vars.borrow_mut();

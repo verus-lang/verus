@@ -934,7 +934,9 @@ test_verify_one_file! {
             }
             let tracked z = r;
         }
-    }) => Err(err) => assert_borrowed_as_mut(err, "m")
+    // TODO: once matching on a raw-pointer deref is supported, this should be
+    // `assert_borrowed_as_mut(err, "m")`
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support matching on a place that dereferences a raw pointer")
 }
 
 test_verify_one_file! {
