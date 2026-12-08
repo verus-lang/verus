@@ -1927,8 +1927,8 @@ fn ok_to_assign_exec_place_in_erased_code(ctxt: &Ctxt, place: &Place, typ: &Typ)
             PlaceX::DerefRaw(_, None) => {
                 break;
             }
-            PlaceX::DerefRaw(_, Some(perm_place)) => {
-                place = perm_place;
+            PlaceX::DerefRaw(_, Some(_perm_place)) => {
+                break;
             }
         }
     }
