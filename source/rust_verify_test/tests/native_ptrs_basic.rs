@@ -173,7 +173,7 @@ test_verify_one_file! {
                 let r = *a;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "the permission (`m`) used for this raw ptr operation must be a tracked place (local variable `m` is ghost mode)")
+    } => Err(err) => assert_vir_error_msg(err, "the permission (`m`) used for this raw pointer operation must be a tracked place (local variable `m` is ghost mode)")
 }
 
 test_verify_one_file! {
@@ -192,7 +192,7 @@ test_verify_one_file! {
                 let r = *a;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "the permission (`m.0`) used for this raw ptr operation must be a tracked place (local variable `m` is ghost mode)")
+    } => Err(err) => assert_vir_error_msg(err, "the permission (`m.0`) used for this raw pointer operation must be a tracked place (local variable `m` is ghost mode)")
 }
 
 test_verify_one_file! {
@@ -1293,4 +1293,206 @@ test_verify_one_file! {
             let Tracked(m) = m;
         }
     }) => Err(err) => assert_vir_error_msg(err, "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns")
+}
+
+// Raw-pointer derefs can't be mutated or mutably borrowed from ghost code, even when the
+// pointee type is a ZST or tracked-only (the cases `ok_to_assign_exec_place_in_erased_code`
+// would accept): the raw deref itself is rejected first.
+
+test_verify_one_file! {
+    #[test] proof_assign_raw_deref_exec_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut u64, Tracked(m): Tracked<PointsTo<u64>>, Tracked(t): Tracked<u64>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { *a = t; }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] proof_assign_raw_deref_zst code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut Ghost<u64>, Tracked(m): Tracked<PointsTo<Ghost<u64>>>, Tracked(t): Tracked<Ghost<u64>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { *a = t; }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] proof_assign_raw_deref_tracked_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut TS, Tracked(m): Tracked<PointsTo<TS>>, Tracked(t): Tracked<TS>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { *a = t; }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] proof_assign_raw_deref_field_zst code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut GhostPair, Tracked(m): Tracked<PointsTo<GhostPair>>, Tracked(t): Tracked<Ghost<u64>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { (*a).g = Ghost(5); }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] tracked_swap_raw_deref_exec_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut u64, Tracked(m): Tracked<PointsTo<u64>>, Tracked(t): Tracked<u64>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { vstd::modes::tracked_swap(&mut *a, &mut t); }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] tracked_swap_raw_deref_zst code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut Ghost<u64>, Tracked(m): Tracked<PointsTo<Ghost<u64>>>, Tracked(t): Tracked<Ghost<u64>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { vstd::modes::tracked_swap(&mut *a, &mut t); }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] tracked_swap_raw_deref_tracked_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut TS, Tracked(m): Tracked<PointsTo<TS>>, Tracked(t): Tracked<TS>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                proof { vstd::modes::tracked_swap(&mut *a, &mut t); }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] tracked_mut_borrow_raw_deref_exec_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut u64, Tracked(m): Tracked<PointsTo<u64>>, Tracked(t): Tracked<u64>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                let tracked r = &mut *a;
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
+}
+
+test_verify_one_file! {
+    #[test] tracked_mut_borrow_raw_deref_tracked_typ code(verus_code_str! {
+        tracked struct TS { }
+
+        struct GhostPair {
+            a: u64,
+            g: Ghost<u64>,
+        }
+
+        fn test(a: *mut TS, Tracked(m): Tracked<PointsTo<TS>>, Tracked(t): Tracked<TS>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+            let tracked mut t = t;
+            unsafe {
+                let tracked r = &mut *a;
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "to dereference a pointer, it must be exec mode")
 }
