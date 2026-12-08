@@ -937,3 +937,84 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+// Overwriting the physical pointer (not the permission) after the slice-length lookup:
+// Rust's fake borrows for the bounds check reject this
+test_verify_one_file! {
+    #[test] slice_len_lookup_physical_pointer_frozen_by_rust verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut Box<[[u64; 2]]>,
+            b: *mut Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<Box<[[u64; 2]]>>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+        {
+            let mut a = a;
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                let x = (**a)[0][{ a = b; 0 }];
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot assign `a` in indexing expression")
+}
+
+// Before the lookup, overwriting the pointer is allowed; the lookup then checks the new pointer
+test_verify_one_file! {
+    #[test] physical_pointer_overwritten_before_slice_len_lookup verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut Box<[[u64; 2]]>,
+            b: *mut Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<Box<[[u64; 2]]>>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+        {
+            let mut a = a;
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                let x = (**a)[{ a = b; 0 }][0];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "possible memory safety violation: unable to prove the pointer agrees with the given `PointsTo`")
+}
+
+// If the pointer is stored in another permission's contents, Rust can't freeze it, so we do
+test_verify_one_file! {
+    #[test] slice_len_lookup_freezes_pointer_in_permission verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        struct Node { next: *mut [[u64; 2]] }
+
+        fn test(
+            a: *mut Node,
+            c: *mut [[u64; 2]],
+            Tracked(m1): Tracked<&mut PointsTo<Node>>,
+            Tracked(m2): Tracked<&PointsTo<[[u64; 2]]>>,
+        )
+            requires
+                old(m1).is_init(), old(m1).ptr() == a,
+                m2.is_init(), m2.ptr() == points_to_contents(*old(m1)).next,
+                points_to_contents(*m2)@.len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a.next")]
+            let tracked m2 = m2;
+            unsafe {
+                let x = (*(*a).next)[0][{ (*a).next = c; 0 }];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
+}
