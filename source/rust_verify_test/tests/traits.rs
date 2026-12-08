@@ -5437,3 +5437,50 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file_with_options! {
+    // https://github.com/verus-lang/verus/issues/3630
+    #[test] trait_method_impl_trait_param ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn m(self, f: impl Copy);
+
+            fn call<R>(&self, f: impl FnOnce() -> R) -> (r: R)
+                requires f.requires(())
+                ensures f.ensures((), r);
+
+            fn sized(self, x: impl Copy) where Self: Sized;
+        }
+        struct S {}
+        impl T for S {
+            fn m(self, f: impl Copy) {}
+
+            fn call<R>(&self, f: impl FnOnce() -> R) -> (r: R) {
+                f()
+            }
+
+            fn sized(self, x: impl Copy) {}
+        }
+        fn test(s: S) {
+            let r = s.call(|| -> (r: u8) ensures r == 7 { 7 });
+            assert(r == 7);
+            s.m(3u8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_method_impl_trait_param_spec_checked ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn call<R>(&self, f: impl FnOnce() -> R) -> (r: R)
+                ensures f.ensures((), r);
+        }
+        struct S {}
+        impl T for S {
+            fn call<R>(&self, f: impl FnOnce() -> R) -> (r: R) {
+                f() // FAILS
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
