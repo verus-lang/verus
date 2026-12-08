@@ -539,6 +539,21 @@ fn check_one_expr(
 ) -> Result<(), VirErr> {
     check_typ(ctxt, &expr.typ, &expr.span, emit)?;
     match &expr.x {
+        ExprX::Match(place, _, _) if crate::ast_util::place_has_deref_raw(place) => {
+            return Err(error(
+                &place.span,
+                "Verus does not currently support matching on a place that dereferences a raw pointer",
+            ));
+        }
+        ExprX::Ctor(_, _, _, Some(tail)) if crate::ast_util::place_has_deref_raw(&tail.place) => {
+            return Err(error(
+                &tail.place.span,
+                "Verus does not currently support a struct update (`..`) from a place that dereferences a raw pointer",
+            ));
+        }
+        _ => {}
+    }
+    match &expr.x {
         ExprX::ConstVar(x, _) => {
             check_function_access(ctxt, x, disallow_private_access, &expr.span, emit)?;
         }
@@ -940,7 +955,19 @@ fn check_one_expr(
 
 fn check_one_stmt(_ctxt: &Ctxt, stmt: &Stmt) -> Result<(), VirErr> {
     match &stmt.x {
-        StmtX::Decl { pattern, .. } => {
+        StmtX::Decl { pattern, init, .. } => {
+            let is_simple_by_value = matches!(
+                &pattern.x,
+                PatternX::Var(crate::ast::PatternBinding { by_ref: crate::ast::ByRef::No, .. })
+            );
+            if let Some(init) = init {
+                if !is_simple_by_value && crate::ast_util::place_has_deref_raw(init) {
+                    return Err(error(
+                        &init.span,
+                        "Verus does not currently support a `let` pattern on a place that dereferences a raw pointer",
+                    ));
+                }
+            }
             let has_ref_mut_binding = crate::patterns::pattern_find_mut_binding(&pattern);
             if let Some(span) = has_ref_mut_binding {
                 let has_or = crate::patterns::pattern_has_or(&pattern);

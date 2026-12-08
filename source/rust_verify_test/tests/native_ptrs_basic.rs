@@ -1141,3 +1141,129 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+// Matching on / struct-updating from a raw-pointer deref place is not supported
+
+test_verify_one_file! {
+    #[test] match_on_raw_deref_not_supported code(verus_code_str! {
+        fn test(a: *mut Option<u64>, Tracked(m): Tracked<PointsTo<Option<u64>>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                match *a {
+                    Some(x) => { }
+                    None => { }
+                }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support matching on a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] match_on_raw_deref_field_not_supported code(verus_code_str! {
+        fn test(a: *mut Pair, Tracked(m): Tracked<PointsTo<Pair>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                match (*a).a {
+                    0 => { }
+                    _ => { }
+                }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support matching on a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] if_let_on_raw_deref_not_supported code(verus_code_str! {
+        fn test(a: *mut Option<u64>, Tracked(m): Tracked<PointsTo<Option<u64>>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                if let Some(x) = *a { }
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support matching on a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] let_destructure_raw_deref_not_supported code(verus_code_str! {
+        fn test(a: *mut Pair, Tracked(m): Tracked<PointsTo<Pair>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                let Pair { a: x, b: y } = *a;
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support a `let` pattern on a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] let_ref_binding_raw_deref_not_supported code(verus_code_str! {
+        fn test(a: *mut u64, Tracked(m): Tracked<PointsTo<u64>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                let ref x = *a;
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support a `let` pattern on a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] ctor_update_tail_raw_deref_not_supported code(verus_code_str! {
+        fn test(a: *mut Pair, Tracked(m): Tracked<PointsTo<Pair>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                let p = Pair { a: 5, ..*a };
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support a struct update (`..`) from a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] ctor_update_tail_raw_deref_field_not_supported code(verus_code_str! {
+        struct Outer {
+            p: Pair,
+        }
+
+        fn test(a: *mut Outer, Tracked(m): Tracked<PointsTo<Outer>>)
+            requires m.is_init(), m.ptr() == a,
+        {
+            #[verifier::permission("a")]
+            let tracked mut m = m;
+
+            unsafe {
+                let p = Pair { a: 5, ..(*a).p };
+            }
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "Verus does not currently support a struct update (`..`) from a place that dereferences a raw pointer")
+}
+
+test_verify_one_file! {
+    #[test] permission_attr_nontrivial_pattern code(verus_code_str! {
+        fn test(a: *mut u8) {
+            #[verifier::permission("a")]
+            let (x, y) = (1u8, 2u8);
+        }
+    }) => Err(err) => assert_vir_error_msg(err, "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns")
+}

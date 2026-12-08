@@ -1601,6 +1601,20 @@ pub fn place_has_deref_mut_or_raw(p: &Place) -> bool {
     }
 }
 
+pub fn place_has_deref_raw(p: &Place) -> bool {
+    match &p.x {
+        PlaceX::Local(_) => false,
+        PlaceX::DerefMut(p) => place_has_deref_raw(p),
+        PlaceX::Field(_opr, p) => place_has_deref_raw(p),
+        PlaceX::Temporary(_) => false,
+        PlaceX::ModeUnwrap(p, _) => place_has_deref_raw(p),
+        PlaceX::WithExpr(_e, p) => place_has_deref_raw(p),
+        PlaceX::Index(p, _idx, _k, _needs_bounds_check) => place_has_deref_raw(p),
+        PlaceX::UserDefinedTypInvariantObligation(p, _) => place_has_deref_raw(p),
+        PlaceX::DerefRaw(_p, _) => true,
+    }
+}
+
 pub fn place_to_friendly_string(p: &Place) -> String {
     place_to_friendly_string_rec(p, false)
 }
