@@ -2453,3 +2453,132 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] decreases_measure_types verus_code! {
+        trait Tr { type A; }
+
+        trait Cursor: Sized {
+            spec fn has_child(&self) -> bool;
+            spec fn child(&self) -> Self;
+            proof fn child_smaller(&self)
+                requires self.has_child()
+                ensures decreases_to!(self => self.child());
+        }
+
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        struct Abs<T>(T);
+
+        proof fn typ_param<T>(x: T, y: T, go: bool)
+            requires go ==> decreases_to!(x => y),
+            decreases x
+        {
+            if go { typ_param(y, y, false); }
+        }
+
+        proof fn projection<T: Tr>(x: T::A, y: T::A, go: bool)
+            requires go ==> decreases_to!(x => y),
+            decreases x
+        {
+            if go { projection::<T>(y, y, false); }
+        }
+
+        proof fn array<const N: usize>(x: [u8; N], y: [u8; N], go: bool)
+            requires go ==> decreases_to!(x => y),
+            decreases x
+        {
+            if go { array(y, y, false); }
+        }
+
+        proof fn slice(x: &[u8], y: &[u8], go: bool)
+            requires go ==> decreases_to!(x => y),
+            decreases x
+        {
+            if go { slice(y, y, false); }
+        }
+
+        proof fn trait_ensures<T: Cursor>(c: T)
+            decreases c
+        {
+            if c.has_child() {
+                c.child_smaller();
+                trait_ensures(c.child());
+            }
+        }
+
+        fn typ_param_loop<T>(Ghost(x): Ghost<T>, Ghost(y): Ghost<T>)
+            requires decreases_to!(x => y)
+        {
+            let ghost mut cur = x;
+            let mut first = true;
+            while first
+                invariant
+                    decreases_to!(x => y),
+                    first ==> cur == x,
+                decreases cur
+            {
+                proof { cur = y; }
+                first = false;
+            }
+        }
+
+        // Loop measures are checked after poly.rs, where Abs<T> is Boxed
+        fn boxed_loop<T>(Ghost(x): Ghost<Abs<T>>, Ghost(y): Ghost<Abs<T>>)
+            requires decreases_to!(x => y)
+        {
+            let ghost mut cur = x;
+            let mut first = true;
+            while first
+                invariant
+                    decreases_to!(x => y),
+                    first ==> cur == x,
+                decreases cur
+            {
+                proof { cur = y; }
+                first = false;
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] decreases_measure_types_fail verus_code! {
+        proof fn typ_param<T>(x: T, y: T, go: bool)
+            decreases x
+        {
+            if go { typ_param(y, y, false); } // FAILS
+        }
+
+        fn typ_param_loop<T>(Ghost(x): Ghost<T>, Ghost(y): Ghost<T>) {
+            let ghost mut cur = x;
+            let mut first = true;
+            while first // FAILS
+                decreases cur
+            {
+                proof { cur = y; }
+                first = false;
+            }
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] decreases_generic_instantiate_int verus_code! {
+        proof fn f<T>(x: T, n: int)
+            decreases x
+        {
+            if n > 0 { f::<int>(n - 1, n - 1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "must have compatible types")
+}
+
+test_verify_one_file! {
+    #[test] decreases_unsupported_type verus_code! {
+        proof fn f(b: bool)
+            decreases b
+        {
+            if b { f(false); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`decreases` does not support type bool")
+}
