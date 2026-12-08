@@ -4560,7 +4560,6 @@ struct PlaceExps {
 /// Tracks the locations that the well-formedness of the slice-length lookups in a place
 /// expression depends on, so that we can check they don't get modified before the end of the
 /// place expression. See "Freezing permissions" in place_preconditions.rs.
-#[derive(Default)]
 struct PlacePermissions {
     /// For each raw pointer dereference so far (innermost first): a location that
     /// the dereference depends on, along with the permission place (for error messages).
@@ -4573,11 +4572,15 @@ struct PlacePermissions {
     stacked: Vec<(Exp, Place)>,
     /// Locations which must not be modified until the end of the place expression,
     /// along with the permission place, and the span of the slice-length lookup that
-    /// required it.
+    /// required it. This is a snapshot of `stacked` at the most recent lookup.
     frozen: Vec<(Exp, Place, Span)>,
 }
 
 impl PlacePermissions {
+    fn empty() -> Self {
+        PlacePermissions { stacked: vec![], frozen: vec![] }
+    }
+
     /// Apply a projection: the l-value of the place expression is now `e_l`
     fn stack(&mut self, e_l: &Exp) {
         if let Some((loc, _)) = self.stacked.last_mut() {
@@ -4588,9 +4591,16 @@ impl PlacePermissions {
     /// Freeze all the locations needed so far (the current l-value is about to be used
     /// for a slice-length lookup)
     fn freeze_all(&mut self, lookup_span: &Span) {
-        for (loc, perm_place) in self.stacked.iter() {
-            self.frozen.push((loc.clone(), perm_place.clone(), lookup_span.clone()));
-        }
+        // We can replace the previous snapshot rather than adding to it:
+        // since `stacked` only ever grows, or stacks more projections on its last location,
+        // each location in the previous snapshot is a prefix of the corresponding location
+        // in the new one. Freezing a location also freezes all its prefixes
+        // (see `find_assignment_invalidating_frozen`), so the new snapshot subsumes the old one.
+        self.frozen = self
+            .stacked
+            .iter()
+            .map(|(loc, perm_place)| (loc.clone(), perm_place.clone(), lookup_span.clone()))
+            .collect();
     }
 
     /// Check that the given statements (which run in the middle of the place expression)
@@ -4682,7 +4692,7 @@ fn place_to_exp_pair_rec(
             let e_l = mk_exp(ExpX::VarLoc(unique_id.clone()));
             let e_r = mk_exp(ExpX::Var(unique_id));
             let e_r = mk_exp(ExpX::Unary(UnaryOp::MustBeFinalized, e_r));
-            let perms = PlacePermissions::default();
+            let perms = PlacePermissions::empty();
             Ok((
                 vec![],
                 Maybe::Some(PlaceExps { e_l, e_r, obligations: vec![], wf: vec![], perms }),
@@ -4697,7 +4707,7 @@ fn place_to_exp_pair_rec(
             stms.push(init_var(&exp.span, &temp_id, &exp));
 
             let e_l = mk_exp(ExpX::VarLoc(temp_id.clone()));
-            let perms = PlacePermissions::default();
+            let perms = PlacePermissions::empty();
             let exps = PlaceExps { e_l, e_r: temp_var, obligations: vec![], wf: vec![], perms };
             Ok((stms, Maybe::Some(exps)))
         }
