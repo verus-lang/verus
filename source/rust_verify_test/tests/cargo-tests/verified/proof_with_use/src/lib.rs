@@ -3,6 +3,15 @@
 use proof_with_lib::{Counter, Doubler, Shadowed, Twice, negate};
 use vstd::prelude::*;
 
+// The function, its ghost specification, and this caller belong to three different crates.
+#[verus_spec]
+pub fn call_external_function() {
+    use external_api::negate;
+    proof_with! { Ghost(false) }
+    let r = negate(true);
+    proof! { assert(r == false); }
+}
+
 // `proof_with!` redirects a cross-crate free-function call to the exported counterpart.
 #[verus_spec(
     with Tracked(t): Tracked<u8>

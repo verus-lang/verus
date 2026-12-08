@@ -3,6 +3,14 @@
 mod common;
 use common::*;
 
+fn assert_missing_proof_with_fails(err: TestErr) {
+    assert_vir_error_msg(
+        err.clone(),
+        "Use `proof_with!(...)` before this call to pass the ghost arguments",
+    );
+    assert_one_fails(err);
+}
+
 // Tests for `#[verus_spec(with ..)]`: extra ghost/tracked inputs and outputs.
 //
 // A call site written as `proof_with!{..} f(..)` is redirected to the verified
@@ -348,6 +356,27 @@ test_verify_one_file! {
 
 // ---- type, mode and lifetime checking is done by rustc ----
 
+// An external function whose `assume_specification` adds a `Tracked` input equal to `x`.
+
+const EXTERNAL_FN_NEGATE_BOOL: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verifier::external]
+    fn negate_bool(b: bool, x: u8) -> bool {
+        !b
+    }
+
+    #[verifier::external_fn_specification]
+    #[verus_spec(ret =>
+        with Tracked(extra): Tracked<u8>
+        requires x == extra,
+        ensures ret == !b,
+    )]
+    fn negate_bool_spec(b: bool, x: u8) -> bool {
+        negate_bool(b, x)
+    }
+};
+
 test_verify_one_file! {
     // a wrong extra type is rejected in every form.
     #[test] test_mismatched_extra_type_rejected
@@ -384,10 +413,19 @@ test_verify_one_file! {
                 f3(0u64);
             }
         }.to_string()
+        // a wrong extra type on a call redirected to an `assume_specification`
+        + EXTERNAL_FN_NEGATE_BOOL
+        + code_str!{
+            #[verus_spec]
+            fn call_external() {
+                proof_with!{Tracked(1u32)}
+                let ret = negate_bool(true, 1);
+            }
+        }
     => Err(e) => {
         // one error per case, so no case can stop being rejected unnoticed
-        assert_eq!(e.errors.len(), 3);
-        assert_rust_error_msgs(e, &["mismatched types"; 3]);
+        assert_eq!(e.errors.len(), 4);
+        assert_rust_error_msgs(e, &["mismatched types"; 4]);
     }
 }
 
@@ -661,6 +699,111 @@ test_verify_one_file! {
             verus_builtin::proof_with_callee(1u64, opaque(2))
         }
     } => Ok(())
+}
+
+// --- `with` on an external function specification (`assume_specification`) ---
+//
+// The `assume_specification` keeps the exact signature of the external function
+// and gains `requires(false)`, so a plain call fails. The verified counterpart
+// carries the extra ghost/tracked parameters, and `proof_with!` redirects the
+// call to it.
+
+test_verify_one_file! {
+    #[test] test_external_fn_with_extra_output code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        fn negate_bool(b: bool, x: u8) -> bool {
+            !b
+        }
+
+        #[verifier::external_fn_specification]
+        #[verus_spec(ret =>
+            with Tracked(extra): Tracked<u8> -> z: Ghost<u8>
+            requires x == extra,
+            ensures ret == !b, z@ == extra,
+        )]
+        fn negate_bool_spec(b: bool, x: u8) -> bool {
+            negate_bool(b, x)
+        }
+
+        #[verus_spec]
+        fn call_external() {
+            proof_with!{Tracked(1u8) => Ghost(z)}
+            let ret = negate_bool(true, 1);
+            proof!{ assert(!ret); assert(z == 1u8); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_external_fn_missing_proof_with
+        EXTERNAL_FN_NEGATE_BOOL.to_string() + code_str!{
+        #[verus_spec]
+        fn call_missing() {
+            let ret = negate_bool(true, 1); // FAILS
+        }
+    } => Err(e) => assert_missing_proof_with_fails(e)
+}
+
+test_verify_one_file! {
+    #[test] test_external_fn_failed_requires
+        EXTERNAL_FN_NEGATE_BOOL.to_string() + code_str!{
+        #[verus_spec]
+        fn call_wrong_arg() {
+            proof_with!{Tracked(99u8)}
+            let ret = negate_bool(true, 1); // FAILS
+        }
+    } => Err(e) => {
+        assert_vir_error_msg(e.clone(), "precondition not satisfied");
+        assert_one_fails(e);
+    }
+}
+
+test_verify_one_file! {
+    // The counterpart of a trait-method `assume_specification` is a free fn lacking `Self`, so trait calls are rejected.
+    #[test] test_external_trait_method_spec_rejected code!{
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub trait Tr { fn m(&self, x: u8) -> u8; }
+        #[verifier::external]
+        pub struct S;
+        #[verifier::external]
+        impl Tr for S {
+            fn m(&self, x: u8) -> u8 { x }
+        }
+
+        verus! {
+        #[verifier::external_type_specification]
+        pub struct ExS(S);
+        }
+
+        #[verifier::external_fn_specification]
+        #[verus_spec(ret =>
+            with Tracked(extra): Tracked<u8>
+            requires x == extra,
+            ensures ret == x,
+        )]
+        pub fn tr_m_spec(s: &S, x: u8) -> u8 {
+            <S as Tr>::m(s, x)
+        }
+
+        #[verus_spec]
+        fn qualified() {
+            proof_with!{Tracked(1u8)}
+            let r = <S as Tr>::m(&S, 1);
+        }
+
+        #[verus_spec]
+        fn trait_path() {
+            proof_with!{Tracked(1u8)}
+            let r = Tr::m(&S, 1);
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "this call to `Tr::m` has different type arguments than in the verified program",
+        "this call to `Tr::m` has different type arguments than in the verified program",
+    ])
 }
 
 // --- `with` on a trait method ---
@@ -1423,6 +1566,305 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_one_fails(err)
 }
 
+// --- `with` on the methods of an external trait ---
+//
+// An external trait cannot declare the verified counterparts of its methods:
+// they take extra parameters, so they are not members of it. Declaring a `with`
+// clause on its proxy derives a companion trait, a subtrait of the external
+// trait, that declares the counterparts. The method of the external trait keeps
+// `requires(false)`, so verified code can only reach it through its
+// counterpart, and an implementation of the external trait is split between the
+// two traits.
+
+const EXTERNAL_TRAIT: &str = code_str! {
+    use vstd::prelude::*;
+
+    #[verifier::external]
+    trait T {
+        fn f(&self, a: u64) -> u64;
+    }
+
+    #[verus_verify]
+    struct S;
+
+    #[verus_verify]
+    #[verifier::external_trait_specification]
+    trait ExT {
+        type ExternalTraitSpecificationFor: T;
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<int> -> g2: Ghost<int>
+            ensures r == a, g2@ == g + 1,
+        )]
+        fn f(&self, a: u64) -> u64;
+    }
+
+    #[verus_verify]
+    impl T for S {
+        #[verus_spec(with Ghost(g): Ghost<int> -> g2: Ghost<int>)]
+        fn f(&self, a: u64) -> u64 {
+            proof_decl!{ let ghost gg: int = g + 1; }
+            proof_with!{|= Ghost(gg)}
+            a
+        }
+    }
+};
+
+test_verify_one_file! {
+    #[test] test_external_trait_generic_proxy code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        trait T<A> {
+            fn f(&self, a: A) -> A;
+        }
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        trait ExT<A> {
+            type ExternalTraitSpecificationFor: T<A>;
+
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<int> -> g2: Ghost<int>
+                ensures g2@ == g + 1,
+            )]
+            fn f(&self, a: A) -> A;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl T<u64> for S {
+            #[verus_spec(with Ghost(g): Ghost<int> -> g2: Ghost<int>)]
+            fn f(&self, a: u64) -> u64 {
+                proof_decl!{ let ghost gg: int = g + 1; }
+                proof_with!{|= Ghost(gg)}
+                a
+            }
+        }
+
+        #[verus_spec]
+        fn call_generic<A: T<u64>>(x: &A) {
+            proof_with!{Ghost(3int) => Ghost(g2)}
+            let _r = x.f(7);
+            proof!{ assert(g2 == 4); }
+        }
+
+        #[verus_verify]
+        fn test() {
+            call_generic(&S);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_external_trait_mixed_methods code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        trait T {
+            fn tracked_method(&self) -> u64;
+            fn output_only(&self, a: u64) -> u64;
+            fn plain(&self) -> u64;
+        }
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 2,
+            )]
+            fn tracked_method(&self) -> u64;
+
+            #[verus_spec(r =>
+                with -> g2: Ghost<int>
+                ensures r == a, g2@ == a,
+            )]
+            fn output_only(&self, a: u64) -> u64;
+
+            #[verus_spec(r => ensures r == 5)]
+            fn plain(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl T for S {
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn tracked_method(&self) -> u64 {
+                2
+            }
+
+            #[verus_spec(with -> g2: Ghost<int>)]
+            fn output_only(&self, a: u64) -> u64 {
+                proof_decl!{ let ghost gg: int = a as int; }
+                proof_with!{|= Ghost(gg)}
+                a
+            }
+
+            fn plain(&self) -> u64 {
+                5
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Tracked(1u64)}
+            let q = S.tracked_method();
+            proof_with!{=> Ghost(g2)}
+            let o = S.output_only(4);
+            let p = S.plain();
+            proof!{ assert(q == 2); assert(o == 4); assert(g2 == 4); assert(p == 5); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // Compile the qualified call after erasing the companion trait.
+    #[test] test_external_trait_cross_module_qualified_call ["--compile"] => code! {
+        use vstd::prelude::*;
+
+        mod spec {
+            use vstd::prelude::*;
+
+            #[verifier::external]
+            pub trait T {
+                fn f(&self, a: u64) -> u64;
+            }
+
+            #[verus_verify]
+            #[verifier::external_trait_specification]
+            pub trait ExT {
+                type ExternalTraitSpecificationFor: T;
+
+                #[verus_spec(r =>
+                    with Ghost(g): Ghost<int> -> g2: Ghost<int>
+                    ensures r == a, g2@ == g + 1,
+                )]
+                fn f(&self, a: u64) -> u64;
+            }
+        }
+
+        mod imp {
+            use vstd::prelude::*;
+
+            #[verus_verify]
+            pub struct S;
+
+            #[verus_verify]
+            impl super::spec::T for S {
+                #[verus_spec(with Ghost(g): Ghost<int> -> g2: Ghost<int>)]
+                fn f(&self, a: u64) -> u64 {
+                    proof_decl!{ let ghost gg: int = g + 1; }
+                    proof_with!{|= Ghost(gg)}
+                    a
+                }
+            }
+        }
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Ghost(3int) => Ghost(g2)}
+            let r = spec::T::f(&imp::S, 7);
+            proof!{ assert(r == 7); assert(g2 == 4); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // The external trait method itself has `requires(false)`.
+    #[test] test_external_trait_with_plain_call
+        EXTERNAL_TRAIT.to_string() + code_str!{
+        #[verus_verify]
+        fn test() {
+            let r = S.f(7); // FAILS
+        }
+    } => Err(e) => assert_missing_proof_with_fails(e)
+}
+
+test_verify_one_file! {
+    // The impl is checked against the proxy's spec, which it does not repeat.
+    #[test] test_external_trait_with_failed_ensures code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        trait T {
+            fn f(&self, a: u64) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<int> -> g2: Ghost<int>
+                ensures r == a, g2@ == g + 1, // FAILS
+            )]
+            fn f(&self, a: u64) -> u64;
+        }
+
+        #[verus_verify]
+        impl T for S {
+            #[verus_spec(with Ghost(g): Ghost<int> -> g2: Ghost<int>)]
+            fn f(&self, a: u64) -> u64 {
+                proof_decl!{ let ghost gg: int = g + 2; }
+                proof_with!{|= Ghost(gg)}
+                a
+            }
+        }
+    } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file! {
+    // An inherited foreign default body is assumed to meet the proxy's spec.
+    #[test] test_external_trait_with_default_body code!{
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        trait T {
+            fn g(&self) -> u64 {
+                2
+            }
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 2,
+            )]
+            fn g(&self) -> u64;
+        }
+
+        #[verus_verify]
+        impl T for S {}
+
+        #[verus_verify]
+        fn test() {
+            proof_with!{Tracked(1u64)}
+            let q = S.g();
+            proof!{ assert(q == 2); }
+        }
+    } => Ok(())
+}
+
 // --- `--verify-function` selects the counterpart ---
 
 test_verify_one_file_with_options! {
@@ -1489,6 +1931,55 @@ test_verify_one_file_with_options! {
 
         #[verus_verify]
         struct S;
+
+        #[verus_verify]
+        impl T for S {
+            #[verus_spec(with Ghost(g): Ghost<int>)]
+            fn f(&self, a: u64) -> u64 {
+                a
+            }
+
+            #[verus_spec(with Tracked(b): Tracked<u64>)]
+            fn g(&self) -> u64 {
+                3
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // Likewise for a method of an external trait.
+    #[test] test_verify_function_selects_external_trait_method_counterpart
+        ["--verify-function S::g", "--verify-root"] => code!{
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        trait T {
+            fn f(&self, a: u64) -> u64;
+            fn g(&self) -> u64;
+        }
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<int>
+                ensures r == a,
+            )]
+            fn f(&self, a: u64) -> u64;
+
+            #[verus_spec(r =>
+                with Tracked(b): Tracked<u64>
+                requires b == 1,
+                ensures r == 2, // FAILS
+            )]
+            fn g(&self) -> u64;
+        }
 
         #[verus_verify]
         impl T for S {

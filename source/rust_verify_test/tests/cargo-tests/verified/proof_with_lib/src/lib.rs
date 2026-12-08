@@ -1,5 +1,19 @@
 use vstd::prelude::*;
 
+mod external_specs {
+    use vstd::prelude::*;
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_fn_specification)]
+    #[verus_spec(ret =>
+        with Ghost(expected): Ghost<bool>
+        requires expected == !b,
+        ensures ret == expected,
+    )]
+    pub fn negate_ext(b: bool) -> bool {
+        external_lib::negate(b)
+    }
+}
+
 // The free-function counterpart is exported through crate metadata.
 #[verus_spec(ret =>
     with Tracked(expected): Tracked<u8>
