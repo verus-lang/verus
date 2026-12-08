@@ -617,6 +617,7 @@ fn simplify_one_expr(
                             is_assume: false,
                             expr: test,
                             msg: Some(irrefut_failure_msg(&arm.x.pattern.span)),
+                            no_cheating_exempt: false,
                         },
                     );
                     let block = SpannedTyped::new(
@@ -797,6 +798,7 @@ fn simplify_one_stmt(ctx: &GlobalCtx, state: &mut State, stmt: &Stmt) -> Result<
                             is_assume: false,
                             expr: pattern_check,
                             msg: Some(irrefut_failure_msg(&pattern.span)),
+                            no_cheating_exempt: false,
                         },
                     )),
                 ));

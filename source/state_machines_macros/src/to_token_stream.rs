@@ -459,6 +459,7 @@ pub fn output_primary_stuff(
                 #[verus::internal(verus_macro)]
                 #[verifier::proof]
                 pub fn #name(#params) {
+                    #[verus::internal(no_cheating_exempt)]
                     #vstd::prelude::assume_(pre.invariant());
                     #vstd::prelude::verus_proof_expr!({
                         #b
@@ -543,6 +544,7 @@ fn output_take_step_fns(
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
                 #[verifier::external_body] /* vattr */
+                #[verus::internal(no_cheating_exempt)]
                 #[verifier::proof]
                 pub fn #tr_name#gen1(#params) -> #super_self_ty #gen2 {
                     #vstd::prelude::requires(
@@ -583,6 +585,7 @@ fn output_take_step_fns(
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
                 #[verifier::external_body] /* vattr */
+                #[verus::internal(no_cheating_exempt)]
                 #[verifier::proof]
                 pub fn #tr_name#gen1(#params) -> #super_self_ty #gen2 {
                     #vstd::prelude::requires(
@@ -807,6 +810,7 @@ fn output_step_datatype(
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
                     #[verifier::external_body] /* vattr */
+                    #[verus::internal(no_cheating_exempt)]
                     #[verifier::proof]
                     pub fn #tr_name#gen1(#params) #gen2 {
                         #vstd::prelude::requires(super::State::#tr_name(#args));
@@ -824,6 +828,7 @@ fn output_step_datatype(
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
                     #[verifier::external_body] /* vattr */
+                    #[verus::internal(no_cheating_exempt)]
                     #[verifier::proof]
                     pub fn #tr_name#gen1(#params) #gen2 {
                         #vstd::prelude::requires(super::State::#tr_name(#args));
@@ -1156,6 +1161,7 @@ fn output_other_fns(
         impl_stream.extend(quote_vstd! { vstd =>
             #[cfg(verus_keep_ghost_body)]
             #[verifier::external_body] /* vattr */
+            #[verus::internal(no_cheating_exempt)]
             #[verus::internal(verus_macro)]
             #[verifier::proof]
             fn #lemma_msg_ident(s: #self_ty) {

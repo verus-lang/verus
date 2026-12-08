@@ -1280,7 +1280,13 @@ pub enum ExprX {
     /// appear in the final Expr produced by rust_to_vir (see vir::headers::read_header).
     Header(HeaderExpr),
     /// Assert or assume
-    AssertAssume { is_assume: bool, expr: Expr, msg: Option<Message> },
+    AssertAssume {
+        is_assume: bool,
+        expr: Expr,
+        msg: Option<Message>,
+        /// Macro-generated assumption exempt from `--no-cheating`
+        no_cheating_exempt: bool,
+    },
     /// Assert or assume user-defined type invariant for `expr` and return `expr`
     /// These are added in user_defined_type_invariants.rs
     AssertAssumeUserDefinedTypeInvariant { is_assume: bool, expr: Expr, fun: Fun },
@@ -1667,6 +1673,8 @@ pub struct FunctionAttrsX {
     pub is_external_body: bool,
     /// This function may introduce assumptions when `--no-cheating` is enabled.
     pub no_cheating_trusted: bool,
+    /// Macro-generated `external_body` function exempt from `--no-cheating`.
+    pub no_cheating_exempt: bool,
     /// Is the function marked unsafe (i.e., with the Rust keyword 'unsafe')
     pub is_unsafe: bool,
     /// Does the exec trait function disallow impls from extending the ensures clause

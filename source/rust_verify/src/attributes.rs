@@ -359,6 +359,8 @@ pub(crate) enum Attr {
     AtomicUpdateBlock,
     // for function calls with an `atomically` block
     LogatomFunctionCall,
+    // macro-generated `external_body` function or `assume_` call exempt from `--no-cheating`
+    NoCheatingExempt,
     // mark that a loop was desugared from a for-loop in the syntax macro
     ForLoop,
     // mark the syntax macro inserted a synthetic decreases into a desugared for-loop
@@ -988,6 +990,9 @@ pub(crate) fn parse_attrs(
                     AttrTree::Fun(_, arg, None) if arg == "logatom_function_call" => {
                         v.push(Attr::LogatomFunctionCall)
                     }
+                    AttrTree::Fun(_, arg, None) if arg == "no_cheating_exempt" => {
+                        v.push(Attr::NoCheatingExempt)
+                    }
                     _ => {
                         return err_span(span, "unrecognized internal attribute");
                     }
@@ -1427,6 +1432,7 @@ pub(crate) struct VerifierAttrs {
     pub(crate) tracked_swap: bool,
     pub(crate) tracked_take_option: bool,
     pub(crate) create_open_invariant_credit: bool,
+    pub(crate) no_cheating_exempt: bool,
 }
 
 // Check for the `get_field_many_variants` attribute
@@ -1635,6 +1641,7 @@ pub(crate) fn get_verifier_attrs_maybe_check(
         tracked_swap: false,
         tracked_take_option: false,
         create_open_invariant_credit: false,
+        no_cheating_exempt: false,
     };
     let mut unsupported_rustc_attr: Option<(String, Span)> = None;
     for attr in parse_attrs(attrs, diagnostics)? {
@@ -1727,6 +1734,7 @@ pub(crate) fn get_verifier_attrs_maybe_check(
             Attr::TrackedSwap => vs.tracked_swap = true,
             Attr::TrackedTakeOption => vs.tracked_take_option = true,
             Attr::CreateOpenInvariantCredit => vs.create_open_invariant_credit = true,
+            Attr::NoCheatingExempt => vs.no_cheating_exempt = true,
             _ => {}
         }
     }
