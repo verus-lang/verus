@@ -450,11 +450,11 @@ enum Attempt {
 }
 
 impl MyHashMap {
-    pub fn new() -> (ret: (Self, Tracked<IMapToken<Key, Option<Value>, MPointsTo>>))
+    pub fn new() -> ((map, token): (Self, Tracked<IMapToken<Key, Option<Value>, MPointsTo>>))
         ensures
-            ret.0.wf(),
-            ret.1.map() =~= IMap::new(|key: Key| true, |key: Key| None),
-            ret.1.instance_id() == ret.0.id(),
+            map.wf(),
+            token.map() =~= IMap::new(|key: Key| true, |key: Key| None),
+            token.instance_id() == map.id(),
     {
         let mut locks: Vec<RwLock<LockStore, LockPred>> = vec![];
         let mut matrix: Vec<pc::PCell<[Option<(Key, Value)>; WIDTH]>> = vec![];

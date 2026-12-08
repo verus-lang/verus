@@ -65,10 +65,7 @@ tokenized_state_machine!(RefCounter<S> {
 
     #[invariant]
     pub fn storage_inv(&self) -> bool {
-        match self.storage {
-            Some(x) => x.id() == self.pcell_loc && x.is_init(),
-            None => true,
-        }
+        self.storage matches Some(x) ==> x.id() == self.pcell_loc && x.is_init()
     }
 
     init!{
@@ -259,10 +256,7 @@ impl<S> RefCell<S> {
         requires
             self.wf(),
         ensures
-            match opt_ref {
-                Some(read_ref) => read_ref.wf(),
-                None => true,
-            },
+            opt_ref matches Some(read_ref) ==> read_ref.wf(),
     {
         let return_value;
         open_local_invariant!(self.inv.borrow().borrow() => g => {
@@ -293,10 +287,7 @@ impl<S> RefCell<S> {
         requires
             self.wf(),
         ensures
-            match opt_ref_mut {
-                Some(write_ref) => write_ref.wf(),
-                None => true,
-            },
+            opt_ref_mut matches Some(write_ref) ==> write_ref.wf(),
     {
         let return_value;
         open_local_invariant!(self.inv.borrow().borrow() => g => {

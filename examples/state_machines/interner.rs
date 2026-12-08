@@ -163,13 +163,9 @@ impl<T> Interner<T> {
         &&& self.auth@.value() == self.store@
     }
 
-    fn new() -> (x: (Self, Tracked<InternSystem::Instance<T>>))
+    fn new() -> ((interner, inst): (Self, Tracked<InternSystem::Instance<T>>))
         ensures
-            ({
-                let s = x.0;
-                let inst = x.1@;
-                s.wf(inst)
-            }),
+            interner.wf(inst@),
     {
         let tracked (Tracked(inst), Tracked(auth), Tracked(_f)) = InternSystem::Instance::empty();
         let store = Vec::new();

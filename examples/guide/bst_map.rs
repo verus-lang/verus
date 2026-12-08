@@ -60,23 +60,15 @@ impl<V> Node<V> {
     {
         &&& (forall |elem| Node::<V>::optional_as_map(self.left).dom().contains(elem) ==> elem < self.key)
         &&& (forall |elem| Node::<V>::optional_as_map(self.right).dom().contains(elem) ==> elem > self.key)
-        &&& (match self.left {
-            Some(left_node) => left_node.well_formed(),
-            None => true,
-        })
-        &&& (match self.right {
-            Some(right_node) => right_node.well_formed(),
-            None => true,
-        })
+        &&& (self.left matches Some(left_node) ==> left_node.well_formed())
+        &&& (self.right matches Some(right_node) ==> right_node.well_formed())
     }
 }
 
 impl<V> TreeMap<V> {
     pub closed spec fn well_formed(self) -> bool {
-        match self.root {
-            Some(node) => node.well_formed(),
-            None => true, // empty tree always well-formed
-        }
+        // an empty tree is always well-formed
+        self.root matches Some(node) ==> node.well_formed()
     }
 }
 // ANCHOR_END: WellFormedDef
@@ -99,9 +91,9 @@ impl<V> TreeMap<V> {
 impl<V> Node<V> {
     fn insert_into_optional(node: &mut Option<Box<Node<V>>>, key: u64, value: V)
         requires
-            old(node).is_some() ==> old(node).unwrap().well_formed(),
+            *old(node) matches Some(n) ==> n.well_formed(),
         ensures
-            final(node).is_some() ==> final(node).unwrap().well_formed(),
+            *final(node) matches Some(n) ==> n.well_formed(),
             Node::<V>::optional_as_map(*final(node)) =~= Node::<V>::optional_as_map(*old(node)).insert(key, value),
         decreases *old(node),
     {
@@ -165,9 +157,9 @@ impl<V> TreeMap<V> {
 impl<V> Node<V> {
     fn delete_from_optional(node: &mut Option<Box<Node<V>>>, key: u64)
         requires
-            old(node).is_some() ==> old(node).unwrap().well_formed(),
+            *old(node) matches Some(n) ==> n.well_formed(),
         ensures
-            final(node).is_some() ==> final(node).unwrap().well_formed(),
+            *final(node) matches Some(n) ==> n.well_formed(),
             Node::<V>::optional_as_map(*final(node)) =~= Node::<V>::optional_as_map(*old(node)).remove(key),
         decreases *old(node),
     {
@@ -201,16 +193,15 @@ impl<V> Node<V> {
         }
     }
 
-    fn delete_rightmost(node: &mut Option<Box<Node<V>>>) -> (popped: (u64, V))
+    fn delete_rightmost(node: &mut Option<Box<Node<V>>>) -> ((popped_key, popped_value): (u64, V))
         requires
-            old(node).is_some(),
-            old(node).unwrap().well_formed(),
+            *old(node) matches Some(n) && n.well_formed(),
         ensures
-            final(node).is_some() ==> final(node).unwrap().well_formed(),
-            Node::<V>::optional_as_map(*final(node)) =~= Node::<V>::optional_as_map(*old(node)).remove(popped.0),
-            Node::<V>::optional_as_map(*old(node)).dom().contains(popped.0),
-            Node::<V>::optional_as_map(*old(node))[popped.0] == popped.1,
-            forall |elem| Node::<V>::optional_as_map(*old(node)).dom().contains(elem) ==> popped.0 >= elem,
+            *final(node) matches Some(n) ==> n.well_formed(),
+            Node::<V>::optional_as_map(*final(node)) =~= Node::<V>::optional_as_map(*old(node)).remove(popped_key),
+            Node::<V>::optional_as_map(*old(node)).dom().contains(popped_key),
+            Node::<V>::optional_as_map(*old(node))[popped_key] == popped_value,
+            forall |elem| Node::<V>::optional_as_map(*old(node)).dom().contains(elem) ==> popped_key >= elem,
         decreases *old(node),
     {
         let mut boxed_node = node.take().unwrap();
@@ -248,7 +239,7 @@ impl<V> TreeMap<V> {
 impl<V> Node<V> {
     fn get_from_optional(node: &Option<Box<Node<V>>>, key: u64) -> Option<&V>
         requires
-            node.is_some() ==> node.unwrap().well_formed(),
+            *node matches Some(n) ==> n.well_formed(),
         returns
             (match node {
                 Some(node) => (if node.as_map().dom().contains(key) { Some(&node.as_map()[key]) } else { None }),
@@ -301,19 +292,19 @@ impl<V> TreeMap<V> {
 impl<V> Node<V> {
     fn get_mut_from_optional(node: &mut Option<Box<Node<V>>>, key: u64) -> (ret: Option<&mut V>)
         requires
-            node.is_some() ==> node.unwrap().well_formed(),
+            *node matches Some(n) ==> n.well_formed(),
         ensures
             (match ret {
                 Some(r) =>
-                    old(node).is_some()
-                      && old(node).unwrap().as_map().dom().contains(key)
-                      && *r == old(node).unwrap().as_map()[key]
-                      && final(node).is_some()
-                      && final(node).unwrap().well_formed()
-                      && final(node).unwrap().as_map() == old(node).unwrap().as_map().insert(key, *final(r))
+                    *old(node) matches Some(old_n)
+                      && old_n.as_map().dom().contains(key)
+                      && *r == old_n.as_map()[key]
+                      && (*final(node) matches Some(final_n)
+                          && final_n.well_formed()
+                          && final_n.as_map() == old_n.as_map().insert(key, *final(r)))
                       && Node::optional_as_map(*final(node)).dom() =~= Node::optional_as_map(*old(node)).dom(),
                 None =>
-                    (old(node).is_some() ==> !old(node).unwrap().as_map().dom().contains(key))
+                    (*old(node) matches Some(n) ==> !n.as_map().dom().contains(key))
                       && *final(node) == *old(node)
             }),
         decreases *node,
@@ -394,7 +385,7 @@ fn test() {
 
     let elem17 = tree_map.get(17);
     let elem18 = tree_map.get(18);
-    assert(elem17.is_none());
+    assert(elem17 is None);
     assert(elem18 == Some(&false));
 
     *tree_map.get_mut(18).unwrap() = true;

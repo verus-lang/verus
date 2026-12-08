@@ -199,19 +199,16 @@ impl<T> LogResource<T> {
         Self { r }
     }
 
-    pub proof fn split(tracked self) -> (tracked halves: (Self, Self))
+    pub proof fn split(tracked self) -> (tracked (half1, half2): (Self, Self))
         requires
             self@ is FullAuthority,
         ensures
-            ({
-                let (half1, half2) = halves;
-                &&& half1@ is HalfAuthority
-                &&& half2@ is HalfAuthority
-                &&& half1.id() == self.id()
-                &&& half2.id() == self.id()
-                &&& half1@.log() == self@.log()
-                &&& half2@ == half1@
-            }),
+            half1@ is HalfAuthority,
+            half2@ is HalfAuthority,
+            half1.id() == self.id(),
+            half2.id() == self.id(),
+            half1@.log() == self@.log(),
+            half2@ == half1@,
     {
         let half_value = LogResourceValue::<T>::HalfAuthority { log: self@.log() };
         let tracked (half1, half2) = self.r.split(half_value, half_value);

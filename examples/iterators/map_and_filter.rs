@@ -68,10 +68,7 @@ impl<T, Pred> ProphSeq<T, Pred>
     }
 
     pub proof fn proph_elem_meets_pred(tracked &self)
-        ensures forall |i: int| (match #[trigger] self.proph_elem(i) {
-            Some(p) => self.pred().pred(i, p),
-            None => true,
-        }),
+        ensures forall |i: int| #[trigger] self.proph_elem(i) matches Some(p) ==> self.pred().pred(i, p),
     {
     }
 
@@ -213,29 +210,29 @@ impl<Item, Iter: Iterator, F: FnMut(Iter::Item) -> Item> MapIteratorState<Item, 
 
     #[verifier::prophetic]
     spec fn produces(self) -> Seq<bool> {
-        Seq::new(self.options().len(), |i| self.iter.produces()[i] && self.options()[i].is_some())
+        Seq::new(self.options().len(), |i| self.iter.produces()[i] && self.options()[i] is Some)
     }
 
-    fn next(mut self) -> (out: (Self, Option<Item>))
+    fn next(mut self) -> ((state, item): (Self, Option<Item>))
         requires
             self.wf(),
         ensures
-            out.0.wf(),
-            out.0.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
-            self.iter.obeys_prophetic_iter_laws() ==> out.0.iter.decrease() is Some
+            state.wf(),
+            state.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
+            self.iter.obeys_prophetic_iter_laws() ==> state.iter.decrease() is Some
                 == self.iter.decrease() is Some,
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() > 0 ==> {
-                &&& out.0.remaining() == self.remaining().drop_first()
-                &&& out.0.produces() == self.produces().drop_first()
-                &&& out.1 == Some(self.remaining()[0])
+                &&& state.remaining() == self.remaining().drop_first()
+                &&& state.produces() == self.produces().drop_first()
+                &&& item == Some(self.remaining()[0])
                 &&& self.produces()[0]
-                &&& out.0.iter.decrease() is Some
-                    ==> decreases_to!(self.iter.decrease()->0 => out.0.iter.decrease()->0)
+                &&& state.iter.decrease() is Some
+                    ==> decreases_to!(self.iter.decrease()->0 => state.iter.decrease()->0)
             },
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() == 0 ==> {
-                &&& out.0.remaining() == self.remaining()
-                &&& out.0.produces() == self.produces()
-                &&& out.1 == None
+                &&& state.remaining() == self.remaining()
+                &&& state.produces() == self.produces()
+                &&& item == None
             },
     {
         let ghost initial = self;
@@ -268,26 +265,26 @@ impl<Item, Iter: Iterator, F: FnMut(Iter::Item) -> Item> MapIteratorState<Item, 
 impl<Item, Iter: DoubleEndedIterator, F: FnMut(Iter::Item) -> Item>
     MapIteratorState<Item, Iter, F>
 {
-    fn next_back(mut self) -> (out: (Self, Option<Item>))
+    fn next_back(mut self) -> ((state, item): (Self, Option<Item>))
         requires
             self.wf(),
         ensures
-            out.0.wf(),
-            out.0.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
-            self.iter.obeys_prophetic_iter_laws() ==> out.0.iter.decrease() is Some
+            state.wf(),
+            state.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
+            self.iter.obeys_prophetic_iter_laws() ==> state.iter.decrease() is Some
                 == self.iter.decrease() is Some,
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() > 0 ==> {
-                &&& out.0.remaining() == self.remaining().drop_last()
-                &&& out.0.produces() == self.produces().drop_last()
-                &&& out.1 == Some(self.remaining().last())
+                &&& state.remaining() == self.remaining().drop_last()
+                &&& state.produces() == self.produces().drop_last()
+                &&& item == Some(self.remaining().last())
                 &&& self.produces().last()
-                &&& out.0.iter.decrease() is Some
-                    ==> self.iter.decrease()->0 > out.0.iter.decrease()->0
+                &&& state.iter.decrease() is Some
+                    ==> self.iter.decrease()->0 > state.iter.decrease()->0
             },
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() == 0 ==> {
-                &&& out.0.remaining() == self.remaining()
-                &&& out.0.produces() == self.produces()
-                &&& out.1 == None
+                &&& state.remaining() == self.remaining()
+                &&& state.produces() == self.produces()
+                &&& item == None
             },
     {
         let ghost initial = self;
@@ -414,10 +411,7 @@ impl<
     F: FnMut(Iter::Item) -> Item,
 > vstd::std_specs::iter::IteratorSpecImpl for MapIterator<Item, Iter, F> {
     closed spec fn obeys_prophetic_iter_laws(&self) -> bool {
-        match self.state {
-            Some(s) => s.iter.obeys_prophetic_iter_laws(),
-            None => true,
-        }
+        self.state matches Some(s) ==> s.iter.obeys_prophetic_iter_laws()
     }
 
     #[verifier::prophetic]
@@ -679,25 +673,25 @@ impl<Iter: Iterator, F: FnMut(&Iter::Item) -> bool> FilterIteratorState<Iter, F>
 
     // Without the iterator laws there is no progress guarantee for the loop.
     #[verifier::exec_allows_no_decreases_clause]
-    fn next(self) -> (out: (Self, Option<Iter::Item>))
+    fn next(self) -> ((state, item): (Self, Option<Iter::Item>))
         requires
             self.wf(),
         ensures
-            out.0.wf(),
+            state.wf(),
             self.produces().len() == self.remaining().len(),
-            out.0.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
-            self.iter.obeys_prophetic_iter_laws() ==> out.0.iter.decrease() is Some,
+            state.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
+            self.iter.obeys_prophetic_iter_laws() ==> state.iter.decrease() is Some,
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() > 0 ==> {
-                &&& out.0.remaining() == self.remaining().drop_first()
-                &&& out.0.produces() == self.produces().drop_first()
-                &&& out.1 == Some(self.remaining()[0])
+                &&& state.remaining() == self.remaining().drop_first()
+                &&& state.produces() == self.produces().drop_first()
+                &&& item == Some(self.remaining()[0])
                 &&& self.produces()[0]
-                &&& decreases_to!(self.iter.decrease()->0 => out.0.iter.decrease()->0)
+                &&& decreases_to!(self.iter.decrease()->0 => state.iter.decrease()->0)
             },
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() == 0 ==> {
-                &&& out.0.remaining() == self.remaining()
-                &&& out.0.produces() == self.produces()
-                &&& out.1 == None
+                &&& state.remaining() == self.remaining()
+                &&& state.produces() == self.produces()
+                &&& item == None
             },
     {
         let mut state = self;
@@ -761,25 +755,25 @@ impl<Iter: Iterator, F: FnMut(&Iter::Item) -> bool> FilterIteratorState<Iter, F>
 
 impl<Iter: DoubleEndedIterator, F: FnMut(&Iter::Item) -> bool> FilterIteratorState<Iter, F> {
     #[verifier::exec_allows_no_decreases_clause]
-    fn next_back(self) -> (out: (Self, Option<Iter::Item>))
+    fn next_back(self) -> ((state, item): (Self, Option<Iter::Item>))
         requires
             self.wf(),
         ensures
-            out.0.wf(),
+            state.wf(),
             self.produces().len() == self.remaining().len(),
-            out.0.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
-            self.iter.obeys_prophetic_iter_laws() ==> out.0.iter.decrease() is Some,
+            state.iter.obeys_prophetic_iter_laws() == self.iter.obeys_prophetic_iter_laws(),
+            self.iter.obeys_prophetic_iter_laws() ==> state.iter.decrease() is Some,
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() > 0 ==> {
-                &&& out.0.remaining() == self.remaining().drop_last()
-                &&& out.0.produces() == self.produces().drop_last()
-                &&& out.1 == Some(self.remaining().last())
+                &&& state.remaining() == self.remaining().drop_last()
+                &&& state.produces() == self.produces().drop_last()
+                &&& item == Some(self.remaining().last())
                 &&& self.produces().last()
-                &&& self.iter.decrease()->0 > out.0.iter.decrease()->0
+                &&& self.iter.decrease()->0 > state.iter.decrease()->0
             },
             self.iter.obeys_prophetic_iter_laws() && self.remaining().len() == 0 ==> {
-                &&& out.0.remaining() == self.remaining()
-                &&& out.0.produces() == self.produces()
-                &&& out.1 == None
+                &&& state.remaining() == self.remaining()
+                &&& state.produces() == self.produces()
+                &&& item == None
             },
     {
         let mut state = self;
@@ -1163,10 +1157,7 @@ impl<
     F: FnMut(&Iter::Item) -> bool,
 > vstd::std_specs::iter::IteratorSpecImpl for FilterIterator<Iter, F> {
     closed spec fn obeys_prophetic_iter_laws(&self) -> bool {
-        match self.state {
-            Some(s) => s.iter.obeys_prophetic_iter_laws(),
-            None => true,
-        }
+        self.state matches Some(s) ==> s.iter.obeys_prophetic_iter_laws()
     }
 
     #[verifier::prophetic]

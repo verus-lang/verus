@@ -68,7 +68,7 @@ mod doubly_linked_list {
             &&& forall|i: nat| 0 <= i && i < self.ghost_state@.ptrs.len() ==> self.well_formed_node(i)
             &&& if self.ghost_state@.ptrs.len() == 0 {
                 // If the list is empty, then the `head` and `tail` pointers are both None
-                self.head.is_none() && self.tail.is_none()
+                self.head is None && self.tail is None
             } else {
                 // If the list is non-empty, then `head` and `tail` pointers point to the
                 // the first and last nodes.
@@ -545,7 +545,7 @@ mod doubly_linked_list {
         pub closed spec fn valid(&self) -> bool {
             &&& self.list().well_formed()
             &&& self.index@ < self.list()@.len()
-            &&& self.cur.is_some() && self.cur.unwrap() =~= self.l.ghost_state@.ptrs[self.index@ as int]
+            &&& self.cur matches Some(cur) && cur =~= self.l.ghost_state@.ptrs[self.index@ as int]
         }
 
         pub fn new(l: &'a DoublyLinkedList<V>) -> (it: Self)

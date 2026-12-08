@@ -1,4 +1,3 @@
-// rust_verify/tests/example.rs expect-warnings
 #[allow(unused_imports)]
 use prelude::*;
 #[allow(unused_imports)]
@@ -9,7 +8,6 @@ use vstd::*;
 
 verus! {
 
-#[is_variant]
 #[verifier::external_derive(PartialEq)]
 #[derive(PartialEq, Eq)]  // TODO(utaal): Structural is not implemented for Box
 enum Tree {
@@ -73,7 +71,6 @@ proof fn sorted_tree_means_sorted_sequence(tree: Tree)
     }
 }
 
-#[is_variant]
 #[derive(Eq, PartialEq, Structural)]
 enum TreeSortedness {
     Unsorted,
@@ -83,8 +80,8 @@ enum TreeSortedness {
 
 fn check_is_sorted_tree(tree: &Tree) -> (ret: TreeSortedness)
     ensures
-        tree.is_sorted() == !ret.is_Unsorted(),
-        tree.is_Nil() == ret.is_Empty(),
+        tree.is_sorted() == (ret !is Unsorted),
+        (tree is Nil) == (ret is Empty),
         if let TreeSortedness::Bounded(l, r) = ret {
             l == tree@[0] && r == tree@.last()
         } else {
