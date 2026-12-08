@@ -177,11 +177,8 @@ pub trait ExPattern: Sized {
     #[verifier::prophetic]
     spec fn obeys_pattern_spec(&self) -> bool;
 
-    /// True iff this pattern instance matches exactly haystack[start..end).
-    #[verifier::prophetic]
-    spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool;
-
-    /// Byte-offset version of `matches_at`.
+    /// True iff this pattern instance matches exactly the bytes haystack[start..end).
+    /// See `pattern_matches_at` for the char-indexed view.
     #[verifier::prophetic]
     spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool;
 
@@ -195,26 +192,117 @@ pub trait ExPattern: Sized {
                 |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
             ),
     ;
+
+    // `str::contains`/`starts_with`/`ends_with` call these, and impls may override them.
+    fn is_contained_in(self, haystack: &str) -> (r: bool)
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                false,
+                false,
+            ),
+    ;
+
+    fn is_prefix_of(self, haystack: &str) -> (r: bool)
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                true,
+                false,
+            ),
+    ;
+
+    fn is_suffix_of<'a>(self, haystack: &'a str) -> (r: bool) where
+        Self::Searcher<'a>: core::str::pattern::ReverseSearcher<'a>,
+
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                false,
+                true,
+            ),
+    ;
+}
+
+/// `matches` holds between the byte offsets of some chars `start <= end` of `haystack`, with
+/// `start` at the beginning if `at_start` and `end` at the end if `at_end`. `ExPattern` can't
+/// name `pattern_matches_at` (`Self: Pattern` isn't known there), so it states its specs with this.
+#[cfg(not(verus_verify_core))]
+pub open spec fn str_has_match(
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+    at_start: bool,
+    at_end: bool,
+) -> bool {
+    exists|start: int, end: int|
+        #![trigger char_offset(haystack@, start), char_offset(haystack@, end)]
+        {
+            &&& 0 <= start <= end <= haystack@.len()
+            &&& at_start ==> start == 0
+            &&& at_end ==> end == haystack@.len()
+            &&& matches(
+                haystack.spec_bytes(),
+                char_offset(haystack@, start),
+                char_offset(haystack@, end),
+            )
+        }
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn str_has_match(
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+    at_start: bool,
+    at_end: bool,
+) -> bool;
+
+/// Byte offset of the char at index `i` in `chars`' UTF-8 encoding.
+pub open spec fn char_offset(chars: Seq<char>, i: int) -> int {
+    encode_utf8(chars.subrange(0, i)).len() as int
+}
+
+/// `pat` matches the chars haystack[start..end): `matches_at_bytes` between their byte offsets.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::prophetic]
+pub open spec fn pattern_matches_at<P: core::str::pattern::Pattern>(
+    pat: P,
+    haystack: Seq<char>,
+    start: int,
+    end: int,
+) -> bool {
+    &&& 0 <= start <= end <= haystack.len()
+    &&& pat.matches_at_bytes(
+        encode_utf8(haystack),
+        char_offset(haystack, start),
+        char_offset(haystack, end),
+    )
+}
+
+/// A byte match a searcher can report: `Searcher` only returns indices on char boundaries.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::prophetic]
+pub open spec fn pattern_matches_at_boundaries<P: core::str::pattern::Pattern>(
+    pat: P,
+    haystack: Seq<char>,
+    start: int,
+    end: int,
+) -> bool {
+    &&& pat.matches_at_bytes(encode_utf8(haystack), start, end)
+    &&& is_char_offset(haystack, start)
+    &&& is_char_offset(haystack, end)
 }
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
-/// Shared by the `&str`-like `Pattern` impls: matches exactly the chars of `pat`.
-pub open spec fn str_pattern_matches_at(pat: Seq<char>, h: Seq<char>, i: int, j: int) -> bool {
-    0 <= i <= j <= h.len() && h.subrange(i, j) =~= pat
-}
-
-#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the `&str`-like `Pattern` impls: matches exactly the bytes of `pat`.
 pub open spec fn str_pattern_matches_at_bytes(pat: Seq<char>, h: Seq<u8>, i: int, j: int) -> bool {
     0 <= i <= j <= h.len() && h.subrange(i, j) =~= encode_utf8(pat)
 }
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
-/// Shared by the char-set `Pattern` impls: matches any single char in `set`.
-pub open spec fn char_set_matches_at(set: Seq<char>, h: Seq<char>, i: int, j: int) -> bool {
-    0 <= i < h.len() && j == i + 1 && set.contains(h[i])
-}
-
-#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the char-set `Pattern` impls: matches the bytes of any single char in `set`.
 pub open spec fn char_set_matches_at_bytes(set: Seq<char>, h: Seq<u8>, i: int, j: int) -> bool {
     0 <= i <= j <= h.len() && exists|c: char|
         set.contains(c) && h.subrange(i, j) =~= encode_scalar(c as u32)
@@ -224,10 +312,6 @@ pub open spec fn char_set_matches_at_bytes(set: Seq<char>, h: Seq<u8>, i: int, j
 impl PatternSpecImpl for char {
     open spec fn obeys_pattern_spec(&self) -> bool {
         true
-    }
-
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        0 <= start && end == start + 1 && end <= haystack.len() && haystack[start] == *self
     }
 
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
@@ -243,10 +327,6 @@ impl<'b> PatternSpecImpl for &'b str {
         true
     }
 
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        str_pattern_matches_at(self@, haystack, start, end)
-    }
-
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
         str_pattern_matches_at_bytes(self@, haystack, start, end)
     }
@@ -256,10 +336,6 @@ impl<'b> PatternSpecImpl for &'b str {
 impl<'b> PatternSpecImpl for &'b [char] {
     open spec fn obeys_pattern_spec(&self) -> bool {
         true
-    }
-
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        char_set_matches_at(self@, haystack, start, end)
     }
 
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
@@ -273,10 +349,6 @@ impl<const N: usize> PatternSpecImpl for [char; N] {
         true
     }
 
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        char_set_matches_at(self@, haystack, start, end)
-    }
-
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
         char_set_matches_at_bytes(self@, haystack, start, end)
     }
@@ -286,10 +358,6 @@ impl<const N: usize> PatternSpecImpl for [char; N] {
 impl<'b, const N: usize> PatternSpecImpl for &'b [char; N] {
     open spec fn obeys_pattern_spec(&self) -> bool {
         true
-    }
-
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        char_set_matches_at(self@, haystack, start, end)
     }
 
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
@@ -303,10 +371,6 @@ impl<'b, 'c> PatternSpecImpl for &'c &'b str {
         true
     }
 
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        str_pattern_matches_at(self@, haystack, start, end)
-    }
-
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
         str_pattern_matches_at_bytes(self@, haystack, start, end)
     }
@@ -316,10 +380,6 @@ impl<'b, 'c> PatternSpecImpl for &'c &'b str {
 impl<'b> PatternSpecImpl for &'b String {
     open spec fn obeys_pattern_spec(&self) -> bool {
         true
-    }
-
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        str_pattern_matches_at(self@, haystack, start, end)
     }
 
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
@@ -338,18 +398,207 @@ impl<F: FnMut(char) -> bool> PatternSpecImpl for F {
     }
 
     #[verifier::prophetic]
-    open spec fn matches_at(&self, haystack: Seq<char>, start: int, end: int) -> bool {
-        0 <= start && end == start + 1 && end <= haystack.len() && self.ensures(
-            (haystack[start],),
-            true,
-        )
-    }
-
-    #[verifier::prophetic]
     open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
         0 <= start <= end <= haystack.len() && exists|c: char|
             self.ensures((c,), true) && haystack.subrange(start, end) =~= encode_scalar(c as u32)
     }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// `h`'s bytes between the offsets of chars `i` and `j` encode `pat` iff `h[i..j]` is `pat`.
+proof fn lemma_encode_utf8_subrange_eq(h: Seq<char>, i: int, j: int, pat: Seq<char>)
+    requires
+        0 <= i <= j <= h.len(),
+    ensures
+        0 <= char_offset(h, i) <= char_offset(h, j) <= encode_utf8(h).len(),
+        (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) == encode_utf8(pat)) <==> (
+        h.subrange(i, j) == pat),
+{
+    if i < j {
+        lemma_encode_utf8_len_strictly_monotonic(h, i, j);
+    }
+    assert(h.subrange(0, h.len() as int) =~= h);
+    if j < h.len() {
+        lemma_encode_utf8_len_strictly_monotonic(h, j, h.len() as int);
+    }
+    lemma_encode_utf8_subrange(h, i, j);
+    encode_utf8_decode_utf8(h.subrange(i, j));
+    encode_utf8_decode_utf8(pat);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the single-char patterns: the bytes between chars `i` and `j` encode `c` iff
+/// `h[i..j]` is just `c`.
+proof fn lemma_one_char_subrange(h: Seq<char>, i: int, j: int)
+    requires
+        0 <= i <= j <= h.len(),
+    ensures
+        0 <= char_offset(h, i) <= char_offset(h, j) <= encode_utf8(h).len(),
+        forall|c: char|
+            (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j))
+                =~= #[trigger] encode_scalar(c as u32)) <==> (j == i + 1 && h[i] == c),
+{
+    assert forall|c: char|
+        (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= #[trigger] encode_scalar(
+            c as u32,
+        )) <==> (j == i + 1 && h[i] == c) by {
+        encode_utf8_push(Seq::empty(), c);
+        assert(Seq::<char>::empty().push(c) =~= seq![c]);
+        assert(encode_utf8(Seq::<char>::empty()) =~= Seq::<u8>::empty());
+        assert(Seq::<u8>::empty() + encode_scalar(c as u32) =~= encode_scalar(c as u32));
+        lemma_encode_utf8_subrange_eq(h, i, j, seq![c]);
+        if j == i + 1 && h[i] == c {
+            assert(h.subrange(i, j) =~= seq![c]);
+        }
+        if h.subrange(i, j) == seq![c] {
+            assert(h.subrange(i, j).len() == 1 && h.subrange(i, j)[0] == h[i]);
+        }
+    }
+    lemma_encode_utf8_subrange_eq(h, i, j, h.subrange(i, j));
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+proof fn lemma_char_set_matches(set: Seq<char>, h: Seq<char>, i: int, j: int)
+    ensures
+        (0 <= i <= j <= h.len() && char_set_matches_at_bytes(
+            set,
+            encode_utf8(h),
+            char_offset(h, i),
+            char_offset(h, j),
+        )) <==> (0 <= i && j == i + 1 && j <= h.len() && set.contains(h[i])),
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+        if j == i + 1 && set.contains(h[i]) {
+            assert(encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= encode_scalar(
+                h[i] as u32,
+            ));
+        }
+    }
+}
+
+// The char-indexed meaning of `pattern_matches_at` for std's own patterns.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char(pat: char, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && h[i] == pat,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_str(pat: &str, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_str_ref(pat: &&str, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(feature = "alloc", verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_string_ref(
+    pat: &String,
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_slice(
+    pat: &[char],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_array<const N: usize>(
+    pat: [char; N],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_array_ref<const N: usize>(
+    pat: &[char; N],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_pred<F: FnMut(char) -> bool>(
+    pat: F,
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat.ensures((h[i],), true),
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+        if j == i + 1 && pat.ensures((h[i],), true) {
+            assert(encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= encode_scalar(
+                h[i] as u32,
+            ));
+        }
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast group group_pattern_matches_at {
+    lemma_pattern_matches_at_char,
+    lemma_pattern_matches_at_str,
+    lemma_pattern_matches_at_str_ref,
+    lemma_pattern_matches_at_char_slice,
+    lemma_pattern_matches_at_char_array,
+    lemma_pattern_matches_at_char_array_ref,
+    lemma_pattern_matches_at_pred,
 }
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
@@ -358,8 +607,7 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::starts_with::<P> 
     pat: P,
 ) -> (r: bool)
     ensures
-        pat.obeys_pattern_spec() ==> r == exists|end: int|
-            0 <= end <= s@.len() && pat.matches_at(s@, 0, end),
+        pat.obeys_pattern_spec() ==> r == exists|end: int| pattern_matches_at(pat, s@, 0, end),
 ;
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
@@ -369,7 +617,7 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::contains::<P> ](
 ) -> (r: bool)
     ensures
         pat.obeys_pattern_spec() ==> r == exists|start: int, end: int|
-            0 <= start <= end <= s@.len() && pat.matches_at(s@, start, end),
+            pattern_matches_at(pat, s@, start, end),
 ;
 
 #[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
@@ -380,7 +628,7 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::ends_with::<P> ](
 ) -> (r: bool) where for <'a>P::Searcher<'a>: core::str::pattern::ReverseSearcher<'a>
     ensures
         pat.obeys_pattern_spec() ==> r == exists|start: int|
-            0 <= start <= s@.len() && pat.matches_at(s@, start, s@.len() as int),
+            pattern_matches_at(pat, s@, start, s@.len() as int),
 ;
 
 // `find`/`rfind` return the byte offset of the first/last match start.
@@ -393,16 +641,27 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::find::<P> ](s: &s
             match res {
                 Some(i) => {
                     &&& exists|end: int|
-                        i <= end <= bytes.len() && pat.matches_at_bytes(bytes, i as int, end)
+                        i <= end <= bytes.len() && pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            i as int,
+                            end,
+                        )
                     &&& forall|k: int, end: int|
-                        0 <= k < i && k <= end <= bytes.len() ==> !pat.matches_at_bytes(
-                            bytes,
+                        0 <= k < i && k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                            pat,
+                            s@,
                             k,
                             end,
                         )
                 },
                 None => forall|k: int, end: int|
-                    0 <= k <= end <= bytes.len() ==> !pat.matches_at_bytes(bytes, k, end),
+                    0 <= k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                        pat,
+                        s@,
+                        k,
+                        end,
+                    ),
             }
         },
 ;
@@ -419,12 +678,27 @@ pub assume_specification<P: core::str::pattern::Pattern>[ str::rfind::<P> ](
             match res {
                 Some(i) => {
                     &&& exists|end: int|
-                        i <= end <= bytes.len() && pat.matches_at_bytes(bytes, i as int, end)
+                        i <= end <= bytes.len() && pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            i as int,
+                            end,
+                        )
                     &&& forall|k: int, end: int|
-                        i < k <= end <= bytes.len() ==> !pat.matches_at_bytes(bytes, k, end)
+                        i < k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            k,
+                            end,
+                        )
                 },
                 None => forall|k: int, end: int|
-                    0 <= k <= end <= bytes.len() ==> !pat.matches_at_bytes(bytes, k, end),
+                    0 <= k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                        pat,
+                        s@,
+                        k,
+                        end,
+                    ),
             }
         },
 ;
@@ -856,7 +1130,7 @@ pub open spec fn searcher_fresh<'a, S: core::str::pattern::Searcher<'a>>(
 }
 
 /// `s` is a fresh searcher over `haystack` for a pattern whose byte matches are `matches`.
-/// Searchers only stop at char boundaries, which matters only for the empty `&str` pattern.
+/// Searchers only report matches on char boundaries (the `Searcher` safety contract).
 #[cfg(not(verus_verify_core))]
 pub open spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
     s: S,
@@ -866,8 +1140,8 @@ pub open spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
     &&& searcher_fresh(s, haystack)
     &&& SearcherSpec::obeys_searcher_spec(&s)
     &&& forall|i: int, j: int| #[trigger]
-        SearcherSpec::searcher_matches_at(&s, i, j) == (matches(haystack.spec_bytes(), i, j) && (i
-            == j ==> is_char_offset(haystack@, i)))
+        SearcherSpec::searcher_matches_at(&s, i, j) == (matches(haystack.spec_bytes(), i, j)
+            && is_char_offset(haystack@, i) && is_char_offset(haystack@, j))
 }
 
 #[cfg(verus_verify_core)]
