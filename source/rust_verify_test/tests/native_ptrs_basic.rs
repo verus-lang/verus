@@ -1074,3 +1074,70 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // A pointer stored in a permission is only frozen once its own slice-length lookup happens
+    #[test] pointer_in_permission_overwritten_before_slice_len_lookup verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut [*mut [u64]],
+            c: *mut [u64],
+            Tracked(m1): Tracked<&mut PointsTo<[*mut [u64]]>>,
+            Tracked(m2): Tracked<&PointsTo<[u64]>>,
+        )
+            requires
+                old(m1).is_init(),
+                old(m1).ptr() == a,
+                points_to_contents(*old(m1)).len() == 1,
+                m2.is_init(),
+                m2.ptr() == points_to_contents(*old(m1))@[0],
+                points_to_contents(*m2).len() == 1,
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a[?]")]
+            let tracked m2 = m2;
+            unsafe {
+                // `(*a)[0]` is overwritten before the slice-length lookup of `*(*a)[0]`,
+                // so it isn't frozen yet; the lookup then checks the new pointer against `m2`
+                let x = (*(*a)[0])[{ (*a)[0] = c; 0 }]; // FAILS
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "possible memory safety violation: unable to prove the pointer agrees with the given `PointsTo`")
+}
+
+test_verify_one_file! {
+    // Same as above, but writing back the same pointer, so the lookup succeeds
+    #[test] pointer_in_permission_overwritten_before_slice_len_lookup_same_ptr verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut [*mut [u64]],
+            c: *mut [u64],
+            Tracked(m1): Tracked<&mut PointsTo<[*mut [u64]]>>,
+            Tracked(m2): Tracked<&PointsTo<[u64]>>,
+        )
+            requires
+                old(m1).is_init(),
+                old(m1).ptr() == a,
+                points_to_contents(*old(m1)).len() == 1,
+                m2.is_init(),
+                m2.ptr() == points_to_contents(*old(m1))@[0],
+                points_to_contents(*m2).len() == 1,
+                c == points_to_contents(*old(m1))@[0],
+        {
+            #[verifier::permission("a")]
+            let tracked m1 = m1;
+            #[verifier::permission("a[?]")]
+            let tracked m2 = m2;
+            unsafe {
+                // `(*a)[0]` is overwritten before the slice-length lookup of `*(*a)[0]`,
+                // so it isn't frozen yet; the lookup then checks the new pointer against `m2`
+                let x = (*(*a)[0])[{ (*a)[0] = c; 0 }];
+            }
+        }
+    } => Ok(())
+}
