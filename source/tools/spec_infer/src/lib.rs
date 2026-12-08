@@ -10,10 +10,10 @@ pub mod source_edit;
 pub mod verus;
 
 use serde::Serialize;
-use source_edit::{Clauses, FnLoc};
+use source_edit::{Clauses, FnLoc, Helper, StructLoc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use verus::{Record, VerusError, VerusRun};
+use verus::{HelperRecord, Record, VerusError, VerusRun};
 
 pub struct Config {
     /// The Verus executable.
@@ -121,36 +121,122 @@ fn locate(record: &Record, functions: &[FnLoc]) -> Option<FnLoc> {
         .cloned()
 }
 
-/// Write the specifications of `records` into their files. Returns each record's function key,
-/// or an error message for a function that could not be found in the source.
+/// The struct that `helper` belongs to, among those of its file.
+fn locate_struct<'a>(helper: &HelperRecord, structs: &'a [StructLoc]) -> Option<&'a StructLoc> {
+    let ident = helper.typ.rsplit("::").next()?;
+    let named: Vec<&StructLoc> = structs.iter().filter(|s| s.ident == ident).collect();
+    let line = helper.type_line.map(|l| l as usize);
+    named
+        .iter()
+        .find(|s| line.is_some_and(|line| s.first_line <= line && line <= s.last_line))
+        .or(if named.len() == 1 { named.first() } else { None })
+        .copied()
+}
+
+/// Write the specifications of `records` into their files, and the spec functions they call
+/// into the files of the structs those belong to. Returns each record's function key, or an
+/// error message for a function that could not be written.
 fn apply(records: &[&Record]) -> Result<Vec<Result<(PathBuf, String, usize), String>>, String> {
-    let mut by_file: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-    let mut results: Vec<Result<(PathBuf, String, usize), String>> = Vec::new();
+    let mut failed: Vec<Option<String>> = vec![None; records.len()];
+    let mut texts: HashMap<PathBuf, String> = HashMap::new();
+    let mut load = |file: &PathBuf| -> Result<(), String> {
+        if !texts.contains_key(file) {
+            texts.insert(file.clone(), read(file)?);
+        }
+        Ok(())
+    };
     for (i, record) in records.iter().enumerate() {
         match &record.file {
-            Some(file) => {
-                by_file.entry(PathBuf::from(file)).or_default().push(i);
-                results.push(Err(String::new()));
+            Some(file) => load(&PathBuf::from(file))?,
+            None => failed[i] = Some("the function's source file is unknown".to_string()),
+        }
+        for helper in record.helpers.iter() {
+            match &helper.type_file {
+                Some(file) => load(&PathBuf::from(file))?,
+                None => failed[i] = Some(format!("the source file of {} is unknown", helper.typ)),
             }
-            None => results.push(Err("the function's source file is unknown".to_string())),
         }
     }
-    for (file, indices) in by_file {
-        let text = read(&file)?;
-        let functions = source_edit::functions(&text)?;
-        let mut edits: Vec<(FnLoc, Clauses)> = Vec::new();
-        for i in indices {
-            match locate(records[i], &functions) {
-                Some(loc) => {
-                    results[i] = Ok((file.clone(), loc.ident.clone(), loc.ordinal));
-                    edits.push((loc, clauses(records[i])));
+
+    // The spec functions to add, by file and struct.
+    let mut insertions: HashMap<PathBuf, Vec<(usize, String)>> = HashMap::new();
+    let mut files: Vec<&PathBuf> = texts.keys().collect();
+    files.sort();
+    for file in files.iter() {
+        let text = &texts[*file];
+        let structs = source_edit::structs(text)?;
+        // per struct (by its first line): the helpers, and the records that need them
+        let mut wanted: HashMap<usize, (Vec<Helper>, Vec<usize>)> = HashMap::new();
+        for (i, record) in records.iter().enumerate() {
+            for helper in record.helpers.iter() {
+                if helper.type_file.as_ref().map(PathBuf::from).as_ref() != Some(*file) {
+                    continue;
                 }
-                None => {
-                    results[i] = Err("could not find the function in its source file".to_string());
+                match locate_struct(helper, &structs) {
+                    Some(loc) => {
+                        let entry = wanted.entry(loc.first_line).or_default();
+                        entry.0.push(Helper {
+                            variant: helper.variant.clone(),
+                            field: helper.field.clone(),
+                            name: helper.name.clone(),
+                        });
+                        entry.1.push(i);
+                    }
+                    None => {
+                        failed[i] = Some(format!(
+                            "could not find the struct {} in its source file",
+                            helper.typ
+                        ))
+                    }
                 }
             }
         }
-        write(&file, &source_edit::insert_clauses(&text, &edits))?;
+        for loc in structs.iter() {
+            let Some((helpers, users)) = wanted.get(&loc.first_line) else {
+                continue;
+            };
+            match source_edit::helpers_insertion(text, loc, helpers) {
+                Ok(Some(insertion)) => {
+                    insertions.entry((*file).clone()).or_default().push(insertion)
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    for i in users {
+                        failed[*i] = Some(message.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut results: Vec<Result<(PathBuf, String, usize), String>> = Vec::new();
+    let mut edits: HashMap<PathBuf, Vec<(FnLoc, Clauses)>> = HashMap::new();
+    for (i, record) in records.iter().enumerate() {
+        if let Some(message) = &failed[i] {
+            results.push(Err(message.clone()));
+            continue;
+        }
+        let file = PathBuf::from(record.file.as_ref().expect("checked above"));
+        let functions = source_edit::functions(&texts[&file])?;
+        match locate(record, &functions) {
+            Some(loc) => {
+                results.push(Ok((file.clone(), loc.ident.clone(), loc.ordinal)));
+                edits.entry(file).or_default().push((loc, clauses(record)));
+            }
+            None => results.push(Err("could not find the function in its source file".to_string())),
+        }
+    }
+    for file in files {
+        let no_edits = Vec::new();
+        let no_insertions = Vec::new();
+        let new_text = source_edit::insert_clauses_and_text(
+            &texts[file],
+            edits.get(file).unwrap_or(&no_edits),
+            insertions.get(file).unwrap_or(&no_insertions),
+        );
+        if new_text != texts[file] {
+            write(file, &new_text)?;
+        }
     }
     Ok(results)
 }
@@ -276,7 +362,8 @@ pub fn run(config: &Config) -> Result<Report, String> {
         rounds += 1;
         let mut old_contents: HashMap<PathBuf, String> = HashMap::new();
         for record in ready.iter() {
-            if let Some(file) = &record.file {
+            let helper_files = record.helpers.iter().filter_map(|h| h.type_file.as_ref());
+            for file in record.file.iter().chain(helper_files) {
                 let file = PathBuf::from(file);
                 if !old_contents.contains_key(&file) {
                     old_contents.insert(file.clone(), read(&file)?);

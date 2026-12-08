@@ -16,6 +16,16 @@ struct Callee {
 
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
+struct Helper {
+    #[serde(rename = "type")]
+    typ: String,
+    variant: Option<String>,
+    field: Option<String>,
+    name: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
 struct F {
     name: String,
     line: Option<u32>,
@@ -26,6 +36,7 @@ struct F {
     returns: Option<String>,
     ret_name: Option<String>,
     callees: Vec<Callee>,
+    helpers: Vec<Helper>,
 }
 
 fn parse(err: &TestErr) -> Vec<F> {
@@ -788,6 +799,147 @@ fn int_cast() {
     // vstd's specification of `split_at` casts its argument to `int`.
     let ensures = &get(&fs, "tail").ensures[0];
     assert!(ensures.contains("v@.subrange(n as int, v@.len() as int)"), "{}", ensures);
+}
+
+/// The spec functions that `f`'s specification asks for: (type, variant, field, name).
+fn helpers(f: &F) -> Vec<(&str, Option<&str>, Option<&str>, &str)> {
+    f.helpers
+        .iter()
+        .map(|h| (h.typ.as_str(), h.variant.as_deref(), h.field.as_deref(), h.name.as_str()))
+        .collect()
+}
+
+#[test]
+fn private_fields() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            pub struct Reader { line: u64 }
+            impl Reader {
+                pub fn new() -> Self { Reader { line: 1 } }
+                pub fn line(&self) -> u64 { self.line }
+                fn private_line(&self) -> u64 { self.line }
+            }
+        }
+    };
+    // The pasted source would not verify: the spec functions do not exist yet.
+    let fs = infer("private_fields", &code);
+    // Verus does not let the specification of a public function name a private field. It
+    // calls a spec function instead, and asks for that function to be added to the type.
+    let line = get(&fs, "line");
+    assert_eq!(line.returns.as_deref(), Some("self.spec_line()"));
+    assert_eq!(helpers(line), [("crate::m::Reader", None, Some("line"), "spec_line")]);
+    // The same for constructing a value of a type that has private fields.
+    let new = get(&fs, "new");
+    assert_eq!(new.returns.as_deref(), Some("crate::m::Reader::spec_new(1)"));
+    assert_eq!(helpers(new), [("crate::m::Reader", None, None, "spec_new")]);
+    // A function that is itself private names the field.
+    let private_line = get(&fs, "private_line");
+    assert_eq!(private_line.returns.as_deref(), Some("self.line"));
+    assert!(private_line.helpers.is_empty());
+}
+
+#[test]
+fn private_enum() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            enum Slot { Empty, Full(u8) }
+            pub struct Arena { slot: Slot }
+            impl Arena {
+                pub fn empty() -> Self { Arena { slot: Slot::Empty } }
+                pub fn get(&self) -> u8 {
+                    match &self.slot { Slot::Full(v) => *v, Slot::Empty => 0 }
+                }
+            }
+        }
+    };
+    let fs = infer("private_enum", &code);
+    // An enum's spec functions are per variant. Testing for a variant with `is` is allowed.
+    let empty = get(&fs, "empty");
+    assert_eq!(
+        empty.returns.as_deref(),
+        Some("crate::m::Arena::spec_new(crate::m::Slot::spec_empty())")
+    );
+    assert_eq!(
+        helpers(empty),
+        [
+            ("crate::m::Slot", Some("Empty"), None, "spec_empty"),
+            ("crate::m::Arena", None, None, "spec_new")
+        ]
+    );
+    let g = get(&fs, "get");
+    assert_eq!(
+        g.returns.as_deref(),
+        Some("if self.spec_slot() is Full { self.spec_slot().spec_full_0() } else { 0 }")
+    );
+    assert_eq!(
+        helpers(g),
+        [
+            ("crate::m::Arena", None, Some("slot"), "spec_slot"),
+            ("crate::m::Slot", Some("Full"), Some("0"), "spec_full_0")
+        ]
+    );
+}
+
+#[test]
+fn existing_spec_functions_for_private_fields() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            pub struct Reader { line: u64, buffer: Box<u8> }
+            impl Reader {
+                pub closed spec fn line_view(&self) -> u64 { self.line }
+                pub closed spec fn make(line: u64, buffer: Box<u8>) -> Self { Reader { line, buffer } }
+                pub closed spec fn first_byte(&self) -> u8 { *self.buffer }
+                pub fn new(buffer: Box<u8>) -> (r: Self)
+                    ensures r == Self::make(1, buffer),
+                { Reader { line: 1, buffer } }
+                pub fn line(&self) -> (r: u64)
+                    ensures r == self.line_view(),
+                { self.line }
+                pub fn next_line(&self) -> u64 { if self.line < 100 { self.line + 1 } else { 0 } }
+                pub fn first_line(buffer: Box<u8>) -> u64 { Reader::new(buffer).line() }
+                pub fn buffer(&self) -> &Box<u8> { &self.buffer }
+            }
+        }
+        fn outside(buffer: Box<u8>) -> u64 { m::Reader::new(buffer).line() }
+    };
+    let fs = infer("existing_spec_functions_for_private_fields", &code);
+    // A spec function that reads the field, whatever its name, is used and none is asked for.
+    let next_line = get(&fs, "next_line");
+    assert_eq!(
+        next_line.returns.as_deref(),
+        Some("(if self.line_view() < 100 { self.line_view() + 1 } else { 0 }) as u64")
+    );
+    assert!(next_line.helpers.is_empty());
+    // Inside the module, where Verus sees the bodies of `make` and `line_view`, so does the
+    // analysis: the line of `make(1, buffer)` is 1.
+    assert_eq!(get(&fs, "first_line").returns.as_deref(), Some("1"));
+    // Outside the module they stay as calls. `make` is called through its type.
+    assert_eq!(
+        get(&fs, "outside").returns.as_deref(),
+        Some("crate::m::Reader::make(1, buffer).line_view()")
+    );
+    // `first_byte` reads `buffer` but returns `u8`, not the field's type `Box<u8>`, so it does
+    // not stand for the field.
+    let buffer = get(&fs, "buffer");
+    assert_eq!(buffer.returns.as_deref(), Some("&self.spec_buffer()"));
+    assert_eq!(helpers(buffer), [("crate::m::Reader", None, Some("buffer"), "spec_buffer")]);
+}
+
+#[test]
+fn constant_in_specification() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        const LIMIT: u8 = 10;
+        fn below_limit(a: u8) -> bool { a < LIMIT }
+    };
+    let fs = infer_and_round_trip("constant_in_specification", &code);
+    assert_eq!(get(&fs, "below_limit").returns.as_deref(), Some("a < crate::LIMIT"));
 }
 
 #[test]

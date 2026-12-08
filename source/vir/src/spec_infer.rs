@@ -43,6 +43,24 @@ pub struct InferredSpec {
     /// The name the `ensures` clauses use for the return value, if they mention it.
     pub ret_name: Option<String>,
     pub callees: Vec<CalleeInfo>,
+    /// Spec functions that the clauses call and that do not exist yet.
+    pub helpers: Vec<HelperInfo>,
+}
+
+/// A spec function to add to a type, through which the specification of a function reads a
+/// field, or builds a value, that is private where the function is visible:
+/// `pub closed spec fn name(&self) -> FieldType { self.field }`, or for `field: None`
+/// `pub closed spec fn name(field1: Type1, ..) -> Self { Self { field1, .. } }`.
+/// For an enum, `variant` is the variant whose field is read or that is built.
+#[derive(Clone)]
+pub struct HelperInfo {
+    /// The type, as a path in source.
+    pub typ: String,
+    /// Where the type is declared.
+    pub span: Span,
+    pub variant: Option<String>,
+    pub field: Option<String>,
+    pub name: String,
 }
 
 pub enum Outcome {
@@ -64,6 +82,7 @@ pub struct FunctionReport {
 /// specification, and report the result per function.
 pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
     let mut reports: Vec<FunctionReport> = Vec::new();
+    let helpers = Helpers::new(ctx);
     for function in krate.functions.iter() {
         let in_module = function.x.owning_module.as_ref() == Some(&ctx.module.x.path);
         let check = match &function.x.exec_proof_check {
@@ -73,7 +92,7 @@ pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
         let outcome = if function.x.has.has_requires || function.x.has.has_ensures {
             Outcome::Skipped
         } else {
-            match infer_function(ctx, function, check) {
+            match infer_function(ctx, &helpers, function, check) {
                 Ok(spec) => Outcome::Inferred(spec),
                 Err(reason) => Outcome::Unsupported(reason),
             }
@@ -144,8 +163,100 @@ fn describe_exp(e: &Exp) -> String {
     }
 }
 
+/// What a spec function is, if its whole body reads one field of its only parameter or
+/// builds a struct from its parameters.
+#[derive(Clone)]
+enum HelperShape {
+    Field(crate::ast::FieldOpr),
+    /// The struct, and for each parameter the field it initializes.
+    Ctor(Dt, Ident, Vec<Ident>),
+}
+
+fn helper_shape(ctx: &Ctx, function: &FunctionSst) -> Option<HelperShape> {
+    if function.x.mode != crate::ast::Mode::Spec {
+        return None;
+    }
+    let body = &function.x.axioms.spec_axioms.as_ref()?.body_exp;
+    let pars = &function.x.pars;
+    let par_of = |e: &Exp| match &strip(e).x {
+        ExpX::Var(x) => pars.iter().position(|p| p.x.name == *x),
+        _ => None,
+    };
+    // The declared type of a field. The function must have exactly that type where it stands
+    // for the field: references and smart pointers do not show in the body.
+    let field_typ = |dt: &Dt, variant: &Ident, field: &Ident| -> Option<Typ> {
+        let datatype = ctx.datatype_map.get(dt)?;
+        let variant = datatype.x.variants.iter().find(|v| v.name == *variant)?;
+        Some(variant.fields.iter().find(|f| f.name == *field)?.a.0.clone())
+    };
+    let same = crate::ast_util::types_equal;
+    match &strip(body).x {
+        ExpX::UnaryOpr(UnaryOpr::Field(opr), inner)
+            if pars.len() == 1 && par_of(inner) == Some(0) =>
+        {
+            let typ = field_typ(&opr.datatype, &opr.variant, &opr.field)?;
+            same(&typ, &function.x.inner_ret.x.typ).then(|| HelperShape::Field(opr.clone()))
+        }
+        ExpX::Ctor(dt @ Dt::Path(_), variant, binders) if binders.len() == pars.len() => {
+            let mut fields: Vec<Option<Ident>> = vec![None; pars.len()];
+            for b in binders.iter() {
+                let i = par_of(&b.a)?;
+                if !same(&field_typ(dt, variant, &b.name)?, &pars[i].x.typ) {
+                    return None;
+                }
+                fields[i] = Some(b.name.clone());
+            }
+            let fields: Option<Vec<Ident>> = fields.into_iter().collect();
+            Some(HelperShape::Ctor(dt.clone(), variant.clone(), fields?))
+        }
+        _ => None,
+    }
+}
+
+/// The spec functions of the crate that read a field or build a struct or enum variant.
+struct Helpers {
+    shapes: HashMap<Fun, HelperShape>,
+    /// By datatype, variant and field.
+    field: HashMap<(Dt, Ident, Ident), Fun>,
+    /// By datatype and variant.
+    ctor: HashMap<(Dt, Ident), Fun>,
+    /// The names of all functions, to keep new names apart from them.
+    names: HashSet<String>,
+}
+
+impl Helpers {
+    fn new(ctx: &Ctx) -> Helpers {
+        let mut helpers = Helpers {
+            shapes: HashMap::new(),
+            field: HashMap::new(),
+            ctor: HashMap::new(),
+            names: HashSet::new(),
+        };
+        let mut funs: Vec<&Fun> = ctx.func_sst_map.keys().collect();
+        funs.sort();
+        for fun in funs {
+            helpers.names.insert(crate::ast_util::fun_as_friendly_rust_name(fun));
+            let Some(shape) = helper_shape(ctx, &ctx.func_sst_map[fun]) else {
+                continue;
+            };
+            match &shape {
+                HelperShape::Field(opr) => {
+                    let key = (opr.datatype.clone(), opr.variant.clone(), opr.field.clone());
+                    helpers.field.entry(key).or_insert(fun.clone());
+                }
+                HelperShape::Ctor(dt, variant, _) => {
+                    helpers.ctor.entry((dt.clone(), variant.clone())).or_insert(fun.clone());
+                }
+            }
+            helpers.shapes.insert(fun.clone(), shape);
+        }
+        helpers
+    }
+}
+
 fn infer_function(
     ctx: &Ctx,
+    helpers: &Helpers,
     function: &FunctionSst,
     check: &FuncCheckSst,
 ) -> Result<InferredSpec, String> {
@@ -163,6 +274,12 @@ fn infer_function(
             ret: ret.clone(),
             ret_name: ret_name.clone(),
             renamed: Default::default(),
+            helpers,
+            visibility: match ctx.func_map.get(&function.x.name) {
+                Some(f) => f.x.visibility.clone(),
+                None => crate::ast::Visibility { restricted_to: None },
+            },
+            needed: Default::default(),
         },
         ret: ret.as_ref().map(|x| (x.clone(), function.x.inner_ret.x.typ.clone())),
         used_names: param_names
@@ -220,6 +337,7 @@ fn infer_function(
         returns: returns_text,
         ret_name: if mentions_ret { Some(ret_name) } else { None },
         callees,
+        helpers: engine.printer.needed.take(),
     })
 }
 
@@ -630,6 +748,32 @@ impl<'a> Engine<'a> {
                     _ => e.clone(),
                 }
             }
+            // A helper whose body is visible in this module is replaced by the field read or
+            // the constructor it stands for.
+            ExpX::Call(CallFun::Fun(fun, _), _, args) => {
+                match self.printer.helpers.shapes.get(fun) {
+                    Some(shape) if self.body_is_visible(fun) => match shape {
+                        // A field of a constructor is that field's value.
+                        HelperShape::Field(opr) => {
+                            self.project(st, e, &args[0], opr).unwrap_or_else(|| {
+                                let field = UnaryOpr::Field(opr.clone());
+                                e.new_x(ExpX::UnaryOpr(field, args[0].clone()))
+                            })
+                        }
+                        HelperShape::Ctor(dt, variant, fields) => {
+                            let binders = fields
+                                .iter()
+                                .zip(args.iter())
+                                .map(|(f, a)| {
+                                    Arc::new(air::ast::BinderX { name: f.clone(), a: a.clone() })
+                                })
+                                .collect();
+                            e.new_x(ExpX::Ctor(dt.clone(), variant.clone(), Arc::new(binders)))
+                        }
+                    },
+                    _ => e.clone(),
+                }
+            }
             // An integer literal is an `int` already.
             ExpX::Unary(UnaryOp::CastToInteger, inner)
                 if matches!(&strip(inner).x, ExpX::Const(Constant::Int(_))) =>
@@ -744,6 +888,16 @@ impl<'a> Engine<'a> {
                 Some(self.mk_if(st, like, cond, &on(e1), &on(e2)))
             }
             _ => None,
+        }
+    }
+
+    /// Whether the body of the spec function `fun` is visible in the module being analysed.
+    fn body_is_visible(&self, fun: &Fun) -> bool {
+        use crate::ast::{BodyVisibility, Visibility};
+        let here = Visibility { restricted_to: Some(self.ctx.module.x.path.clone()) };
+        match self.ctx.func_sst_map.get(fun).map(|f| &f.x.body_visibility) {
+            Some(BodyVisibility::Visibility(body)) => here.at_least_as_restrictive_as(body),
+            _ => false,
         }
     }
 
@@ -1142,6 +1296,11 @@ struct Printer<'a> {
     /// Bound variables that are printed under another name while their binder is printed,
     /// because a different variable of the same name is free in the binder's body.
     renamed: std::cell::RefCell<HashMap<VarIdent, String>>,
+    helpers: &'a Helpers,
+    /// Where the analysed function is visible. Its specification is read everywhere there.
+    visibility: crate::ast::Visibility,
+    /// The helpers that the printed clauses call and that do not exist yet.
+    needed: std::cell::RefCell<Vec<HelperInfo>>,
 }
 
 fn int_range_name(range: &IntRange) -> String {
@@ -1256,6 +1415,81 @@ impl<'a> Printer<'a> {
         Ok(if P_UNARY >= prec { s } else { format!("({})", s) })
     }
 
+    /// Whether the specification of the analysed function may not read the fields of `dt` or
+    /// construct it: Verus requires them to be visible wherever the function is.
+    fn is_private(&self, dt: &Dt) -> Result<bool, String> {
+        use crate::ast::DatatypeTransparency;
+        let Some(datatype) = self.ctx.datatype_map.get(dt) else {
+            return Ok(false);
+        };
+        match &datatype.x.transparency {
+            DatatypeTransparency::Never => {
+                Err("cannot refer to the contents of an external_body type".to_string())
+            }
+            DatatypeTransparency::WhenVisible(fields) => {
+                Ok(!self.visibility.at_least_as_restrictive_as(&datatype.x.visibility)
+                    || !self.visibility.at_least_as_restrictive_as(fields))
+            }
+        }
+    }
+
+    /// The name of the spec function through which the specification reads `field` of
+    /// `variant` of the datatype `path`, or constructs that variant if `field` is `None`. One
+    /// that exists and is visible wherever the analysed function is, is used; otherwise a new
+    /// one is asked for.
+    fn helper(
+        &self,
+        path: &crate::ast::Path,
+        variant: &Ident,
+        field: Option<&Ident>,
+    ) -> Result<String, String> {
+        let dt = Dt::Path(path.clone());
+        let existing = match field {
+            Some(field) => self.helpers.field.get(&(dt.clone(), variant.clone(), field.clone())),
+            None => self.helpers.ctor.get(&(dt.clone(), variant.clone())),
+        };
+        if let Some(fun) = existing {
+            let visible = self
+                .ctx
+                .func_map
+                .get(fun)
+                .is_some_and(|f| self.visibility.at_least_as_restrictive_as(&f.x.visibility));
+            if let (true, Some(name)) = (visible, fun.path.segments.last().and_then(|s| s.name())) {
+                return Ok((**name).clone());
+            }
+        }
+        let typ = crate::ast_util::path_as_friendly_rust_name(path);
+        let (Some(typ_path), Some(datatype)) =
+            (source_path(self.ctx, path), self.ctx.datatype_map.get(&dt))
+        else {
+            return Err(format!("cannot name the type {}", typ));
+        };
+        // A struct's functions are named after the field; an enum's after the variant too.
+        let is_enum = datatype.x.variants.len() != 1;
+        let base = match (is_enum, field) {
+            (false, Some(field)) => format!("spec_{}", field),
+            (false, None) => "spec_new".to_string(),
+            (true, Some(field)) => format!("spec_{}_{}", variant.to_lowercase(), field),
+            (true, None) => format!("spec_{}", variant.to_lowercase()),
+        };
+        let name = std::iter::once(base.clone())
+            .chain((1u64..).map(|n| format!("{}_{}", base, n)))
+            .find(|name| !self.helpers.names.contains(&format!("{}::{}", typ, name)))
+            .expect("a fresh name");
+        let helper = HelperInfo {
+            typ: typ_path,
+            span: datatype.span.clone(),
+            variant: is_enum.then(|| (**variant).clone()),
+            field: field.map(|f| (**f).clone()),
+            name: name.clone(),
+        };
+        let mut needed = self.needed.borrow_mut();
+        if !needed.iter().any(|h| h.typ == helper.typ && h.name == helper.name) {
+            needed.push(helper);
+        }
+        Ok(name)
+    }
+
     /// A datatype's path as written in source. The standard types that every module has in
     /// scope are written without a path.
     fn datatype_path(&self, path: &crate::ast::Path) -> Option<String> {
@@ -1306,7 +1540,7 @@ impl<'a> Printer<'a> {
             args => format!("::<{}>", args.join(", ")),
         };
         let name = match (is_struct, type_name.as_str()) {
-            (true, _) => format!("{}{}", type_name, turbofish),
+            (true, _) => format!("{}{}", &type_name, turbofish),
             // `Some`, `None`, `Ok` and `Err` are in scope everywhere.
             (false, "Option" | "Result") => format!("{}{}", variant, turbofish),
             (false, _) => format!("{}{}::{}", type_name, turbofish, variant),
@@ -1326,6 +1560,29 @@ impl<'a> Printer<'a> {
             };
             let value = self.print_at(&binder.a, &field.a.0, &typ_args, 0)?;
             fields.push(((*field.name).clone(), value));
+        }
+        if self.is_private(&Dt::Path(path.clone()))? {
+            // `Type::<..>::spec_new(value, ..)`, with the values in the order of its parameters.
+            let helper = self.helper(path, variant, None)?;
+            let name = format!("{}{}", type_name, turbofish);
+            let key = (Dt::Path(path.clone()), variant.clone());
+            let order: Vec<String> = match self.helpers.ctor.get(&key) {
+                Some(fun) => match self.helpers.shapes.get(fun) {
+                    Some(HelperShape::Ctor(_, _, order)) => {
+                        order.iter().map(|f| (**f).clone()).collect()
+                    }
+                    _ => fields.iter().map(|(f, _)| f.clone()).collect(),
+                },
+                None => fields.iter().map(|(f, _)| f.clone()).collect(),
+            };
+            let values: Option<Vec<String>> = order
+                .iter()
+                .map(|f| fields.iter().find(|(name, _)| name == f).map(|(_, v)| v.clone()))
+                .collect();
+            let Some(values) = values else {
+                return unsupported();
+            };
+            return Ok((format!("{}::{}({})", name, helper, values.join(", ")), P_ATOM));
         }
         Ok(match decl.ctor_style {
             CtorPrintStyle::Const => (name, P_ATOM),
@@ -1417,9 +1674,25 @@ impl<'a> Printer<'a> {
         let params = function.map(|f| f.x.params.clone());
         // A function in an `impl` of another crate cannot be named by path; such a function
         // that appears in a specification is in practice a method, like the `len` of a slice.
+        // A function in an `impl` has no path of its own. One with a receiver is called as a
+        // method; one without is called through the name of its type, where Verus knows it.
+        let through_type = {
+            let friendly = crate::ast_util::fun_as_friendly_rust_name(fun);
+            let mut segments: Vec<&str> = friendly.split("::").collect();
+            let own_crate = fun.path.krate == self.ctx.global.crate_name;
+            if own_crate && !segments.is_empty() {
+                segments[0] = "crate";
+            }
+            let nameable = segments.iter().all(|s| is_source_ident(s));
+            (fun_source_path_opt(self.ctx, fun).is_none() && nameable).then(|| segments.join("::"))
+        };
         let is_method = match &params {
             Some(params) if params.first().is_some_and(|p| p.x.name.0.as_str() == "self") => true,
-            _ => fun_source_path_opt(self.ctx, fun).is_none() && !args.is_empty(),
+            _ => {
+                through_type.is_none()
+                    && fun_source_path_opt(self.ctx, fun).is_none()
+                    && !args.is_empty()
+            }
         };
         // The trait a trait function belongs to, with its number of type parameters. The
         // call's type arguments are the implementing type, then the trait's, then the
@@ -1441,6 +1714,13 @@ impl<'a> Printer<'a> {
             typ_args.extend(f.x.typ_params.iter().cloned().zip(typs.iter().cloned()));
         }
         let is_trait_fun = self.trait_fun_path(fun, typs).is_some();
+        // A constant is a function with no parameters to Verus, and is written by its path.
+        if function.is_some_and(|f| matches!(f.x.item_kind, crate::ast::ItemKind::Const)) {
+            return match fun_source_path_opt(self.ctx, fun) {
+                Some(source_path) => Ok((source_path, P_ATOM)),
+                None => Err(cannot_print(fun)),
+            };
+        }
         // A function declared with no parameters has a placeholder parameter and argument.
         let no_params = params
             .as_ref()
@@ -1465,7 +1745,8 @@ impl<'a> Printer<'a> {
             let borrow = borrows > 0;
             let expected = param_typ.and_then(|typ| int_range_of_typ(&resolve_typ(typ, &typ_args)));
             // A literal for a parameter of generic type is given its type as a suffix.
-            let literal = match (&strip(&args[i]).x, expected, int_range_of_typ(&args[i].typ)) {
+            let declared = param_typ.and_then(|typ| int_range_of_typ(typ));
+            let literal = match (&strip(&args[i]).x, declared, int_range_of_typ(&args[i].typ)) {
                 (ExpX::Const(Constant::Int(i)), None, Some(range)) => {
                     Some(format!("{}{}", i, int_range_name(&range)))
                 }
@@ -1494,6 +1775,9 @@ impl<'a> Printer<'a> {
             (0..args.len()).map(|i| print_arg(i, 0)).collect();
         let printed_args = printed_args?.join(", ");
         if let Some(function_path) = self.trait_fun_path(fun, typs) {
+            return Ok((format!("{}({})", function_path, printed_args), P_ATOM));
+        }
+        if let Some(function_path) = through_type {
             return Ok((format!("{}({})", function_path, printed_args), P_ATOM));
         }
         let Some(source_path) = fun_source_path_opt(self.ctx, fun) else {
@@ -1643,11 +1927,18 @@ impl<'a> Printer<'a> {
                     Some(datatype) => datatype.x.variants.len() != 1,
                     None => false,
                 };
+                let private =
+                    matches!(&field.datatype, Dt::Path(_)) && self.is_private(&field.datatype)?;
                 let inner = self.print(inner, P_ATOM)?;
-                Ok(if is_enum {
-                    (format!("{}->{}_{}", inner, field.variant, field.field), P_ATOM)
-                } else {
-                    (format!("{}.{}", inner, field.field), P_ATOM)
+                Ok(match (&field.datatype, private, is_enum) {
+                    (Dt::Path(path), true, _) => {
+                        let helper = self.helper(path, &field.variant, Some(&field.field))?;
+                        (format!("{}.{}()", inner, helper), P_ATOM)
+                    }
+                    (_, _, true) => {
+                        (format!("{}->{}_{}", inner, field.variant, field.field), P_ATOM)
+                    }
+                    (_, _, false) => (format!("{}.{}", inner, field.field), P_ATOM),
                 })
             }
             ExpX::UnaryOpr(UnaryOpr::IsVariant { variant, .. }, inner) => {

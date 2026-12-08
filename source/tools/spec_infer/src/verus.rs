@@ -14,6 +14,21 @@ pub struct Callee {
     pub has_ensures: bool,
 }
 
+/// A spec function that an inferred specification calls and that has to be added to a struct.
+#[derive(Deserialize, Clone, Debug)]
+pub struct HelperRecord {
+    /// The struct, as a path in source, and where it is declared.
+    #[serde(rename = "type")]
+    pub typ: String,
+    pub type_file: Option<String>,
+    pub type_line: Option<u32>,
+    /// For an enum, the variant whose field is read or that is constructed.
+    pub variant: Option<String>,
+    /// The field the function reads; absent for the function that constructs the struct.
+    pub field: Option<String>,
+    pub name: String,
+}
+
 /// The `spec-infer` observer's report for one function.
 #[derive(Deserialize, Clone, Debug)]
 pub struct Record {
@@ -31,6 +46,8 @@ pub struct Record {
     pub ret_name: Option<String>,
     #[serde(default)]
     pub callees: Vec<Callee>,
+    #[serde(default)]
+    pub helpers: Vec<HelperRecord>,
 }
 
 #[derive(Deserialize)]

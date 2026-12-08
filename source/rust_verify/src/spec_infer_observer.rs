@@ -14,6 +14,23 @@ struct CalleeJson {
     has_ensures: bool,
 }
 
+/// A spec function that the clauses call and that has to be added to a type.
+#[derive(Serialize)]
+struct HelperJson {
+    /// The type, as a path in source, and where it is declared.
+    #[serde(rename = "type")]
+    typ: String,
+    type_file: Option<String>,
+    type_line: Option<u32>,
+    /// For an enum, the variant whose field is read or that is constructed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+    /// The field the function reads; absent for the function that constructs the type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+    name: String,
+}
+
 #[derive(Serialize)]
 struct FunctionJson {
     name: String,
@@ -35,6 +52,8 @@ struct FunctionJson {
     ret_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     callees: Option<Vec<CalleeJson>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    helpers: Vec<HelperJson>,
     /// Every function the body calls, whatever the status.
     all_callees: Vec<CalleeJson>,
 }
@@ -67,6 +86,7 @@ impl SpecInferObserver {
                     returns: None,
                     ret_name: None,
                     callees: None,
+                    helpers: Vec::new(),
                     all_callees: report
                         .all_callees
                         .iter()
@@ -89,6 +109,21 @@ impl SpecInferObserver {
                         json.ensures = Some(spec.ensures.clone());
                         json.returns = spec.returns.clone();
                         json.ret_name = spec.ret_name.clone();
+                        json.helpers = spec
+                            .helpers
+                            .iter()
+                            .map(|h| {
+                                let location = self.span_resolver.as_ref().and_then(|r| r(&h.span));
+                                HelperJson {
+                                    typ: h.typ.clone(),
+                                    type_file: location.as_ref().map(|l| (*l.file).clone()),
+                                    type_line: location.as_ref().map(|l| l.line),
+                                    variant: h.variant.clone(),
+                                    field: h.field.clone(),
+                                    name: h.name.clone(),
+                                }
+                            })
+                            .collect();
                         json.callees = Some(
                             spec.callees
                                 .iter()
