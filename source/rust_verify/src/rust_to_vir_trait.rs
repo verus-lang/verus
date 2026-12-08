@@ -729,14 +729,19 @@ fn make_trait_decl<'tcx>(
     if attrs.is_async {
         return Err(error(&spec_method.span, "method specification should not be async"));
     }
-    while typ_bounds.len() > methodx.typ_bounds.len() {
-        // The syntax macro may add Sized bounds to spec_method so that Rust accepts the function.
-        // Remove these added Sized bounds so that we can match the remaining bounds.
-        use vir::ast::{GenericBoundX, TraitId};
-        if let GenericBoundX::Trait(TraitId::Sizedness(vir::ast::Sizedness::Sized), _) =
-            &**typ_bounds.last().unwrap()
-        {
-            Arc::make_mut(&mut typ_bounds).pop();
+    if typ_bounds.len() > methodx.typ_bounds.len() {
+        // The syntax macro adds `Self: Sized` to spec_method so that Rust accepts the function.
+        // Remove it so that we can match the remaining bounds.
+        // It need not be last (e.g. bounds of `impl Trait` parameters come after it).
+        use vir::ast::{GenericBoundX, Sizedness, TraitId, TypX};
+        let self_sized = typ_bounds.iter().rposition(|b| match &**b {
+            GenericBoundX::Trait(TraitId::Sizedness(Sizedness::Sized), ts) => {
+                matches!(&*ts[0], TypX::TypParam(x) if *x == vir::def::trait_self_type_param())
+            }
+            _ => false,
+        });
+        if let Some(i) = self_sized {
+            Arc::make_mut(&mut typ_bounds).remove(i);
         }
     }
     if methodx.typ_params.len() != typ_params.len() {
