@@ -4561,53 +4561,75 @@ struct PlaceExps {
 /// expression depends on, so that we can check they don't get modified before the end of the
 /// place expression. See "Freezing permissions" in place_preconditions.rs.
 struct PlacePermissions {
-    /// For each raw pointer dereference so far (innermost first): a location that
-    /// the dereference depends on, along with the permission place (for error messages).
-    ///
-    /// For each dereference except the last, the location is the place (inside the previous
-    /// permission's contents) holding the pointer for the next dereference.
-    /// For the last dereference, the location is the permission's contents plus all the
-    /// projections applied to it so far; i.e., it is always equal to the l-value
-    /// of the place expression being built. (We keep "stacking" projections on it.)
-    stacked: Vec<(Exp, Place)>,
-    /// Locations which must not be modified until the end of the place expression,
-    /// along with the permission place, and the span of the slice-length lookup that
-    /// required it. This is a snapshot of `stacked` at the most recent lookup.
-    frozen: Vec<(Exp, Place, Span)>,
+    /// Place carrying the raw pointer of every raw-pointer-dereference so far.
+    raw_ptr_places: Vec<(Exp, Place)>,
+    /// Current place, _if_ it's inside a raw pointer permission.
+    current_place: Option<(Exp, Place)>,
+    /// Number of entries from `raw_ptr_places` that have been frozen
+    raw_ptr_places_num_frozen: usize,
+    /// Locations of frozen raw ptrs
+    frozen_raw_ptrs: Vec<(Exp, Place, Span)>,
+    /// Locations of slices with frozen lengths
+    frozen_len_places: Vec<(Exp, Place, Span)>,
 }
 
 impl PlacePermissions {
     fn empty() -> Self {
-        PlacePermissions { stacked: vec![], frozen: vec![] }
+        PlacePermissions {
+            raw_ptr_places: vec![],
+            current_place: None,
+            raw_ptr_places_num_frozen: 0,
+            frozen_raw_ptrs: vec![],
+            frozen_len_places: vec![],
+        }
     }
 
     /// Apply a projection: the l-value of the place expression is now `e_l`
     fn stack(&mut self, e_l: &Exp) {
-        if let Some((loc, _)) = self.stacked.last_mut() {
+        if let Some((ref mut loc, _)) = self.current_place {
             *loc = e_l.clone();
         }
+    }
+
+    fn push(&mut self, e: (Exp, Place)) {
+        if let Some(last) = Option::take(&mut self.current_place) {
+            self.raw_ptr_places.push(last);
+        }
+        self.current_place = Some(e);
     }
 
     /// Freeze all the locations needed so far (the current l-value is about to be used
     /// for a slice-length lookup)
     fn freeze_all(&mut self, lookup_span: &Span) {
-        if self.stacked.len() == 0 {
-            return;
+        for (loc, perm_place) in self.raw_ptr_places[self.raw_ptr_places_num_frozen..].iter() {
+            self.frozen_raw_ptrs.push((loc.clone(), perm_place.clone(), lookup_span.clone()));
         }
-        self.frozen.extend(
-            self.stacked
-                .iter()
-                .map(|(loc, perm_place)| (loc.clone(), perm_place.clone(), lookup_span.clone())),
-        );
-        self.stacked = vec![self.stacked.last().unwrap().clone()];
+        self.raw_ptr_places_num_frozen = self.raw_ptr_places.len();
+        if let Some((loc, perm_place)) = &self.current_place {
+            self.frozen_len_places.push((loc.clone(), perm_place.clone(), lookup_span.clone()));
+        }
     }
 
     /// Check that the given statements (which run in the middle of the place expression)
     /// don't modify any frozen location.
     fn check_not_modified(&self, stms: &Vec<Stm>) -> Result<(), VirErr> {
-        for (loc, perm_place, lookup_span) in self.frozen.iter() {
+        for (loc, perm_place, lookup_span) in self.frozen_len_places.iter() {
             for stm in stms.iter() {
                 if let Some(span) = crate::sst_vars::find_assignment_invalidating_len(stm, loc) {
+                    return Err(error(
+                        &span,
+                        format!(
+                            "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `{:}`",
+                            crate::points_to::permission_place_to_friendly_string(perm_place)
+                        ),
+                    )
+                    .secondary_label(lookup_span, "slice length looked up here"));
+                }
+            }
+        }
+        for (loc, perm_place, lookup_span) in self.frozen_raw_ptrs.iter() {
+            for stm in stms.iter() {
+                if let Some(span) = crate::sst_vars::find_overlapping_assignment(stm, loc) {
                     return Err(error(
                         &span,
                         format!(
@@ -4810,14 +4832,15 @@ fn place_to_exp_pair_rec(
             if stms1.len() > 0
                 || perm_obligations.len() > 0
                 || perm_wf.len() > 0
-                || perm_perms.stacked.len() > 0
+                || perm_perms.raw_ptr_places.len() > 0
+                || perm_perms.current_place.is_some()
             {
                 crate::internal_err!(place.span.clone(), "complex DerefRaw permissions place");
             }
 
             let value_l = crate::points_to::sst_get_contents(&perm_l);
             let value_r = crate::points_to::sst_get_contents(&perm_r);
-            perms.stacked.push((value_l.clone(), permission_place.clone()));
+            perms.push((value_l.clone(), permission_place.clone()));
 
             let exps = PlaceExps { e_l: value_l, e_r: value_r, obligations: vec![], wf, perms };
             Ok((stms, Maybe::Some(exps)))

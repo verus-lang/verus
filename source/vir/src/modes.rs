@@ -1433,7 +1433,7 @@ fn check_place(
     // So then `consume(x); x.f = ...` will give an "x has been moved" error.
     // However, if we're just reading from the place, we want to erase the whole expression.
     // Thus, for non-mut, we record the mode of the *whole expression*, and for mut,
-    // we stor the mode of the local (the second case is in `check_place_rec`).
+    // we store the mode of the local (the second case is in `check_place_rec`).
     if !access.is_mut() {
         if let Some(var_place) = crate::ast_util::place_get_local_physical(place) {
             let var_mode = match &var_place.x {
@@ -1578,7 +1578,7 @@ fn check_place_rec_inner(
                 outer_proph,
             )?;
 
-            // TODO: I think we can be much more lenient here
+            // note: I think we can be more lenient here
             if mode != Mode::Exec || !matches!(typing.block_ghostness, Ghost::Exec) {
                 return Err(error(
                     &place.span,
