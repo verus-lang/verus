@@ -4561,9 +4561,11 @@ struct PlaceExps {
 /// expression depends on, so that we can check they don't get modified before the end of the
 /// place expression. See "Freezing permissions" in place_preconditions.rs.
 struct PlacePermissions {
-    /// Place carrying the raw pointer of every raw-pointer-dereference so far.
+    /// Places rooted at permission locals, which also end at raw ptrs.
+    /// This will only be non-empty once we reach the second raw ptr
+    /// (the first one roots us at a permission local).
     raw_ptr_places: Vec<(Exp, Place)>,
-    /// Current place, _if_ it's inside a raw pointer permission.
+    /// Current place, _if_ it's rooted at a permission local.
     current_place: Option<(Exp, Place)>,
     /// Number of entries from `raw_ptr_places` that have been frozen
     raw_ptr_places_num_frozen: usize,
