@@ -3,7 +3,7 @@ use super::super::seq::{
     group_seq_lemmas, lemma_seq_empty, lemma_seq_subrange_index, lemma_seq_subrange_len,
 };
 use super::control_flow::{TrySpec, try_laws};
-use core::iter::{Enumerate, Filter, FromIterator, Iterator, Rev, Skip, Sum, Take, Zip};
+use core::iter::{Enumerate, Filter, FilterMap, FromIterator, Iterator, Rev, Skip, Sum, Take, Zip};
 use core::num::NonZero;
 use core::ops::{ControlFlow, Try};
 
@@ -235,6 +235,20 @@ pub trait ExIterator {
             !self.obeys_prophetic_iter_laws() ==> forall |x: &Self::Item| #[trigger] predicate.requires((x, )),
         ensures
             self.obeys_prophetic_iter_laws() ==> filter_post(self, predicate, r),
+    ;
+
+    fn filter_map<B, F>(self, mapping: F) -> (r: core::iter::FilterMap<Self, F>)
+        where
+            Self: Sized,
+            F: FnMut(Self::Item) -> Option<B>,
+        requires
+            self.decrease() is Some,
+            self.obeys_prophetic_iter_laws() ==> forall |k| 0 <= k < self.remaining().len() && self.produces()[k] ==> mapping.requires((#[trigger] self.remaining()[k], )),
+            !self.obeys_prophetic_iter_laws() ==> forall |x: Self::Item| #[trigger] mapping.requires((x, )),
+        ensures
+            filter_map_iter(r) == self,
+            filter_map_fun(r) == mapping,
+            self.obeys_prophetic_iter_laws() ==> filter_map_post::<B, Self, F>(self, mapping, r),
     ;
 
     fn find<P>(&mut self, predicate: P) -> (r: Option<Self::Item>)
@@ -932,6 +946,98 @@ impl <I, P> IteratorSpecImpl for core::iter::Filter<I, P>
 }
 
 /********************************************************************************
+ * Definitions for `filter_map()`
+ ********************************************************************************/
+#[verifier::external_body]
+#[verifier::external_type_specification]
+#[verifier::reject_recursive_types(I)]
+#[verifier::reject_recursive_types(F)]
+pub struct ExFilterMap<I, F>(FilterMap<I, F>);
+
+// Ghost accessor for the inner iterator
+pub uninterp spec fn filter_map_iter<I, F>(r: FilterMap<I, F>) -> I;
+
+// Ghost accessor for the inner mapping function
+pub uninterp spec fn filter_map_fun<I, F>(r: FilterMap<I, F>) -> F;
+
+// Ghost accessor for the decisions at every inner position.
+#[verifier::prophetic]
+pub uninterp spec fn filter_map_keep<I, F>(r: FilterMap<I, F>) -> Seq<bool>;
+
+// Define Iter::filter_map's postcondition
+pub uninterp spec fn filter_map_post<B, I, F>(i: I, f: F, r: FilterMap<I, F>) -> bool;
+
+pub broadcast axiom fn filter_map_postcondition<B, I, F>(i: I, f: F, r: core::iter::FilterMap<I, F>)
+    where
+        I: IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+    requires
+        #[trigger] filter_map_post::<B, I, F>(i, f, r),
+    ensures
+        {
+            let keep = filter_map_keep(r);
+            {
+            // Discarding a position requires producing its value and a None result.
+            // A position that gets stuck is retained, with a false production flag.
+            &&& keep.len() == i.remaining().len()
+            &&& forall |j| 0 <= j < keep.len() && !(#[trigger] keep[j]) ==>
+                i.produces()[j] && f.ensures((i.remaining()[j],), None::<B>)
+            &&& forall |j| 0 <= j < keep.len() && #[trigger] keep[j] ==> {
+                let k = i.remaining()[..j].filter_index(|idx: int| keep[idx]).len() as int;
+                IteratorSpec::produces(&r)[k] ==>
+                    i.produces()[j] && f.ensures((i.remaining()[j],), Some(IteratorSpec::remaining(&r)[k]))
+            }
+            // Every kept source position has one output, in source order.
+            &&& IteratorSpec::remaining(&r).len() == i.remaining().filter_index(|j: int| keep[j]).len()
+            // Expose the size bound and source positions directly for convenience.
+            &&& IteratorSpec::produces(&r).len() == IteratorSpec::remaining(&r).len()
+            &&& IteratorSpec::remaining(&r).len() <= i.remaining().len()
+            &&& forall |k| #![trigger IteratorSpec::remaining(&r)[k]] 0 <= k < IteratorSpec::remaining(&r).len() ==>
+                    exists |j| 0 <= j < i.remaining().len()
+                        && keep[j]
+                        && k == i.remaining()[..j].filter_index(|idx: int| keep[idx]).len()
+                        && (IteratorSpec::produces(&r)[k] ==>
+                            i.produces()[j] && f.ensures((#[trigger] i.remaining()[j],), Some(IteratorSpec::remaining(&r)[k])))
+            &&& IteratorSpec::decrease(&r) is Some == i.decrease() is Some
+            &&& filter_map_iter(r) == i
+            &&& filter_map_fun(r) == f
+            }
+        },
+;
+
+impl <B, I, F> IteratorSpecImpl for core::iter::FilterMap<I, F>
+    where
+        I: Iterator + IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+{
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+        filter_map_iter(*self).obeys_prophetic_iter_laws()
+    }
+
+    #[verifier::prophetic]
+    uninterp spec fn remaining(&self) -> Seq<B>;
+
+    #[verifier::prophetic]
+    uninterp spec fn produces(&self) -> Seq<bool>;
+
+    uninterp spec fn decrease(&self) -> Option<nat>;
+
+    open spec fn peek(&self, index: int) -> Option<B> {
+        None
+    }
+}
+
+impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::FilterMap<I, F>
+    where
+        I: DoubleEndedIterator + IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+{
+    open spec fn peek_back(&self, index: int) -> Option<B> {
+        None
+    }
+}
+
+/********************************************************************************
  * Definitions for fold and try_fold
  ********************************************************************************/
 
@@ -1522,6 +1628,7 @@ pub broadcast group group_iter_axioms {
     rev_postcondition,
     zip_postcondition,
     filter_postcondition,
+    filter_map_postcondition,
     take_postcondition,
     skip_postcondition,
     map_postcondition,
