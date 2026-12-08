@@ -4591,16 +4591,15 @@ impl PlacePermissions {
     /// Freeze all the locations needed so far (the current l-value is about to be used
     /// for a slice-length lookup)
     fn freeze_all(&mut self, lookup_span: &Span) {
-        // We can replace the previous snapshot rather than adding to it:
-        // since `stacked` only ever grows, or stacks more projections on its last location,
-        // each location in the previous snapshot is a prefix of the corresponding location
-        // in the new one. Freezing a location also freezes all its prefixes
-        // (see `find_assignment_invalidating_frozen`), so the new snapshot subsumes the old one.
-        self.frozen = self
-            .stacked
-            .iter()
-            .map(|(loc, perm_place)| (loc.clone(), perm_place.clone(), lookup_span.clone()))
-            .collect();
+        if self.stacked.len() == 0 {
+            return;
+        }
+        self.frozen.extend(
+            self.stacked
+                .iter()
+                .map(|(loc, perm_place)| (loc.clone(), perm_place.clone(), lookup_span.clone())),
+        );
+        self.stacked = vec![self.stacked.last().unwrap().clone()];
     }
 
     /// Check that the given statements (which run in the middle of the place expression)
@@ -4608,7 +4607,7 @@ impl PlacePermissions {
     fn check_not_modified(&self, stms: &Vec<Stm>) -> Result<(), VirErr> {
         for (loc, perm_place, lookup_span) in self.frozen.iter() {
             for stm in stms.iter() {
-                if let Some(span) = crate::sst_vars::find_assignment_invalidating_frozen(stm, loc) {
+                if let Some(span) = crate::sst_vars::find_assignment_invalidating_len(stm, loc) {
                     return Err(error(
                         &span,
                         format!(

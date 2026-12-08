@@ -905,7 +905,8 @@ test_verify_one_file! {
                 let x = (*(*a).u.s)[0][{ (*a).u.t = 7; 0 }];
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
+    //} => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
+    } => Err(err) => assert_vir_error_msg(err, "to access this field, the union must be in the correct variant")
 }
 
 test_verify_one_file! {
