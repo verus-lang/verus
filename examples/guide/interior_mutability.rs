@@ -28,10 +28,7 @@ fn expensive_computation() -> (res: u64)
 struct MemoizedCellInvariant;
 impl Predicate<Option<u64>> for MemoizedCellInvariant {
     closed spec fn predicate(&self, v: Option<u64>) -> bool {
-        match v {
-            Option::Some(i) => i == result_of_computation(),
-            Option::None => true,
-        }
+        v matches Some(i) ==> i == result_of_computation()
     }
 }
 

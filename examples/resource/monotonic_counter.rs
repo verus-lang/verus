@@ -235,18 +235,16 @@ impl MonotonicCounterResource {
     // advance a monotonic counter into two resources each granting
     // half authority to advance it. They both have the same `id()`,
     // meaning they correspond to the same monotonic counter.
-    pub proof fn split(tracked self) -> (tracked return_value: (Self, Self))
+    pub proof fn split(tracked self) -> (tracked (r1, r2): (Self, Self))
         requires
             self@ is FullRightToAdvance,
         ensures
-            ({
-                let (r1, r2) = return_value;
-                let value = self@->FullRightToAdvance_value;
-                &&& r1.id() == self.id()
-                &&& r2.id() == self.id()
-                &&& r1@ == (MonotonicCounterResourceValue::HalfRightToAdvance { value })
-                &&& r2@ == r1@
+            r1.id() == self.id(),
+            r2.id() == self.id(),
+            r1@ == (MonotonicCounterResourceValue::HalfRightToAdvance {
+                value: self@->FullRightToAdvance_value,
             }),
+            r2@ == r1@,
     {
         let value = self@->FullRightToAdvance_value;
         let v_half = MonotonicCounterResourceValue::HalfRightToAdvance { value };

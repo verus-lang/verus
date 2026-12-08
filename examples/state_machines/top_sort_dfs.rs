@@ -284,7 +284,7 @@ fn find_cycle(graph: &ConcreteDirectedGraph, dfs_state: &mut DfsState, v: usize)
     };
 }
 
-fn visit(graph: &ConcreteDirectedGraph, dfs_state: &mut DfsState, v: usize) -> (res: (
+fn visit(graph: &ConcreteDirectedGraph, dfs_state: &mut DfsState, v: usize) -> ((success, visited): (
     bool,
     Tracked<Option<TopSort::visited<usize>>>,
 ))
@@ -295,11 +295,12 @@ fn visit(graph: &ConcreteDirectedGraph, dfs_state: &mut DfsState, v: usize) -> (
             (old(dfs_state).cur_stack@.last(), v),
         ),
     ensures
-        res.0 ==> final(dfs_state).well_formed(graph),
-        res.0 ==> equal(final(dfs_state).cur_stack@, old(dfs_state).cur_stack@),
-        res.0 ==> res.1@ is Some && res.1@->0.instance_id() == final(dfs_state).instance@.id()
-            && res.1@->0.element() == v,
-        !res.0 ==> graph@.is_cycle(final(dfs_state).cycle@),
+        success ==> final(dfs_state).well_formed(graph),
+        success ==> equal(final(dfs_state).cur_stack@, old(dfs_state).cur_stack@),
+        success ==> (visited@ matches Some(token)
+            && token.instance_id() == final(dfs_state).instance@.id()
+            && token.element() == v),
+        !success ==> graph@.is_cycle(final(dfs_state).cycle@),
         equal(final(dfs_state).instance, old(dfs_state).instance),
 {
     let node_state = &dfs_state.node_states[v as usize];

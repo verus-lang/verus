@@ -66,7 +66,7 @@ tokenized_state_machine!(RwLock {
 
             remove pending_reader -= {()};
 
-            birds_eye let x: T = pre.storage.get_Some_0();
+            birds_eye let x: T = pre.storage->Some_0;
             add reader += {x};
         }
     }
@@ -102,7 +102,7 @@ tokenized_state_machine!(RwLock {
 
             add writer += Some(());
 
-            birds_eye let x = pre.storage.get_Some_0();
+            birds_eye let x = pre.storage->Some_0;
             withdraw storage -= Some(x);
         }
     }
@@ -145,14 +145,14 @@ tokenized_state_machine!(RwLock {
     #[invariant]
     pub fn exc_bit_matches(&self) -> bool {
         (if self.flags.0 { 1 } else { 0 as int }) ==
-            (if self.pending_writer.is_Some() { 1 } else { 0 as int }) as int
-            + (if self.writer.is_Some() { 1 } else { 0 as int }) as int
+            (if self.pending_writer is Some { 1 } else { 0 as int }) as int
+            + (if self.writer is Some { 1 } else { 0 as int }) as int
     }
 
     #[invariant]
     pub fn count_matches(&self) -> bool {
         self.flags.1 == self.pending_reader.count(())
-            + self.reader.count(self.storage.get_Some_0())
+            + self.reader.count(self.storage->Some_0)
     }
 
     #[invariant]
@@ -163,12 +163,12 @@ tokenized_state_machine!(RwLock {
 
     #[invariant]
     pub fn writer_agrees_storage(&self) -> bool {
-        self.writer.is_Some() ==> self.storage.is_None()
+        self.writer is Some ==> self.storage is None
     }
 
     #[invariant]
     pub fn writer_agrees_storage_rev(&self) -> bool {
-        self.storage.is_None() ==> self.writer.is_Some()
+        self.storage is None ==> self.writer is Some
     }
 
     #[inductive(acquire_read_start)]

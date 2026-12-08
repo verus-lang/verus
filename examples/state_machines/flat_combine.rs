@@ -1,4 +1,3 @@
-// rust_verify/tests/example.rs expect-warnings
 #[allow(unused_imports)]
 use verus_builtin::*;
 use verus_builtin_macros::*;
@@ -27,13 +26,11 @@ pub struct Response {
     pub resp: int,
 }
 
-#[is_variant]
 pub enum Client {
     Idle,
     Waiting { rid: int },
 }
 
-#[is_variant]
 pub enum Combiner {
     Collecting { elems: Seq<Option<int>> },
     Responding { elems: Seq<Option<int>>, idx: nat },
@@ -94,29 +91,29 @@ tokenized_state_machine! {
             && i < self.slots
             && self.slots.index(i)
             && match self.combiner {
-                Combiner::Collecting{elems} => elems.len() < i || elems.index(i).is_None()
-                Combiner::Responding{elems, idx} => idx >= i || elems.index(i).is_None()
+                Combiner::Collecting{elems} => elems.len() < i || elems.index(i) is None
+                Combiner::Responding{elems, idx} => idx >= i || elems.index(i) is None
             }
         }
         */
 
         pub open spec fn client_waiting(self, i: nat) -> bool {
             self.valid_idx(i)
-            && self.clients.index(i).is_Waiting()
+            && self.clients.index(i) is Waiting
         }
 
         pub open spec fn combiner_has(self, i: nat) -> bool {
             self.valid_idx(i)
             && match self.combiner {
-                Combiner::Collecting{elems} => i < elems.len() && elems.index(i as int).is_Some(),
-                Combiner::Responding{elems, idx} => i >= idx && elems.index(i as int).is_Some(),
+                Combiner::Collecting{elems} => i < elems.len() && elems.index(i as int) is Some,
+                Combiner::Responding{elems, idx} => i >= idx && elems.index(i as int) is Some,
             }
         }
 
         pub open spec fn combiner_rid(self, i: nat) -> int {
             match self.combiner {
-                Combiner::Collecting{elems} => elems.index(i as int).get_Some_0(),
-                Combiner::Responding{elems, idx} => elems.index(i as int).get_Some_0(),
+                Combiner::Collecting{elems} => elems.index(i as int)->Some_0,
+                Combiner::Responding{elems, idx} => elems.index(i as int)->Some_0,
             }
         }
 
@@ -130,7 +127,7 @@ tokenized_state_machine! {
 
         #[invariant]
         pub fn not_waiting_inv(self) -> bool {
-            forall |i: nat| #[trigger] self.valid_idx(i) && self.clients.index(i).is_Idle() ==>
+            forall |i: nat| #[trigger] self.valid_idx(i) && self.clients.index(i) is Idle ==>
                 !self.slots.index(i)
         }
 
@@ -144,7 +141,7 @@ tokenized_state_machine! {
         pub fn request_stored_inv(self) -> bool {
             forall |i: nat| #[trigger] self.request_stored(i) ==>
                 self.client_waiting(i)
-                && self.requests.index(i).rid == self.clients.index(i).get_Waiting_rid()
+                && self.requests.index(i).rid == self.clients.index(i)->Waiting_rid
                 && self.slots.index(i)
         }
 
@@ -152,7 +149,7 @@ tokenized_state_machine! {
         pub fn response_stored_inv(self) -> bool {
             forall |i: nat| #[trigger] self.response_stored(i) ==>
                 self.client_waiting(i)
-                && self.responses.index(i).rid == self.clients.index(i).get_Waiting_rid()
+                && self.responses.index(i).rid == self.clients.index(i)->Waiting_rid
                 && !self.slots.index(i)
         }
 
@@ -162,7 +159,7 @@ tokenized_state_machine! {
             forall |i: nat| #[trigger] self.combiner_has(i) ==>
                 self.client_waiting(i)
                 && self.slots.index(i)
-                && self.combiner_rid(i) == self.clients.index(i).get_Waiting_rid()
+                && self.combiner_rid(i) == self.clients.index(i)->Waiting_rid
                 && !self.request_stored(i)
         }
 
@@ -273,8 +270,8 @@ tokenized_state_machine! {
 
         transition!{
             combiner_recv() {
-                require(pre.combiner.is_Collecting());
-                let j = pre.combiner.get_Collecting_elems().len();
+                require(pre.combiner is Collecting);
+                let j = pre.combiner->Collecting_elems.len();
                 require(0 <= j && j < pre.num_clients);
 
                 // Observe that the slot has been set to 'true'
@@ -289,14 +286,14 @@ tokenized_state_machine! {
 
                 // Update combiner's local state to remember we withdrew a request with this ID
                 update combiner = Combiner::Collecting{
-                    elems: pre.combiner.get_Collecting_elems().push(Option::Some(request.rid)),
+                    elems: pre.combiner->Collecting_elems.push(Option::Some(request.rid)),
                 };
             }
         }
 
         #[inductive(combiner_recv)]
         fn combiner_recv_inductive(pre: Self, post: Self) {
-            let j = pre.combiner.get_Collecting_elems().len();
+            let j = pre.combiner->Collecting_elems.len();
             assert(forall |i| post.valid_idx(i) ==> pre.valid_idx(i));
             assert(post.valid_idx(j));
             assert(pre.client_waiting(j));
@@ -311,8 +308,8 @@ tokenized_state_machine! {
 
         transition!{
             combiner_skip() {
-                require(pre.combiner.is_Collecting());
-                let j = pre.combiner.get_Collecting_elems().len();
+                require(pre.combiner is Collecting);
+                let j = pre.combiner->Collecting_elems.len();
                 require(0 <= j && j < pre.num_clients);
 
                 // In practice, this happens when slot j is set to false, so we could add this:
@@ -322,14 +319,14 @@ tokenized_state_machine! {
                 // Update combiner's local state to remember that we didn't withdraw
                 // anything here.
                 update combiner = Combiner::Collecting{
-                    elems: pre.combiner.get_Collecting_elems().push(Option::None),
+                    elems: pre.combiner->Collecting_elems.push(Option::None),
                 };
             }
         }
 
         #[inductive(combiner_skip)]
         fn combiner_skip_inductive(pre: Self, post: Self) {
-            let j = pre.combiner.get_Collecting_elems().len();
+            let j = pre.combiner->Collecting_elems.len();
             assert(forall |i| post.valid_idx(i) ==> pre.valid_idx(i));
             assert(post.valid_idx(j));
             assert(forall |i| post.client_waiting(i) ==> pre.client_waiting(i));
@@ -342,10 +339,10 @@ tokenized_state_machine! {
 
         transition!{
             combiner_go_to_responding() {
-                require(pre.combiner.is_Collecting());
-                require(pre.combiner.get_Collecting_elems().len() == pre.num_clients);
+                require(pre.combiner is Collecting);
+                require(pre.combiner->Collecting_elems.len() == pre.num_clients);
                 update combiner = Combiner::Responding{
-                    elems: pre.combiner.get_Collecting_elems(),
+                    elems: pre.combiner->Collecting_elems,
                     idx: 0,
                 };
             }
@@ -353,10 +350,10 @@ tokenized_state_machine! {
 
         transition!{
             combiner_send(response: Response, cur_slot: bool) {
-                require(pre.combiner.is_Responding());
-                let j = pre.combiner.get_Responding_idx();
+                require(pre.combiner is Responding);
+                let j = pre.combiner->Responding_idx;
                 require(0 <= j && j < pre.num_clients);
-                let response_opt = pre.combiner.get_Responding_elems().index(j as int);
+                let response_opt = pre.combiner->Responding_elems.index(j as int);
 
                 // The response we return has to have the right request ID
                 require(response_opt == Option::Some(response.rid));
@@ -367,7 +364,7 @@ tokenized_state_machine! {
 
                 // Update the combiner's local state
                 update combiner = Combiner::Responding{
-                    elems: pre.combiner.get_Responding_elems(),
+                    elems: pre.combiner->Responding_elems,
                     idx: j + 1,
                 };
 
@@ -381,7 +378,7 @@ tokenized_state_machine! {
 
         #[inductive(combiner_send)]
         fn combiner_send_inductive(pre: Self, post: Self, response: Response, cur_slot: bool) {
-            let j = pre.combiner.get_Responding_idx();
+            let j = pre.combiner->Responding_idx;
 
             assert(forall |i| post.valid_idx(i) ==> pre.valid_idx(i));
             assert(post.valid_idx(j));
@@ -399,17 +396,17 @@ tokenized_state_machine! {
 
         transition!{
             combiner_send_skip() {
-                require(pre.combiner.is_Responding());
-                let j = pre.combiner.get_Responding_idx();
+                require(pre.combiner is Responding);
+                let j = pre.combiner->Responding_idx;
                 require(0 <= j && j < pre.num_clients);
-                let response_opt = pre.combiner.get_Responding_elems().index(j as int);
+                let response_opt = pre.combiner->Responding_elems.index(j as int);
 
                 // The response we return has to have the right request ID
                 require(equal(response_opt, Option::None));
 
                 // Update the combiner's local state
                 update combiner = Combiner::Responding{
-                    elems: pre.combiner.get_Responding_elems(),
+                    elems: pre.combiner->Responding_elems,
                     idx: j + 1,
                 };
             }
@@ -417,7 +414,7 @@ tokenized_state_machine! {
 
         #[inductive(combiner_send_skip)]
         fn combiner_send_skip_inductive(pre: Self, post: Self) {
-            let j = pre.combiner.get_Responding_idx();
+            let j = pre.combiner->Responding_idx;
 
             assert(forall |i| post.valid_idx(i) ==> pre.valid_idx(i));
             assert(post.valid_idx(j));
@@ -440,8 +437,8 @@ tokenized_state_machine! {
 
         transition!{
             combiner_go_to_collecting() {
-                require(pre.combiner.is_Responding());
-                require(pre.combiner.get_Responding_idx() == pre.num_clients);
+                require(pre.combiner is Responding);
+                require(pre.combiner->Responding_idx == pre.num_clients);
                 update combiner = Combiner::Collecting{ elems: Seq::empty() };
             }
         }

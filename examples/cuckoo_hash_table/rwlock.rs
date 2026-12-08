@@ -200,7 +200,7 @@ RwLockToks<K, V, Pred: InvariantPredicate<K, V>> {
     #[invariant]
     #[verifier::prophetic]
     pub fn sto_user_inv(&self) -> bool {
-        self.storage.is_some() ==> Pred::inv(self.k, self.storage.unwrap())
+        self.storage matches Some(v) ==> Pred::inv(self.k, v)
     }
 
     #[inductive(acquire_read_start)]
@@ -508,14 +508,10 @@ impl<V, Pred: RwLockPredicate<V>> RwLock<V, Pred> {
     /// is dropped. You must call [`WriteHandle::release_write`].
     /// Verus does not check that lock is released.
     #[verifier::exec_allows_no_decreases_clause]
-    pub fn acquire_write(&self) -> (ret: (Tracked<V>, WriteHandle<'_, V, Pred>))
+    pub fn acquire_write(&self) -> ((val, write_handle): (Tracked<V>, WriteHandle<'_, V, Pred>))
         ensures
-            ({
-                let val = *ret.0;
-                let write_handle = ret.1;
-                &&& write_handle.rwlock() == *self
-                &&& self.inv(val)
-            }),
+            write_handle.rwlock() == *self,
+            self.inv(val@),
     {
         proof {
             use_type_invariant(self);
@@ -526,7 +522,7 @@ impl<V, Pred: RwLockPredicate<V>> RwLock<V, Pred> {
         > = Option::None;
         while !done
             invariant
-                done ==> token.is_some() && equal(token->0.instance_id(), self.inst@.id()),
+                done ==> (token matches Some(t) && equal(t.instance_id(), self.inst@.id())),
                 self.wf(),
         {
             let result =
