@@ -367,6 +367,10 @@ fn callee_quantifier_renamed() {
             ensures exists|k: u8| related(k, a, r),
         { assert(related(a, a, a)); a }
         fn calls_pick(k: u8) -> u8 { pick(k) }
+        fn pick_r1(a: u8) -> (r: u8)
+            ensures exists|r1: u8| related(r1, a, r),
+        { assert(related(a, a, a)); a }
+        fn calls_pick_r1(a: u8) -> u8 { pick_r1(a) }
     };
     let fs = infer("callee_quantifier_renamed", &code);
     // The callee's bound variable k is printed as k_1 because the caller's parameter k is
@@ -375,6 +379,12 @@ fn callee_quantifier_renamed() {
     assert_eq!(
         strs(&c.ensures),
         ["exists|r1: u8| (exists|k_1: u8| crate::related(k_1, k, r1)) && ret == r1"]
+    );
+    // Likewise when it has the name that the variable for the callee's result is given.
+    let c = get(&fs, "calls_pick_r1");
+    assert_eq!(
+        strs(&c.ensures),
+        ["exists|r1: u8| (exists|r1_1: u8| crate::related(r1_1, a, r1)) && ret == r1"]
     );
 }
 
@@ -1098,6 +1108,123 @@ fn mut_ref_callee_with_undetermined_field() {
 }
 
 #[test]
+fn mut_ref_result() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Pair { a: u8, b: u8 }
+        fn same(x: &mut u8) -> &mut u8 { x }
+        fn set_a(p: &mut Pair, a: u8) -> &mut Pair { p.a = a; p }
+        fn b_of(p: &mut Pair) -> &mut u8 { &mut p.b }
+        fn either<'a>(x: &'a mut u8, y: &'a mut u8, first: bool) -> &'a mut u8 {
+            if first { x } else { y }
+        }
+    };
+    let fs = infer_and_round_trip("mut_ref_result", &code);
+    // `*ret` is what the returned reference points to when the function returns, and
+    // `*final(ret)` what the caller leaves there, which is where the parameter ends up.
+    assert_eq!(strs(&get(&fs, "same").ensures), ["*ret == *old(x)", "*final(x) == *final(ret)"]);
+    assert_eq!(
+        strs(&get(&fs, "set_a").ensures),
+        ["*ret == (crate::Pair { a: a, b: old(p).b })", "*final(p) == *final(ret)"]
+    );
+    // A reference to a field: the rest of the struct stays as it was.
+    assert_eq!(
+        strs(&get(&fs, "b_of").ensures),
+        ["*final(p) == (crate::Pair { a: old(p).a, b: *final(ret) })", "*ret == old(p).b"]
+    );
+    // The parameter that is not returned is unchanged.
+    assert_eq!(
+        strs(&get(&fs, "either").ensures),
+        [
+            "*final(y) == (if first { *old(y) } else { *final(ret) })",
+            "*ret == (if first { *old(x) } else { *old(y) })",
+            "*final(x) == (if first { *final(ret) } else { *old(x) })"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_result_of_callee() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Pair { a: u8, b: u8 }
+        fn set_a(p: &mut Pair, a: u8) -> (ret: &mut Pair)
+            ensures
+                *ret == (Pair { a: a, b: old(p).b }),
+                *final(p) == *final(ret),
+        { p.a = a; p }
+        fn of_local(a: u8) -> Pair {
+            let mut p = Pair { a: 0, b: 0 };
+            let r = set_a(&mut p, a);
+            r.b = 7;
+            p
+        }
+        fn of_parameter(p: &mut Pair, a: u8) { let r = set_a(p, a); r.b = 7; }
+    };
+    let fs = infer_and_round_trip("mut_ref_result_of_callee", &code);
+    // What is written through the returned reference is what the callee's argument ends as.
+    assert_eq!(get(&fs, "of_local").returns.as_deref(), Some("(crate::Pair { a: a, b: 7 })"));
+    assert_eq!(
+        strs(&get(&fs, "of_parameter").ensures),
+        ["*final(p) == (crate::Pair { a: a, b: 7 })"]
+    );
+}
+
+#[test]
+fn mut_ref_to_slice() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn head(s: &mut [u8]) -> (r: &mut [u8])
+            ensures
+                r@.len() <= old(s)@.len(),
+                final(s)@ == final(r)@,
+        { s }
+        fn calls_head(s: &mut [u8]) -> usize { head(s).len() }
+        fn copy_if(input: &[u8], output: &mut [u8], b: bool) {
+            if b { output.copy_from_slice(input); }
+        }
+    };
+    let fs = infer_and_round_trip("mut_ref_to_slice", &code);
+    // A slice has no size, so a quantifier binds a reference to one.
+    assert_eq!(
+        strs(&get(&fs, "calls_head").ensures),
+        ["exists|r3: &[u8]| r3@.len() <= old(s)@.len() && final(s)@ == r3@ && ret == \
+             vstd::slice::spec_slice_len(r3)"]
+    );
+    // For the same reason, two slices are compared by reference.
+    assert_eq!(
+        strs(&get(&fs, "copy_if").ensures),
+        ["if b { final(output)@ == input@ } else { &*final(output) == &*old(output) }"]
+    );
+}
+
+#[test]
+fn vec_element_assignment() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn set(v: &mut Vec<u8>, i: usize, x: u8) { v[i] = x; }
+        fn element(v: &mut Vec<u8>, i: usize) -> &mut u8 { &mut v[i] }
+    };
+    // `v[i] = x` is a call to vstd's `vec_index_mut`, which returns a reference to the
+    // element, and a write through it. vstd describes the vector by its view.
+    let fs = infer_and_round_trip("vec_element_assignment", &code);
+    let set = get(&fs, "set");
+    assert_eq!(strs(&set.requires), ["i < v@.len()"]);
+    assert_eq!(
+        strs(&set.ensures),
+        ["final(v)@ == old(v)@.update(i as int, x)", "x == final(v)@[i as int]"]
+    );
+    assert_eq!(
+        strs(&get(&fs, "element").ensures),
+        [
+            "final(v)@ == old(v)@.update(i as int, *final(ret))",
+            "*final(ret) == final(v)@[i as int]",
+            "*ret == old(v)@[i as int]"
+        ]
+    );
+}
+
+#[test]
 fn mut_ref_private_fields() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -1137,8 +1264,6 @@ fn unsupported_functions() {
             fn area(&self) -> u8 { self.side * self.side }
         }
         struct Cursor<'a> { target: &'a mut u8 }
-        fn returns_reference(x: &mut u8) -> &mut u8 { x }
-        fn calls_returns_reference(x: &mut u8) { let r = returns_reference(x); *r = 1; }
         fn element(a: &mut [u8; 4], i: usize) { a[i] = 0; }
         fn stores_reference(x: &mut u8) -> Cursor<'_> { Cursor { target: x } }
     };
@@ -1152,8 +1277,6 @@ fn unsupported_functions() {
     // `area` needs `self.side * self.side <= u8::MAX`, and Verus takes the preconditions of a
     // trait method's implementation from the trait declaration only.
     assert_eq!(reason("area"), "trait method implementation needs a precondition");
-    assert_eq!(reason("returns_reference"), "function returns a mutable reference");
-    assert_eq!(reason("calls_returns_reference"), "call returns a mutable reference");
     assert_eq!(reason("element"), "assignment to an element of an array or slice");
     assert_eq!(reason("stores_reference"), "mutable reference stored in a value");
 }

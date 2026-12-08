@@ -293,9 +293,6 @@ fn infer_function(
         callees: Vec::new(),
         undetermined_fields: HashMap::new(),
     };
-    if matches!(&*function.x.inner_ret.x.typ, TypX::MutRef(_)) {
-        return Err("function returns a mutable reference".to_string());
-    }
     // A `&mut` parameter starts at `*old(x)` and ends at `*final(x)`.
     let mut state = State::default();
     for par in function.x.pars.iter() {
@@ -1069,7 +1066,8 @@ impl<'a> Engine<'a> {
         Ok((mk_implies(&assumed, &pre), mk_and(&assumed, &post)))
     }
 
-    /// A new variable that no parameter or other such variable is named like.
+    /// A new variable that no parameter or other such variable is named like. It is also
+    /// distinct from a variable of that name bound in a callee's specification.
     fn fresh_var(&mut self, span: &Span, typ: &Typ) -> (VarIdent, Exp) {
         let name = loop {
             self.fresh += 1;
@@ -1078,9 +1076,36 @@ impl<'a> Engine<'a> {
                 break name;
             }
         };
-        let bound = VarIdent(Arc::new(name), VarIdentDisambiguate::VirExprNoNumber);
-        let bound_exp = SpannedTyped::new(span, typ, ExpX::Var(bound.clone()));
+        let bound = VarIdent(Arc::new(name), VarIdentDisambiguate::VirTemp(self.fresh));
+        // A quantifier cannot bind a slice or a `str`, only a reference to one.
+        let unsized_typ = matches!(
+            &**typ,
+            TypX::Primitive(crate::ast::Primitive::Slice | crate::ast::Primitive::StrSlice, _)
+        );
+        let typ = if unsized_typ {
+            Arc::new(TypX::Decorate(crate::ast::TypDecoration::Ref, None, typ.clone()))
+        } else {
+            typ.clone()
+        };
+        let bound_exp = SpannedTyped::new(span, &typ, ExpX::Var(bound.clone()));
         (bound, bound_exp)
+    }
+
+    /// `quantify` for `bound`, then for the variables that stand for fields of its value.
+    fn quantify_all(
+        &mut self,
+        span: &Span,
+        bound: VarIdent,
+        typ: Typ,
+        mut pre: Exp,
+        mut post: Exp,
+    ) -> (Exp, Exp) {
+        let mut bounds = vec![(bound, typ)];
+        while let Some((bound, typ)) = bounds.pop() {
+            (pre, post) = self.quantify(span, &bound, &typ, pre, post);
+            bounds.extend(self.undetermined_fields.remove(&bound).unwrap_or_default());
+        }
+        (pre, post)
     }
 
     /// Where `bound` is still used, the precondition must hold for every value of it and the
@@ -1111,9 +1136,15 @@ impl<'a> Engine<'a> {
             }
             _ => None,
         });
-        // Otherwise, if it gives the value of `bound`, that value is written for it.
+        // Otherwise, if it gives the value of `bound`, that value is written for it. The last
+        // such equation is the one from the latest step: for the final value of a reference
+        // that a callee returned, what this function did with it, not what the callee said.
         let named = named.or_else(|| {
-            parts.iter().enumerate().find_map(|(i, part)| Some((i, as_definition_of(part, bound)?)))
+            parts
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(i, part)| Some((i, as_definition_of(part, bound)?)))
         });
         // Otherwise, if it says that `*final(x)` or the result is a struct with `bound` as a
         // field, `bound` is written as that field of it.
@@ -1234,7 +1265,7 @@ impl<'a> Engine<'a> {
                     return var.clone();
                 }
                 let (bound, bound_exp) = self.fresh_var(span, &e.typ);
-                created.push((bound, e.typ.clone()));
+                created.push((bound, bound_exp.typ.clone()));
                 fields.push((opr.field.clone(), bound_exp.clone()));
                 bound_exp
             }
@@ -1354,18 +1385,11 @@ impl<'a> Engine<'a> {
                         // `&mut place`: a reference whose final value is not known yet.
                         Some(ReferenceStep::Borrow(reference, target)) => {
                             let (bound, bound_exp) = self.fresh_var(&stm.span, &target);
+                            let typ = bound_exp.typ.clone();
                             st.future.insert(reference, bound_exp);
                             st.pending.insert(bound.clone());
-                            let (mut pre, mut post) = self.run(work, st)?;
-                            // The variable first, then those for fields of its value.
-                            let mut bounds = vec![(bound, target)];
-                            while let Some((bound, typ)) = bounds.pop() {
-                                (pre, post) = self.quantify(&stm.span, &bound, &typ, pre, post);
-                                bounds.extend(
-                                    self.undetermined_fields.remove(&bound).unwrap_or_default(),
-                                );
-                            }
-                            return Ok((pre, post));
+                            let (pre, post) = self.run(work, st)?;
+                            return Ok(self.quantify_all(&stm.span, bound, typ, pre, post));
                         }
                         // The new reference points to the borrowed place's value.
                         Some(ReferenceStep::Points(reference, value)) => {
@@ -1409,6 +1433,39 @@ impl<'a> Engine<'a> {
                 StmX::Return { ret_exp, .. } => {
                     let t = mk_bool(&stm.span, true);
                     let post = match (&self.ret, ret_exp) {
+                        // The result is a reference: its current value is known here, and
+                        // whatever depends on its final value is stated with `*final(ret)`.
+                        (Some((x, typ)), Some(e)) if matches!(&**typ, TypX::MutRef(_)) => {
+                            let TypX::MutRef(target) = &**typ else { unreachable!() };
+                            let returned = match &strip(&self.eval(&st, e)?).x {
+                                ExpX::Var(r) => Self::reference(&st, r),
+                                _ => return Err("mutable reference stored in a value".to_string()),
+                            };
+                            let (Some(now), Some(end)) =
+                                (st.current.get(&returned), st.future.get(&returned))
+                            else {
+                                return Err("mutable reference stored in a value".to_string());
+                            };
+                            let var = SpannedTyped::new(&stm.span, typ, ExpX::Var(x.clone()));
+                            let of = |op: UnaryOp| {
+                                SpannedTyped::new(&stm.span, target, ExpX::Unary(op, var.clone()))
+                            };
+                            let name = crate::ast::MutRefFutureSourceName::Final;
+                            mk_and(
+                                &mk_binary(
+                                    &stm.span,
+                                    BinaryOp::Eq,
+                                    &of(UnaryOp::MutRefCurrent),
+                                    now,
+                                ),
+                                &mk_binary(
+                                    &stm.span,
+                                    BinaryOp::Eq,
+                                    end,
+                                    &of(UnaryOp::MutRefFuture(name)),
+                                ),
+                            )
+                        }
                         (Some((x, typ)), Some(e)) => {
                             let value = self.eval(&st, e)?;
                             let var = SpannedTyped::new(&stm.span, typ, ExpX::Var(x.clone()));
@@ -1483,11 +1540,17 @@ impl<'a> Engine<'a> {
         let ExpX::Binary(BinaryOp::Eq, e1, e2) = &strip(e).x else {
             return None;
         };
-        let is_target = |e: &Exp| match &strip(e).x {
+        let is_ret = |e: &Exp| match &strip(e).x {
             ExpX::Var(x) => self.ret.as_ref().is_some_and(|(ret, _)| ret == x),
+            _ => false,
+        };
+        // The result, `*final(x)` of a parameter, or `*ret` of a result that is a reference.
+        let is_target = |e: &Exp| match &strip(e).x {
+            ExpX::Var(_) => is_ret(e),
             ExpX::Unary(UnaryOp::MutRefFuture(_), inner) => {
                 matches!(&strip(inner).x, ExpX::VarAt(..))
             }
+            ExpX::Unary(UnaryOp::MutRefCurrent, inner) => is_ret(inner),
             _ => false,
         };
         let (target, value) = if is_target(e1) {
@@ -1625,6 +1688,28 @@ impl<'a> Engine<'a> {
             }
         }
 
+        // A result that is a mutable reference is a new reference, with variables for its
+        // current value, which the callee's postcondition may give, and for its final value,
+        // which depends on what is done with it here.
+        let ret_par = if callee.x.ens_has_return { decl.ens_pars.last().cloned() } else { None };
+        let mut reference_result: Vec<(VarIdent, Typ)> = Vec::new();
+        let mut result_future: Option<VarIdent> = None;
+        if let (Some(dest), Some(ret_par)) = (dest, &ret_par) {
+            if let TypX::MutRef(target) = &*dest.dest.typ {
+                let reference = Self::dest_var(dest)?;
+                let (now, now_exp) = self.fresh_var(span, target);
+                let (end, end_exp) = self.fresh_var(span, target);
+                reference_result =
+                    vec![(now.clone(), now_exp.typ.clone()), (end.clone(), end_exp.typ.clone())];
+                st.current.insert(reference.clone(), now_exp);
+                st.future.insert(reference.clone(), end_exp);
+                st.pending.insert(now.clone());
+                st.pending.insert(end.clone());
+                let var = SpannedTyped::new(span, &dest.dest.typ, ExpX::Var(reference));
+                substs.insert(ret_par.x.name.clone(), var);
+                result_future = Some(end);
+            }
+        }
         let mut enss: Vec<Exp> = Vec::new();
         // The final values that this call determines, kept as equations in the postcondition
         // for what was computed with their variables so far.
@@ -1634,16 +1719,22 @@ impl<'a> Engine<'a> {
             // for `x`, and with it the new value of what was borrowed.
             if !st.pending.is_empty() {
                 let instance = instantiate(self, &st, &substs, &ens)?;
-                let pending = st
-                    .pending
-                    .iter()
-                    .find_map(|x| as_definition_of(&instance, x).map(|value| (x.clone(), value)));
+                // Not the final value of the result: that is for this function to determine.
+                let pending =
+                    st.pending.iter().filter(|x| Some(*x) != result_future.as_ref()).find_map(
+                        |x| as_definition_of(&instance, x).map(|value| (x.clone(), value)),
+                    );
                 // `*final(x) == Struct { f: final(x).f, g: e }` gives the final value too,
                 // with the field `f` left undetermined.
                 let pending = match pending {
                     Some(pending) => Some(pending),
                     None => {
-                        let mut names: Vec<VarIdent> = st.pending.iter().cloned().collect();
+                        let mut names: Vec<VarIdent> = st
+                            .pending
+                            .iter()
+                            .filter(|x| Some(*x) != result_future.as_ref())
+                            .cloned()
+                            .collect();
                         names.sort();
                         names.into_iter().find_map(|x| {
                             let value =
@@ -1665,14 +1756,14 @@ impl<'a> Engine<'a> {
             }
             enss.push(ens);
         }
-        if dest.as_ref().is_some_and(|d| matches!(&*d.dest.typ, TypX::MutRef(_))) {
-            return Err("call returns a mutable reference".to_string());
-        }
+        let is_reference_result = !reference_result.is_empty();
         let dest_var = match dest {
-            Some(dest) => Some((Self::dest_var(dest)?, dest.dest.typ.clone())),
-            None => None,
+            Some(dest) if !is_reference_result => {
+                Some((Self::dest_var(dest)?, dest.dest.typ.clone()))
+            }
+            _ => None,
         };
-        let ret_par = if callee.x.ens_has_return { decl.ens_pars.last().cloned() } else { None };
+        let ret_par = if is_reference_result { None } else { ret_par };
 
         let (pre, post) = match (dest_var, ret_par) {
             (Some((x, x_typ)), Some(ret_par)) => {
@@ -1713,15 +1804,8 @@ impl<'a> Engine<'a> {
                     self.assumption(work, st, &assumed)?
                 } else {
                     // The result is some value satisfying the callee's ensures.
-                    let name = loop {
-                        self.fresh += 1;
-                        let name = format!("r{}", self.fresh);
-                        if self.used_names.insert(name.clone()) {
-                            break name;
-                        }
-                    };
-                    let bound = VarIdent(Arc::new(name), VarIdentDisambiguate::VirExprNoNumber);
-                    let bound_exp = SpannedTyped::new(span, &x_typ, ExpX::Var(bound.clone()));
+                    let (bound, bound_exp) = self.fresh_var(span, &x_typ);
+                    let x_typ = bound_exp.typ.clone();
                     substs.insert(ret_name.clone(), bound_exp.clone());
                     st.store.insert(x, bound_exp);
                     let mut assumed = mk_bool(span, true);
@@ -1759,7 +1843,11 @@ impl<'a> Engine<'a> {
             }
             _ => return Err("unsupported form of call".to_string()),
         };
-        Ok((mk_and(&pre_here, &pre), mk_and(&determined, &post)))
+        let (mut pre, mut post) = (mk_and(&pre_here, &pre), mk_and(&determined, &post));
+        for (bound, typ) in reference_result {
+            (pre, post) = self.quantify_all(span, bound, typ, pre, post);
+        }
+        Ok((pre, post))
     }
 }
 
@@ -2355,6 +2443,17 @@ impl<'a> Printer<'a> {
                         _ => {}
                     }
                 }
+                if let ExpX::Var(x) = &strip(inner).x {
+                    if Some(x) == self.ret.as_ref() && !self.in_requires.get() {
+                        match op {
+                            UnaryOp::MutRefCurrent => return self.var(x),
+                            UnaryOp::MutRefFuture(_) => {
+                                return Ok(format!("final({})", self.var(x)?));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
         let (s, inner) = self.print_prec(e)?;
@@ -2397,12 +2496,19 @@ impl<'a> Printer<'a> {
             } else {
                 (format!("old({})", self.var(x)?), P_ATOM)
             }),
+            // A `&mut` parameter, or a result that is a mutable reference.
             ExpX::Unary(UnaryOp::MutRefCurrent, inner) => match &strip(inner).x {
                 ExpX::VarAt(..) => Ok((format!("*{}", self.print(inner, P_UNARY)?), P_UNARY)),
+                ExpX::Var(x) if Some(x) == self.ret.as_ref() => {
+                    Ok((format!("*{}", self.var(x)?), P_UNARY))
+                }
                 _ => Err("mutable reference stored in a value".to_string()),
             },
             ExpX::Unary(UnaryOp::MutRefFuture(_), inner) => match &strip(inner).x {
                 ExpX::VarAt(x, VarAt::Pre) if !self.in_requires.get() => {
+                    Ok((format!("*final({})", self.var(x)?), P_UNARY))
+                }
+                ExpX::Var(x) if Some(x) == self.ret.as_ref() && !self.in_requires.get() => {
                     Ok((format!("*final({})", self.var(x)?), P_UNARY))
                 }
                 _ => Err("final value of a mutable reference in a precondition".to_string()),
@@ -2489,6 +2595,23 @@ impl<'a> Printer<'a> {
             }
             ExpX::UnaryOpr(UnaryOpr::IsVariant { variant, .. }, inner) => {
                 Ok((format!("{} is {}", self.print_dereferenced(inner)?, variant), P_CMP))
+            }
+            // A slice or a `str` has no size, so two of them are compared by reference.
+            ExpX::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), e1, e2)
+                if matches!(
+                    &*undecorate_typ(&e1.typ),
+                    TypX::Primitive(
+                        crate::ast::Primitive::Slice | crate::ast::Primitive::StrSlice,
+                        _
+                    )
+                ) =>
+            {
+                let target = undecorate_typ(&e1.typ);
+                let reference =
+                    Arc::new(TypX::Decorate(crate::ast::TypDecoration::Ref, None, target));
+                let op = if matches!(op, BinaryOp::Eq) { "==" } else { "!=" };
+                let side = |e: &Exp| self.print_at(e, &reference, &HashMap::new(), P_CMP + 1);
+                Ok((format!("{} {} {}", side(e1)?, op, side(e2)?), P_CMP))
             }
             ExpX::Binary(op, e1, e2) => match op {
                 BinaryOp::And => binary("&&", P_AND, P_AND, P_AND + 1, e1, e2),
