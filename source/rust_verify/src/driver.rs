@@ -93,12 +93,14 @@ GHOST: Rust's type checking
 GHOST: Verus HIR/THIR -> VIR conversion
 GHOST: Verus mode checking
 GHOST: Verus lifetime/borrow checking for both proof and exec code (by generating synthetic code and running rustc), but delaying any lifetime/borrow checking error messages until EXEC has a chance to run
+GHOST: Record the auto-trait conditions of the `impl Trait` return types that other crates can see (auto_traits.rs)
 GHOST: If there were no lifetime/borrow checking errors, run Verus SMT solving
 EXEC: Parsing, AST construction, macro expansion (including the Verus syntax macro, erasing ghost code)
 EXEC: Rust AST -> HIR
 EXEC: Rust's type checking
 EXEC: Rust HIR/THIR -> MIR conversion
 EXEC: Rust's lifetime/borrow checking for non-ghost (exec) code
+EXEC: Check that the compiled auto-trait conditions match the verified ones (auto_traits.rs)
 GHOST: If there were no EXEC errors, but there were GHOST lifetime/borrow checking errors, print the GHOST lifetime/borrow checking errors
 EXEC: Rust compilation to machine code (if --compile is set)
 
@@ -157,8 +159,11 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     fn after_analysis<'tcx>(
         &mut self,
         _compiler: &rustc_interface::interface::Compiler,
-        _tcx: TyCtxt<'tcx>,
+        tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        if crate::auto_traits::check(tcx).is_err() {
+            return rustc_driver::Compilation::Stop;
+        }
         if self.do_compile {
             rustc_driver::Compilation::Continue
         } else {
@@ -352,6 +357,7 @@ pub fn run(
     } else {
         Ok(None)
     };
+    crate::auto_traits::clear();
 
     let time2 = if first_pass_failed { time1 } else { Instant::now() };
 

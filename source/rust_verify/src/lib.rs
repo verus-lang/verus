@@ -34,6 +34,8 @@ pub mod config;
 #[path = "../../../tools/common/consts.rs"]
 pub mod consts;
 
+mod auto_trait_requirements;
+mod auto_traits;
 mod automatic_derive;
 mod boundary_suggestions;
 pub mod cargo_verus;
