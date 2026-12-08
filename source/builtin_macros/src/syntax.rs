@@ -2049,6 +2049,26 @@ impl Visitor {
         if self.erase_ghost.erase() && (local.tracked.is_some() || local.ghost.is_some()) {
             return (true, vec![]);
         }
+
+        // The desugaring below splits the pattern into one declaration per variable and copies
+        // the attributes onto each, which would hide a nontrivial pattern from the
+        // #[verifier::permission] check in rust_to_vir, so check it here.
+        let has_permission_attr = local
+            .attrs
+            .iter()
+            .any(|attr| path_matches_idents(&attr.path(), &["verifier", "permission"]));
+        let mut simple_pat = &local.pat;
+        if let Pat::Type(pat_type) = simple_pat {
+            simple_pat = &pat_type.pat;
+        }
+        let is_simple_pat = matches!(simple_pat, Pat::Ident(PatIdent { subpat: None, .. }));
+        if has_permission_attr && !is_simple_pat {
+            let span = local.pat.span();
+            let err = "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns";
+            let expr = Expr::Verbatim(quote_spanned!(span => ::core::compile_error!(#err)));
+            return (true, vec![Stmt::Expr(expr, Some(Semi { spans: [span] }))]);
+        }
+
         if local.init.is_none() {
             return (false, vec![]);
         }
