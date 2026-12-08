@@ -150,7 +150,9 @@ fn assignment_invalidates_len(loc1: &Exp, loc2: &Exp) -> bool {
         ExpX::Loc(loc2) => loc2,
         _ => loc2,
     };
-    loc_depth(loc1) <= loc_depth(loc2) && locs_may_overlap(loc1, loc2)
+    let d1: usize = loc_depth(loc1).0;
+    let d2: usize = loc_depth(loc2).0;
+    d1 <= d2 && locs_may_overlap(loc1, loc2)
 }
 
 /// Number of projections from the root variable of a loc
