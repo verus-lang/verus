@@ -12,7 +12,7 @@ To do this, we emit borrows of the permission along with each use of a place con
 a raw pointer dereference. For example, given a place like `(*(*(*a).x).y).z`
 (where each `*` is a raw pointer dereference) with permissions `Perm_A`, `Perm_B`, `Perm_C`
 (for `a`, `(*a).x`, and `(*(*a).x).y`), the inner pointers `a` and `(*a).x` are only read,
-so we emit `_ = &Perm_A; _ = &Perm_B;`.
+so we emit read-only operations on the corresponding perms: `&Perm_A` and `&Perm_B`.
 
 The outermost permission `Perm_C: PointsTo<T>` is used depending on how the place is used.
 It's not enough to just borrow `Perm_C`; we also need the type `T` (in particular, any
@@ -20,7 +20,7 @@ lifetimes in `T`) to determine the type of the value being read, written, or bor
 since `T` might have lifetime variables that need to be propagated.
 (Verus already checks that the types agree between the `*mut T` and `Points<T>`,
 but only up to lifetimes. So we still need to check that the lifetimes work out,
-keeping in mind it's the lifetimes on the `PointsTo<T>` that matters, not the raw pointer.
+keeping in mind it's the lifetimes on the `PointsTo<T>` that ultimately matters, not the raw pointer).
 
 Thus we construct a "permission-rooted place", replacing the pointer dereference
 with a dereference of the permission's contents, and use it in place of the original:
