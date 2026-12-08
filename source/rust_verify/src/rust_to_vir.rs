@@ -534,9 +534,14 @@ fn check_extern_crate_alias<'tcx>(
         let is_core_self = ctxt.crate_name == vir::ast::CrateId::Core
             && alias == "core"
             && orig_name.as_str() == "self";
+        // `extern crate std as core;` (thiserror, phf) is fine: std re-exports core's modules,
+        // primitives and macros at the same paths, so a `::core::` path that the macros emit
+        // names the same item, and the user's crate cannot change std
+        let std_as_core = alias == "core" && orig_name.as_str() == "std";
         if RESERVED_EXTERN_CRATE_NAMES.contains(&alias)
             && orig_name.as_str() != alias
             && !is_core_self
+            && !std_as_core
         {
             return err_span(
                 item.span,
