@@ -918,7 +918,7 @@ fn existing_spec_functions_for_private_fields() {
     assert!(next_line.helpers.is_empty());
     // Inside the module, where Verus sees the bodies of `make` and `line_view`, so does the
     // analysis: the line of `make(1, buffer)` is 1.
-    assert_eq!(get(&fs, "first_line").returns.as_deref(), Some("1"));
+    assert_eq!(get(&fs, "first_line").returns.as_deref(), Some("1u64"));
     // Outside the module they stay as calls. `make` is called through its type.
     assert_eq!(
         get(&fs, "outside").returns.as_deref(),
@@ -943,6 +943,184 @@ fn constant_in_specification() {
 }
 
 #[test]
+fn mut_ref_parameter() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Pair { a: u8, b: u8 }
+        fn increment(x: &mut u8) { *x = *x + 1; }
+        fn read(p: &mut Pair) -> u8 { p.a }
+        fn replace(x: &mut u8) -> u8 { let before = *x; *x = 5; before }
+    };
+    let fs = infer_and_round_trip("mut_ref_parameter", &code);
+    // In `requires`, `*x` is the value at entry. In `ensures` that is `*old(x)`, and
+    // `*final(x)` is the value the function leaves.
+    let increment = get(&fs, "increment");
+    assert_eq!(strs(&increment.requires), ["*x + 1 <= u8::MAX"]);
+    assert_eq!(strs(&increment.ensures), ["*final(x) == *old(x) + 1"]);
+    // A parameter that is only read is stated to be unchanged.
+    let read = get(&fs, "read");
+    assert_eq!(strs(&read.ensures), ["*final(p) == *old(p)"]);
+    assert_eq!(read.returns.as_deref(), Some("old(p).a"));
+    // A value read before a write is the value at entry.
+    let replace = get(&fs, "replace");
+    assert_eq!(strs(&replace.ensures), ["*final(x) == 5"]);
+    assert_eq!(replace.returns.as_deref(), Some("*old(x)"));
+}
+
+#[test]
+fn mut_ref_field_assignment() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Pair { a: u8, b: u8 }
+        enum Slot { Empty, Full(u8) }
+        fn set_a(p: &mut Pair, a: u8) { p.a = a; }
+        fn local(a: u8) -> Pair { let mut p = Pair { a: 0, b: 0 }; p.a = a; p }
+        fn fill(s: &mut Slot, x: u8) {
+            match s { Slot::Full(v) => { *v = x; } Slot::Empty => {} }
+        }
+    };
+    let fs = infer_and_round_trip("mut_ref_field_assignment", &code);
+    // The new value is the whole struct, with the other fields as they were.
+    assert_eq!(
+        strs(&get(&fs, "set_a").ensures),
+        ["*final(p) == (crate::Pair { a: a, b: old(p).b })"]
+    );
+    assert_eq!(get(&fs, "local").returns.as_deref(), Some("(crate::Pair { a: a, b: 0 })"));
+    // A write to a field of an enum variant happens where the value is that variant.
+    assert_eq!(
+        strs(&get(&fs, "fill").ensures),
+        ["*final(s) == (if (*old(s)) is Full { crate::Slot::Full(x) } else { *old(s) })"]
+    );
+}
+
+#[test]
+fn mut_ref_branches() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn bump(x: &mut u8, big: bool) -> bool {
+            if big { *x = *x + 10; true } else { *x = *x + 1; false }
+        }
+    };
+    let fs = infer_and_round_trip("mut_ref_branches", &code);
+    // The result and the final value are merged separately over the two branches, each into
+    // one conditional value.
+    let bump = get(&fs, "bump");
+    assert_eq!(
+        strs(&bump.ensures),
+        ["*final(x) == (if big { *old(x) + 10 } else { *old(x) + 1 })"]
+    );
+    assert_eq!(bump.returns.as_deref(), Some("big"));
+}
+
+#[test]
+fn mut_ref_passed_to_callee() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Holder { count: u8, other: u8 }
+        fn increment(x: &mut u8)
+            requires *x < 255,
+            ensures *final(x) == *old(x) + 1,
+        { *x = *x + 1; }
+        fn of_local(a: u8) -> u8 { let mut v = a; increment(&mut v); v }
+        fn of_parameter_twice(x: &mut u8) { increment(x); increment(x); }
+        fn of_field(h: &mut Holder) { increment(&mut h.count); }
+        fn local_reference(a: u8) -> u8 { let mut v = a; let r = &mut v; *r = 5; v }
+    };
+    let fs = infer_and_round_trip("mut_ref_passed_to_callee", &code);
+    // The callee's `*final(x) == ..` gives the new value of what was borrowed.
+    let of_local = get(&fs, "of_local");
+    assert_eq!(strs(&of_local.requires), ["a < 255"]);
+    assert_eq!(of_local.returns.as_deref(), Some("(a + 1) as u8"));
+    let twice = get(&fs, "of_parameter_twice");
+    assert_eq!(strs(&twice.requires), ["*x < 255", "*x + 1 < 255"]);
+    assert_eq!(strs(&twice.ensures), ["*final(x) == *old(x) + 1 + 1"]);
+    let of_field = get(&fs, "of_field");
+    assert_eq!(strs(&of_field.requires), ["h.count < 255"]);
+    assert_eq!(
+        strs(&of_field.ensures),
+        ["*final(h) == (crate::Holder { count: (old(h).count + 1) as u8, other: old(h).other })"]
+    );
+    // A write through a reference to a local changes the local.
+    assert_eq!(get(&fs, "local_reference").returns.as_deref(), Some("5u8"));
+}
+
+#[test]
+fn mut_ref_callee_without_final_value() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Holder { items: Vec<u8>, count: u8 }
+        fn push_to_parameter(v: &mut Vec<u8>, x: u8) { v.push(x); }
+        fn push_to_field(h: &mut Holder, x: u8) { h.items.push(x); }
+    };
+    // vstd's specification of `push` describes the view of the final vector,
+    // `final(vec)@ == old(vec)@.push(value)`, not the vector itself.
+    let (fs, pasted_result) = round_trip("mut_ref_callee_without_final_value", &code);
+    // Where the vector is the parameter, the same can be said of the parameter.
+    assert_eq!(strs(&get(&fs, "push_to_parameter").ensures), ["final(v)@ == old(v)@.push(x)"]);
+    // Where it is a field, the same is said of that field of the final value; the other
+    // fields are unchanged.
+    assert_eq!(
+        strs(&get(&fs, "push_to_field").ensures),
+        [
+            "*final(h) == (crate::Holder { items: final(h).items, count: old(h).count })",
+            "final(h).items@ == old(h).items@.push(x)"
+        ]
+    );
+    assert!(pasted_result.is_ok());
+}
+
+#[test]
+fn mut_ref_callee_with_undetermined_field() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Holder { items: Vec<u8>, count: u8 }
+        fn add(h: &mut Holder, x: u8)
+            ensures
+                *final(h) == (Holder { items: final(h).items, count: old(h).count }),
+                final(h).items@ == old(h).items@.push(x),
+        { h.items.push(x); }
+        fn add_then_count(h: &mut Holder, x: u8) -> u8 { add(h, x); h.count + 1 }
+    };
+    let fs = infer_and_round_trip("mut_ref_callee_with_undetermined_field", &code);
+    // `add` gives the final value as a struct whose `items` refers back to the final value.
+    // The other field is known after the call: `count` is still what it was at entry.
+    let f = get(&fs, "add_then_count");
+    assert_eq!(strs(&f.requires), ["h.count + 1 <= u8::MAX"]);
+    assert_eq!(f.returns.as_deref(), Some("(old(h).count + 1) as u8"));
+    // What `add` says about `items` is said of the caller's final value.
+    assert_eq!(
+        strs(&f.ensures),
+        [
+            "*final(h) == (crate::Holder { items: final(h).items, count: old(h).count })",
+            "final(h).items@ == old(h).items@.push(x)"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_private_fields() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            pub struct Counter { count: u8 }
+            impl Counter {
+                pub fn increment(&mut self) -> u8 { self.count = self.count + 1; self.count }
+            }
+        }
+    };
+    let fs = infer("mut_ref_private_fields", &code);
+    // The spec functions for private fields apply to the values at entry and at the end.
+    let increment = get(&fs, "increment");
+    assert_eq!(strs(&increment.requires), ["self.spec_count() + 1 <= u8::MAX"]);
+    assert_eq!(
+        strs(&increment.ensures),
+        ["*final(self) == crate::m::Counter::spec_new((old(self).spec_count() + 1) as u8)"]
+    );
+    assert_eq!(increment.returns.as_deref(), Some("(old(self).spec_count() + 1) as u8"));
+}
+
+#[test]
 fn unsupported_functions() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -958,14 +1136,24 @@ fn unsupported_functions() {
         impl Shape for Square {
             fn area(&self) -> u8 { self.side * self.side }
         }
+        struct Cursor<'a> { target: &'a mut u8 }
+        fn returns_reference(x: &mut u8) -> &mut u8 { x }
+        fn calls_returns_reference(x: &mut u8) { let r = returns_reference(x); *r = 1; }
+        fn element(a: &mut [u8; 4], i: usize) { a[i] = 0; }
+        fn stores_reference(x: &mut u8) -> Cursor<'_> { Cursor { target: x } }
     };
     let fs = infer("unsupported_functions", &code);
-    let l = get(&fs, "looped");
-    assert_eq!(l.status, "unsupported");
-    assert_eq!(l.reason.as_deref(), Some("loop"));
+    let reason = |name: &str| {
+        let f = get(&fs, name);
+        assert_eq!(f.status, "unsupported", "{}", name);
+        f.reason.clone().unwrap()
+    };
+    assert_eq!(reason("looped"), "loop");
     // `area` needs `self.side * self.side <= u8::MAX`, and Verus takes the preconditions of a
     // trait method's implementation from the trait declaration only.
-    let a = get(&fs, "area");
-    assert_eq!(a.status, "unsupported");
-    assert_eq!(a.reason.as_deref(), Some("trait method implementation needs a precondition"));
+    assert_eq!(reason("area"), "trait method implementation needs a precondition");
+    assert_eq!(reason("returns_reference"), "function returns a mutable reference");
+    assert_eq!(reason("calls_returns_reference"), "call returns a mutable reference");
+    assert_eq!(reason("element"), "assignment to an element of an array or slice");
+    assert_eq!(reason("stores_reference"), "mutable reference stored in a value");
 }
