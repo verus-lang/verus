@@ -1715,7 +1715,7 @@ fn check_permission_place(
                 return Err(error(
                     &place.span,
                     &format!(
-                        "Verus Internal Error: the permission (`{:}`) used for this raw ptr operation must be a tracked place (field `{:}` is ghost mode)",
+                        "the permission (`{:}`) used for this raw pointer operation must be a tracked place (field `{:}` is ghost mode)",
                         permission_place_to_friendly_string(full_place),
                         field
                     ),
@@ -1729,7 +1729,7 @@ fn check_permission_place(
                 return Err(error(
                     &place.span,
                     &format!(
-                        "Verus Internal Error: the permission (`{:}`) used for this raw ptr operation must be a tracked place (local variable `{:}` is ghost mode)",
+                        "the permission (`{:}`) used for this raw pointer operation must be a tracked place (local variable `{:}` is ghost mode)",
                         permission_place_to_friendly_string(full_place),
                         user_local_name(var)
                     ),
