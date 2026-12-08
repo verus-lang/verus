@@ -460,6 +460,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                     verus_items::get_rust_item(tcx, trait_def_id),
                                     Some(RustItem::Send | RustItem::Thin | RustItem::Any)
                                 )
+                                || auto_trait_of(tcx, trait_def_id).is_some()
                             {
                                 // Sized, MetaSized, Tuple, Pointee, Thin are all ok to do nothing.
                                 // There can't be user impls of these traits, they can only be built-in.
@@ -1737,10 +1738,9 @@ pub(crate) fn check_generic_bound<'tcx>(
     trait_def_id: DefId,
     args: &[GenericArg<'tcx>],
 ) -> Result<Option<vir::ast::GenericBound>, VirErr> {
-    if Some(trait_def_id) == tcx.lang_items().unpin_trait()
-        || Some(trait_def_id) == tcx.lang_items().sync_trait()
-        || Some(trait_def_id) == tcx.get_diagnostic_item(rustc_span::sym::Send)
-    {
+    // Send, Sync, Unpin, UnwindSafe, RefUnwindSafe (`trait Prefilter: RefUnwindSafe + Send`):
+    // these traits have no items, so a bound on them gives Verus nothing to use
+    if auto_trait_of(tcx, trait_def_id).is_some() {
         // TODO: when we have full support for auto traits, return Some, not None here
         Ok(None)
     } else {
