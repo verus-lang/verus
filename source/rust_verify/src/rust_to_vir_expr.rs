@@ -1697,8 +1697,9 @@ fn invariant_block_to_vir<'tcx>(
         );
     }
 
-    let vir_credit_arg = expr_to_vir_consume(bctx, &credit_arg)?;
-    let vir_inv_arg = expr_to_vir_consume(bctx, &inv_arg)?;
+    let ghost_bctx = &BodyCtxt { in_ghost: true, ..bctx.clone() };
+    let vir_credit_arg = expr_to_vir_consume(ghost_bctx, &credit_arg)?;
+    let vir_inv_arg = expr_to_vir_consume(ghost_bctx, &inv_arg)?;
 
     let name = pat_to_var(inner_pat)?;
     let inner_ty = typ_of_node_unadjusted(bctx, inner_pat.span, &inner_hir)?;
