@@ -1018,3 +1018,58 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m1`")
 }
+
+test_verify_one_file! {
+    #[test] two_slice_len_lookups_freeze_inner_box verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut [Box<[[u64; 2]]>],
+            b: Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<[Box<[[u64; 2]]>]>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+                points_to_contents(*old(m))@[0]@.len() == 1,
+                b@.len() == 0,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                // Two slice-length lookups (of `*a` and of `*(*a)[0]`);
+                // the second one depends on the Box at `(*a)[0]`
+                let x = (*a)[0][0][{ (*a)[0] = b; 0 }];
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot modify this here: it may invalidate the slice-length lookup earlier in this place expression, which depends on the permission `*m`")
+}
+
+test_verify_one_file! {
+    #[test] two_slice_len_lookups_allow_writing_element verus_code!{
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+
+        fn test(
+            a: *mut [Box<[[u64; 2]]>],
+            b: Box<[[u64; 2]]>,
+            Tracked(m): Tracked<&mut PointsTo<[Box<[[u64; 2]]>]>>,
+        )
+            requires
+                old(m).is_init(), old(m).ptr() == a,
+                points_to_contents(*old(m))@.len() == 1,
+                points_to_contents(*old(m))@[0]@.len() == 1,
+                b@.len() == 0,
+        {
+            #[verifier::permission("a")]
+            let tracked m = m;
+            unsafe {
+                // Two slice-length lookups (of `*a` and of `*(*a)[0]`);
+                // the second one depends on the Box at `(*a)[0]`
+                let x = (*a)[0][0][{ (*a)[0][0][1] = 5; 1 }];
+                assert(x == 5);
+            }
+        }
+    } => Ok(())
+}
