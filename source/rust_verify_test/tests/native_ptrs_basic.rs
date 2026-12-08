@@ -240,7 +240,7 @@ test_verify_one_file! {
                 assert(q == 1);
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "place of type `Ghost<vstd::raw_ptr::PointsTo<u64>>` is not accepted for the `verifier::permission` annotation")
+    } => Err(err) => assert_vir_error_msg(err, "place of type `Ghost<vstd::raw_ptr::PointsTo<u64>>` is not accepted for the `#[verifier::permission]` attribute")
 }
 
 test_verify_one_file! {
@@ -259,7 +259,7 @@ test_verify_one_file! {
                 let r = *a;
             }
         }
-    } => Err(err) => assert_vir_error_msg(err, "permission is for type u64, expected u32")
+    } => Err(err) => assert_vir_error_msg(err, "permission is for type `u64`, expected `u32`")
 }
 
 test_verify_one_file! {
@@ -1265,7 +1265,7 @@ test_verify_one_file! {
             #[verifier::permission("a")]
             let (x, y) = (1u8, 2u8);
         }
-    }) => Err(err) => assert_vir_error_msg(err, "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns")
+    }) => Err(err) => assert_vir_error_msg(err, "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns")
 }
 
 test_verify_one_file! {
@@ -1274,7 +1274,7 @@ test_verify_one_file! {
             #[verifier::permission("a")]
             let tracked (m, n) = (m, n);
         }
-    }) => Err(err) => assert_vir_error_msg(err, "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns")
+    }) => Err(err) => assert_vir_error_msg(err, "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns")
 }
 
 test_verify_one_file! {
@@ -1283,7 +1283,7 @@ test_verify_one_file! {
             #[verifier::permission("a")]
             let ghost (x, y) = (1u8, 2u8);
         }
-    }) => Err(err) => assert_vir_error_msg(err, "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns")
+    }) => Err(err) => assert_vir_error_msg(err, "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns")
 }
 
 test_verify_one_file! {
@@ -1292,5 +1292,5 @@ test_verify_one_file! {
             #[verifier::permission("a")]
             let Tracked(m) = m;
         }
-    }) => Err(err) => assert_vir_error_msg(err, "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns")
+    }) => Err(err) => assert_vir_error_msg(err, "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns")
 }

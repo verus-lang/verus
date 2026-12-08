@@ -2064,7 +2064,7 @@ impl Visitor {
         let is_simple_pat = matches!(simple_pat, Pat::Ident(PatIdent { subpat: None, .. }));
         if has_permission_attr && !is_simple_pat {
             let span = local.pat.span();
-            let err = "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns";
+            let err = "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns";
             let expr = Expr::Verbatim(quote_spanned!(span => ::core::compile_error!(#err)));
             return (true, vec![Stmt::Expr(expr, Some(Semi { spans: [span] }))]);
         }

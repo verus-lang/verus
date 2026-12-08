@@ -4463,7 +4463,7 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
         let PatternX::Var(binding) = &vir_pattern.x else {
             return err_span(
                 pattern.span,
-                "the #[verifier::permission] attribute cannot apply to let-decl with nontrivial patterns",
+                "the `#[verifier::permission]` attribute cannot apply to let-decl with nontrivial patterns",
             );
         };
         let mut r = bctx.permission_vars.borrow_mut();
@@ -5090,7 +5090,7 @@ fn get_permission_place_rec<'tcx>(
                 return Err(vir::messages::error(
                     &place.span,
                     format!(
-                        "permission is for type {:}, expected {:}",
+                        "permission is for type `{:}`, expected `{:}`",
                         typ_to_diagnostic_str(&typ_args[0]),
                         typ_to_diagnostic_str(&pointee_typ)
                     ),
@@ -5132,7 +5132,7 @@ fn get_permission_place_rec<'tcx>(
         _ => {
             return Err(vir::messages::error(
                 &place.span,
-                format!("place of type `{:}` is not accepted for the `verifier::permission` annotation", vir::ast_util::typ_to_diagnostic_str(original_typ)),
+                format!("place of type `{:}` is not accepted for the `#[verifier::permission]` attribute", vir::ast_util::typ_to_diagnostic_str(original_typ)),
             ).help("acceptable types include, `vstd::raw_ptr::PointsTo`, shared reference to such, mutable reference to such, `Tracked` wrapper of such, or an `Option` of such"));
         }
     }

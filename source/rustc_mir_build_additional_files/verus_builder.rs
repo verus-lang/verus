@@ -525,7 +525,7 @@ fn root_at_permission<'a, 'tcx>(
                         };
                         let Some(borrow_fn) = borrow_fn else {
                             panic!(
-                                "Verus Internal Error: vstd::raw_ptr::PointsTo::borrow not found"
+                                "Verus Internal Error: `vstd::raw_ptr::PointsTo::borrow` not found"
                             );
                         };
                         let pointee_ty = args.type_at(0);
