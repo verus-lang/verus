@@ -4382,23 +4382,22 @@ impl Visitor {
         // we desugar the for-loop into a loop with a break here.
         // (See https://doc.rust-lang.org/reference/expressions/loop-expr.html for the
         // official definition of the desugaring that we follow.)
+        // As in that desugaring, `into_iter(e)` is the scrutinee of a `match`, so the
+        // temporaries of `e` live until the loop ends.
         // Specifically, we desugar:
         //  'label: for x in y: e invariant inv { body }
         // into:
         //  {
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter_init = e;
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter = VerusForLoopWrapper::new(
-        //          ::core::iter::IntoIterator::into_iter(VERUS_iter_init),
-        //      );
-        //      // Hold on to the initial value so that after the loop, we know it didn't change
         //      #[allow(non_snake_case)]
-        //      #[verus::internal(spec)]
-        //      let y = VERUS_OLD_y.snapshot.view();
-        //      #[allow(non_snake_case)]
-        //      let VERUS_loop_result = match VERUS_iter {
-        //         mut y => {
+        //      let VERUS_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(e) {
+        //         #[allow(non_snake_case)]
+        //         VERUS_exec_iter => {
+        //             #[allow(non_snake_case)]
+        //             let mut y = VerusForLoopWrapper::new(VERUS_exec_iter);
+        //             // Hold on to the initial value so that after the loop, we know it didn't change
+        //             #[allow(non_snake_case)]
+        //             #[verus::internal(spec)]
+        //             let VERUS_old_snap = y.snapshot.view();
         //             #[verifier::allow_complex_invariants]
         //             'label: loop
         //                  invariant_except_break
@@ -4508,8 +4507,6 @@ impl Visitor {
 
         // Generated locals are hygienic so they can't capture or be captured by user names
         let hygienic = |name: &str| Ident::new(name, Span::mixed_site().located_at(span));
-        // Initial value of the expression (e)
-        let x_verus_iter_init = hygienic("VERUS_iter_init");
         // Name for the iterator (y)
         let x_iter_name = if let Some(x_ghost_iter_box) = expr_name {
             // user-provided name, visible to user invariants and body
@@ -4520,8 +4517,6 @@ impl Visitor {
         };
         // Name for the exec iterator we create from `e`
         let x_exec_iter = hygienic("VERUS_exec_iter");
-        // Name for the result of wrapping the original iterator in a VerusForLoopWrapper
-        let x_wrapped_iter = hygienic("VERUS_iter");
         // Name that "remembers" the initial snapshot
         let x_snapshot = hygienic("VERUS_old_snap");
         // Name that "remembers" the initial iterator at the start of the loop body
@@ -4537,7 +4532,6 @@ impl Visitor {
         // not `&mut { it }`), otherwise the iterator would be moved into a temporary
         // and never advance.
         let loop_spanned_arg = |e: TokenStream| quote_spanned!(span => { #e });
-        let x_iter_init_arg = loop_spanned_arg(quote_spanned!(span => #x_verus_iter_init));
         let x_exec_iter_arg = loop_spanned_arg(quote_spanned!(span => #x_exec_iter));
         let x_iter_decrease_arg = loop_spanned_arg(quote_spanned!(span => &#x_iter_name.iter));
         let x_iter_next_arg = loop_spanned_arg(quote_spanned!(span => &mut #x_iter_name));
@@ -4679,30 +4673,30 @@ impl Visitor {
         let mut loop_expr: ExprLoop = parse_quote_spanned!(span => loop #body);
         loop_expr.label = label;
         loop_expr.attrs = attrs;
+        // The `_` in `<_ as IntoIterator>` has the loop's span, so when `e` is not an iterator,
+        // rustc reports "`T` is not an iterator" once, at the loop, for this call and for
+        // `VerusForLoopWrapper::new`, which needs the same bound.
         let f = Expr::Verbatim(quote_spanned_vstd!(vstd, span => {
             #[allow(non_snake_case)]
-            let #x_verus_iter_init = #expr;
-            #[allow(non_snake_case)]
-            let #x_exec_iter = ::core::iter::IntoIterator::into_iter(#x_iter_init_arg);
-            #[allow(non_snake_case)]
-            let #x_wrapped_iter = #vstd::std_specs::iter::VerusForLoopWrapper::new(
-                #x_exec_iter_arg,
-            );
-            // Hold on to the initial snapshot value so that after the loop, we know it didn't change
-            #[allow(non_snake_case)]
-            #[#VERUS_INTERNAL(spec)]
-            #[#VERUS_INTERNAL(unwrapped_binding)]
-            let #x_snapshot;
-            #[verifier::proof_block]
-            {
-                #x_snapshot = #x_wrapped_iter.snapshot.view();
-            }
-            #[allow(non_snake_case)]
-            let #x_loop_result = match #x_wrapped_iter {
+            let #x_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(#expr) {
                 #[allow(non_snake_case)]
-                mut #x_iter_name =>
+                #x_exec_iter => {
+                    #[allow(non_snake_case)]
+                    let mut #x_iter_name = #vstd::std_specs::iter::VerusForLoopWrapper::new(
+                        #x_exec_iter_arg,
+                    );
+                    // Hold on to the initial snapshot value so that after the loop, we know it didn't change
+                    #[allow(non_snake_case)]
+                    #[#VERUS_INTERNAL(spec)]
+                    #[#VERUS_INTERNAL(unwrapped_binding)]
+                    let #x_snapshot;
+                    #[verifier::proof_block]
+                    {
+                        #x_snapshot = #x_iter_name.snapshot.view();
+                    }
                     #[verifier::allow_complex_invariants]
                     #loop_expr
+                }
             };
             #x_loop_result
         }));

@@ -2313,3 +2313,55 @@ test_verify_one_file! {
         assert!(primary.text[0].text.contains("for x in 5u32"));
     }
 }
+
+test_verify_one_file! {
+    #[test] for_loop_over_iterator_borrowing_a_temporary verus_code! {
+        use vstd::prelude::*;
+
+        fn copy_of_temporary() -> (w: Vec<u64>)
+            ensures
+                w@ == seq![1u64, 2, 3],
+        {
+            let mut w: Vec<u64> = Vec::new();
+            for x in it: vec![1u64, 2, 3].iter()
+                invariant
+                    w@ == it.history().map_values(|r: &u64| *r),
+            {
+                w.push(*x);
+            }
+            w
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] for_loop_over_iterator_borrowing_a_temporary_with_drop_impl verus_code! {
+        use vstd::prelude::*;
+
+        struct D {
+            v: Vec<u64>,
+        }
+
+        impl Drop for D {
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+            {
+            }
+        }
+
+        fn copy_of_temporary_field() -> (w: Vec<u64>)
+            ensures
+                w@ == seq![1u64, 2, 3],
+        {
+            let mut w: Vec<u64> = Vec::new();
+            for x in it: (D { v: vec![1u64, 2, 3] }).v.iter()
+                invariant
+                    w@ == it.history().map_values(|r: &u64| *r),
+            {
+                w.push(*x);
+            }
+            w
+        }
+    } => Ok(())
+}

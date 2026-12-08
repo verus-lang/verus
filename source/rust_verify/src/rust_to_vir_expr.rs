@@ -5405,6 +5405,7 @@ fn loop_isolation_boundary_check(
     // {
     //   let x = match y { mut z => loop { } }; x
     // }
+    // where the arm's body can also be a block that ends with the loop.
 
     let ExprX::ReadPlace(place, _) = &e.x else {
         return err();
@@ -5437,8 +5438,12 @@ fn loop_isolation_boundary_check(
     if arms.len() != 1 {
         return err();
     }
+    let arm_loop = match &arms[0].x.body.x {
+        ExprX::Block(_, Some(tail)) => tail,
+        _ => &arms[0].x.body,
+    };
 
-    if let ExprX::Loop { loop_isolation, label, .. } = &arms[0].x.body.x {
+    if let ExprX::Loop { loop_isolation, label, .. } = &arm_loop.x {
         return Ok((*loop_isolation, label.clone()));
     }
 
