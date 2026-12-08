@@ -106,11 +106,8 @@ extra_verus_args = ["--crate-type=lib", "--rlimit", "100", "--cfg", "feature=\"i
 
 [[project]]
 name = "svsm"
-#TODO: restore this when updates are merged into it:
-#git_url = "https://github.com/ziqiaozhou/svsm.git"
-#refspec = "origin/verita"
-git_url = "https://github.com/Chris-Hawblitzel/svsm.git"
-refspec = "origin/verita-fix1"
+git_url = "https://github.com/coconut-svsm/svsm.git"
+refspec = "origin/main"
 cargo_verus = true
 extra_cargo_args = ["--features", "verus"]
 crate_roots = ["kernel"]
@@ -145,10 +142,7 @@ extra_verus_args = [
 
 [[project]]
 name = "verismo"
-#TODO: restore this when updates are merged into it:
-#git_url = "https://github.com/microsoft/verismo.git"
-#refspec = "origin/main"
-git_url = "https://github.com/Chris-Hawblitzel/verismo.git"
-refspec = "origin/verita-fix1"
+git_url = "https://github.com/microsoft/verismo.git"
+refspec = "origin/main"
 cargo_verus = true
 crate_roots = ["source/bitflags_verus/src", "source/verismo_tspec/src", "source/verismo/src"]
