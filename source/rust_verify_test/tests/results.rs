@@ -3,6 +3,59 @@
 mod common;
 use common::*;
 
+test_verify_one_file_with_options! {
+    #[test] test_map_constructor ["--compile"] => verus_code! {
+        use vstd::prelude::*;
+
+        enum Response {
+            Created(u64),
+        }
+
+        fn wrap(value: Result<u64, ()>) -> Result<Response, ()> {
+            value.map(Response::Created)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_map_constructor_postcondition verus_code! {
+        use vstd::prelude::*;
+
+        enum Response<T> {
+            Created(T),
+        }
+
+        struct Wrapped<T>(T);
+
+        fn wrap<T>(value: Result<T, u8>) -> (result: Result<Response<T>, u8>)
+            ensures result == match value {
+                Ok(v) => Ok(Response::Created(v)),
+                Err(e) => Err(e),
+            },
+        {
+            value.map(Response::Created)
+        }
+
+        fn wrap_struct<T>(value: Result<T, u8>) -> (result: Result<Wrapped<T>, u8>)
+            ensures result == match value {
+                Ok(v) => Ok(Wrapped(v)),
+                Err(e) => Err(e),
+            },
+        {
+            value.map(Wrapped)
+        }
+
+        fn wrap_option<T>(value: Result<T, u8>) -> (result: Result<Option<T>, u8>)
+            ensures result == match value {
+                Ok(v) => Ok(Some(v)),
+                Err(e) => Err(e),
+            },
+        {
+            value.map(Some)
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] test_result_views verus_code! {
         use vstd::prelude::*;
