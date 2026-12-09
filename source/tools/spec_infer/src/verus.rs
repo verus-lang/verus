@@ -46,6 +46,12 @@ pub struct Record {
     pub reason: Option<String>,
     #[serde(default)]
     pub requires: Vec<String>,
+    /// For an implementation of a trait method: the spec function of the trait that the
+    /// `requires` clauses are the body of.
+    pub requires_fn: Option<String>,
+    /// For an implementation of a trait method: the spec function through which the trait
+    /// leaves the method's precondition to its implementations, whatever the status.
+    pub trait_requires_fn: Option<String>,
     #[serde(default)]
     pub ensures: Vec<String>,
     pub returns: Option<String>,

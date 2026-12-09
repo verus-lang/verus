@@ -56,6 +56,14 @@ pub struct FunctionReport {
     pub round: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    /// For a method of a trait implementation: the spec function that `requires` was written
+    /// as the body of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_fn: Option<String>,
+    /// For a method of a trait implementation that got no specification: the spec function
+    /// that was written as `false`, because the method's precondition is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_requires_fn: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ensures: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,6 +88,40 @@ pub struct Report {
     pub functions: Vec<FunctionReport>,
 }
 
+/// Identifies a function across runs of Verus. The name that Verus reports does not: two
+/// implementations of a trait for a type of another crate have the same one, and the number
+/// in the name of an `impl` block changes when the tool adds blocks before it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Id {
+    /// The file, the function's own name, and which function of that name in the file it is.
+    Source(PathBuf, String, usize),
+    /// The reported name, for a function that is not found in its file.
+    Name(String),
+}
+
+/// Find the function of each of `records` in its file.
+fn locate_all(records: &[Record]) -> Result<Vec<Id>, String> {
+    let mut functions: HashMap<PathBuf, Vec<FnLoc>> = HashMap::new();
+    let mut located = Vec::new();
+    for record in records {
+        let loc = match &record.file {
+            Some(file) => {
+                let file = PathBuf::from(file);
+                if !functions.contains_key(&file) {
+                    functions.insert(file.clone(), source_edit::functions(&read(&file)?)?);
+                }
+                locate(record, &functions[&file]).map(|loc| (file, loc))
+            }
+            None => None,
+        };
+        located.push(match loc {
+            Some((file, loc)) => Id::Source(file, loc.ident, loc.ordinal),
+            None => Id::Name(record.name.clone()),
+        });
+    }
+    Ok(located)
+}
+
 /// A function whose specification this run wrote.
 struct Applied {
     record: Record,
@@ -93,12 +135,19 @@ struct Applied {
     held_back: bool,
 }
 
+impl Applied {
+    fn id(&self) -> Id {
+        Id::Source(self.key.0.clone(), self.key.1.clone(), self.key.2)
+    }
+}
+
 fn clauses(record: &Record) -> Clauses {
     Clauses {
         requires: record.requires.clone(),
         ensures: record.ensures.clone(),
         returns: record.returns.clone(),
         ret_name: record.ret_name.clone(),
+        requires_in_fn: record.trait_requires_fn.is_some(),
     }
 }
 
@@ -221,6 +270,9 @@ fn apply(records: &[&Record]) -> Result<Vec<Result<(PathBuf, String, usize), Str
         let file = PathBuf::from(record.file.as_ref().expect("checked above"));
         let functions = source_edit::functions(&texts[&file])?;
         match locate(record, &functions) {
+            Some(loc) if record.requires_fn.is_some() && !loc.has_requires_fn() => results
+                .push(Err("could not write the precondition of the trait method implementation"
+                    .to_string())),
             Some(loc) => {
                 results.push(Ok((file.clone(), loc.ident.clone(), loc.ordinal)));
                 edits.entry(file).or_default().push((loc, clauses(record)));
@@ -241,6 +293,39 @@ fn apply(records: &[&Record]) -> Result<Vec<Result<(PathBuf, String, usize), Str
         }
     }
     Ok(results)
+}
+
+/// Say `false` in the spec function that gives the precondition of each of `records`, which
+/// are methods of trait implementations (see `source_edit::unknown_requires`). Returns
+/// those it is said for, and the earlier contents of the files that changed.
+fn write_unknown_requires(
+    records: &[&Record],
+) -> Result<(HashSet<Id>, HashMap<PathBuf, String>), String> {
+    let mut by_file: HashMap<PathBuf, Vec<&Record>> = HashMap::new();
+    for record in records {
+        if let Some(file) = &record.file {
+            by_file.entry(PathBuf::from(file)).or_default().push(record);
+        }
+    }
+    let mut ids: HashSet<Id> = HashSet::new();
+    let mut old_contents: HashMap<PathBuf, String> = HashMap::new();
+    for (file, records) in by_file {
+        let text = read(&file)?;
+        let functions = source_edit::functions(&text)?;
+        let mut methods: Vec<FnLoc> = Vec::new();
+        for record in records {
+            if let Some(loc) = locate(record, &functions).filter(|loc| loc.has_requires_fn()) {
+                ids.insert(Id::Source(file.clone(), loc.ident.clone(), loc.ordinal));
+                methods.push(loc);
+            }
+        }
+        let new_text = source_edit::unknown_requires(&text, &methods);
+        if new_text != text {
+            write(&file, &new_text)?;
+            old_contents.insert(file, text);
+        }
+    }
+    Ok((ids, old_contents))
 }
 
 /// The errors of `run` that point into each of the given functions.
@@ -283,14 +368,49 @@ fn errors_by_function(
 pub fn run(config: &Config) -> Result<Report, String> {
     let mut applied: Vec<Applied> = Vec::new();
     // functions the observer inferred a specification for but that could not be written
-    let mut not_written: HashMap<String, String> = HashMap::new();
+    let mut not_written: HashMap<Id, String> = HashMap::new();
     let mut rounds = 0;
     // What the last round wrote, for undoing part of it: the files' earlier contents and the
-    // names of the functions written.
-    let mut last_round: Option<(HashMap<PathBuf, String>, Vec<String>)> = None;
+    // functions written.
+    let mut last_round: Option<(HashMap<PathBuf, String>, Vec<Id>)> = None;
 
-    let final_run = loop {
+    // Before anything is inferred, each method of the crate's traits gets a precondition that
+    // each implementation states (see `source_edit::add_trait_requires`). The files' earlier
+    // contents are kept until Verus has accepted the change.
+    let mut traits_done = false;
+    let mut before_traits: Option<HashMap<PathBuf, String>> = None;
+
+    let mut final_run = loop {
         let run = verus::run_verus(&config.verus, &config.file, &config.verus_args)?;
+        if !traits_done {
+            traits_done = true;
+            let mut files: Vec<PathBuf> =
+                run.records.iter().filter_map(|r| r.file.as_ref().map(PathBuf::from)).collect();
+            files.push(config.file.clone());
+            files.sort();
+            files.dedup();
+            let mut old_contents: HashMap<PathBuf, String> = HashMap::new();
+            for file in files {
+                let text = read(&file)?;
+                let new_text = source_edit::add_trait_requires(&text)?;
+                if new_text != text {
+                    write(&file, &new_text)?;
+                    old_contents.insert(file, text);
+                }
+            }
+            if !old_contents.is_empty() {
+                before_traits = Some(old_contents);
+                continue;
+            }
+        }
+        if let Some(old_contents) = before_traits.take() {
+            if !run.completed {
+                for (file, text) in old_contents.iter() {
+                    write(file, text)?;
+                }
+                continue;
+            }
+        }
         let pending: Vec<usize> =
             (0..applied.len()).filter(|i| applied[*i].check.is_none()).collect();
         let pending_keys: Vec<_> = pending.iter().map(|i| applied[*i].key.clone()).collect();
@@ -299,7 +419,7 @@ pub fn run(config: &Config) -> Result<Report, String> {
         if !run.completed {
             // Verus stopped before verifying. Take the specifications it objects to back
             // out of the source and try again; they are written back at the end.
-            let Some((old_contents, names)) = &last_round else {
+            let Some((old_contents, written)) = &last_round else {
                 let messages: Vec<&str> = run.errors.iter().map(|e| e.message.as_str()).collect();
                 return Err(format!("Verus could not process the file:\n{}", messages.join("\n")));
             };
@@ -324,7 +444,7 @@ pub fn run(config: &Config) -> Result<Report, String> {
             }
             let keep: Vec<&Record> = applied
                 .iter()
-                .filter(|a| names.contains(&a.record.name) && !a.held_back)
+                .filter(|a| written.contains(&a.id()) && !a.held_back)
                 .map(|a| &a.record)
                 .collect();
             apply(&keep)?;
@@ -342,24 +462,39 @@ pub fn run(config: &Config) -> Result<Report, String> {
         }
 
         // A callee counts as specified if the source gives it a specification, or this run
-        // wrote one (possibly with no clauses) that is still in the source.
-        let written: HashSet<&str> =
-            applied.iter().filter(|a| !a.held_back).map(|a| a.record.name.as_str()).collect();
-        let tried: HashSet<&str> = applied.iter().map(|a| a.record.name.as_str()).collect();
-        let ready: Vec<&Record> = run
+        // wrote one (possibly with no clauses) that is still in the source. Of several
+        // functions with the callee's name, each must have one.
+        let located = locate_all(&run.records)?;
+        let written: HashSet<Id> =
+            applied.iter().filter(|a| !a.held_back).map(|a| a.id()).collect();
+        let tried: HashSet<Id> = applied.iter().map(|a| a.id()).collect();
+        let mut named: HashMap<&str, Vec<&Id>> = HashMap::new();
+        for (record, id) in run.records.iter().zip(located.iter()) {
+            named.entry(record.name.as_str()).or_default().push(id);
+        }
+        let is_written = |name: &str| {
+            named.get(name).is_some_and(|ids| ids.iter().all(|id| written.contains(*id)))
+        };
+        let ready: Vec<(&Record, &Id)> = run
             .records
             .iter()
-            .filter(|r| r.status == "inferred")
-            .filter(|r| !tried.contains(r.name.as_str()) && !not_written.contains_key(&r.name))
-            .filter(|r| {
-                r.callees
-                    .iter()
-                    .all(|c| c.has_requires || c.has_ensures || written.contains(c.name.as_str()))
+            .zip(located.iter())
+            .filter(|(r, id)| {
+                r.status == "inferred"
+                    && !tried.contains(*id)
+                    && !not_written.contains_key(*id)
+                    && r.callees
+                        .iter()
+                        .all(|c| c.has_requires || c.has_ensures || is_written(&c.name))
             })
             .collect();
         if ready.is_empty() {
             break run;
         }
+        // Verus reports modules in no fixed order; the edits are made in source order.
+        let mut ready = ready;
+        ready.sort_by_key(|(r, _)| (r.file.clone(), r.line, r.name.clone()));
+        let (ready, ids): (Vec<&Record>, Vec<&Id>) = ready.into_iter().unzip();
 
         rounds += 1;
         let mut old_contents: HashMap<PathBuf, String> = HashMap::new();
@@ -373,11 +508,11 @@ pub fn run(config: &Config) -> Result<Report, String> {
             }
         }
         let keys = apply(&ready)?;
-        let mut names = Vec::new();
-        for (record, key) in ready.iter().zip(keys) {
+        let mut written = Vec::new();
+        for ((record, id), key) in ready.iter().zip(ids).zip(keys) {
             match key {
                 Ok(key) => {
-                    names.push(record.name.clone());
+                    written.push(id.clone());
                     applied.push(Applied {
                         record: (*record).clone(),
                         round: rounds,
@@ -388,11 +523,51 @@ pub fn run(config: &Config) -> Result<Report, String> {
                     });
                 }
                 Err(message) => {
-                    not_written.insert(record.name.clone(), message);
+                    not_written.insert(id.clone(), message);
                 }
             }
         }
-        last_round = Some((old_contents, names));
+        last_round = Some((old_contents, written));
+    };
+
+    // A method of a trait implementation that got no specification has a precondition that
+    // is not known. Its spec function for it says `false`, where the trait's says `true`.
+    let mut located = locate_all(&final_run.records)?;
+    let tried: HashSet<Id> = applied.iter().map(|a| a.id()).collect();
+    let unknown: Vec<&Record> = final_run
+        .records
+        .iter()
+        .zip(located.iter())
+        .filter(|(r, _)| r.trait_requires_fn.is_some() && r.status != "skipped")
+        .filter(|(_, id)| !tried.contains(*id))
+        .map(|(r, _)| r)
+        .collect();
+    let (unknown_requires, old_contents) = write_unknown_requires(&unknown)?;
+    if !old_contents.is_empty() {
+        let run = verus::run_verus(&config.verus, &config.file, &config.verus_args)?;
+        if run.completed {
+            // A function that was verified can call such a method.
+            let verified: Vec<usize> = (0..applied.len())
+                .filter(|i| applied[*i].check == Some(Check::Verified) && !applied[*i].held_back)
+                .collect();
+            let keys: Vec<_> = verified.iter().map(|i| applied[*i].key.clone()).collect();
+            let mut errors = errors_by_function(&run, &keys)?;
+            for i in verified {
+                if let Some(messages) = errors.remove(&applied[i].key) {
+                    applied[i].check = Some(Check::Failed);
+                    applied[i].errors = messages;
+                }
+            }
+            final_run = run;
+            located = locate_all(&final_run.records)?;
+        } else {
+            for (file, text) in old_contents.iter() {
+                write(file, text)?;
+            }
+        }
+    }
+    let unknown_requires = |record: &Record, id: &Id| {
+        record.trait_requires_fn.clone().filter(|_| unknown_requires.contains(id))
     };
 
     // Write back the specifications that were held out of the source. Their functions are
@@ -401,22 +576,30 @@ pub fn run(config: &Config) -> Result<Report, String> {
         .iter()
         .filter(|a| a.held_back)
         .filter_map(|a| {
-            let current = final_run.records.iter().find(|r| r.name == a.record.name)?;
+            let current = located.iter().position(|id| *id == a.id())?;
+            let current = &final_run.records[current];
             Some(Record { file: current.file.clone(), line: current.line, ..a.record.clone() })
         })
         .collect();
     apply(&held_back.iter().collect::<Vec<_>>())?;
 
-    let written: HashSet<&str> =
-        applied.iter().filter(|a| !a.held_back).map(|a| a.record.name.as_str()).collect();
+    let written: HashSet<Id> = applied.iter().filter(|a| !a.held_back).map(|a| a.id()).collect();
+    let mut named: HashMap<&str, Vec<&Id>> = HashMap::new();
+    for (record, id) in final_run.records.iter().zip(located.iter()) {
+        named.entry(record.name.as_str()).or_default().push(id);
+    }
+    let is_written =
+        |name: &str| named.get(name).is_some_and(|ids| ids.iter().all(|id| written.contains(*id)));
     let mut functions: Vec<FunctionReport> = Vec::new();
-    for record in final_run.records.iter() {
+    for (record, id) in final_run.records.iter().zip(located.iter()) {
         let mut report = FunctionReport {
             name: record.name.clone(),
             file: record.file.clone(),
             status: Status::AlreadySpecified,
             round: None,
             requires: Vec::new(),
+            requires_fn: None,
+            unknown_requires_fn: None,
             ensures: Vec::new(),
             returns: None,
             check: None,
@@ -424,26 +607,30 @@ pub fn run(config: &Config) -> Result<Report, String> {
             reason: None,
             blocked_on: Vec::new(),
         };
-        if let Some(a) = applied.iter().find(|a| a.record.name == record.name) {
+        if let Some(a) = applied.iter().find(|a| a.id() == *id) {
             report.status = Status::Applied;
             report.round = Some(a.round);
             report.requires = a.record.requires.clone();
+            report.requires_fn = a.record.requires_fn.clone();
             report.ensures = a.record.ensures.clone();
             report.returns = a.record.returns.clone();
             report.check = a.check.clone();
             report.errors = a.errors.clone();
-        } else if let Some(message) = not_written.get(&record.name) {
+        } else if let Some(message) = not_written.get(id) {
             report.status = Status::Unsupported;
             report.reason = Some(message.clone());
+            report.unknown_requires_fn = unknown_requires(record, id);
         } else if record.status == "unsupported" {
             report.status = Status::Unsupported;
             report.reason = record.reason.clone();
+            report.unknown_requires_fn = unknown_requires(record, id);
         } else if record.status == "inferred" {
             report.status = Status::Blocked;
+            report.unknown_requires_fn = unknown_requires(record, id);
             report.blocked_on = record
                 .callees
                 .iter()
-                .filter(|c| !(c.has_requires || c.has_ensures || written.contains(c.name.as_str())))
+                .filter(|c| !(c.has_requires || c.has_ensures || is_written(&c.name)))
                 .map(|c| c.name.clone())
                 .collect();
         }

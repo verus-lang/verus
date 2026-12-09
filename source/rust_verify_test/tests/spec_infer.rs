@@ -34,6 +34,8 @@ struct F {
     status: String,
     reason: Option<String>,
     requires: Vec<String>,
+    requires_fn: Option<String>,
+    trait_requires_fn: Option<String>,
     ensures: Vec<String>,
     returns: Option<String>,
     ret_name: Option<String>,
@@ -398,26 +400,45 @@ fn quantified_variable_naming() {
 fn callee_quantifier_renamed() {
     let code = verus_code! {
         use vstd::prelude::*;
-        pub open spec fn related(k: u8, a: u8, r: u8) -> bool { k <= a && a <= r }
+        pub open spec fn related(k: u8, a: u8, r: u8) -> bool { k <= a ==> k <= r }
         fn pick(a: u8) -> (r: u8)
-            ensures exists|k: u8| related(k, a, r),
-        { assert(related(a, a, a)); a }
+            ensures forall|k: u8| related(k, a, r),
+        { a }
         fn calls_pick(k: u8) -> u8 { pick(k) }
         fn pick_r1(a: u8) -> (r: u8)
-            ensures exists|r1: u8| related(r1, a, r),
-        { assert(related(a, a, a)); a }
+            ensures forall|r1: u8| related(r1, a, r),
+        { a }
         fn calls_pick_r1(a: u8) -> (u8, u8) { (pick_r1(a), 0) }
     };
     let fs = infer("callee_quantifier_renamed", &code);
     // The callee's bound variable k is printed as k_1 because the caller's parameter k is
     // free in the quantifier's body.
     let c = get(&fs, "calls_pick");
-    assert_eq!(strs(&c.ensures), ["exists|k_1: u8| crate::related(k_1, k, ret)"]);
+    assert_eq!(strs(&c.ensures), ["forall|k_1: u8| crate::related(k_1, k, ret)"]);
     // Likewise when it has the name that the variable for the callee's result is given.
     let c = get(&fs, "calls_pick_r1");
     assert_eq!(
         strs(&c.ensures),
-        ["exists|r1: u8| (exists|r1_1: u8| crate::related(r1_1, a, r1)) && ret == (r1, 0)"]
+        ["exists|r1: u8| (forall|r1_1: u8| crate::related(r1_1, a, r1)) && ret == (r1, 0)"]
+    );
+}
+
+#[test]
+fn callee_existential() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub open spec fn related(k: u8, a: u8, r: u8) -> bool { k <= a && a <= r }
+        fn pick(a: u8) -> (r: u8)
+            ensures exists|k: u8| related(k, a, r),
+        { assert(related(a, a, a)); a }
+        fn calls_pick(a: u8) -> (u8, u8) { (pick(a), 0) }
+    };
+    let fs = infer_and_round_trip("callee_existential", &code);
+    // What the callee's postcondition says exists is one more variable of the caller's
+    // quantifier, r1, next to the one for the callee's result, r2.
+    assert_eq!(
+        strs(&get(&fs, "calls_pick").ensures),
+        ["exists|r1: u8, r2: u8| crate::related(r1, a, r2) && ret == (r2, 0)"]
     );
 }
 
@@ -821,18 +842,96 @@ fn function_values() {
     let code = verus_code! {
         use vstd::prelude::*;
         fn apply<F: FnOnce() -> u8>(f: F) -> u8 { f() }
-        fn element(v: &[u8], i: usize) -> Option<&u8> { v.get(i) }
     };
     let fs = infer_and_round_trip("function_values", &code);
     // Calling a function value is specified by the value's own precondition and postcondition.
     let apply = get(&fs, "apply");
     assert_eq!(strs(&apply.requires), ["call_requires(f, ())"]);
     assert_eq!(strs(&apply.ensures), ["call_ensures(f, (), ret)"]);
-    // vstd specifies `get` on a slice by the postcondition of the trait function it calls,
-    // which is written as a path.
+}
+
+#[test]
+fn named_function_value() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn twice(x: u8) -> (ret: u8)
+            requires x < 100,
+            ensures ret == 2 * x,
+        { x + x }
+        fn apply<F: Fn(u8) -> u8>(f: F, x: u8) -> (ret: u8)
+            requires call_requires(f, (x,)),
+            ensures call_ensures(f, (x,), ret),
+        { f(x) }
+        fn apply_twice(x: u8) -> u8 { apply(twice, x) }
+    };
+    let fs = infer_and_round_trip("named_function_value", &code);
+    // Where the function value is a named function, `call_requires` and `call_ensures` are
+    // that function's precondition and postcondition.
+    let apply_twice = get(&fs, "apply_twice");
+    assert_eq!(strs(&apply_twice.requires), ["x < 100"]);
+    assert_eq!(strs(&apply_twice.ensures), ["2 * x <= u8::MAX"]);
+    assert_eq!(apply_twice.returns.as_deref(), Some("(2 * x) as u8"));
+    // The function is a callee, so that a specification it still lacks is inferred first.
+    let callees: Vec<&str> = apply_twice.callees.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(callees, ["crate::apply", "crate::twice"]);
+}
+
+#[test]
+fn trait_method_function_value() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn element<T>(v: &[T], i: usize) -> Option<&T> { v.get(i) }
+        fn convert<T>(t: [T; 2]) -> [T; 2] { t.into() }
+    };
+    let fs = infer_and_round_trip("trait_method_function_value", &code);
+    // vstd specifies `get` on a slice as `call_ensures(<I as SliceIndex<[T]>>::get, ..)`.
+    // For the index type `usize` that trait method has one implementation, whatever `T` is,
+    // and the specification is the one that the trait and that implementation give `get`.
     assert_eq!(
         strs(&get(&fs, "element").ensures),
-        ["call_ensures(<usize as core::slice::SliceIndex<[u8]>>::get, (i, v), ret)"]
+        ["if ret is None { !<usize as vstd::slice::SliceIndexSpec<[T]>>::in_bounds(&i, v) } \
+          else { <usize as vstd::slice::SliceIndexSpec<[T]>>::in_bounds(&i, v) && \
+          <usize as vstd::slice::SliceIndexSpec<[T]>>::index_postcondition(&i, v, \
+          ret->Some_0) }"]
+    );
+    // vstd specifies `into` with `call_ensures(<U as From<T>>::from, ..)` too. Verus has no
+    // declaration of `from` for these types, so that says nothing and is left out.
+    assert_eq!(
+        get(&fs, "convert").returns.as_deref(),
+        Some("<[T; 2] as vstd::std_specs::convert::IntoSpec<[T; 2]>>::into_spec(t)")
+    );
+}
+
+#[test]
+fn function_value_with_mut_ref_parameter() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn fill(output: &mut [u8], input: &[u8]) { output[..2].copy_from_slice(input) }
+    };
+    let fs = infer_and_round_trip("function_value_with_mut_ref_parameter", &code);
+    // vstd specifies `output[..2]` as `call_ensures(<I as SliceIndex<[T]>>::index_mut, ..)`,
+    // whose arguments and result are mutable references. The trait's specification of
+    // `index_mut` relates what they point to at first and in the end.
+    // Quantifiers directly inside one another are written as one quantifier, and what does
+    // not depend on the quantified variables is written outside it.
+    let fill = get(&fs, "fill");
+    assert_eq!(
+        strs(&fill.requires),
+        [
+            "<[u8] as vstd::std_specs::core::IndexSpec<core::ops::RangeTo<usize>>>::index_req(\
+             &*output, &(core::ops::RangeTo::<usize> { end: 2 }))",
+            "forall|r1: &[u8], r2: &[u8], r3: &[u8]| <core::ops::RangeTo<usize> as \
+             vstd::slice::SliceIndexSpec<[u8]>>::index_mut_postcondition(\
+             &(core::ops::RangeTo::<usize> { end: 2 }), &*output, r1, r2, r3) ==> r2@.len() == \
+             input@.len()"
+        ]
+    );
+    assert_eq!(
+        strs(&fill.ensures),
+        ["exists|r2: &[u8], r3: &[u8]| <core::ops::RangeTo<usize> as \
+          vstd::slice::SliceIndexSpec<[u8]>>::index_mut_postcondition(\
+          &(core::ops::RangeTo::<usize> { end: 2 }), &*old(output), &*final(output), r2, r3) \
+          && r3@ == input@"]
     );
 }
 
@@ -852,6 +951,197 @@ fn trait_bound_call() {
              (<T as vstd::std_specs::cmp::PartialOrdSpec<T>>::partial_cmp_spec(&a, &b) == \
              Some::<core::cmp::Ordering>(core::cmp::Ordering::Less))"]
     );
+}
+
+#[test]
+fn trait_method_implementation() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub trait Shape { fn area(&self) -> u32; }
+        pub struct Square { pub side: u8 }
+        impl Shape for Square {
+            fn area(&self) -> (ret: u32)
+                ensures ret == self.side * self.side,
+            { (self.side as u32) * (self.side as u32) }
+        }
+        pub struct Unit;
+        impl Shape for Unit {
+            fn area(&self) -> u32 { 1 }
+        }
+        fn square_area(s: Square) -> u32 { s.area() }
+        fn unit_area(s: Unit) -> u32 { s.area() }
+        fn any_area<T: Shape>(s: T) -> u32 { s.area() }
+    };
+    // Not pasted: the test's `paste` would take the trait's declaration of `area` for the
+    // function to specify.
+    let fs = infer("trait_method_implementation", &code);
+    let callees = |name: &str| -> Vec<(&str, bool)> {
+        get(&fs, name).callees.iter().map(|c| (c.name.as_str(), c.has_ensures)).collect()
+    };
+    // A call to a trait method on a type whose implementation is known has the
+    // specification of that implementation, which is the callee.
+    assert_eq!(get(&fs, "square_area").returns.as_deref(), Some("(s.side * s.side) as u32"));
+    assert_eq!(callees("square_area"), [("test_crate::Square::area", true)]);
+    // An implementation with no specification is a callee that can still get one.
+    assert_eq!(callees("unit_area"), [("test_crate::Unit::area", false)]);
+    // For a type parameter no function is the callee: see `trait_method_of_type_parameter`.
+    assert_eq!(callees("any_area"), []);
+}
+
+#[test]
+fn trait_method_of_type_parameter() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub trait Shape {
+            fn area(&self) -> u8;
+            fn scale(&self, by: &mut u8);
+            fn side(&mut self) -> &mut u8;
+        }
+        fn area_of<T: Shape>(s: &T) -> u8 { s.area() }
+        fn half_area<T: Shape>(s: &T) -> u8 { s.area() / 2 }
+        fn scaled<T: Shape>(s: &T, by: &mut u8) { s.scale(by); *by = *by / 2; }
+        fn side_of<T: Shape>(s: &mut T) -> &mut u8 { s.side() }
+    };
+    let fs = infer_and_round_trip("trait_method_of_type_parameter", &code);
+    // The trait says nothing about `area`, and which implementation runs is not known. The
+    // result is what that implementation's postcondition allows, written `call_ensures`.
+    // The caller does not wait for a specification of the trait's method.
+    let f = get(&fs, "area_of");
+    assert_eq!(strs(&f.ensures), ["call_ensures(<T as crate::Shape>::area, (s,), ret)"]);
+    assert!(f.callees.is_empty());
+    assert_eq!(
+        strs(&get(&fs, "half_area").ensures),
+        [
+            "exists|r1: u8| call_ensures(<T as crate::Shape>::area, (s,), r1) && ret == (r1 / 2) as u8"
+        ]
+    );
+    // A mutable reference that is passed on is a reference of its own, r2, of which only
+    // the values it points to are known.
+    assert_eq!(
+        strs(&get(&fs, "scaled").ensures),
+        ["exists|r2: &mut u8| call_ensures(<T as crate::Shape>::scale, (s, r2), ()) && \
+          *r2 == *old(by) && *final(by) == (*final(r2) / 2) as u8"]
+    );
+    // Likewise one that is returned, r3.
+    assert_eq!(
+        strs(&get(&fs, "side_of").ensures),
+        ["exists|r2: &mut T, r3: &mut u8| *final(s) == *final(r2) && \
+          call_ensures(<T as crate::Shape>::side, (r2,), r3) && *r2 == *old(s) && \
+          *ret == *r3 && *final(r3) == *final(ret)"]
+    );
+}
+
+#[test]
+fn trait_method_precondition() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        // As the tool writes a trait: each method requires what its implementation states
+        // in a spec function, which is `true` unless the implementation says otherwise.
+        pub trait Shape: Sized {
+            open spec fn area_requires(&self, scale: u8) -> bool { true }
+            fn area(&self, scale: u8) -> u8
+                requires Self::area_requires(self, scale);
+            open spec fn unit_requires(&self) -> bool { true }
+            fn unit(self) -> u8
+                requires Self::unit_requires(&self);
+        }
+        pub struct Square { pub side: u8 }
+        impl Shape for Square {
+            fn area(&self, scale: u8) -> u8 { self.side * scale }
+            fn unit(self) -> u8 { self.side + 1 }
+        }
+        pub struct Dot;
+        impl Shape for Dot {
+            open spec fn area_requires(&self, scale: u8) -> bool { scale < 10 }
+            fn area(&self, scale: u8) -> u8 { scale + 1 }
+            fn unit(self) -> u8 { 1 }
+        }
+        pub struct Line;
+        impl Shape for Line {
+            open spec fn area_requires(&self, scale: u8) -> bool { false }
+            fn area(&self, scale: u8) -> u8 { scale }
+            fn unit(self) -> u8 { 1 }
+        }
+        fn any_area<T: Shape>(s: &T) -> u8 { s.area(2) }
+        fn square_area(s: &Square) -> u8 { s.area(2) }
+        fn dot_area(s: &Dot, scale: u8) -> u8 { s.area(scale) }
+        fn line_area(s: &Line) -> u8 { s.area(2) }
+    };
+    let fs = infer("trait_method_precondition", &code);
+    // What an implementation's method requires is reported as the body of that function.
+    let f = get(&fs, "Square::area");
+    assert_eq!(f.requires_fn.as_deref(), Some("area_requires"));
+    assert_eq!(strs(&f.requires), ["self.side * scale <= u8::MAX"]);
+    // The function takes `self` by reference where the method takes it by value.
+    assert_eq!(strs(&get(&fs, "Square::unit").requires), ["(*self).side + 1 <= u8::MAX"]);
+    // A method that requires nothing leaves the function as the trait has it.
+    assert_eq!(get(&fs, "Dot::unit").requires_fn, None);
+    // An implementation that states a precondition is specified.
+    assert_eq!(get(&fs, "Dot::area").status, "skipped");
+    // A caller requires what the implementation that runs states, or else the trait:
+    // `true` for `Square`, which states nothing yet.
+    assert_eq!(strs(&get(&fs, "any_area").requires), ["<T as crate::Shape>::area_requires(s, 2)"]);
+    assert!(get(&fs, "square_area").requires.is_empty());
+    let f = get(&fs, "dot_area");
+    assert_eq!(strs(&f.requires), ["scale < 10"]);
+    assert!(f.callees[0].has_requires);
+    // `false` is what the tool writes for a method whose precondition it could not infer.
+    // The method is still unspecified, also for its callers, which keep the call.
+    let f = get(&fs, "Line::area");
+    assert_eq!(
+        (f.status.as_str(), f.trait_requires_fn.as_deref()),
+        ("inferred", Some("area_requires"))
+    );
+    let f = get(&fs, "line_area");
+    assert_eq!(strs(&f.requires), ["<crate::Line as crate::Shape>::area_requires(s, 2)"]);
+    assert!(!f.callees[0].has_requires);
+}
+
+#[test]
+fn quantified_reference_of_callee() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub trait Shape { fn scale(&self, by: &mut u8); }
+        pub struct Square { pub side: u8 }
+        impl Shape for Square {
+            fn scale(&self, by: &mut u8)
+                ensures *final(by) == self.side,
+            { *by = self.side }
+        }
+        fn scaled<T: Shape>(s: &T, by: &mut u8)
+            ensures exists|r: &mut u8| call_ensures(T::scale, (s, r), ())
+                && *r == *old(by) && *final(by) == *final(r) / 2,
+        { s.scale(by); *by = *by / 2; }
+        fn square(q: &Square) -> u8 { let mut by = 0; scaled(q, &mut by); by }
+    };
+    let fs = infer_and_round_trip("quantified_reference_of_callee", &code);
+    // For a known type, `call_ensures` is the implementation's postcondition. The reference
+    // r is then only read for the values it points to, which the postcondition gives.
+    assert_eq!(get(&fs, "square").returns.as_deref(), Some("(q.side / 2) as u8"));
+}
+
+#[test]
+fn trait_method_implementation_in_vstd() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn copy(v: &Vec<u8>) -> Vec<u8> { v.clone() }
+    };
+    let fs = infer_and_round_trip("trait_method_implementation_in_vstd", &code);
+    // vstd has no specification for `Clone::clone`, and one for its implementation for
+    // `Vec`. That one takes its argument by value where `v` is a reference, and uses `=~=`.
+    let copy = get(&fs, "copy");
+    assert_eq!(
+        strs(&copy.ensures),
+        [
+            "vstd::std_specs::vec::spec_vec_len(&ret) == vstd::std_specs::vec::spec_vec_len(v)",
+            "forall|i: int| 0 <= i && i < vstd::std_specs::vec::spec_vec_len(v) ==> \
+             vstd::pervasive::cloned(v@[i], ret@[i])",
+            "vstd::std_specs::vec::vec_clone_trigger(*v, ret)",
+            "v@ =~= ret@ ==> v@ == ret@"
+        ]
+    );
+    // The implementation is specified, though the trait's method is not.
+    assert!(copy.callees.iter().all(|c| c.has_ensures));
 }
 
 #[test]
@@ -1013,6 +1303,56 @@ fn existing_spec_functions_for_private_fields() {
     let buffer = get(&fs, "buffer");
     assert_eq!(buffer.returns.as_deref(), Some("&self.spec_buffer()"));
     assert_eq!(helpers(buffer), [("crate::m::Reader", None, Some("buffer"), "spec_buffer")]);
+}
+
+#[test]
+fn existing_spec_function_for_enum_field() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            pub(crate) enum Table { Fixed(u8), Other(u16) }
+            impl Table {
+                pub open(crate) spec fn fixed(&self) -> u8 { self->Fixed_0 }
+                pub fn get(&self) -> u8 { match self { Table::Fixed(a) => *a, _ => 0 } }
+            }
+        }
+    };
+    let fs = infer("existing_spec_function_for_enum_field", &code);
+    // Verus gives an enum a spec function for each field, visible where the enum is. The
+    // specification of a public function cannot call that one; it can call `fixed`.
+    let g = get(&fs, "get");
+    assert_eq!(g.returns.as_deref(), Some("if self is Fixed { self.fixed() } else { 0 }"));
+    assert!(g.helpers.is_empty());
+}
+
+#[test]
+fn private_type_of_field() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            #[derive(Clone, Copy)]
+            enum Kind { A, B }
+            pub struct S { kind: Kind, n: u8 }
+            impl S {
+                pub fn with(&self, n: u8) -> S { S { kind: self.kind, n } }
+                pub fn reset(&self) -> S { S { kind: self.kind, n: 0 } }
+            }
+        }
+        fn outside(s: &m::S) -> m::S { s.with(3) }
+    };
+    let fs = infer("private_type_of_field", &code);
+    // A spec function for the field `kind` has the private type `Kind` in its signature.
+    // Verus cannot process a module that reads such a specification and cannot see the type.
+    // That is `outside` for `with`; `reset` has no caller outside `m`.
+    assert_eq!(
+        get(&fs, "with").reason.as_deref(),
+        Some("cannot name the type test_crate::m::Kind in every caller")
+    );
+    assert_eq!(
+        get(&fs, "reset").returns.as_deref(),
+        Some("crate::m::S::spec_new(self.spec_kind(), 0)")
+    );
 }
 
 #[test]

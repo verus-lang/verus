@@ -20,7 +20,7 @@ use crate::sst::{
     ArithOp, BinaryOp, BndX, CallFun, CallTarget, Dest, Exp, ExpX, FuncCheckSst, FunctionSst,
     KrateSst, Stm, StmX,
 };
-use crate::sst_util::{free_vars_exp, subst_exp};
+use crate::sst_util::{free_vars_exp, subst_exp, subst_typ};
 use air::ast::Ident;
 use num_bigint::BigInt;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -36,6 +36,10 @@ pub struct CalleeInfo {
 /// The inferred specification, as Verus source text. Each entry is one clause.
 pub struct InferredSpec {
     pub requires: Vec<String>,
+    /// For an implementation of a trait method: the spec function of the trait that the
+    /// trait's method requires, which this implementation's `requires` are the body of.
+    /// The trait gives the preconditions of its implementations' methods.
+    pub requires_fn: Option<String>,
     pub ensures: Vec<String>,
     /// The expression of a `returns` clause, when the return value is a single expression
     /// over the parameters. It has the function's return type.
@@ -83,6 +87,9 @@ pub struct FunctionReport {
     pub name: String,
     pub span: Span,
     pub outcome: Outcome,
+    /// For an implementation of a trait method: the spec function through which the trait
+    /// leaves the method's precondition to its implementations, whatever the outcome.
+    pub trait_requires_fn: Option<String>,
     /// Every function the body calls, whatever the outcome.
     pub all_callees: Vec<CalleeInfo>,
 }
@@ -98,7 +105,7 @@ pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
             Some(check) if in_module && function.x.mode == crate::ast::Mode::Exec => check,
             _ => continue,
         };
-        let outcome = if function.x.has.has_requires || function.x.has.has_ensures {
+        let outcome = if has_requires(ctx, &helpers, function) || function.x.has.has_ensures {
             Outcome::Skipped
         } else {
             match infer_function(ctx, &helpers, function, check) {
@@ -110,28 +117,128 @@ pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
             name: fun_source_path(ctx, &function.x.name),
             span: function.span.clone(),
             outcome,
-            all_callees: callees_of_body(ctx, &check.body),
+            trait_requires_fn: requires_fn_of_impl(ctx, function)
+                .and_then(|f| f.path.segments.last()?.name().map(|name| (**name).clone())),
+            all_callees: callees_of_body(ctx, &helpers, &check.body),
         });
     }
     reports
 }
 
-fn callee_info(ctx: &Ctx, callee: &Fun) -> CalleeInfo {
-    let (has_requires, has_ensures) = match ctx.func_sst_map.get(callee) {
-        Some(f) => (f.x.has.has_requires, f.x.has.has_ensures),
+/// The spec function `m_requires` of a trait that is the precondition of the trait's method
+/// `method`, named `m`: each implementation of the trait says in it what its `m` requires.
+fn requires_fn(method: &FunctionSst) -> Option<Fun> {
+    let name = method.x.name.path.segments.last()?.name()?;
+    method.x.decl.reqs.iter().find_map(|req| match &strip(req).x {
+        ExpX::Call(CallFun::Fun(fun, _), _, _) => {
+            let (own, of_method) = (&fun.path.segments, &method.x.name.path.segments);
+            let is_named = own.last()?.is_name(&format!("{}_requires", name));
+            let same_trait = own.len() == of_method.len()
+                && own.iter().zip(of_method.iter()).rev().skip(1).all(|(a, b)| a == b);
+            (is_named && same_trait && fun.path.krate == method.x.name.path.krate)
+                .then(|| fun.clone())
+        }
+        _ => None,
+    })
+}
+
+/// For an implementation `function` of a trait method: the spec function of the trait that
+/// is the precondition of that method.
+fn requires_fn_of_impl(ctx: &Ctx, function: &FunctionSst) -> Option<Fun> {
+    match &function.x.kind {
+        crate::ast::FunctionKind::TraitMethodImpl { method, .. } => {
+            ctx.func_sst_map.get(method).and_then(requires_fn)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `function` has a precondition other than the one that each implementation of a
+/// trait gives for its own method.
+fn has_own_requires(function: &FunctionSst) -> bool {
+    function.x.decl.reqs.len() > if requires_fn(function).is_some() { 1 } else { 0 }
+}
+
+/// Whether `function` has a precondition: a `requires` of its own, or for an implementation
+/// of a trait method, the precondition it gives in the trait's spec function for it. One
+/// that is `false` stands for a precondition that is not known, and does not count.
+fn has_requires(ctx: &Ctx, helpers: &Helpers, function: &FunctionSst) -> bool {
+    let gives_requires = || {
+        let given = requires_fn_of_impl(ctx, function)
+            .and_then(|f| helpers.requires_of(ctx, &f, &function.x.name));
+        given.is_some_and(|body| !is_bool_const(&body, true) && !is_bool_const(&body, false))
+    };
+    has_own_requires(function) || gives_requires()
+}
+
+fn callee_info(ctx: &Ctx, helpers: &Helpers, callee: &Fun) -> CalleeInfo {
+    let has = |fun: &Fun| match ctx.func_sst_map.get(fun) {
+        Some(f) => (has_requires(ctx, helpers, f), f.x.has.has_ensures),
         None => (false, false),
     };
+    let (mut has_requires, mut has_ensures) = has(callee);
+    // An implementation of a trait method has the specification of the trait's method too.
+    // One in this crate can still get a specification of its own.
+    if let Some(crate::ast::FunctionKind::TraitMethodImpl { method, .. }) =
+        ctx.func_sst_map.get(callee).map(|f| &f.x.kind)
+    {
+        if callee.path.krate != ctx.global.crate_name {
+            let (method_requires, method_ensures) = has(method);
+            has_requires |= method_requires;
+            has_ensures |= method_ensures;
+        }
+    }
     CalleeInfo { name: fun_source_path(ctx, callee), has_requires, has_ensures }
 }
 
-/// The functions called by statements of `body`, in order of first appearance.
-fn callees_of_body(ctx: &Ctx, body: &Stm) -> Vec<CalleeInfo> {
+/// The implementation that a call to the trait method `fun` is known to run, if it has a
+/// declaration of its own: one that takes the trait's default body does not.
+fn implementation<'a>(
+    ctx: &'a Ctx,
+    fun: &Fun,
+    resolved: &Option<(Fun, crate::ast::Typs)>,
+) -> Option<(&'a FunctionSst, crate::ast::Typs)> {
+    let (resolved, typs) = resolved.as_ref().filter(|(f, _)| f != fun)?;
+    let function = ctx.func_sst_map.get(resolved)?;
+    let inherits = matches!(
+        &function.x.kind,
+        crate::ast::FunctionKind::TraitMethodImpl { inherit_body_from: Some(_), .. }
+    );
+    (!inherits).then(|| (function, typs.clone()))
+}
+
+/// Whether a call to `fun` with the type arguments `typs` is a call to a trait method that
+/// says nothing about its result, on a type parameter or an associated type, for which the
+/// implementation that runs is not known. Such a call is specified by `call_ensures`, which
+/// stands for the postcondition of whichever implementation runs, so the caller's
+/// specification does not wait for the callee's.
+fn is_abstract_call(
+    ctx: &Ctx,
+    fun: &Fun,
+    typs: &crate::ast::Typs,
+    resolved: &Option<(Fun, crate::ast::Typs)>,
+) -> bool {
+    let is_open = |t: &Typ| matches!(&**t, TypX::TypParam(_) | TypX::Projection { .. });
+    resolved.is_none()
+        && typs.first().is_some_and(is_open)
+        && ctx.func_sst_map.get(fun).is_some_and(|f| {
+            matches!(&f.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. })
+                && f.x.decl.enss.0.is_empty()
+        })
+}
+
+/// The functions called by statements of `body`, in order of first appearance, apart from
+/// those whose calls are specified by `call_ensures`.
+fn callees_of_body(ctx: &Ctx, helpers: &Helpers, body: &Stm) -> Vec<CalleeInfo> {
     let mut seen: HashSet<Fun> = HashSet::new();
     let mut callees: Vec<CalleeInfo> = Vec::new();
     let _ = crate::sst_visitor::stm_visitor_dfs::<(), _>(body, &mut |stm| {
-        if let StmX::Call { fun: CallTarget::Fun(fun), .. } = &stm.x {
-            if seen.insert(fun.clone()) {
-                callees.push(callee_info(ctx, fun));
+        if let StmX::Call { fun: CallTarget::Fun(fun), resolved_method, typ_args, .. } = &stm.x {
+            // A call to a trait method is a call to the implementation that runs, if known.
+            let known = !is_abstract_call(ctx, fun, typ_args, resolved_method);
+            let fun = implementation(ctx, fun, resolved_method).map_or(fun, |(f, _)| &f.x.name);
+            if known && seen.insert(fun.clone()) {
+                callees.push(callee_info(ctx, helpers, fun));
             }
         }
         crate::sst_visitor::VisitorControlFlow::Recurse
@@ -252,6 +359,8 @@ struct Helpers {
     names: HashSet<String>,
     /// For each trait function, the functions that implement it, in a fixed order.
     impls: HashMap<Fun, Vec<Fun>>,
+    /// For each node of the crate's call graph, the nodes with an edge to it.
+    callers: std::cell::OnceCell<HashMap<crate::recursion::Node, Vec<crate::recursion::Node>>>,
 }
 
 impl Helpers {
@@ -263,6 +372,7 @@ impl Helpers {
             ctor: HashMap::new(),
             names: HashSet::new(),
             impls: HashMap::new(),
+            callers: Default::default(),
         };
         let mut funs: Vec<&Fun> = ctx.func_sst_map.keys().collect();
         funs.sort();
@@ -276,24 +386,50 @@ impl Helpers {
             let Some(shape) = helper_shape(ctx, &ctx.func_sst_map[fun]) else {
                 continue;
             };
+            // Of several functions for the same field, the most visible one is kept.
+            let keep = |known: &mut Fun| {
+                let visibility = |f: &Fun| ctx.func_map.get(f).map(|f| f.x.visibility.clone());
+                if let (Some(old), Some(new)) = (visibility(known), visibility(fun)) {
+                    if !new.at_least_as_restrictive_as(&old) {
+                        *known = fun.clone();
+                    }
+                }
+            };
             match &shape {
                 HelperShape::Field(opr) => {
                     let key = (opr.datatype.clone(), opr.variant.clone(), opr.field.clone());
-                    helpers.field.entry(key).or_insert(fun.clone());
+                    helpers.field.entry(key).and_modify(keep).or_insert(fun.clone());
                 }
                 HelperShape::Reference(opr, _, op) => {
                     let of_final = matches!(op, UnaryOp::MutRefFuture(_));
                     let key =
                         (opr.datatype.clone(), opr.variant.clone(), opr.field.clone(), of_final);
-                    helpers.reference.entry(key).or_insert(fun.clone());
+                    helpers.reference.entry(key).and_modify(keep).or_insert(fun.clone());
                 }
                 HelperShape::Ctor(dt, variant, _) => {
-                    helpers.ctor.entry((dt.clone(), variant.clone())).or_insert(fun.clone());
+                    let key = (dt.clone(), variant.clone());
+                    helpers.ctor.entry(key).and_modify(keep).or_insert(fun.clone());
                 }
             }
             helpers.shapes.insert(fun.clone(), shape);
         }
         helpers
+    }
+
+    /// The body that the implementation with the method `of` gives for the trait's spec
+    /// function `requires_fn`, if it gives one itself.
+    fn requires_of(&self, ctx: &Ctx, requires_fn: &Fun, of: &Fun) -> Option<Exp> {
+        let block = |f: &Fun| f.path.pop_segment();
+        let own = self.impls.get(requires_fn)?.iter().find(|f| block(f) == block(of))?;
+        let function = ctx.func_sst_map.get(own)?;
+        let inherits = matches!(
+            &function.x.kind,
+            crate::ast::FunctionKind::TraitMethodImpl { inherit_body_from: Some(_), .. }
+        );
+        if inherits {
+            return None;
+        }
+        Some(function.x.axioms.spec_axioms.as_ref()?.body_exp.clone())
     }
 }
 
@@ -314,6 +450,7 @@ fn infer_function(
         span: function.span.clone(),
         printer: Printer {
             ctx,
+            fun: function.x.name.clone(),
             ret: ret.clone(),
             ret_name: ret_name.clone(),
             renamed: Default::default(),
@@ -324,6 +461,8 @@ fn infer_function(
             },
             needed: Default::default(),
             in_requires: Default::default(),
+            references: Default::default(),
+            dereferenced_self: Default::default(),
         },
         ret: ret.as_ref().map(|x| (x.clone(), function.x.inner_ret.x.typ.clone())),
         params: param_names.clone(),
@@ -378,17 +517,32 @@ fn infer_function(
     let print_all = |es: &Vec<Exp>| -> Result<Vec<String>, String> {
         es.iter().map(|e| engine.printer.print(e, 0)).collect()
     };
+    // Verus takes the preconditions of a trait method's implementation from the trait,
+    // which can leave them to a spec function that the implementation gives the body of.
+    // That function takes `self` by reference.
+    let requires_fn = requires_fn_of_impl(ctx, function);
+    let by_value = |p: &crate::sst::Par| {
+        *p.x.name.0 == "self"
+            && !matches!(&*p.x.typ, TypX::Decorate(crate::ast::TypDecoration::Ref, ..))
+            && !matches!(&*p.x.typ, TypX::MutRef(_))
+    };
+    let self_by_value = function.x.pars.iter().find(|p| by_value(p)).map(|p| p.x.name.clone());
     engine.printer.in_requires.set(true);
+    engine.printer.dereferenced_self.replace(self_by_value.filter(|_| requires_fn.is_some()));
     let requires_text = print_all(&requires);
     engine.printer.in_requires.set(false);
+    engine.printer.dereferenced_self.take();
     let requires_text = requires_text?;
     let ensures_text = print_all(&ensures)?;
-    // Verus takes the preconditions of a trait method's implementation from the trait.
     if matches!(&function.x.kind, crate::ast::FunctionKind::TraitMethodImpl { .. })
         && !requires_text.is_empty()
+        && requires_fn.is_none()
     {
         return Err("trait method implementation needs a precondition".to_string());
     }
+    let requires_fn = requires_fn
+        .and_then(|f| f.path.segments.last()?.name().map(|name| (**name).clone()))
+        .filter(|_| !requires_text.is_empty());
     let mentions_ret = match &ret {
         Some(ret) => ensures.iter().any(|e| free_vars_exp(e).contains_key(ret)),
         None => false,
@@ -398,12 +552,13 @@ fn infer_function(
     let mut seen: HashSet<Fun> = HashSet::new();
     for callee in engine.callees.iter() {
         if seen.insert(callee.clone()) {
-            callees.push(callee_info(ctx, callee));
+            callees.push(callee_info(ctx, helpers, callee));
         }
     }
 
     Ok(InferredSpec {
         requires: requires_text,
+        requires_fn,
         ensures: ensures_text,
         returns: returns_text,
         ret_name: if mentions_ret { Some(ret_name) } else { None },
@@ -575,6 +730,16 @@ fn mk_not(e: &Exp) -> Exp {
 }
 
 fn mk_quant(span: &Span, quant: air::ast::Quant, x: &VarIdent, typ: &Typ, body: &Exp) -> Exp {
+    // `forall|x| a && b(x)` is `a && forall|x| b(x)`, where Verus sees `a` without having to
+    // choose a value for `x`.
+    if matches!(quant, air::ast::Quant::Forall) {
+        let (with, without): (Vec<Exp>, Vec<Exp>) =
+            conjuncts(body).into_iter().partition(|c| free_vars_exp(c).contains_key(x));
+        if !without.is_empty() && !with.is_empty() {
+            let all = |es: &[Exp]| es.iter().fold(mk_bool(span, true), |acc, e| mk_and(&acc, e));
+            return mk_and(&all(&without), &mk_quant(span, quant, x, typ, &all(&with)));
+        }
+    }
     let binder = Arc::new(VarBinderX { name: x.clone(), a: typ.clone() });
     let bndx = BndX::Quant(Quant { quant }, Arc::new(vec![binder]), Arc::new(vec![]), None);
     let bnd = crate::def::Spanned::new(span.clone(), bndx);
@@ -779,6 +944,37 @@ fn match_typ(pattern: &Typ, typ: &Typ, params: &[Ident], found: &mut HashMap<Ide
     }
 }
 
+/// Whether some type that `typ` can stand for, with any types for its type parameters and
+/// associated types, is `pattern` for some types in place of the parameters `params`; the
+/// parts of `typ` that the parameters are matched with so far are in `found`.
+fn may_match(pattern: &Typ, typ: &Typ, params: &[Ident], found: &mut HashMap<Ident, Typ>) -> bool {
+    let all = |ps: &crate::ast::Typs, ts: &crate::ast::Typs, found: &mut HashMap<Ident, Typ>| {
+        ps.len() == ts.len()
+            && ps.iter().zip(ts.iter()).all(|(p, t)| may_match(p, t, params, found))
+    };
+    match (&**pattern, &**typ) {
+        (TypX::TypParam(x), _) if params.contains(x) => match found.get(x) {
+            // Two types that have no type parameters in them are the same type or not.
+            Some(known) if is_concrete(known) && is_concrete(typ) => {
+                crate::ast_util::types_equal(known, typ)
+            }
+            Some(_) => true,
+            None => {
+                found.insert(x.clone(), typ.clone());
+                true
+            }
+        },
+        (_, TypX::TypParam(_) | TypX::Projection { .. }) | (TypX::Projection { .. }, _) => true,
+        (TypX::Decorate(d1, _, p), TypX::Decorate(d2, _, t)) => {
+            d1 == d2 && may_match(p, t, params, found)
+        }
+        (TypX::Primitive(p1, ps), TypX::Primitive(p2, ts)) => p1 == p2 && all(ps, ts, found),
+        (TypX::Datatype(d1, ps, _), TypX::Datatype(d2, ts, _)) => d1 == d2 && all(ps, ts, found),
+        (TypX::MutRef(p), TypX::MutRef(t)) => may_match(p, t, params, found),
+        _ => crate::ast_util::types_equal(pattern, typ),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Symbolic execution
 // ---------------------------------------------------------------------------
@@ -788,6 +984,31 @@ const REFERENCE: &str = "%reference";
 
 /// Why a value that holds a mutable reference cannot be followed.
 const OPAQUE_REFERENCE: &str = "mutable reference in a collection or type parameter";
+
+/// The preconditions and the postconditions of `function` for the types `typ_substs` of its
+/// type parameters and the values `substs` of its parameters. A parameter that `substs` does
+/// not give stays a variable.
+fn spec_of(
+    function: &FunctionSst,
+    typ_substs: &HashMap<Ident, Typ>,
+    substs: &HashMap<VarIdent, Exp>,
+    with_default_ensures: bool,
+) -> (Vec<Exp>, Vec<Exp>) {
+    let decl = &function.x.decl;
+    let instance = |e: &Exp| {
+        // In a specification, `old(x)` of a parameter is the argument's value.
+        let e = crate::sst_visitor::map_exp_visitor(e, &mut |e| match &e.x {
+            ExpX::VarAt(x, VarAt::Pre) => e.new_x(ExpX::Var(x.clone())),
+            _ => e.clone(),
+        });
+        subst_exp(typ_substs, substs, &e)
+    };
+    let default_enss = if with_default_ensures { decl.enss.1.iter() } else { [].iter() };
+    (
+        decl.reqs.iter().map(instance).collect(),
+        decl.enss.0.iter().chain(default_enss).map(instance).collect(),
+    )
+}
 
 /// A mutable reference, of type `typ`, as the value it points to now and the value it points
 /// to when its borrow ends.
@@ -994,6 +1215,11 @@ impl<'a> Engine<'a> {
             {
                 self.constant_of(st, fun, typs).expect("a constant")
             }
+            ExpX::Call(CallFun::Fun(fun, _), typs, args)
+                if self.precondition_of(st, fun, typs, args).is_some() =>
+            {
+                self.precondition_of(st, fun, typs, args).expect("a precondition")
+            }
             ExpX::Call(CallFun::Fun(fun, _), _, args) => {
                 match self.printer.helpers.shapes.get(fun) {
                     Some(shape) if self.body_is_visible(fun) => match shape {
@@ -1098,49 +1324,393 @@ impl<'a> Engine<'a> {
 
     /// The function that implements the trait function `method` for the type arguments
     /// `typs` of a call to it (the implementing type first), with the types that the
-    /// implementation's own type parameters stand for. Only for types with no type
-    /// parameters in them, and only if exactly one implementation fits.
+    /// implementation's own type parameters stand for. Only if no other implementation can
+    /// be the one for these types, whatever their type parameters stand for; the
+    /// implementation that a call is `known` to run needs no such check.
     fn resolve_impl(
         &self,
         method: &Fun,
         typs: &crate::ast::Typs,
+        known: Option<&Fun>,
     ) -> Option<(FunctionSst, HashMap<Ident, Typ>)> {
-        if !typs.iter().all(is_concrete) {
+        // A type parameter can stand for a type whose implementation is not known here.
+        let is_open = |t: &Typ| matches!(&**t, TypX::TypParam(_) | TypX::Projection { .. });
+        if known.is_none() && typs.first().is_some_and(is_open) {
             return None;
         }
-        let mut fits = self.printer.helpers.impls.get(method)?.iter().filter_map(|fun| {
+        let mut resolved = None;
+        for fun in self.printer.helpers.impls.get(method)?.iter() {
+            if known.is_some_and(|k| k != fun) {
+                continue;
+            }
             let function = self.ctx.func_sst_map.get(fun)?;
             let crate::ast::FunctionKind::TraitMethodImpl { trait_typ_args, .. } = &function.x.kind
             else {
-                return None;
+                continue;
             };
-            let mut found: HashMap<Ident, Typ> = HashMap::new();
-            let fits = trait_typ_args.len() <= typs.len()
-                && trait_typ_args
-                    .iter()
-                    .zip(typs.iter())
-                    .all(|(p, t)| match_typ(p, t, &function.x.typ_params, &mut found))
-                && function.x.typ_params.iter().all(|x| found.contains_key(x));
-            fits.then(|| (function.clone(), found))
+            // The type parameters of the method itself come last, on both sides.
+            let params = &function.x.typ_params;
+            let Some(own) =
+                typs.len().checked_sub(trait_typ_args.len()).filter(|n| *n <= params.len())
+            else {
+                continue;
+            };
+            let (of_impl, of_method) = params.split_at(params.len() - own);
+            let pairs = || trait_typ_args.iter().zip(typs.iter());
+            let mut some = HashMap::new();
+            if known.is_none() && !pairs().all(|(p, t)| may_match(p, t, of_impl, &mut some)) {
+                continue;
+            }
+            if resolved.is_some() {
+                return None;
+            }
+            let mut found: HashMap<Ident, Typ> = of_method
+                .iter()
+                .cloned()
+                .zip(typs[trait_typ_args.len()..].iter().cloned())
+                .collect();
+            let fits = pairs().all(|(p, t)| match_typ(p, t, of_impl, &mut found))
+                && params.iter().all(|x| found.contains_key(x));
+            if !fits {
+                return None;
+            }
+            resolved = Some((function.clone(), found));
+        }
+        resolved
+    }
+
+    /// `e` with `call_requires(f, args)` and `call_ensures(f, args, result)` of a named
+    /// function `f` replaced by that function's specification. The function's precondition
+    /// implies `call_requires`, and `call_ensures` implies its postcondition, so each is
+    /// replaced only where that keeps `e` sufficient as an obligation (`goal`) or true as
+    /// an assumption. `positive` says whether `e` is under an even number of negations.
+    fn unfold(&mut self, e: &Exp, goal: bool, positive: bool, depth: usize) -> Exp {
+        let same = |this: &mut Self, e: &Exp| this.unfold(e, goal, positive, depth);
+        let opposite = |this: &mut Self, e: &Exp| this.unfold(e, goal, !positive, depth);
+        match &e.x {
+            ExpX::Binary(op @ (BinaryOp::And | BinaryOp::Or), e1, e2) => {
+                let (e1, e2) = (same(self, e1), same(self, e2));
+                e.new_x(ExpX::Binary(*op, e1, e2))
+            }
+            ExpX::Binary(BinaryOp::Implies, e1, e2) => {
+                let (e1, e2) = (opposite(self, e1), same(self, e2));
+                e.new_x(ExpX::Binary(BinaryOp::Implies, e1, e2))
+            }
+            ExpX::Unary(UnaryOp::Not, e1) => {
+                let e1 = opposite(self, e1);
+                e.new_x(ExpX::Unary(UnaryOp::Not, e1))
+            }
+            ExpX::If(cond, e1, e2) => {
+                let (e1, e2) = (same(self, e1), same(self, e2));
+                e.new_x(ExpX::If(cond.clone(), e1, e2))
+            }
+            ExpX::Bind(bnd, body) if matches!(&bnd.x, BndX::Quant(..)) => {
+                let body = same(self, body);
+                e.new_x(ExpX::Bind(bnd.clone(), body))
+            }
+            ExpX::Call(CallFun::InternalFun(f), _, args) if depth < 8 => {
+                let is_requires = match f {
+                    crate::sst::InternalFun::ClosureReq => true,
+                    crate::sst::InternalFun::ClosureEns => false,
+                    _ => return e.clone(),
+                };
+                // A precondition can stand for `call_requires` where it has to be shown,
+                // and a postcondition for `call_ensures` where it is known.
+                if is_requires != (goal == positive) {
+                    return e.clone();
+                }
+                match self.spec_of_function_value(&e.span, is_requires, args) {
+                    Some(spec) => self.unfold(&spec, goal, positive, depth + 1),
+                    // Nothing is known about a function that Verus has no declaration of.
+                    None if !is_requires && self.is_undeclared(&args[0].typ) => {
+                        mk_bool(&e.span, true)
+                    }
+                    None => e.clone(),
+                }
+            }
+            _ => e.clone(),
+        }
+    }
+
+    /// Adds the conjuncts of `e` to `out`, with a new variable, added to `bound`, for each
+    /// variable of an `exists` that is one of them.
+    fn open_exists(
+        &mut self,
+        span: &Span,
+        e: &Exp,
+        bound: &mut Vec<(VarIdent, Typ)>,
+        out: &mut Vec<Exp>,
+    ) {
+        for part in conjuncts(e) {
+            let (binders, body) = match &strip(&part).x {
+                ExpX::Bind(bnd, body) => match &bnd.x {
+                    BndX::Quant(quant, binders, _, _) if quant.quant == air::ast::Quant::Exists => {
+                        (binders.clone(), body.clone())
+                    }
+                    _ => {
+                        out.push(part);
+                        continue;
+                    }
+                },
+                _ => {
+                    out.push(part);
+                    continue;
+                }
+            };
+            let mut substs: HashMap<VarIdent, Exp> = HashMap::new();
+            for binder in binders.iter() {
+                let (x, x_exp) = self.fresh_var(span, &binder.a);
+                if matches!(&*binder.a, TypX::MutRef(_)) {
+                    self.printer.references.borrow_mut().insert(x.clone());
+                }
+                bound.push((x, binder.a.clone()));
+                substs.insert(binder.name.clone(), x_exp);
+            }
+            let body = subst_exp(&HashMap::new(), &substs, &body);
+            self.open_exists(span, &body, bound, out);
+        }
+    }
+
+    /// `call_ensures(f, (parameters), result)` for the function `callee` with the type
+    /// arguments `typs`, in terms of its parameters `ret_par` for the result.
+    /// No two mutable references are known to be the same one, so a mutable reference among
+    /// these is a new variable, added to `bound`, for a reference that points to the same
+    /// values now and in the end.
+    fn call_ensures(
+        &mut self,
+        span: &Span,
+        callee: &FunctionSst,
+        (typs, typ_substs): (&crate::ast::Typs, &HashMap<Ident, Typ>),
+        ret_par: &Option<crate::sst::Par>,
+        bound: &mut Vec<(VarIdent, Typ)>,
+    ) -> Vec<Exp> {
+        let mut facts: Vec<Exp> = Vec::new();
+        let mut value = |this: &mut Self, par: &crate::sst::Par| -> Exp {
+            let typ = subst_typ(typ_substs, &par.x.typ);
+            let var = SpannedTyped::new(span, &typ, ExpX::Var(par.x.name.clone()));
+            let TypX::MutRef(target) = &*typ else {
+                return var;
+            };
+            let (reference, reference_exp) = this.fresh_var(span, &typ);
+            this.printer.references.borrow_mut().insert(reference.clone());
+            bound.push((reference, typ.clone()));
+            for op in [UnaryOp::MutRefCurrent, FINAL] {
+                let of = |e: &Exp| mk_unary(span, target, op, e);
+                facts.push(mk_binary(span, BinaryOp::Eq, &of(&reference_exp), &of(&var)));
+            }
+            reference_exp
+        };
+        let pars = callee.x.decl.req_inv_pars.iter();
+        let args: Vec<Exp> = pars
+            .filter(|p| !crate::def::is_dummy_param_name(&p.x.name))
+            .map(|p| value(self, p))
+            .collect();
+        let binders = args.iter().enumerate().map(|(i, a)| {
+            let name = crate::def::positional_field_ident(i);
+            Arc::new(air::ast::BinderX { name, a: a.clone() })
         });
-        let first = fits.next()?;
-        fits.next().is_none().then_some(first)
+        let tuple = ExpX::Ctor(
+            Dt::Tuple(args.len()),
+            crate::def::prefix_tuple_variant(args.len()),
+            Arc::new(binders.collect()),
+        );
+        let arg_typs = Arc::new(args.iter().map(|a| a.typ.clone()).collect::<Vec<_>>());
+        let tuple = SpannedTyped::new(span, &crate::ast_util::mk_tuple_typ(&arg_typs), tuple);
+        let function_typ = Arc::new(TypX::FnDef(callee.x.name.clone(), typs.clone(), None));
+        let function =
+            SpannedTyped::new(span, &function_typ, ExpX::ExecFnByName(callee.x.name.clone()));
+        let result = match ret_par {
+            Some(ret_par) => value(self, ret_par),
+            None => SpannedTyped::new(
+                span,
+                &crate::ast_util::unit_typ(),
+                ExpX::Ctor(Dt::Tuple(0), crate::def::prefix_tuple_variant(0), Arc::new(vec![])),
+            ),
+        };
+        let call_typs = Arc::new(vec![function_typ, tuple.typ.clone(), result.typ.clone()]);
+        let call_fun = CallFun::InternalFun(crate::sst::InternalFun::ClosureEns);
+        let call = ExpX::Call(call_fun, call_typs, Arc::new(vec![function, tuple, result]));
+        facts.insert(0, SpannedTyped::new(span, &bool_typ(), call));
+        facts
+    }
+
+    /// Whether `typ` is the type of a trait method for types that have an implementation of
+    /// the trait, where Verus has no declaration of that implementation's method.
+    fn is_undeclared(&self, typ: &Typ) -> bool {
+        let TypX::FnDef(fun, typs, None) = &*undecorate_typ(typ) else {
+            return false;
+        };
+        let is_method =
+            self.ctx.func_sst_map.get(fun).is_some_and(|f| {
+                matches!(&f.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. })
+            });
+        let is_open = |t: &Typ| matches!(&**t, TypX::TypParam(_) | TypX::Projection { .. });
+        let impls = self.printer.helpers.impls.get(fun).map(|impls| impls.iter());
+        let may_be_declared = impls.into_iter().flatten().any(|f| {
+            match self.ctx.func_sst_map.get(f).map(|f| (&f.x.kind, &f.x.typ_params)) {
+                Some((
+                    crate::ast::FunctionKind::TraitMethodImpl { trait_typ_args, .. },
+                    params,
+                )) => {
+                    let mut found = HashMap::new();
+                    let mut pairs = trait_typ_args.iter().zip(typs.iter());
+                    pairs.all(|(p, t)| may_match(p, t, params, &mut found))
+                }
+                _ => false,
+            }
+        });
+        is_method && !typs.first().is_some_and(is_open) && !may_be_declared
+    }
+
+    /// The precondition of the function that `args[0]` names, for the tuple of arguments
+    /// `args[1]`; or its postcondition, for the result `args[2]` too.
+    fn spec_of_function_value(
+        &mut self,
+        span: &Span,
+        is_requires: bool,
+        args: &crate::sst::Exps,
+    ) -> Option<Exp> {
+        let TypX::FnDef(fun, typs, resolved) = &*undecorate_typ(&args[0].typ) else {
+            return None;
+        };
+        let function = self.ctx.func_sst_map.get(fun)?.clone();
+        let typ_substs: HashMap<Ident, Typ> = match function.x.typ_params.len() == typs.len() {
+            true => function.x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect(),
+            false => return None,
+        };
+        // A trait method stands for its implementation for these types, which has the
+        // trait's specification and its own.
+        let mut specs = vec![(function.clone(), typ_substs)];
+        if matches!(&function.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. }) {
+            let implementation = self.resolve_impl(fun, typs, resolved.as_ref())?;
+            // One that takes the trait's default body has no specification of its own.
+            let inherits = matches!(
+                &implementation.0.x.kind,
+                crate::ast::FunctionKind::TraitMethodImpl { inherit_body_from: Some(_), .. }
+            );
+            if !inherits {
+                specs.push(implementation);
+            }
+        }
+        let mut spec = mk_bool(span, true);
+        for (function, typ_substs) in specs.iter() {
+            let decl = &function.x.decl;
+            let pars: Vec<_> = decl
+                .req_inv_pars
+                .iter()
+                .filter(|p| !crate::def::is_dummy_param_name(&p.x.name))
+                .collect();
+            if function.x.mode != crate::ast::Mode::Exec {
+                return None;
+            }
+            let mut substs: HashMap<VarIdent, Exp> = HashMap::new();
+            for (i, par) in pars.iter().enumerate() {
+                let value = match &strip(&args[1]).x {
+                    ExpX::Ctor(Dt::Tuple(n), _, binders) if *n == pars.len() => {
+                        binders[i].a.clone()
+                    }
+                    _ => {
+                        let field = crate::ast_util::mk_tuple_field_opr(pars.len(), i);
+                        let typ = subst_typ(typ_substs, &par.x.typ);
+                        let read = ExpX::UnaryOpr(UnaryOpr::Field(field), args[1].clone());
+                        SpannedTyped::new(span, &typ, read)
+                    }
+                };
+                substs.insert(par.x.name.clone(), value);
+            }
+            if let (false, true, Some(ret)) =
+                (is_requires, function.x.ens_has_return, decl.ens_pars.last())
+            {
+                substs.insert(ret.x.name.clone(), args[2].clone());
+            }
+            let (reqs, enss) = spec_of(function, typ_substs, &substs, false);
+            for e in if is_requires { reqs } else { enss } {
+                spec = mk_and(&spec, &e);
+            }
+        }
+        // The specification is that of the function that runs.
+        self.callees.push(specs.last().expect("a function").0.x.name.clone());
+        Some(spec)
     }
 
     /// The constant that a call to the trait function `fun` with no arguments is for the
     /// types `typs`, where its implementation for those types says so in a body that is
     /// visible here: `<u8 as PartialEqSpec<u8>>::obeys_eq_spec()` is `true`.
     fn constant_of(&self, st: &State, fun: &Fun, typs: &crate::ast::Typs) -> Option<Exp> {
-        let (function, typ_substs) = self.resolve_impl(fun, typs)?;
+        let (function, typ_substs) = self.resolve_impl(fun, typs, None)?;
         if !function.x.pars.iter().all(|p| crate::def::is_dummy_param_name(&p.x.name))
             || !self.body_is_visible(&function.x.name)
         {
             return None;
         }
         let body = &function.x.axioms.spec_axioms.as_ref()?.body_exp;
+        // An implementation that says `false` for a precondition does not know it.
+        if self.is_precondition_fn(fun) && is_bool_const(body, false) {
+            return None;
+        }
         // The body can call the same function for the types' parts, which are smaller.
         let value = self.simplify(st, &subst_exp(&typ_substs, &HashMap::new(), body));
         matches!(&strip(&value).x, ExpX::Const(Constant::Bool(_))).then_some(value)
+    }
+
+    /// Whether `fun` is the spec function `m_requires` of a trait, which gives the
+    /// precondition of the trait's method `m`.
+    fn is_precondition_fn(&self, fun: &Fun) -> bool {
+        let named = fun
+            .path
+            .segments
+            .last()
+            .and_then(|s| s.name())
+            .is_some_and(|name| name.ends_with("_requires"));
+        named
+            && self.ctx.func_sst_map.get(fun).is_some_and(|decl| {
+                matches!(&decl.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. })
+                    && decl.x.mode == crate::ast::Mode::Spec
+            })
+    }
+
+    /// What a call to `fun` is, where `fun` is the spec function `m_requires` of a trait that
+    /// gives the precondition of the trait's method `m`, and the types `typs` have a known
+    /// implementation: the body that implementation gives, or else the trait's own. An
+    /// implementation that says `false` does not know its precondition, and the call stays.
+    fn precondition_of(
+        &self,
+        st: &State,
+        fun: &Fun,
+        typs: &crate::ast::Typs,
+        args: &crate::sst::Exps,
+    ) -> Option<Exp> {
+        use crate::ast::FunctionKind;
+        if !self.is_precondition_fn(fun) {
+            return None;
+        }
+        let decl = self.ctx.func_sst_map.get(fun)?;
+        let (function, typ_substs) = self.resolve_impl(fun, typs, None)?;
+        let inherits = matches!(
+            &function.x.kind,
+            FunctionKind::TraitMethodImpl { inherit_body_from: Some(_), .. }
+        );
+        let (function, typ_substs) = if inherits && decl.x.typ_params.len() == typs.len() {
+            (decl.clone(), decl.x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect())
+        } else {
+            (function, typ_substs)
+        };
+        let pars: Vec<_> = function
+            .x
+            .pars
+            .iter()
+            .filter(|p| !crate::def::is_dummy_param_name(&p.x.name))
+            .collect();
+        if pars.len() != args.len() || !self.body_is_visible(&function.x.name) {
+            return None;
+        }
+        let body = &function.x.axioms.spec_axioms.as_ref()?.body_exp;
+        if is_bool_const(body, false) {
+            return None;
+        }
+        let substs: HashMap<VarIdent, Exp> =
+            pars.iter().map(|p| p.x.name.clone()).zip(args.iter().cloned()).collect();
+        Some(self.simplify(st, &subst_exp(&typ_substs, &substs, body)))
     }
 
     /// What the mutable reference `inner` points to, now or at the end of its borrow as `op`
@@ -1410,6 +1980,40 @@ impl<'a> Engine<'a> {
             todo.extend(self.undetermined_fields.remove(&bound).unwrap_or_default());
             all.push((bound, typ));
         }
+        // A reference that is only read for what it points to, now and in the end, is those
+        // two values. Any two values are those of some reference, and the precondition is
+        // then asked for at least as many cases, and the postcondition says no more.
+        for (bound, typ) in std::mem::take(&mut all) {
+            let target = match &*typ {
+                TypX::MutRef(target) if self.printer.references.borrow().contains(&bound) => {
+                    target.clone()
+                }
+                _ => {
+                    all.push((bound, typ));
+                    continue;
+                }
+            };
+            let values = [self.fresh_var(span, &target), self.fresh_var(span, &target)];
+            let read = |e: &Exp| {
+                crate::sst_visitor::map_exp_visitor(e, &mut |e| match &e.x {
+                    ExpX::Unary(op, of) if matches!(&of.x, ExpX::Var(x) if *x == bound) => match op
+                    {
+                        UnaryOp::MutRefCurrent => values[0].1.clone(),
+                        UnaryOp::MutRefFuture(_) => values[1].1.clone(),
+                        _ => e.clone(),
+                    },
+                    _ => e.clone(),
+                })
+            };
+            let (new_pre, new_post) = (read(&pre), read(&post));
+            let uses = |e: &Exp| free_vars_exp(e).contains_key(&bound);
+            if uses(&new_pre) || uses(&new_post) {
+                all.push((bound, typ));
+            } else {
+                (pre, post) = (new_pre, new_post);
+                all.extend(values.into_iter().map(|(x, x_exp)| (x, x_exp.typ.clone())));
+            }
+        }
         // Later variables first, as their values can be in terms of earlier ones.
         all.sort_by_key(|(x, _)| std::cmp::Reverse(fresh_index(x)));
         for _ in 0..all.len() {
@@ -1631,9 +2235,28 @@ impl<'a> Engine<'a> {
                 _ => None,
             })
         });
+        // Otherwise, the value can be given under a quantifier, in terms of its variables:
+        // `exists|b| exists|y| b == v(y) && p(b, y)` is `exists|y| p(v(y), y)`.
+        let inside = || {
+            let mut using = parts.iter().enumerate().filter(|(_, part)| uses(part));
+            let (i, part) = using.next().filter(|_| using.next().is_none())?;
+            let ExpX::Bind(bnd, body) = &strip(part).x else {
+                return None;
+            };
+            let is_exists =
+                matches!(&bnd.x, BndX::Quant(quant, ..) if quant.quant == air::ast::Quant::Exists);
+            let (_, new_body) = self.determine(span, bound, mk_bool(span, true), body.clone());
+            let changed = is_exists && !free_vars_exp(&new_body).contains_key(bound);
+            let part = part.new_x(ExpX::Bind(bnd.clone(), new_body));
+            changed.then(|| {
+                let mut parts = parts.clone();
+                parts[i] = part;
+                parts.iter().fold(mk_bool(span, true), |acc, part| mk_and(&acc, part))
+            })
+        };
         let post = match named {
             Some((i, target)) => self.with_value(span, &parts, i, bound, target),
-            None => post,
+            None => inside().unwrap_or(post),
         };
         // A precondition that does not depend on `bound` is required whatever is known of it:
         // `forall|b| known(b) ==> needed` becomes `needed`. This is not always the weakest
@@ -2312,6 +2935,7 @@ impl<'a> Engine<'a> {
                 }
                 StmX::Call {
                     fun: CallTarget::Fun(fun),
+                    resolved_method,
                     is_trait_default,
                     typ_args,
                     args,
@@ -2321,7 +2945,17 @@ impl<'a> Engine<'a> {
                     ..
                 } => {
                     let default = *is_trait_default == Some(true);
-                    return self.call(work, st, &stm.span, fun, default, typ_args, args, dest);
+                    return self.call(
+                        work,
+                        st,
+                        &stm.span,
+                        fun,
+                        resolved_method,
+                        default,
+                        typ_args,
+                        args,
+                        dest,
+                    );
                 }
                 StmX::Call { fun, split, body, .. } => {
                     return Err(format!(
@@ -2460,6 +3094,7 @@ impl<'a> Engine<'a> {
         mut st: State,
         span: &Span,
         fun: &Fun,
+        resolved: &Option<(Fun, crate::ast::Typs)>,
         is_trait_default: bool,
         typ_args: &crate::ast::Typs,
         args: &crate::sst::Exps,
@@ -2469,35 +3104,89 @@ impl<'a> Engine<'a> {
             return Err("call to a function with no declaration".to_string());
         };
         let callee = callee.clone();
-        self.callees.push(fun.clone());
         let decl = &callee.x.decl;
         if decl.req_inv_pars.len() != args.len() || callee.x.typ_params.len() != typ_args.len() {
             return Err("unsupported form of call".to_string());
         }
+        let ret_par = if callee.x.ens_has_return { decl.ens_pars.last().cloned() } else { None };
 
-        let mut typ_substs: HashMap<Ident, Typ> = HashMap::new();
-        for (x, t) in callee.x.typ_params.iter().zip(typ_args.iter()) {
-            typ_substs.insert(x.clone(), t.clone());
+        // The callee's specification for the type arguments of this call, in terms of the
+        // callee's parameters.
+        let typ_substs: HashMap<Ident, Typ> =
+            callee.x.typ_params.iter().cloned().zip(typ_args.iter().cloned()).collect();
+        // A trait method's `default_ensures` hold only where the call is known to run the
+        // trait's own body.
+        let (mut reqs, mut all_enss) =
+            spec_of(&callee, &typ_substs, &HashMap::new(), is_trait_default);
+        // A call to a trait method that runs a known implementation also has the
+        // specification of that implementation.
+        let implementation = implementation(self.ctx, fun, resolved)
+            .map(|(f, typs)| (f.clone(), typs))
+            .filter(|(f, typs)| {
+                f.x.typ_params.len() == typs.len()
+                    && f.x.decl.req_inv_pars.len() == args.len()
+                    && f.x.ens_has_return == callee.x.ens_has_return
+            });
+        match &implementation {
+            Some((function, typs)) => {
+                let typ_substs: HashMap<Ident, Typ> =
+                    function.x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect();
+                let own = function.x.decl.req_inv_pars.iter().zip(decl.req_inv_pars.iter());
+                let own_ret = match (function.x.decl.ens_pars.last(), &ret_par) {
+                    (Some(own), Some(ret_par)) if function.x.ens_has_return => Some((own, ret_par)),
+                    _ => None,
+                };
+                let renamed: HashMap<VarIdent, Exp> = own
+                    .chain(own_ret)
+                    .map(|(own, par)| {
+                        let typ = subst_typ(&typ_substs, &own.x.typ);
+                        let var = SpannedTyped::new(span, &typ, ExpX::Var(par.x.name.clone()));
+                        (own.x.name.clone(), var)
+                    })
+                    .collect();
+                let (own_reqs, own_enss) = spec_of(function, &typ_substs, &renamed, false);
+                reqs.extend(own_reqs);
+                all_enss.extend(own_enss);
+                self.callees.push(function.x.name.clone());
+            }
+            None if is_abstract_call(self.ctx, fun, typ_args, resolved) => {}
+            None => self.callees.push(fun.clone()),
         }
+        // What is asked of, or known about, a call to a named function is that function's
+        // specification.
+        let reqs: Vec<Exp> = reqs.iter().map(|e| self.unfold(e, true, true, 0)).collect();
+        let all_enss: Vec<Exp> =
+            all_enss.iter().flat_map(|e| conjuncts(&self.unfold(e, false, true, 0))).collect();
+        let mut reference_result: Vec<(VarIdent, Typ)> = Vec::new();
+        // What a postcondition says exists is a new variable here.
+        let mut opened: Vec<Exp> = Vec::new();
+        for ens in all_enss {
+            self.open_exists(span, &ens, &mut reference_result, &mut opened);
+        }
+        let mut all_enss = opened;
+        if is_abstract_call(self.ctx, fun, typ_args, resolved) {
+            let typs = (typ_args, &typ_substs);
+            all_enss.extend(self.call_ensures(
+                span,
+                &callee,
+                typs,
+                &ret_par,
+                &mut reference_result,
+            ));
+        }
+
+        let typ_substs: HashMap<Ident, Typ> = HashMap::new();
         let mut substs: HashMap<VarIdent, Exp> = HashMap::new();
         for (par, arg) in decl.req_inv_pars.iter().zip(args.iter()) {
             substs.insert(par.x.name.clone(), self.eval(&st, arg)?);
         }
-        // In a callee's specification, `old(x)` of a parameter is the argument's value.
-        let entry_vars = |e: &Exp| {
-            crate::sst_visitor::map_exp_visitor(e, &mut |e| match &e.x {
-                ExpX::VarAt(x, VarAt::Pre) => e.new_x(ExpX::Var(x.clone())),
-                _ => e.clone(),
-            })
-        };
         let instantiate = |this: &Self,
                            st: &State,
                            substs: &HashMap<VarIdent, Exp>,
                            e: &Exp|
          -> Result<Exp, String> {
-            let e = entry_vars(e);
-            this.check_supported_exp(&e)?;
-            let e = subst_exp(&typ_substs, substs, &e);
+            this.check_supported_exp(e)?;
+            let e = subst_exp(&typ_substs, substs, e);
             // Report failures at the call site, not inside the callee's declaration.
             let e = SpannedTyped::new(span, &e.typ, e.x.clone());
             Ok(this.simplify(st, &e))
@@ -2505,7 +3194,7 @@ impl<'a> Engine<'a> {
 
         // The callee's preconditions are obligations here.
         let mut pre_here = mk_bool(span, true);
-        for req in decl.reqs.iter() {
+        for req in reqs.iter() {
             let req = instantiate(self, &st, &substs, req)?;
             // Nothing runs after a call that cannot be made.
             if is_bool_const(&req, false) {
@@ -2521,8 +3210,6 @@ impl<'a> Engine<'a> {
         // A result that holds a mutable reference is spelled out down to the reference, with
         // variables for what the callee's postcondition may give, and for the reference's
         // final value, which depends on what is done with it here.
-        let ret_par = if callee.x.ens_has_return { decl.ens_pars.last().cloned() } else { None };
-        let mut reference_result: Vec<(VarIdent, Typ)> = Vec::new();
         let mut result_futures: HashSet<VarIdent> = HashSet::new();
         let mut is_reference_result = false;
         if let (Some(dest), Some(ret_par)) = (dest, &ret_par) {
@@ -2544,11 +3231,6 @@ impl<'a> Engine<'a> {
         }
         // Any other result is the value that the callee's postcondition gives for it (the
         // one-point rule), or else some value satisfying the postcondition.
-        // A trait method's `default_ensures` hold only where the call is known to run the
-        // trait's own body.
-        let default_enss = if is_trait_default { decl.enss.1.iter() } else { [].iter() };
-        let all_enss: Vec<Exp> =
-            decl.enss.0.iter().chain(default_enss).flat_map(|e| conjuncts(e)).collect();
         let mut result_bound: Option<(VarIdent, Typ)> = None;
         let mut assumed = mk_bool(span, true);
         match (dest, &ret_par) {
@@ -2556,8 +3238,7 @@ impl<'a> Engine<'a> {
             (Some(dest), Some(ret_par)) => {
                 let (x, x_typ) = (Self::dest_var(dest)?, dest.dest.typ.clone());
                 let ret_name = &ret_par.x.name;
-                let definition =
-                    all_enss.iter().find_map(|e| as_definition_of(&entry_vars(e), ret_name));
+                let definition = all_enss.iter().find_map(|e| as_definition_of(e, ret_name));
                 if let Some(definition) = definition {
                     let value = instantiate(self, &st, &substs, &definition)?;
                     substs.insert(ret_name.clone(), value.clone());
@@ -2725,6 +3406,8 @@ const P_ATOM: u32 = 14;
 
 struct Printer<'a> {
     ctx: &'a Ctx,
+    /// The analysed function.
+    fun: Fun,
     ret: Option<VarIdent>,
     ret_name: String,
     /// Bound variables that are printed under another name while their binder is printed,
@@ -2738,6 +3421,11 @@ struct Printer<'a> {
     /// Whether a `requires` clause is being printed. There the value a `&mut` parameter has
     /// at entry is `*x`; in an `ensures` clause it is `*old(x)`.
     in_requires: std::cell::Cell<bool>,
+    /// The quantified variables that stand for a mutable reference.
+    references: std::cell::RefCell<HashSet<VarIdent>>,
+    /// The parameter `self` where the clause is printed for a function that takes it by
+    /// reference, though the analysed function takes it by value.
+    dereferenced_self: std::cell::RefCell<Option<VarIdent>>,
 }
 
 fn int_range_name(range: &IntRange) -> String {
@@ -2884,6 +3572,41 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Whether a function outside `module` calls the analysed function, and so reads its
+    /// specification.
+    fn called_outside(&self, module: &crate::ast::Path) -> bool {
+        use crate::recursion::Node;
+        let graph = &self.ctx.global.func_call_graph;
+        let callers = self.helpers.callers.get_or_init(|| {
+            let mut callers: HashMap<Node, Vec<Node>> = HashMap::new();
+            for rep in graph.sort_sccs() {
+                for node in graph.get_scc_nodes(&rep) {
+                    for callee in graph.get_edges_from(&node) {
+                        callers.entry(callee.clone()).or_default().push(node.clone());
+                    }
+                }
+            }
+            callers
+        });
+        // A call can go through nodes that are not functions, such as a trait implementation.
+        let mut seen: HashSet<&Node> = HashSet::new();
+        let start = Node::Fun(self.fun.clone());
+        let mut work: Vec<&Node> = callers.get(&start).into_iter().flatten().collect();
+        while let Some(node) = work.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            match node {
+                Node::Fun(caller) if *caller == self.fun => {}
+                Node::Fun(caller) if caller.path.krate != self.ctx.global.crate_name => {}
+                Node::Fun(caller) if !caller.path.matches_prefix(module) => return true,
+                Node::Fun(_) => {}
+                _ => work.extend(callers.get(node).into_iter().flatten()),
+            }
+        }
+        false
+    }
+
     /// The name of the spec function through which the specification reads `field` of
     /// `variant` of the datatype `path`, or constructs that variant if `field` is `None`. For
     /// a field that is a mutable reference, `reference` says which of its values is read. One
@@ -2897,6 +3620,31 @@ impl<'a> Printer<'a> {
         reference: Option<bool>,
     ) -> Result<String, String> {
         let dt = Dt::Path(path.clone());
+        // The function's signature has the types of the fields in it, and Verus needs every
+        // module that reads the specification to see those types.
+        let variants = self.ctx.datatype_map.get(&dt).map(|d| d.x.variants.iter());
+        let fields = variants.into_iter().flatten().filter(|v| v.name == *variant);
+        for binder in fields.flat_map(|v| v.fields.iter()) {
+            if field.is_some_and(|f| *f != binder.name) {
+                continue;
+            }
+            crate::ast_visitor::typ_visitor_check(&binder.a.0, &mut |t| match &**t {
+                TypX::Datatype(dt @ Dt::Path(path), _, _) => {
+                    let visibility = self.ctx.datatype_map.get(dt).map(|d| &d.x.visibility);
+                    match visibility.and_then(|v| v.restricted_to.as_ref()) {
+                        Some(module)
+                            if !self.visibility.at_least_as_restrictive_as(visibility.unwrap())
+                                && self.called_outside(module) =>
+                        {
+                            let name = crate::ast_util::path_as_friendly_rust_name(path);
+                            Err(format!("cannot name the type {} in every caller", name))
+                        }
+                        _ => Ok(()),
+                    }
+                }
+                _ => Ok(()),
+            })?;
+        }
         let existing = match (field, reference) {
             (Some(field), Some(of_final)) => {
                 self.helpers.reference.get(&(dt.clone(), variant.clone(), field.clone(), of_final))
@@ -3207,18 +3955,30 @@ impl<'a> Printer<'a> {
         // need not be in scope; `x@` is the exception.
         let method_syntax = is_method && (!is_trait_fun || path == "vstd::view::View::view");
         // Arguments are cast where their printed type differs from the parameter's, and
-        // borrowed where the parameter takes more references than they have. Method-call
-        // syntax does that for the receiver.
+        // borrowed or dereferenced where the parameter takes more or fewer references than
+        // they have. Method-call syntax does that for the receiver.
         let print_arg = |i: usize, prec: u32| -> Result<String, String> {
             let param_typ = match &params {
                 Some(params) if i < params.len() => Some(&params[i].x.typ),
                 _ => None,
             };
-            let borrows = match param_typ {
-                Some(typ) if !(method_syntax && i == 0) => ref_depth(typ, &typ_args)
-                    .saturating_sub(ref_depth(&args[i].typ, &HashMap::new())),
-                _ => 0,
+            let (wanted, given) = match param_typ {
+                Some(typ) if !(method_syntax && i == 0) => {
+                    (ref_depth(typ, &typ_args), ref_depth(&args[i].typ, &HashMap::new()))
+                }
+                _ => (0, 0),
             };
+            let borrows = wanted.saturating_sub(given);
+            // A parameter of a generic type that the call does not give can be the reference.
+            let generic = param_typ.is_some_and(|typ| match &**typ {
+                TypX::TypParam(x) => !typ_args.contains_key(x),
+                _ => false,
+            });
+            if given > wanted && !generic {
+                let s = self.print(&args[i], P_UNARY)?;
+                let s = format!("{}{}", "*".repeat(given - wanted), s);
+                return Ok(if P_UNARY < prec { format!("({})", s) } else { s });
+            }
             // A conditional whose branches differ in how many `&` they have.
             if let (ExpX::If(_, e1, e2), Some(typ)) = (&strip(&args[i]).x, param_typ) {
                 let depth = |e: &Exp| ref_depth(&e.typ, &HashMap::new());
@@ -3330,10 +4090,17 @@ impl<'a> Printer<'a> {
     fn dereferenced(&self, op: &UnaryOp, inner: &Exp) -> Result<(String, bool), String> {
         let of_final = matches!(op, UnaryOp::MutRefFuture(_));
         let in_requires = self.in_requires.get();
+        let inner = strip(inner);
+        // A quantified reference.
+        if let ExpX::Var(x) = &inner.x {
+            if self.references.borrow().contains(x) {
+                let x = self.var(x)?;
+                return Ok((if of_final { format!("final({})", x) } else { x }, false));
+            }
+        }
         if of_final && in_requires {
             return Err("final value of a mutable reference in a precondition".to_string());
         }
-        let inner = strip(inner);
         let stored = || Err("mutable reference stored in a value".to_string());
         // A private field is read through a spec function of its type.
         if let ExpX::UnaryOpr(UnaryOpr::Field(field), of) = &inner.x {
@@ -3433,8 +4200,13 @@ impl<'a> Printer<'a> {
                 Ok((format!("[{}]", elements?.join(", ")), P_ATOM))
             }
             // A reference has a value now and one at the end; which one is meant must be said.
-            ExpX::Var(_) if matches!(&*e.typ, TypX::MutRef(_)) => {
+            ExpX::Var(x)
+                if matches!(&*e.typ, TypX::MutRef(_)) && !self.references.borrow().contains(x) =>
+            {
                 Err("mutable reference stored in a value".to_string())
+            }
+            ExpX::Var(x) if self.dereferenced_self.borrow().as_ref() == Some(x) => {
+                Ok((format!("*{}", self.var(x)?), P_UNARY))
             }
             ExpX::Var(x) => Ok((self.var(x)?, P_ATOM)),
             // A `&mut` parameter as it is when the function is entered.
@@ -3553,6 +4325,10 @@ impl<'a> Printer<'a> {
                 let side = |e: &Exp| self.print_at(e, &reference, &HashMap::new(), P_CMP + 1);
                 Ok((format!("{} {} {}", side(e1)?, op, side(e2)?), P_CMP))
             }
+            ExpX::BinaryOpr(crate::ast::BinaryOpr::ExtEq(deep, _), e1, e2) => {
+                let op = if *deep { "=~~=" } else { "=~=" };
+                binary(op, P_CMP, P_CMP + 1, P_CMP + 1, e1, e2)
+            }
             ExpX::Binary(op, e1, e2) => match op {
                 BinaryOp::And => binary("&&", P_AND, P_AND, P_AND + 1, e1, e2),
                 BinaryOp::Or => binary("||", P_OR, P_OR, P_OR + 1, e1, e2),
@@ -3636,8 +4412,31 @@ impl<'a> Printer<'a> {
                     // A free variable that has no name is reported where it is printed.
                     let free: HashSet<String> =
                         free_vars_exp(e).keys().filter_map(|x| self.var(x).ok()).collect();
+                    // Quantifiers of the same kind directly inside this one are printed as
+                    // one, for which Verus can choose triggers that have all the variables.
+                    let mut binders: Vec<_> = binders.iter().cloned().collect();
+                    let mut body = body;
+                    while let ExpX::Bind(inner, inner_body) = &body.x {
+                        match &inner.x {
+                            BndX::Quant(q, more, _, _)
+                                if q.quant == quant.quant
+                                    && more.iter().all(|b| {
+                                        binders
+                                            .iter()
+                                            .all(|a| self.var(&a.name) != self.var(&b.name))
+                                    }) =>
+                            {
+                                binders.extend(more.iter().cloned());
+                                body = inner_body;
+                            }
+                            _ => break,
+                        }
+                    }
                     let mut added: Vec<VarIdent> = Vec::new();
                     for b in binders.iter() {
+                        if matches!(&*b.a, TypX::MutRef(_)) {
+                            self.references.borrow_mut().insert(b.name.clone());
+                        }
                         let name = self.var(&b.name)?;
                         if free.contains(&name) {
                             let fresh = (1u64..)

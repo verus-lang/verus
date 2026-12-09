@@ -50,6 +50,14 @@ struct FunctionJson {
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     requires: Option<Vec<String>>,
+    /// For an implementation of a trait method: the spec function of the trait that the
+    /// `requires` clauses are the body of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requires_fn: Option<String>,
+    /// For an implementation of a trait method: the spec function through which the trait
+    /// leaves the method's precondition to its implementations, whatever the status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trait_requires_fn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ensures: Option<Vec<String>>,
     /// The expression of a `returns` clause.
@@ -90,6 +98,8 @@ impl SpecInferObserver {
                     status: "skipped",
                     reason: None,
                     requires: None,
+                    requires_fn: None,
+                    trait_requires_fn: report.trait_requires_fn.clone(),
                     ensures: None,
                     returns: None,
                     ret_name: None,
@@ -114,6 +124,7 @@ impl SpecInferObserver {
                     Outcome::Inferred(spec) => {
                         json.status = "inferred";
                         json.requires = Some(spec.requires.clone());
+                        json.requires_fn = spec.requires_fn.clone();
                         json.ensures = Some(spec.ensures.clone());
                         json.returns = spec.returns.clone();
                         json.ret_name = spec.ret_name.clone();
