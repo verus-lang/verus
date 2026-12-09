@@ -28,6 +28,14 @@ struct HelperJson {
     /// The field the function reads; absent for the function that constructs the type.
     #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<String>,
+    /// For a field that is a mutable reference: "current" if the function gives what the
+    /// field points to, "final" if it gives what the field points to when its borrow ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'static str>,
+    /// Where the function's body is visible, as written in `open(..)`: "crate" or
+    /// "in crate::m"; empty for everywhere. Absent for a `closed` function.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open: Option<String>,
     name: String,
 }
 
@@ -120,6 +128,10 @@ impl SpecInferObserver {
                                     type_line: location.as_ref().map(|l| l.line),
                                     variant: h.variant.clone(),
                                     field: h.field.clone(),
+                                    reference: h
+                                        .reference
+                                        .map(|of_final| if of_final { "final" } else { "current" }),
+                                    open: h.open.clone(),
                                     name: h.name.clone(),
                                 }
                             })

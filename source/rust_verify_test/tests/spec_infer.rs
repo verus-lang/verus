@@ -21,6 +21,8 @@ struct Helper {
     typ: String,
     variant: Option<String>,
     field: Option<String>,
+    reference: Option<String>,
+    open: Option<String>,
     name: String,
 }
 
@@ -507,6 +509,30 @@ fn match_on_callee_result() {
 }
 
 #[test]
+fn excluded_branch() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn find(v: u8) -> (r: Option<u8>)
+            ensures r == (if v < 10 { if v > 2 { Some(v) } else { None::<u8> } } else { None::<u8> }),
+        { if v < 10 { if v > 2 { Some(v) } else { None } } else { None } }
+        fn found(v: u8) -> u8 { find(v).unwrap() }
+        fn only_some(o: Option<u8>) -> u8 {
+            match o { Some(x) => x, None => { assert(false); 0 } }
+        }
+    };
+    let fs = infer_and_round_trip("excluded_branch", &code);
+    // The precondition leaves one case of the callee's result, and the result is read in
+    // that case only.
+    let found = get(&fs, "found");
+    assert_eq!(strs(&found.requires), ["v < 10", "v > 2"]);
+    assert_eq!(found.returns.as_deref(), Some("v"));
+    // Nothing is said of a branch that cannot be taken.
+    let only_some = get(&fs, "only_some");
+    assert_eq!(strs(&only_some.requires), ["o is Some"]);
+    assert_eq!(only_some.returns.as_deref(), Some("o->Some_0"));
+}
+
+#[test]
 fn usize_bound() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -942,6 +968,30 @@ fn existing_spec_functions_for_private_fields() {
 }
 
 #[test]
+fn helper_body_visibility() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            pub struct Hidden { x: u8 }
+            pub struct Shared { pub(crate) x: u8 }
+            pub fn hidden_x(v: &Hidden) -> u8 { v.x }
+            pub fn shared_x(v: &Shared) -> u8 { v.x }
+            pub mod inner {
+                pub struct Near { pub(super) x: u8 }
+                pub fn near_x(v: &Near) -> u8 { v.x }
+            }
+        }
+    };
+    let fs = infer("helper_body_visibility", &code);
+    // The body of a spec function for a field is visible wherever the type's fields are:
+    // only in the type's module (a `closed` function), or in the scope given for `open(..)`.
+    let open = |name: &str| get(&fs, name).helpers[0].open.clone();
+    assert_eq!(open("hidden_x"), None);
+    assert_eq!(open("shared_x").as_deref(), Some("crate"));
+    assert_eq!(open("near_x").as_deref(), Some("in crate::m"));
+}
+
+#[test]
 fn constant_in_specification() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -1188,8 +1238,8 @@ fn mut_ref_to_slice() {
     // A slice has no size, so a quantifier binds a reference to one.
     assert_eq!(
         strs(&get(&fs, "calls_head").ensures),
-        ["exists|r3: &[u8]| r3@.len() <= old(s)@.len() && final(s)@ == r3@ && ret == \
-             vstd::slice::spec_slice_len(r3)"]
+        ["exists|r2: &[u8]| r2@.len() <= old(s)@.len() && final(s)@ == r2@ && ret == \
+             vstd::slice::spec_slice_len(r2)"]
     );
     // For the same reason, two slices are compared by reference.
     assert_eq!(
@@ -1220,6 +1270,183 @@ fn vec_element_assignment() {
             "final(v)@ == old(v)@.update(i as int, *final(ret))",
             "*final(ret) == final(v)@[i as int]",
             "*ret == old(v)@[i as int]"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_local_reassigned() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn pick(x: &mut u8, y: &mut u8, second: bool) {
+            let mut r = x;
+            if second { r = y; }
+            *r = 1;
+        }
+    };
+    // The write goes to whichever parameter the local reference holds.
+    let fs = infer_and_round_trip("mut_ref_local_reassigned", &code);
+    assert_eq!(
+        strs(&get(&fs, "pick").ensures),
+        [
+            "*final(x) == (if second { *old(x) } else { 1 })",
+            "*final(y) == (if second { 1 } else { *old(y) })"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_in_struct() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Slab { n: u8, m: u8 }
+        struct Entry<'a> { slab: &'a mut Slab, key: u8 }
+        fn entry(s: &mut Slab) -> Entry<'_> { Entry { key: s.n, slab: s } }
+        fn set(e: Entry<'_>, x: u8) { e.slab.n = x; }
+        fn set_behind(e: &mut Entry<'_>, x: u8) { e.slab.n = x; }
+        fn read(e: &Entry<'_>) -> u8 { e.slab.n }
+        fn into_n(e: Entry<'_>) -> &mut u8 { &mut e.slab.n }
+    };
+    let fs = infer_and_round_trip("mut_ref_in_struct", &code);
+    // A struct that holds a reference is described field by field: what the reference
+    // points to at return, and how the borrowed value ends up as what it finally points to.
+    assert_eq!(
+        strs(&get(&fs, "entry").ensures),
+        ["ret.key == old(s).n", "*ret.slab == *old(s)", "*final(s) == *final(ret.slab)"]
+    );
+    // A reference in a parameter passed by value: `old` for what it points to at entry.
+    assert_eq!(
+        strs(&get(&fs, "set").ensures),
+        ["*final(e.slab) == (crate::Slab { n: x, m: old(e.slab).m })"]
+    );
+    // Behind `&mut`: the struct at the end holds the same reference, pointing to the new
+    // value.
+    assert_eq!(
+        strs(&get(&fs, "set_behind").ensures),
+        [
+            "*final(e).slab == (crate::Slab { n: x, m: old(e).slab.m })",
+            "*final(final(e).slab) == *final(old(e).slab)",
+            "final(e).key == old(e).key"
+        ]
+    );
+    assert_eq!(get(&fs, "read").returns.as_deref(), Some("old(e.slab).n"));
+    assert_eq!(
+        strs(&get(&fs, "into_n").ensures),
+        [
+            "*final(e.slab) == (crate::Slab { n: *final(ret), m: old(e.slab).m })",
+            "*ret == old(e.slab).n"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_in_option_or_tuple() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Slab { n: u8, m: u8 }
+        fn get(s: &mut Slab, b: bool) -> Option<&mut u8> {
+            if b { Some(&mut s.n) } else { None }
+        }
+        fn set_some(o: Option<&mut u8>) {
+            match o { Some(r) => { *r = 3; } None => {} }
+        }
+        fn pair(s: &mut Slab) -> (&mut u8, u8) { let m = s.m; (&mut s.n, m) }
+    };
+    let fs = infer_and_round_trip("mut_ref_in_option_or_tuple", &code);
+    // The result is given by cases, with the reference named through the variant's field.
+    assert_eq!(
+        strs(&get(&fs, "get").ensures),
+        [
+            "*final(s) == (if b { (crate::Slab { n: *final(ret->Some_0), m: old(s).m }) } else { \
+             *old(s) })",
+            "if b { ret is Some && *ret->Some_0 == old(s).n } else { ret is None }"
+        ]
+    );
+    assert_eq!(strs(&get(&fs, "set_some").ensures), ["o is Some ==> *final(o->Some_0) == 3"]);
+    assert_eq!(
+        strs(&get(&fs, "pair").ensures),
+        [
+            "*final(s) == (crate::Slab { n: *final(ret.0), m: old(s).m })",
+            "*ret.0 == old(s).n",
+            "ret.1 == old(s).m"
+        ]
+    );
+}
+
+#[test]
+fn mut_ref_in_callee_result() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Slab { n: u8, m: u8 }
+        fn get(s: &mut Slab, b: bool) -> (r: Option<&mut u8>)
+            ensures
+                b ==> r is Some && *r->Some_0 == old(s).n
+                    && *final(s) == (Slab { n: *final(r->Some_0), m: old(s).m }),
+                !b ==> r is None && *final(s) == *old(s),
+        { if b { Some(&mut s.n) } else { None } }
+        fn write_through(s: &mut Slab, b: bool) {
+            match get(s, b) { Some(r) => { *r = 3; } None => {} }
+        }
+        fn pass_on(s: &mut Slab, b: bool) -> Option<&mut u8> { get(s, b) }
+        fn unwrapped(s: &mut Slab) -> &mut u8 { get(s, true).unwrap() }
+    };
+    let fs = infer_and_round_trip("mut_ref_in_callee_result", &code);
+    // What the callee says of its result by cases determines each part of the result, so
+    // nothing is quantified.
+    assert_eq!(
+        strs(&get(&fs, "write_through").ensures),
+        ["*final(s) == (if b { (crate::Slab { n: 3, m: old(s).m }) } else { *old(s) })"]
+    );
+    assert_eq!(
+        strs(&get(&fs, "pass_on").ensures),
+        [
+            "*final(s) == (if b { (crate::Slab { n: *final(ret->Some_0), m: old(s).m }) } else { \
+             *old(s) })",
+            "if !b { ret is None } else { ret is Some && *ret->Some_0 == old(s).n }"
+        ]
+    );
+    // vstd's `unwrap` says that its result is the reference in the option: two references
+    // are equal when they point to the same values now and at the end.
+    assert_eq!(
+        strs(&get(&fs, "unwrapped").ensures),
+        ["*final(s) == (crate::Slab { n: *final(ret), m: old(s).m })", "*ret == old(s).n"]
+    );
+}
+
+#[test]
+fn mut_ref_private_reference_field() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod m {
+            use vstd::prelude::*;
+            pub struct Cursor<'a> { target: &'a mut u8 }
+            impl<'a> Cursor<'a> {
+                pub fn new(target: &'a mut u8) -> Cursor<'a> { Cursor { target } }
+                pub fn set(&mut self, x: u8) { *self.target = x; }
+            }
+        }
+    };
+    let fs = infer("mut_ref_private_reference_field", &code);
+    // A private field that is a reference is read through two spec functions: one for
+    // what it points to, and one for what it points to when its borrow ends.
+    let new = get(&fs, "new");
+    assert_eq!(
+        strs(&new.ensures),
+        ["ret.spec_target() == *old(target)", "*final(target) == ret.spec_target_final()"]
+    );
+    let reference = |h: &Helper| (h.name.clone(), h.reference.clone().unwrap());
+    assert_eq!(
+        new.helpers.iter().map(reference).collect::<Vec<_>>(),
+        [
+            ("spec_target".to_string(), "current".to_string()),
+            ("spec_target_final".to_string(), "final".to_string())
+        ]
+    );
+    assert_eq!(
+        strs(&get(&fs, "set").ensures),
+        [
+            "final(self).spec_target() == x",
+            "final(self).spec_target_final() == old(self).spec_target_final()"
         ]
     );
 }
@@ -1263,9 +1490,8 @@ fn unsupported_functions() {
         impl Shape for Square {
             fn area(&self) -> u8 { self.side * self.side }
         }
-        struct Cursor<'a> { target: &'a mut u8 }
         fn element(a: &mut [u8; 4], i: usize) { a[i] = 0; }
-        fn stores_reference(x: &mut u8) -> Cursor<'_> { Cursor { target: x } }
+        fn references_in_collection(v: Vec<&mut u8>) { }
     };
     let fs = infer("unsupported_functions", &code);
     let reason = |name: &str| {
@@ -1278,5 +1504,9 @@ fn unsupported_functions() {
     // trait method's implementation from the trait declaration only.
     assert_eq!(reason("area"), "trait method implementation needs a precondition");
     assert_eq!(reason("element"), "assignment to an element of an array or slice");
-    assert_eq!(reason("stores_reference"), "mutable reference stored in a value");
+    // The analysis follows a reference into a struct, enum or tuple, but not into a `Vec`.
+    assert_eq!(
+        reason("references_in_collection"),
+        "mutable reference in a collection or type parameter"
+    );
 }

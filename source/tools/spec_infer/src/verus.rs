@@ -26,6 +26,12 @@ pub struct HelperRecord {
     pub variant: Option<String>,
     /// The field the function reads; absent for the function that constructs the struct.
     pub field: Option<String>,
+    /// For a field that is a mutable reference: "current" if the function gives what the
+    /// field points to, "final" if it gives what the field points to when its borrow ends.
+    pub reference: Option<String>,
+    /// Where the function's body is visible, as written in `open(..)`: "crate" or
+    /// "in crate::m"; empty for everywhere. Absent for a `closed` function.
+    pub open: Option<String>,
     pub name: String,
 }
 

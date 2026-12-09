@@ -40,8 +40,16 @@ impl Reader {
 ```
 
 A struct gets `spec_<field>` and `spec_new`, and an enum gets `spec_<variant>_<field>` and
-`spec_<variant>`. If an equivalent spec function already exists, that is reused instead.
-By necessity, the functions are always `closed`.
+`spec_<variant>`. A field that is a mutable reference gets two functions instead:
+`spec_<field>` for the value it points to (`*self.field`), and `spec_<field>_final`, marked
+`#[verifier::prophetic]`, for the value it points to when its borrow ends
+(`*final(self.field)`). A type with such a field gets no `spec_new`; its values are
+described field by field. If an equivalent spec function already exists, that is reused instead.
+
+The functions are `closed` when the fields are private to the type's module. When the fields
+are visible more widely (`pub(crate)`, `pub(super)`), the functions are open in that scope
+(`open(crate)`, `open(in crate::m)`), so that code there can prove what they say of a value
+it builds.
 
 ## JSON Report
 

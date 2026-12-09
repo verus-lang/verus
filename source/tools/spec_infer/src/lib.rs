@@ -178,6 +178,8 @@ fn apply(records: &[&Record]) -> Result<Vec<Result<(PathBuf, String, usize), Str
                         entry.0.push(Helper {
                             variant: helper.variant.clone(),
                             field: helper.field.clone(),
+                            reference: helper.reference.as_deref().map(|r| r == "final"),
+                            open: helper.open.clone(),
                             name: helper.name.clone(),
                         });
                         entry.1.push(i);
