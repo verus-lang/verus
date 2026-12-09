@@ -924,7 +924,7 @@ const WITH_INPUT_FNS: &str = code_str! {
     }
 };
 
-const WITH_INPUT_ERROR: &str = "a `with` input must not run exec code";
+const WITH_INPUT_ERROR: &str = "a `with` input or follow must not run exec code";
 
 test_verify_one_file! {
     #[test] test_with_inputs_that_run_exec_code_rejected WITH_INPUT_FNS.to_string() + code_str! {
@@ -949,7 +949,23 @@ test_verify_one_file! {
             proof_with!{Ghost(7u8), (*d).g}
             w.m(3);
         }
-    } => Err(err) => assert_vir_error_msgs(err, &[WITH_INPUT_ERROR; 3])
+
+        verus! {
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn diverge() -> (g: Ghost<u8>)
+            ensures false
+        {
+            loop {}
+        }
+        }
+
+        // The binary never runs `diverge`, so `false` would hold only in verification
+        #[verus_spec(r => with -> z: Ghost<u8> ensures r == 5)]
+        pub fn exec_follow() -> u32 {
+            proof_with!{|= diverge()}
+            0
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[WITH_INPUT_ERROR; 4])
 }
 
 test_verify_one_file! {
@@ -961,6 +977,20 @@ test_verify_one_file! {
             proof_with!{g}
             f(1);
             c
+        }
+
+        verus! {
+        pub struct Witness(pub Tracked<u8>, pub i8);
+
+        proof fn inspect(tracked witnesses: &[Witness; 2]) {}
+        }
+
+        // The borrowed follow lives as long as `observation`, as in any `let` initializer
+        #[verus_spec]
+        pub fn borrowed_follow(x: u8, left: Tracked<u8>, right: Tracked<u8>) {
+            proof_with!{|= &[Witness(left, -1), Witness(right, 1)]}
+            let observation = x;
+            proof!{ inspect(observation.1); }
         }
 
         #[verus_verify(external_body)]

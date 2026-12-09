@@ -310,6 +310,8 @@ pub(crate) enum Attr {
     // may be determined by ghost code; it may only be used by ghost code
     // (see `ghost_determined_type_attrs` in identify_ghost_code)
     GhostDeterminedType,
+    // The tuple `(e, follow)` of `proof_with!{|= follow} e`
+    ProofWithFollow,
     // proof block inside spec-mode code
     ProofInSpec,
     // use for loop_isolation_boundary, should be in a block surrounding a loop
@@ -893,6 +895,9 @@ pub(crate) fn parse_attrs(
                     }
                     AttrTree::Fun(_, arg, None) if arg == "ghost_determined_type" => {
                         v.push(Attr::GhostDeterminedType)
+                    }
+                    AttrTree::Fun(_, arg, None) if arg == "proof_with_follow" => {
+                        v.push(Attr::ProofWithFollow)
                     }
                     AttrTree::Fun(_, arg, None) if arg == "external_body" => {
                         v.push(Attr::ExternalBody)

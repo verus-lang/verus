@@ -90,11 +90,11 @@ Macro expressions in ghost/tracked initializers remain supported.
    a `requires false` precondition, ensuring that improper use of `proof_with!`
    will cause a verification failure when called from verified code.
 
-   The compiled program does not evaluate the inputs of `proof_with!`, so in verified code
-   an input must not run exec code: use a variable, `Ghost(..)` or `Tracked(..)` (or a
-   field, borrow, dereference or tuple of these, with no `Deref` impl involved, also not one
-   that rustc inserts, as for `w.g` with `w: Arc<W>`), and compute any other value in a
-   `let` before the call.
+   The compiled program does not evaluate the inputs and follows (`|=`) of `proof_with!`,
+   so in verified code they must not run exec code: build them from variables, literals,
+   `Ghost(..)`, `Tracked(..)`, constructors and built-in operators (a follow is written as a
+   pattern), without calling functions, methods or operator impls, also not a `Deref` impl that
+   rustc inserts, as for `w.g` with `w: Arc<W>`, and compute any other value in a `let` first.
 
 Here is an example:
 
