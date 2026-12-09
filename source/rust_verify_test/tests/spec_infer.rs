@@ -292,6 +292,7 @@ fn callee_non_unique_result() {
         fn calls_opaque(a: u8) -> u8 { let r = opaque(a); r + 1 }
         fn calls_bounded(a: u8) -> u8 { let x = bounded(a); 255 - x }
         fn ignores_result(a: u8) -> u8 { let _x = opaque(a); a }
+        fn returns_result(a: u8) -> u8 { bounded(a) }
     };
     let (fs, pasted_result) = round_trip("callee_non_unique_result", &code);
     let c = get(&fs, "calls_opaque");
@@ -311,6 +312,8 @@ fn callee_non_unique_result() {
     assert!(i.requires.is_empty());
     assert!(i.ensures.is_empty());
     assert_eq!(i.returns.as_deref(), Some("a"));
+    // A result that is returned as it is, is written as the function's result.
+    assert_eq!(strs(&get(&fs, "returns_result").ensures), ["ret <= a"]);
 
     assert_rejected_only_for_triggers(pasted_result);
 }
@@ -336,6 +339,37 @@ fn callee_non_unique_result_vstd_spec() {
         ["exists|r1: usize| r1 >= vstd::std_specs::hash::spec_hash_map_len(m) && ret == r1 + 1"]
     );
     assert_rejected_only_for_triggers(pasted_result);
+}
+
+#[test]
+fn callee_conditional_boolean_result() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub open spec fn known(a: u8) -> bool { a > 3 }
+        pub open spec fn small(a: u8) -> bool { a < 10 }
+        fn check(a: u8) -> (r: bool)
+            ensures known(a) ==> r == small(a),
+        { a < 10 }
+        fn returns_check(a: u8) -> bool { check(a) }
+        fn branches_on_check(a: u8) -> u8 { if check(a) { a + 1 } else { 0 } }
+    };
+    let fs = infer_and_round_trip("callee_conditional_boolean_result", &code);
+    // The callee gives its boolean result in one case only. A result that is returned is
+    // written as `ret`.
+    assert_eq!(
+        strs(&get(&fs, "returns_check").ensures),
+        ["crate::known(a) ==> ret == crate::small(a)"]
+    );
+    // Otherwise there is no quantifier over the result either: it is true or false. The
+    // addition must be safe unless the result is known to be false, and where the result
+    // is not known, either branch may have run.
+    let b = get(&fs, "branches_on_check");
+    assert_eq!(strs(&b.requires), ["(crate::known(a) ==> crate::small(a)) ==> a + 1 <= u8::MAX"]);
+    assert_eq!(
+        strs(&b.ensures),
+        ["if crate::known(a) { ret == (if crate::small(a) { a + 1 } else { 0 }) } else { ret \
+             == a + 1 || ret == 0 }"]
+    );
 }
 
 #[test]
@@ -372,21 +406,18 @@ fn callee_quantifier_renamed() {
         fn pick_r1(a: u8) -> (r: u8)
             ensures exists|r1: u8| related(r1, a, r),
         { assert(related(a, a, a)); a }
-        fn calls_pick_r1(a: u8) -> u8 { pick_r1(a) }
+        fn calls_pick_r1(a: u8) -> (u8, u8) { (pick_r1(a), 0) }
     };
     let fs = infer("callee_quantifier_renamed", &code);
     // The callee's bound variable k is printed as k_1 because the caller's parameter k is
     // free in the quantifier's body.
     let c = get(&fs, "calls_pick");
-    assert_eq!(
-        strs(&c.ensures),
-        ["exists|r1: u8| (exists|k_1: u8| crate::related(k_1, k, r1)) && ret == r1"]
-    );
+    assert_eq!(strs(&c.ensures), ["exists|k_1: u8| crate::related(k_1, k, ret)"]);
     // Likewise when it has the name that the variable for the callee's result is given.
     let c = get(&fs, "calls_pick_r1");
     assert_eq!(
         strs(&c.ensures),
-        ["exists|r1: u8| (exists|r1_1: u8| crate::related(r1_1, a, r1)) && ret == r1"]
+        ["exists|r1: u8| (exists|r1_1: u8| crate::related(r1_1, a, r1)) && ret == (r1, 0)"]
     );
 }
 
@@ -403,14 +434,15 @@ fn quantified_result_types() {
         fn text(s: &str) -> (r: &str) ensures r@.len() <= s@.len() { s }
         fn nonzero(n: NonZeroU32) -> (r: NonZeroU32) ensures r@ <= n@ { n }
         fn vector(v: Vec<u8>) -> (r: Vec<u8>) ensures r@.len() <= v@.len() { v }
-        fn calls_point(a: u8) -> Point { point(a) }
-        fn calls_pair(a: u8) -> (u8, bool) { pair(a) }
-        fn calls_array(a: u8) -> [u8; 2] { array(a) }
-        fn calls_slice(v: &[u8]) -> &[u8] { slice(v) }
-        fn calls_text(s: &str) -> &str { text(s) }
-        fn calls_nonzero(n: NonZeroU32) -> NonZeroU32 { nonzero(n) }
-        fn calls_vector(v: Vec<u8>) -> Vec<u8> { vector(v) }
+        fn calls_point(a: u8) -> (Point, u8) { (point(a), 0) }
+        fn calls_pair(a: u8) -> ((u8, bool), u8) { (pair(a), 0) }
+        fn calls_array(a: u8) -> ([u8; 2], u8) { (array(a), 0) }
+        fn calls_slice(v: &[u8]) -> (&[u8], u8) { (slice(v), 0) }
+        fn calls_text(s: &str) -> (&str, u8) { (text(s), 0) }
+        fn calls_nonzero(n: NonZeroU32) -> (NonZeroU32, u8) { (nonzero(n), 0) }
+        fn calls_vector(v: Vec<u8>) -> (Vec<u8>, u8) { (vector(v), 0) }
     };
+    // The results are returned inside a pair, so that each stays a quantified variable.
     // Verus finds triggers for these quantifiers, so the pasted source verifies.
     let fs = infer_and_round_trip("quantified_result_types", &code);
     for (function, typ) in [
@@ -749,10 +781,10 @@ fn generic_result_types() {
         fn any_item<I: Iterator>(x: I::Item) -> (r: I::Item) ensures allowed(r) { x }
         fn boxed(a: u8) -> (r: Box<Point>) ensures r.x <= a { Box::new(Point { x: a }) }
         fn shared(a: u8) -> (r: Rc<Point>) ensures r.x <= a { Rc::new(Point { x: a }) }
-        fn calls_any<T>(a: T) -> T { any(a) }
-        fn calls_any_item<I: Iterator>(x: I::Item) -> I::Item { any_item::<I>(x) }
-        fn calls_boxed(a: u8) -> Box<Point> { boxed(a) }
-        fn calls_shared(a: u8) -> Rc<Point> { shared(a) }
+        fn calls_any<T>(a: T) -> (T, u8) { (any(a), 0) }
+        fn calls_any_item<I: Iterator>(x: I::Item) -> (I::Item, u8) { (any_item::<I>(x), 0) }
+        fn calls_boxed(a: u8) -> (Box<Point>, u8) { (boxed(a), 0) }
+        fn calls_shared(a: u8) -> (Rc<Point>, u8) { (shared(a), 0) }
     };
     let fs = infer_and_round_trip("generic_result_types", &code);
     for (function, typ) in [
@@ -795,14 +827,12 @@ fn function_values() {
     // Calling a function value is specified by the value's own precondition and postcondition.
     let apply = get(&fs, "apply");
     assert_eq!(strs(&apply.requires), ["call_requires(f, ())"]);
-    assert_eq!(strs(&apply.ensures), ["exists|r1: u8| call_ensures(f, (), r1) && ret == r1"]);
+    assert_eq!(strs(&apply.ensures), ["call_ensures(f, (), ret)"]);
     // vstd specifies `get` on a slice by the postcondition of the trait function it calls,
     // which is written as a path.
     assert_eq!(
         strs(&get(&fs, "element").ensures),
-        [
-            "exists|r1: Option<&u8>| call_ensures(<usize as core::slice::SliceIndex<[u8]>>::get, (i, v), r1) && ret == r1"
-        ]
+        ["call_ensures(<usize as core::slice::SliceIndex<[u8]>>::get, (i, v), ret)"]
     );
 }
 
@@ -812,17 +842,35 @@ fn trait_bound_call() {
         use vstd::prelude::*;
         fn smaller<T: Ord>(a: T, b: T) -> bool { a < b }
     };
-    // vstd specifies `<` on a type parameter through the trait's spec functions, without
-    // giving the result as one expression, so the inferred specification is quantified.
-    let (fs, pasted_result) = round_trip("trait_bound_call", &code);
-    let ensures = &get(&fs, "smaller").ensures[0];
-    assert!(
-        ensures
-            .contains("<T as vstd::std_specs::cmp::PartialOrdSpec<T>>::partial_cmp_spec(&a, &b)"),
-        "{}",
-        ensures
+    // vstd specifies `<` on a type parameter through the trait's spec functions, and only
+    // for types whose comparison follows them. Its `default_ensures` is not used: the type
+    // may have its own `lt`.
+    let fs = infer_and_round_trip("trait_bound_call", &code);
+    assert_eq!(
+        strs(&get(&fs, "smaller").ensures),
+        ["<T as vstd::std_specs::cmp::PartialOrdSpec<T>>::obeys_partial_cmp_spec() ==> ret == \
+             (<T as vstd::std_specs::cmp::PartialOrdSpec<T>>::partial_cmp_spec(&a, &b) == \
+             Some::<core::cmp::Ordering>(core::cmp::Ordering::Less))"]
     );
-    assert_rejected_only_for_triggers(pasted_result);
+}
+
+#[test]
+fn trait_spec_function_of_concrete_types() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn is_bom(input: &[u8]) -> bool { input == b"\xef\xbb\xbf" }
+    };
+    // vstd gives the result of `==` under the condition `obeys_eq_spec()`. For these types
+    // that is `true`, by the bodies of the implementations for references, for a slice and
+    // an array, and for `u8`; so the result is one expression.
+    let fs = infer_and_round_trip("trait_spec_function_of_concrete_types", &code);
+    assert_eq!(
+        get(&fs, "is_bom").returns.as_deref(),
+        Some(
+            "<&[u8] as vstd::std_specs::cmp::PartialEqSpec<&[u8; 3]>>::eq_spec(&input, \
+             &b\"\\xef\\xbb\\xbf\")"
+        )
+    );
 }
 
 #[test]

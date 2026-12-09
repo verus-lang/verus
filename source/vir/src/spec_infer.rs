@@ -250,6 +250,8 @@ struct Helpers {
     ctor: HashMap<(Dt, Ident), Fun>,
     /// The names of all functions, to keep new names apart from them.
     names: HashSet<String>,
+    /// For each trait function, the functions that implement it, in a fixed order.
+    impls: HashMap<Fun, Vec<Fun>>,
 }
 
 impl Helpers {
@@ -260,11 +262,17 @@ impl Helpers {
             reference: HashMap::new(),
             ctor: HashMap::new(),
             names: HashSet::new(),
+            impls: HashMap::new(),
         };
         let mut funs: Vec<&Fun> = ctx.func_sst_map.keys().collect();
         funs.sort();
         for fun in funs {
             helpers.names.insert(crate::ast_util::fun_as_friendly_rust_name(fun));
+            if let crate::ast::FunctionKind::TraitMethodImpl { method, .. } =
+                &ctx.func_sst_map[fun].x.kind
+            {
+                helpers.impls.entry(method.clone()).or_default().push(fun.clone());
+            }
             let Some(shape) = helper_shape(ctx, &ctx.func_sst_map[fun]) else {
                 continue;
             };
@@ -525,6 +533,16 @@ fn mk_and(e1: &Exp, e2: &Exp) -> Exp {
     }
 }
 
+fn mk_or(e1: &Exp, e2: &Exp) -> Exp {
+    if is_bool_const(e1, false) || is_bool_const(e2, true) {
+        e2.clone()
+    } else if is_bool_const(e2, false) || is_bool_const(e1, true) {
+        e1.clone()
+    } else {
+        mk_binary(&e1.span, BinaryOp::Or, e1, e2)
+    }
+}
+
 fn mk_implies(e1: &Exp, e2: &Exp) -> Exp {
     if is_bool_const(e1, true) || is_bool_const(e2, true) {
         e2.clone()
@@ -716,6 +734,51 @@ fn is_nonneg(e: &Exp) -> bool {
     }
 }
 
+/// Whether `typ` has no type parameter or associated type in it.
+fn is_concrete(typ: &Typ) -> bool {
+    match &**typ {
+        TypX::TypParam(_) | TypX::Projection { .. } => false,
+        TypX::Decorate(_, arg, inner) => {
+            arg.as_ref().is_none_or(|a| is_concrete(&a.allocator_typ)) && is_concrete(inner)
+        }
+        TypX::Primitive(_, args) | TypX::Datatype(_, args, _) => args.iter().all(is_concrete),
+        TypX::MutRef(inner) => is_concrete(inner),
+        _ => true,
+    }
+}
+
+/// Whether the type `typ` is `pattern` for some types in place of the parameters `params` of
+/// `pattern`; those types are added to `found`.
+fn match_typ(pattern: &Typ, typ: &Typ, params: &[Ident], found: &mut HashMap<Ident, Typ>) -> bool {
+    let all = |ps: &crate::ast::Typs, ts: &crate::ast::Typs, found: &mut HashMap<Ident, Typ>| {
+        ps.len() == ts.len()
+            && ps.iter().zip(ts.iter()).all(|(p, t)| match_typ(p, t, params, found))
+    };
+    match (&**pattern, &**typ) {
+        (TypX::TypParam(x), _) if params.contains(x) => match found.get(x) {
+            Some(known) => crate::ast_util::types_equal(known, typ),
+            None => {
+                found.insert(x.clone(), typ.clone());
+                true
+            }
+        },
+        (TypX::Decorate(d1, a1, p), TypX::Decorate(d2, a2, t)) => {
+            let allocators = match (a1, a2) {
+                (Some(a1), Some(a2)) => {
+                    match_typ(&a1.allocator_typ, &a2.allocator_typ, params, found)
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            d1 == d2 && allocators && match_typ(p, t, params, found)
+        }
+        (TypX::Primitive(p1, ps), TypX::Primitive(p2, ts)) => p1 == p2 && all(ps, ts, found),
+        (TypX::Datatype(d1, ps, _), TypX::Datatype(d2, ts, _)) => d1 == d2 && all(ps, ts, found),
+        (TypX::MutRef(p), TypX::MutRef(t)) => match_typ(p, t, params, found),
+        _ => crate::ast_util::types_equal(pattern, typ),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Symbolic execution
 // ---------------------------------------------------------------------------
@@ -891,6 +954,19 @@ impl<'a> Engine<'a> {
             {
                 mk_and(e1, e2)
             }
+            ExpX::Binary(BinaryOp::Or, e1, e2)
+                if [e1, e2].iter().any(|x| matches!(&x.x, ExpX::Const(Constant::Bool(_)))) =>
+            {
+                mk_or(e1, e2)
+            }
+            // `b == true` is `b`, and `b == false` is `!b`.
+            ExpX::Binary(BinaryOp::Eq, e1, e2)
+                if [e1, e2].iter().any(|x| matches!(&x.x, ExpX::Const(Constant::Bool(_)))) =>
+            {
+                let (constant, other) =
+                    if matches!(&e1.x, ExpX::Const(_)) { (e1, e2) } else { (e2, e1) };
+                if is_bool_const(constant, true) { other.clone() } else { mk_not(other) }
+            }
             // Comparisons that the operands' types or values decide.
             ExpX::Binary(BinaryOp::Inequality(op), e1, e2) => {
                 match (op, &strip(e1).x, &strip(e2).x) {
@@ -913,6 +989,11 @@ impl<'a> Engine<'a> {
             }
             // A helper whose body is visible in this module is replaced by the field read or
             // the constructor it stands for.
+            ExpX::Call(CallFun::Fun(fun, _), typs, _)
+                if self.constant_of(st, fun, typs).is_some() =>
+            {
+                self.constant_of(st, fun, typs).expect("a constant")
+            }
             ExpX::Call(CallFun::Fun(fun, _), _, args) => {
                 match self.printer.helpers.shapes.get(fun) {
                     Some(shape) if self.body_is_visible(fun) => match shape {
@@ -1013,6 +1094,53 @@ impl<'a> Engine<'a> {
             },
             _ => e.clone(),
         })
+    }
+
+    /// The function that implements the trait function `method` for the type arguments
+    /// `typs` of a call to it (the implementing type first), with the types that the
+    /// implementation's own type parameters stand for. Only for types with no type
+    /// parameters in them, and only if exactly one implementation fits.
+    fn resolve_impl(
+        &self,
+        method: &Fun,
+        typs: &crate::ast::Typs,
+    ) -> Option<(FunctionSst, HashMap<Ident, Typ>)> {
+        if !typs.iter().all(is_concrete) {
+            return None;
+        }
+        let mut fits = self.printer.helpers.impls.get(method)?.iter().filter_map(|fun| {
+            let function = self.ctx.func_sst_map.get(fun)?;
+            let crate::ast::FunctionKind::TraitMethodImpl { trait_typ_args, .. } = &function.x.kind
+            else {
+                return None;
+            };
+            let mut found: HashMap<Ident, Typ> = HashMap::new();
+            let fits = trait_typ_args.len() <= typs.len()
+                && trait_typ_args
+                    .iter()
+                    .zip(typs.iter())
+                    .all(|(p, t)| match_typ(p, t, &function.x.typ_params, &mut found))
+                && function.x.typ_params.iter().all(|x| found.contains_key(x));
+            fits.then(|| (function.clone(), found))
+        });
+        let first = fits.next()?;
+        fits.next().is_none().then_some(first)
+    }
+
+    /// The constant that a call to the trait function `fun` with no arguments is for the
+    /// types `typs`, where its implementation for those types says so in a body that is
+    /// visible here: `<u8 as PartialEqSpec<u8>>::obeys_eq_spec()` is `true`.
+    fn constant_of(&self, st: &State, fun: &Fun, typs: &crate::ast::Typs) -> Option<Exp> {
+        let (function, typ_substs) = self.resolve_impl(fun, typs)?;
+        if !function.x.pars.iter().all(|p| crate::def::is_dummy_param_name(&p.x.name))
+            || !self.body_is_visible(&function.x.name)
+        {
+            return None;
+        }
+        let body = &function.x.axioms.spec_axioms.as_ref()?.body_exp;
+        // The body can call the same function for the types' parts, which are smaller.
+        let value = self.simplify(st, &subst_exp(&typ_substs, &HashMap::new(), body));
+        matches!(&strip(&value).x, ExpX::Const(Constant::Bool(_))).then_some(value)
     }
 
     /// What the mutable reference `inner` points to, now or at the end of its borrow as `op`
@@ -1289,13 +1417,25 @@ impl<'a> Engine<'a> {
                 (pre, post) = self.determine(span, bound, pre, post);
             }
         }
-        // A variable that the postcondition determines in some cases is written as its
-        // value in those, and as a new variable in the others.
+        // A boolean that the postcondition determines in some cases is true or false in
+        // the others.
+        for (bound, typ) in all.iter() {
+            if matches!(&**typ, TypX::Bool) {
+                if let Some(without) = self.without_boolean(span, bound, &pre, &post) {
+                    (pre, post) = without;
+                }
+            }
+        }
+        // Another variable that the postcondition determines in some cases is written as
+        // its value in those, and as a new variable in the others.
         let nothing_known = State::default();
         let mut i = 0;
         while i < all.len() && i < 64 {
             let bound = all[i].0.clone();
             i += 1;
+            if !free_vars_exp(&post).contains_key(&bound) {
+                continue;
+            }
             let parts = conjuncts(&post);
             let mut created = Vec::new();
             let value = parts.iter().find_map(|part| {
@@ -1324,27 +1464,152 @@ impl<'a> Engine<'a> {
         (pre, post)
     }
 
+    /// Whether `e` says what the boolean variable `x` is, in all cases or in some: `x == v`,
+    /// `x`, `!x`, or one of those under a condition or in a branch.
+    fn determines(e: &Exp, x: &VarIdent) -> bool {
+        let is_x = |e: &Exp| matches!(&strip(e).x, ExpX::Var(y) if y == x);
+        let uses = |e: &Exp| free_vars_exp(e).contains_key(x);
+        match &strip(e).x {
+            ExpX::Binary(BinaryOp::Eq, _, _) => as_definition_of(e, x).is_some(),
+            ExpX::Var(_) => is_x(e),
+            ExpX::Unary(UnaryOp::Not, inner) => is_x(inner),
+            ExpX::Binary(BinaryOp::And, e1, e2) => {
+                Self::determines(e1, x) || Self::determines(e2, x)
+            }
+            ExpX::If(cond, e1, e2) => {
+                !uses(cond) && (Self::determines(e1, x) || Self::determines(e2, x))
+            }
+            ExpX::Binary(BinaryOp::Implies, cond, e1) => !uses(cond) && Self::determines(e1, x),
+            _ => false,
+        }
+    }
+
+    /// The precondition and postcondition without the boolean variable `bound`, where the
+    /// postcondition says what `bound` is in some cases only: `c ==> bound == v`. A boolean
+    /// is true or false, so the precondition for every value of it is the precondition for
+    /// both, and the postcondition for some value of it is the postcondition for one of
+    /// the two. Neither is weakened or strengthened by this. `None` where it does not apply.
+    fn without_boolean(
+        &self,
+        span: &Span,
+        bound: &VarIdent,
+        pre: &Exp,
+        post: &Exp,
+    ) -> Option<(Exp, Exp)> {
+        let parts = conjuncts(post);
+        if !parts.iter().any(|part| Self::determines(part, bound)) {
+            return None;
+        }
+        let nothing_known = State::default();
+        let with = |e: &Exp, value: &Exp| {
+            let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), value.clone())]);
+            self.simplify(&nothing_known, &subst_exp(&HashMap::new(), &substs, e))
+        };
+        let (yes, no) = (mk_bool(span, true), mk_bool(span, false));
+        let all = |parts: &[&Exp]| parts.iter().fold(yes.clone(), |acc, part| mk_and(&acc, part));
+        let is_bound = |e: &Exp| matches!(&strip(e).x, ExpX::Var(x) if x == bound);
+        let is_ret = |e: &Exp| match (&strip(e).x, &self.ret) {
+            (ExpX::Var(x), Some((ret, _))) => x == ret,
+            _ => false,
+        };
+        // If the function returns `bound`, it is written as the result.
+        let returned = parts.iter().position(|part| match &strip(part).x {
+            ExpX::Binary(BinaryOp::Eq, e1, e2) => {
+                (is_ret(e1) && is_bound(e2)) || (is_ret(e2) && is_bound(e1))
+            }
+            _ => false,
+        });
+        // The case in which `bound` is known, if a whole conjunct is `c ==> bound == v`.
+        let conditional = parts.iter().enumerate().find_map(|(i, part)| match &strip(part).x {
+            ExpX::Binary(BinaryOp::Implies, cond, e)
+                if !free_vars_exp(cond).contains_key(bound) =>
+            {
+                let value = match &strip(e).x {
+                    ExpX::Var(_) if is_bound(e) => yes.clone(),
+                    ExpX::Unary(UnaryOp::Not, inner) if is_bound(inner) => no.clone(),
+                    _ => as_definition_of(e, bound)?,
+                };
+                Some((i, cond.clone(), value))
+            }
+            _ => None,
+        });
+        let either = |e: &Exp| mk_or(&with(e, &yes), &with(e, &no));
+        let new_post = if let Some(i) = returned {
+            let (ret, typ) = self.ret.as_ref().expect("a result");
+            let result = SpannedTyped::new(span, typ, ExpX::Var(ret.clone()));
+            let rest: Vec<&Exp> =
+                parts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| p).collect();
+            with(&all(&rest), &result)
+        } else if let Some((i, cond, value)) = conditional {
+            let rest: Vec<&Exp> =
+                parts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| p).collect();
+            let rest = all(&rest);
+            self.mk_if(&nothing_known, &yes, &cond, &with(&rest, &value), &either(&rest))
+        } else {
+            either(post)
+        };
+        let new_pre = mk_and(&with(pre, &yes), &with(pre, &no));
+        // Not where the two cases make the clauses much longer.
+        let size = |e: &Exp| self.key(e).map_or(usize::MAX, |k| k.len());
+        let fits = |new: &Exp, old: &Exp| size(new) <= size(old).saturating_mul(4);
+        (fits(&new_pre, pre) && fits(&new_post, post)).then_some((new_pre, new_post))
+    }
+
+    fn is_ret(&self, e: &Exp) -> bool {
+        match (&strip(e).x, &self.ret) {
+            (ExpX::Var(x), Some((ret, _))) => x == ret,
+            _ => false,
+        }
+    }
+
+    /// If one of the conjuncts `parts` of the postcondition says that the result, or a
+    /// parameter's `*final(x)`, is `bound`: its index, and the result or `*final(x)`.
+    /// `bound` is then written as that: `exists|b| ret == b && p(b)` is `p(ret)`.
+    fn named(&self, parts: &[Exp], bound: &VarIdent) -> Option<(usize, Exp)> {
+        let is_bound = |e: &Exp| matches!(&strip(e).x, ExpX::Var(x) if x == bound);
+        let is_name = |e: &Exp| {
+            matches!(&strip(e).x, ExpX::Unary(UnaryOp::MutRefFuture(_), _)) || self.is_ret(e)
+        };
+        parts.iter().enumerate().find_map(|(i, part)| match &strip(part).x {
+            ExpX::Binary(BinaryOp::Eq, e1, e2) if is_name(e1) && is_bound(e2) => {
+                Some((i, e1.clone()))
+            }
+            ExpX::Binary(BinaryOp::Eq, e1, e2) if is_name(e2) && is_bound(e1) => {
+                Some((i, e2.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// `parts` without the conjunct at `i`, with `value` written for `bound`.
+    fn with_value(
+        &self,
+        span: &Span,
+        parts: &[Exp],
+        i: usize,
+        bound: &VarIdent,
+        value: Exp,
+    ) -> Exp {
+        let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), value)]);
+        let mut rest = mk_bool(span, true);
+        // Simplified again: the value can decide conditions.
+        let nothing_known = State::default();
+        for (j, part) in parts.iter().enumerate() {
+            if j != i {
+                let part = subst_exp(&HashMap::new(), &substs, part);
+                rest = mk_and(&rest, &self.simplify(&nothing_known, &part));
+            }
+        }
+        rest
+    }
+
     /// Where the postcondition gives the value of `bound`, `bound` is written as that value
     /// in the rest of it; a precondition that does not depend on `bound` loses its guard.
     fn determine(&self, span: &Span, bound: &VarIdent, pre: Exp, post: Exp) -> (Exp, Exp) {
         let uses = |e: &Exp| free_vars_exp(e).contains_key(bound);
-        // If the postcondition says that a parameter's `*final(x)` is `bound`, then `bound`
-        // is written as that: `exists|b| *final(x) == b && p(b)` is `p(*final(x))`.
         let parts = conjuncts(&post);
         let is_final = |e: &Exp| matches!(&strip(e).x, ExpX::Unary(UnaryOp::MutRefFuture(_), _));
-        let named = parts.iter().enumerate().find_map(|(i, part)| match &strip(part).x {
-            ExpX::Binary(BinaryOp::Eq, e1, e2) => {
-                let is_bound = |e: &Exp| matches!(&strip(e).x, ExpX::Var(x) if x == bound);
-                if is_final(e1) && is_bound(e2) {
-                    Some((i, e1.clone()))
-                } else if is_final(e2) && is_bound(e1) {
-                    Some((i, e2.clone()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        });
+        let named = self.named(&parts, bound);
         // Otherwise, if it gives the value of `bound`, that value is written for it. The last
         // such equation is the one from the latest step: for the final value of a reference
         // that a callee returned, what this function did with it, not what the callee said.
@@ -1357,10 +1622,7 @@ impl<'a> Engine<'a> {
         });
         // Otherwise, if it says that `*final(x)` or the result is a struct with `bound` as a
         // field, `bound` is written as that field of it.
-        let is_ret = |e: &Exp| match (&strip(e).x, &self.ret) {
-            (ExpX::Var(x), Some((ret, _))) => x == ret,
-            _ => false,
-        };
+        let is_ret = |e: &Exp| self.is_ret(e);
         let named = named.or_else(|| {
             parts.iter().find_map(|part| match &strip(part).x {
                 ExpX::Binary(BinaryOp::Eq, e1, e2) if is_final(e1) || is_ret(e1) => {
@@ -1370,19 +1632,7 @@ impl<'a> Engine<'a> {
             })
         });
         let post = match named {
-            Some((i, target)) => {
-                let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), target)]);
-                let mut rest = mk_bool(span, true);
-                // Simplified again: the value can decide conditions.
-                let nothing_known = State::default();
-                for (j, part) in parts.iter().enumerate() {
-                    if j != i {
-                        let part = subst_exp(&HashMap::new(), &substs, part);
-                        rest = mk_and(&rest, &self.simplify(&nothing_known, &part));
-                    }
-                }
-                rest
-            }
+            Some((i, target)) => self.with_value(span, &parts, i, bound, target),
             None => post,
         };
         // A precondition that does not depend on `bound` is required whatever is known of it:
@@ -2062,6 +2312,7 @@ impl<'a> Engine<'a> {
                 }
                 StmX::Call {
                     fun: CallTarget::Fun(fun),
+                    is_trait_default,
                     typ_args,
                     args,
                     split: None,
@@ -2069,7 +2320,8 @@ impl<'a> Engine<'a> {
                     body: None,
                     ..
                 } => {
-                    return self.call(work, st, &stm.span, fun, typ_args, args, dest);
+                    let default = *is_trait_default == Some(true);
+                    return self.call(work, st, &stm.span, fun, default, typ_args, args, dest);
                 }
                 StmX::Call { fun, split, body, .. } => {
                     return Err(format!(
@@ -2208,6 +2460,7 @@ impl<'a> Engine<'a> {
         mut st: State,
         span: &Span,
         fun: &Fun,
+        is_trait_default: bool,
         typ_args: &crate::ast::Typs,
         args: &crate::sst::Exps,
         dest: &Option<Dest>,
@@ -2291,8 +2544,11 @@ impl<'a> Engine<'a> {
         }
         // Any other result is the value that the callee's postcondition gives for it (the
         // one-point rule), or else some value satisfying the postcondition.
+        // A trait method's `default_ensures` hold only where the call is known to run the
+        // trait's own body.
+        let default_enss = if is_trait_default { decl.enss.1.iter() } else { [].iter() };
         let all_enss: Vec<Exp> =
-            decl.enss.0.iter().chain(decl.enss.1.iter()).flat_map(|e| conjuncts(e)).collect();
+            decl.enss.0.iter().chain(default_enss).flat_map(|e| conjuncts(e)).collect();
         let mut result_bound: Option<(VarIdent, Typ)> = None;
         let mut assumed = mk_bool(span, true);
         match (dest, &ret_par) {
@@ -2385,6 +2641,27 @@ impl<'a> Engine<'a> {
         }
         let (pre, post) = match result_bound {
             None => self.assumption(std::mem::take(&mut work), st, &assumed)?,
+            // For these arguments the postcondition does give the result as one value.
+            Some((bound, typ))
+                if conjuncts(&assumed).iter().any(|c| as_definition_of(c, &bound).is_some()) =>
+            {
+                let value = conjuncts(&assumed)
+                    .iter()
+                    .find_map(|c| as_definition_of(c, &bound))
+                    .expect("a definition");
+                Self::define(&mut st, &bound, &value);
+                let x_substs: HashMap<VarIdent, Exp> = HashMap::from([(bound, value.clone())]);
+                let mut assumed =
+                    self.simplify(&st, &subst_exp(&HashMap::new(), &x_substs, &assumed));
+                if let Some(range) = int_range_of_typ(&typ) {
+                    if !self.in_range(&st, &value, &range) {
+                        let has_type = UnaryOpr::HasType(Arc::new(TypX::Int(range)));
+                        let e = ExpX::UnaryOpr(has_type, value.clone());
+                        assumed = mk_and(&SpannedTyped::new(span, &bool_typ(), e), &assumed);
+                    }
+                }
+                self.assumption(std::mem::take(&mut work), st, &assumed)?
+            }
             Some((bound, typ)) => {
                 for conjunct in conjuncts(&assumed) {
                     self.learn(&mut st, &conjunct);
@@ -2394,6 +2671,18 @@ impl<'a> Engine<'a> {
                 // The determined values can be given in terms of the result.
                 let post = mk_and(&determined, &mk_and(&assumed, &post));
                 determined = mk_bool(span, true);
+                // A boolean result that the postcondition gives in some cases only.
+                let without = match &*typ {
+                    TypX::Bool => self.without_boolean(span, &bound, &pre, &post),
+                    _ => None,
+                };
+                let (pre, post) = without.unwrap_or((pre, post));
+                // A result that this function returns is written as the function's result.
+                let parts = conjuncts(&post);
+                let post = match self.named(&parts, &bound) {
+                    Some((i, name)) => self.with_value(span, &parts, i, &bound, name),
+                    None => post,
+                };
                 // Where the result is used, the precondition must hold for every such
                 // value and the postcondition holds for some such value.
                 let uses = |e: &Exp| free_vars_exp(e).contains_key(&bound);
