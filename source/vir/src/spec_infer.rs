@@ -731,14 +731,18 @@ fn mk_not(e: &Exp) -> Exp {
 
 fn mk_quant(span: &Span, quant: air::ast::Quant, x: &VarIdent, typ: &Typ, body: &Exp) -> Exp {
     // `forall|x| a && b(x)` is `a && forall|x| b(x)`, where Verus sees `a` without having to
-    // choose a value for `x`.
-    if matches!(quant, air::ast::Quant::Forall) {
-        let (with, without): (Vec<Exp>, Vec<Exp>) =
-            conjuncts(body).into_iter().partition(|c| free_vars_exp(c).contains_key(x));
-        if !without.is_empty() && !with.is_empty() {
-            let all = |es: &[Exp]| es.iter().fold(mk_bool(span, true), |acc, e| mk_and(&acc, e));
-            return mk_and(&all(&without), &mk_quant(span, quant, x, typ, &all(&with)));
-        }
+    // choose a value for `x`. Likewise for `exists`, but there what uses another variable
+    // of the analysis stays inside: that variable is quantified next, and the two
+    // quantifiers are then written as one.
+    let stays = |c: &Exp| {
+        let vars = free_vars_exp(c);
+        vars.contains_key(x)
+            || (matches!(quant, air::ast::Quant::Exists) && vars.keys().any(|y| fresh_index(y) > 0))
+    };
+    let (with, without): (Vec<Exp>, Vec<Exp>) = conjuncts(body).into_iter().partition(stays);
+    if !without.is_empty() && !with.is_empty() {
+        let all = |es: &[Exp]| es.iter().fold(mk_bool(span, true), |acc, e| mk_and(&acc, e));
+        return mk_and(&all(&without), &mk_quant(span, quant, x, typ, &all(&with)));
     }
     let binder = Arc::new(VarBinderX { name: x.clone(), a: typ.clone() });
     let bndx = BndX::Quant(Quant { quant }, Arc::new(vec![binder]), Arc::new(vec![]), None);
@@ -1020,6 +1024,37 @@ fn mk_ref(span: &Span, typ: &Typ, current: &Exp, future: &Exp) -> Exp {
     SpannedTyped::new(span, typ, ExpX::Ctor(Dt::Tuple(2), Arc::new(REFERENCE.to_string()), binders))
 }
 
+/// Whether `e1` and `e2` are constructors of different variants of a type.
+fn different_variants(e1: &Exp, e2: &Exp) -> bool {
+    match (&strip(e1).x, &strip(e2).x) {
+        (ExpX::Ctor(_, v1, _), ExpX::Ctor(_, v2, _)) => v1 != v2,
+        _ => false,
+    }
+}
+
+/// Conditions that hold wherever `fact` does, as its form shows: added to `out`.
+fn consequences(fact: &Exp, out: &mut Vec<Exp>) {
+    let mut both = |e1: Exp, e2: Exp| {
+        for e in [e1, e2] {
+            consequences(&e, out);
+            out.push(e);
+        }
+    };
+    match &strip(fact).x {
+        ExpX::Binary(BinaryOp::And, e1, e2) => both(e1.clone(), e2.clone()),
+        ExpX::If(cond, e1, e2) if is_bool_const(e2, false) => both(cond.clone(), e1.clone()),
+        ExpX::If(cond, e1, e2) if is_bool_const(e1, false) => both(mk_not(cond), e2.clone()),
+        ExpX::Unary(UnaryOp::Not, inner) => match &strip(inner).x {
+            ExpX::Binary(BinaryOp::Implies, e1, e2) => both(e1.clone(), mk_not(e2)),
+            ExpX::Binary(BinaryOp::Or, e1, e2) => both(mk_not(e1), mk_not(e2)),
+            ExpX::If(cond, e1, e2) if is_bool_const(e2, true) => both(cond.clone(), mk_not(e1)),
+            ExpX::If(cond, e1, e2) if is_bool_const(e1, true) => both(mk_not(cond), mk_not(e2)),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
 /// The two values of a mutable reference built by `mk_ref`.
 fn as_ref(e: &Exp) -> Option<(Exp, Exp)> {
     match &strip(e).x {
@@ -1281,6 +1316,10 @@ impl<'a> Engine<'a> {
             ExpX::Binary(BinaryOp::Eq, e1, e2) if matches!((self.key(e1), self.key(e2)), (Some(k1), Some(k2)) if k1 == k2) => {
                 mk_bool(&e.span, true)
             }
+            // Values of different variants are different.
+            ExpX::Binary(BinaryOp::Eq, e1, e2) if different_variants(e1, e2) => {
+                mk_bool(&e.span, false)
+            }
             // An integer literal is an `int` already.
             ExpX::Unary(UnaryOp::CastToInteger, inner)
                 if matches!(&strip(inner).x, ExpX::Const(Constant::Int(_))) =>
@@ -1320,6 +1359,73 @@ impl<'a> Engine<'a> {
             },
             _ => e.clone(),
         })
+    }
+
+    fn is_single_variant(&self, dt: &Dt) -> bool {
+        match dt {
+            Dt::Tuple(_) => true,
+            Dt::Path(_) => self.ctx.datatype_map.get(dt).is_some_and(|d| d.x.variants.len() == 1),
+        }
+    }
+
+    /// If each field of a constructor of `variant`, of type `typ`, is that same field read
+    /// from one value of that type: that value, which is then of that variant.
+    fn built_from_fields_of(
+        &self,
+        typ: &Typ,
+        variant: &Ident,
+        binders: &crate::ast::Binders<Exp>,
+    ) -> Option<Exp> {
+        if **variant == REFERENCE || binders.is_empty() {
+            return None;
+        }
+        let mut whole: Option<(Exp, String)> = None;
+        for b in binders.iter() {
+            let ExpX::UnaryOpr(UnaryOpr::Field(opr), inner) = &strip(&b.a).x else {
+                return None;
+            };
+            if opr.variant != *variant || opr.field != b.name {
+                return None;
+            }
+            // Not `(&x.0, &x.1)` for a pair `x`, which is a pair of another type.
+            if !crate::ast_util::types_equal(&inner.typ, typ) {
+                return None;
+            }
+            let key = self.key(inner)?;
+            match &whole {
+                Some((_, k)) if *k != key => return None,
+                Some(_) => {}
+                None => whole = Some((inner.clone(), key)),
+            }
+        }
+        whole.map(|(e, _)| e)
+    }
+
+    /// `e` with what says less than it seems to written as that: a struct built from all the
+    /// fields of one value is that value, and `x == Variant(x.field, ..)` says only that `x`
+    /// is of that variant.
+    fn plainly(&self, e: &Exp) -> Exp {
+        let plain = crate::sst_visitor::map_exp_visitor(e, &mut |e| match &e.x {
+            ExpX::Ctor(dt, variant, binders) if self.is_single_variant(dt) => {
+                self.built_from_fields_of(&e.typ, variant, binders).unwrap_or_else(|| e.clone())
+            }
+            ExpX::Binary(BinaryOp::Eq, e1, e2) => {
+                let of_own_fields = [(e1, e2), (e2, e1)].into_iter().find_map(|(x, value)| {
+                    let ExpX::Ctor(dt, variant, binders) = &strip(value).x else {
+                        return None;
+                    };
+                    let whole = self.built_from_fields_of(&value.typ, variant, binders)?;
+                    if self.key(&whole)? != self.key(x)? {
+                        return None;
+                    }
+                    let is = UnaryOpr::IsVariant { datatype: dt.clone(), variant: variant.clone() };
+                    Some(e.new_x(ExpX::UnaryOpr(is, x.clone())))
+                });
+                of_own_fields.unwrap_or_else(|| e.clone())
+            }
+            _ => e.clone(),
+        });
+        self.simplify(&State::default(), &plain)
     }
 
     /// The function that implements the trait function `method` for the type arguments
@@ -1732,7 +1838,11 @@ impl<'a> Engine<'a> {
     /// branches are boolean constants. `like` gives the span and type.
     fn mk_if(&self, st: &State, like: &Exp, cond: &Exp, e1: &Exp, e2: &Exp) -> Exp {
         let known = |c: &Exp| self.key(c).is_some_and(|k| st.facts.contains(&k));
-        if is_bool_const(cond, true) || known(cond) {
+        let same_variable = match (&strip(e1).x, &strip(e2).x) {
+            (ExpX::Var(x1), ExpX::Var(x2)) => x1 == x2,
+            _ => false,
+        };
+        if is_bool_const(cond, true) || known(cond) || same_variable {
             e1.clone()
         } else if is_bool_const(cond, false) || known(&mk_not(cond)) {
             e2.clone()
@@ -1762,8 +1872,15 @@ impl<'a> Engine<'a> {
     }
 
     /// `e` where `fact` holds: conditionals in `e` on `fact` or its negation are reduced, and
-    /// so are occurrences of `fact` itself.
+    /// so are occurrences of `fact` itself. Likewise for the conditions that `fact` is made
+    /// of: both `a` and `b` hold where `a && b` does.
     fn assuming(&self, fact: &Exp, e: &Exp) -> Exp {
+        let mut parts = Vec::new();
+        consequences(fact, &mut parts);
+        parts.iter().fold(self.assuming_one(fact, e), |e, part| self.assuming_one(part, &e))
+    }
+
+    fn assuming_one(&self, fact: &Exp, e: &Exp) -> Exp {
         let (Some(holds), Some(fails)) = (self.key(fact), self.key(&mk_not(fact))) else {
             return e.clone();
         };
@@ -2043,7 +2160,7 @@ impl<'a> Engine<'a> {
             let parts = conjuncts(&post);
             let mut created = Vec::new();
             let value = parts.iter().find_map(|part| {
-                let (value, whole) = self.definition_in(span, part, &bound, &mut created)?;
+                let (value, whole) = self.definition_in(span, part, &bound, &mut created, false)?;
                 (!whole).then_some(value)
             });
             let Some(value) = value else {
@@ -2057,15 +2174,28 @@ impl<'a> Engine<'a> {
             all.extend(created);
         }
         for (bound, typ) in all.iter() {
-            let uses = |e: &Exp| free_vars_exp(e).contains_key(bound);
-            if uses(&pre) {
-                pre = mk_quant(span, air::ast::Quant::Forall, bound, typ, &pre);
-            }
-            if uses(&post) {
-                post = mk_quant(span, air::ast::Quant::Exists, bound, typ, &post);
-            }
+            (pre, post) = self.quantify(span, bound, typ, pre, post);
         }
         (pre, post)
+    }
+
+    /// Where `bound` is still used, the precondition must hold for every value of it and the
+    /// postcondition holds for some value.
+    fn quantify(
+        &mut self,
+        span: &Span,
+        bound: &VarIdent,
+        typ: &Typ,
+        pre: Exp,
+        post: Exp,
+    ) -> (Exp, Exp) {
+        let (pre, _) = self.forall(span, bound, typ, pre, 0);
+        // The postcondition is read where the precondition holds.
+        let required: Vec<Exp> =
+            conjuncts(&pre).into_iter().filter(|c| !matches!(&c.x, ExpX::Bind(..))).collect();
+        let used = free_vars_exp(&post).contains_key(bound);
+        let (post, quantifiers) = self.exists(span, bound, typ, post, &required, 0);
+        (pre, if used && quantifiers == 0 { self.plainly(&post) } else { post })
     }
 
     /// Whether `e` says what the boolean variable `x` is, in all cases or in some: `x == v`,
@@ -2157,6 +2287,432 @@ impl<'a> Engine<'a> {
         let size = |e: &Exp| self.key(e).map_or(usize::MAX, |k| k.len());
         let fits = |new: &Exp, old: &Exp| size(new) <= size(old).saturating_mul(4);
         (fits(&new_pre, pre) && fits(&new_post, post)).then_some((new_pre, new_post))
+    }
+
+    /// Give back the names of the variables made by `fresh_var` after the `mark`-th one,
+    /// which are not used after all.
+    fn forget_fresh(&mut self, mark: u64) {
+        let unused: Vec<VarIdent> =
+            self.var_typs.keys().filter(|x| fresh_index(x) > mark).cloned().collect();
+        for x in unused {
+            self.used_names.remove(&*x.0);
+            self.var_typs.remove(&x);
+        }
+        self.fresh = mark;
+    }
+
+    /// If `e` uses the variable `bound` only as its view, `bound@`: a new variable of the
+    /// view's type, and `e` with that variable for the view.
+    fn with_view_variable(
+        &mut self,
+        span: &Span,
+        e: &Exp,
+        bound: &VarIdent,
+    ) -> Option<(VarIdent, Typ, Exp)> {
+        let is_view = |e: &Exp| match &e.x {
+            ExpX::Call(CallFun::Fun(fun, _), _, args) if args.len() == 1 => {
+                matches!(&strip(&args[0]).x, ExpX::Var(x) if x == bound)
+                    && crate::ast_util::fun_as_friendly_rust_name(fun) == "vstd::view::View::view"
+            }
+            _ => false,
+        };
+        let mut view_typ: Option<Typ> = None;
+        crate::sst_visitor::map_exp_visitor(e, &mut |e| {
+            if is_view(e) {
+                view_typ = Some(e.typ.clone());
+            }
+            e.clone()
+        });
+        let (view, view_exp) = self.fresh_var(span, &view_typ?);
+        let viewed = crate::sst_visitor::map_exp_visitor(e, &mut |e| {
+            if is_view(e) { view_exp.clone() } else { e.clone() }
+        });
+        (!free_vars_exp(&viewed).contains_key(bound)).then(|| (view, view_exp.typ.clone(), viewed))
+    }
+
+    /// For an enum type with few variants whose fields can be read here: each variant as a
+    /// value with new variables for its fields.
+    fn variant_values(
+        &mut self,
+        span: &Span,
+        typ: &Typ,
+    ) -> Option<Vec<(Exp, Vec<(VarIdent, Typ)>)>> {
+        if !matches!(&**typ, TypX::Datatype(Dt::Path(_), _, _)) {
+            return None;
+        }
+        let variants = self.variants_of(typ)?;
+        let fields: usize = variants.iter().map(|(_, _, fields)| fields.len()).sum();
+        if variants.len() < 2 || variants.len() > 4 || fields > 4 {
+            return None;
+        }
+        let mut values = Vec::new();
+        for (dt, variant, fields) in variants {
+            let mut vars = Vec::new();
+            let mut binders = Vec::new();
+            for (name, field_typ) in fields {
+                let (x, a) = self.fresh_var(span, &field_typ);
+                vars.push((x, a.typ.clone()));
+                binders.push(Arc::new(air::ast::BinderX { name, a }));
+            }
+            let ctor = ExpX::Ctor(dt, variant, Arc::new(binders));
+            values.push((SpannedTyped::new(span, typ, ctor), vars));
+        }
+        Some(values)
+    }
+
+    /// Whether `e` asks which variant the variable `bound` is, or reads a field of it.
+    fn inspects(e: &Exp, bound: &VarIdent) -> bool {
+        let mut found = false;
+        crate::sst_visitor::map_exp_visitor(e, &mut |e| {
+            if let ExpX::UnaryOpr(UnaryOpr::IsVariant { .. } | UnaryOpr::Field(_), inner) = &e.x {
+                found |= matches!(&strip(inner).x, ExpX::Var(x) if x == bound);
+            }
+            e.clone()
+        });
+        found
+    }
+
+    /// Whether `e` reads a field of a constructor of another variant, which says nothing.
+    fn reads_other_variant(e: &Exp) -> bool {
+        let mut found = false;
+        crate::sst_visitor::map_exp_visitor(e, &mut |e| {
+            if let ExpX::UnaryOpr(UnaryOpr::Field(opr), inner) = &e.x {
+                found |= matches!(&strip(inner).x, ExpX::Ctor(_, v, _) if *v != opr.variant);
+            }
+            e.clone()
+        });
+        found
+    }
+
+    fn size(&self, e: &Exp) -> usize {
+        self.key(e).map_or(usize::MAX, |k| k.len())
+    }
+
+    /// `pre` for every value of `bound`, of type `typ`, and how many quantifiers that took.
+    /// The quantifier is avoided where `pre` can be written without `bound`; the result is
+    /// then equivalent, or stronger where that is said below.
+    fn forall(
+        &mut self,
+        span: &Span,
+        bound: &VarIdent,
+        typ: &Typ,
+        pre: Exp,
+        depth: usize,
+    ) -> (Exp, usize) {
+        let uses = |e: &Exp| free_vars_exp(e).contains_key(bound);
+        if !uses(&pre) {
+            return (pre, 0);
+        }
+        // A conjunction holds for every value if each conjunct does.
+        let mark = self.fresh;
+        let mut without = mk_bool(span, true);
+        let mut all_written = depth < 8;
+        for clause in conjuncts(&pre) {
+            if !all_written {
+                break;
+            }
+            let clause = if uses(&clause) {
+                self.forall_clause(span, bound, typ, &clause, depth)
+            } else {
+                Some(clause)
+            };
+            match clause {
+                Some(clause) => without = mk_and(&without, &clause),
+                None => all_written = false,
+            }
+        }
+        if all_written {
+            return (without, 0);
+        }
+        self.forget_fresh(mark);
+        (mk_quant(span, air::ast::Quant::Forall, bound, typ, &pre), 1)
+    }
+
+    /// The clause `h1 ==> .. ==> needed` of a precondition for every value of `bound`,
+    /// written without `bound`; `None` if that needs a quantifier.
+    fn forall_clause(
+        &mut self,
+        span: &Span,
+        bound: &VarIdent,
+        typ: &Typ,
+        clause: &Exp,
+        depth: usize,
+    ) -> Option<Exp> {
+        let uses = |e: &Exp| free_vars_exp(e).contains_key(bound);
+        let nothing_known = State::default();
+        let mut known: Vec<Exp> = Vec::new();
+        let mut needed = clause;
+        while let ExpX::Binary(BinaryOp::Implies, h, n) = &strip(needed).x {
+            known.extend(conjuncts(h));
+            needed = n;
+        }
+        let mark = self.fresh;
+        let with = |this: &Self, value: Exp| {
+            let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), value)]);
+            this.simplify(&nothing_known, &subst_exp(&HashMap::new(), &substs, clause))
+        };
+        // What is known gives the value of `bound`, in every case: it is written as that
+        // value. The last such equation is the one from the latest step: for the final value
+        // of a reference that a callee returned, what this function did with it.
+        for h in known.iter().rev() {
+            let mut created = Vec::new();
+            let value = self.definition_in(span, h, bound, &mut created, false);
+            if let (Some((value, _)), true) = (value, created.is_empty()) {
+                return Some(with(self, value));
+            }
+            self.forget_fresh(mark);
+        }
+        // What is known gives the value of `bound` but for some of its fields: those are new
+        // variables.
+        for h in known.iter() {
+            let Some((value, created)) = self.with_field_variables(span, h, bound) else {
+                continue;
+            };
+            let mut written = with(self, value);
+            let mut quantifiers = 0;
+            for (x, x_typ) in created.iter() {
+                let (reduced, n) = self.forall(span, x, x_typ, written, depth + 1);
+                written = reduced;
+                quantifiers += n;
+            }
+            if quantifiers == 0 {
+                return Some(written);
+            }
+            self.forget_fresh(mark);
+        }
+        // What is needed does not depend on `bound`: it is needed whatever is known of
+        // `bound`. This is stronger in the corner case where no value of `bound` is as known.
+        // Not where what is known of `bound` also says something of another variable that
+        // what is needed depends on: that would be lost, and that variable left with any
+        // value.
+        let needed_vars = free_vars_exp(needed);
+        let only_of_bound = |h: &Exp| {
+            !uses(h)
+                || free_vars_exp(h)
+                    .keys()
+                    .all(|x| x == bound || self.params.contains(x) || !needed_vars.contains_key(x))
+        };
+        if !uses(needed) && known.iter().all(only_of_bound) {
+            fn without(e: &Exp, bound: &VarIdent) -> Exp {
+                match &strip(e).x {
+                    ExpX::Binary(BinaryOp::Implies, h, n) => {
+                        let kept = conjuncts(h)
+                            .iter()
+                            .filter(|c| !free_vars_exp(c).contains_key(bound))
+                            .fold(mk_bool(&e.span, true), |acc, c| mk_and(&acc, c));
+                        mk_implies(&kept, &without(n, bound))
+                    }
+                    _ => e.clone(),
+                }
+            }
+            return Some(without(clause, bound));
+        }
+        // `bound` is used only as its view: the clause for every view is at least as strong.
+        if let Some((view, view_typ, viewed)) = self.with_view_variable(span, clause, bound) {
+            if let (written, 0) = self.forall(span, &view, &view_typ, viewed, depth + 1) {
+                return Some(written);
+            }
+        }
+        self.forget_fresh(mark);
+        // An enum is one of its variants: the clause for each variant, for all its fields.
+        if Self::inspects(clause, bound) {
+            if let Some(values) = self.variant_values(span, typ) {
+                let mut all = mk_bool(span, true);
+                let mut written = true;
+                for (value, vars) in values {
+                    let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), value)]);
+                    let case = subst_exp(&HashMap::new(), &substs, clause);
+                    let mut case = self.simplify(&nothing_known, &case);
+                    for (x, x_typ) in vars.iter() {
+                        let (reduced, quantifiers) = self.forall(span, x, x_typ, case, depth + 1);
+                        case = reduced;
+                        written &= quantifiers == 0;
+                    }
+                    written &= !Self::reads_other_variant(&case);
+                    all = mk_and(&all, &case);
+                }
+                if written && self.size(&all) <= self.size(clause).saturating_mul(2) {
+                    return Some(all);
+                }
+            }
+        }
+        self.forget_fresh(mark);
+        None
+    }
+
+    /// `post` for some value of `bound`, of type `typ`, and how many quantifiers that took.
+    /// The quantifier is avoided where `post` can be written without `bound`; the result is
+    /// then equivalent, or weaker where that is said below. `required` are conditions that
+    /// the precondition makes hold wherever this postcondition is read.
+    fn exists(
+        &mut self,
+        span: &Span,
+        bound: &VarIdent,
+        typ: &Typ,
+        post: Exp,
+        required: &[Exp],
+        depth: usize,
+    ) -> (Exp, usize) {
+        let uses = |e: &Exp| free_vars_exp(e).contains_key(bound);
+        if !uses(&post) {
+            return (post, 0);
+        }
+        let quantified =
+            |post: &Exp| (mk_quant(span, air::ast::Quant::Exists, bound, typ, post), 1);
+        if depth >= 8 {
+            return quantified(&post);
+        }
+        let nothing_known = State::default();
+        let parts = conjuncts(&post);
+        // `post` gives the value of `bound`, or says that the result is `bound`.
+        let value = self.named(&parts, bound).or_else(|| {
+            parts.iter().enumerate().rev().find_map(|(i, p)| Some((i, as_definition_of(p, bound)?)))
+        });
+        if let Some((i, value)) = value {
+            return (self.with_value(span, &parts, i, bound, value), 0);
+        }
+        // `post` says that a value without `bound` in it, such as the result or a final
+        // value, holds `bound` in a field: `bound` is written as that field.
+        let mark = self.fresh;
+        let mut in_some_cases = false;
+        for part in parts.iter() {
+            let mut created = Vec::new();
+            let value = self.definition_in(span, part, bound, &mut created, true);
+            if let (Some((value, _)), true) = (&value, created.is_empty()) {
+                return (self.with_value(span, &parts, usize::MAX, bound, value.clone()), 0);
+            }
+            in_some_cases |= value.is_some();
+            self.forget_fresh(mark);
+        }
+        // `post` gives the value of `bound` but for some of its fields: those are new
+        // variables.
+        for part in parts.iter() {
+            let Some((value, created)) = self.with_field_variables(span, part, bound) else {
+                continue;
+            };
+            let mut written = self.with_value(span, &parts, usize::MAX, bound, value);
+            let mut quantifiers = 0;
+            for (x, x_typ) in created.iter() {
+                let (reduced, n) = self.exists(span, x, x_typ, written, required, depth + 1);
+                written = reduced;
+                quantifiers += n;
+            }
+            if quantifiers == 0 {
+                return (written, 0);
+            }
+            self.forget_fresh(mark);
+        }
+        // What `post` says of `bound` relates it to the function's inputs only: leaving that
+        // out is weaker, and loses nothing about the result or a final value.
+        let about_inputs = |e: &Exp| {
+            let mut later = false;
+            crate::sst_visitor::map_exp_visitor(e, &mut |e| {
+                later |= matches!(&e.x, ExpX::Unary(UnaryOp::MutRefFuture(_), _));
+                e.clone()
+            });
+            !later && free_vars_exp(e).keys().all(|x| x == bound || self.params.contains(x))
+        };
+        if parts.iter().all(|p| !uses(p) || about_inputs(p)) {
+            let rest = parts
+                .iter()
+                .filter(|p| !uses(p))
+                .fold(mk_bool(span, true), |acc, p| mk_and(&acc, p));
+            return (rest, 0);
+        }
+        // `bound` is used only as its view: `post` for some view is at most as strong.
+        if let Some((view, view_typ, viewed)) = self.with_view_variable(span, &post, bound) {
+            if let (written, 0) = self.exists(span, &view, &view_typ, viewed, required, depth + 1) {
+                return (written, 0);
+            }
+        }
+        self.forget_fresh(mark);
+        // An enum is one of its variants: `post` for one of the variants, for some fields.
+        let values =
+            if Self::inspects(&post, bound) { self.variant_values(span, typ) } else { None };
+        if let Some(values) = values {
+            let mut cases: Vec<Exp> = Vec::new();
+            let mut written = true;
+            for (value, vars) in values {
+                let substs: HashMap<VarIdent, Exp> = HashMap::from([(bound.clone(), value)]);
+                let mut case = parts.iter().fold(mk_bool(span, true), |acc, part| {
+                    let part = subst_exp(&HashMap::new(), &substs, part);
+                    mk_and(&acc, &self.simplify(&nothing_known, &part))
+                });
+                for fact in required.iter() {
+                    case = self.assuming(fact, &case);
+                }
+                for (x, x_typ) in vars.iter() {
+                    let (reduced, n) = self.exists(span, x, x_typ, case, required, depth + 1);
+                    case = reduced;
+                    written &= n == 0;
+                }
+                for fact in required.iter() {
+                    case = self.assuming(fact, &case);
+                }
+                written &= !Self::reads_other_variant(&case);
+                if !is_bool_const(&case, false) {
+                    cases.push(case);
+                }
+            }
+            let either = self.one_of(span, cases);
+            if written && self.size(&either) <= self.size(&post).saturating_mul(2) {
+                return (either, 0);
+            }
+        }
+        self.forget_fresh(mark);
+        // `post` gives the value of `bound`, or a field that holds it, in some cases. In the
+        // other cases `bound` is a new variable.
+        if in_some_cases {
+            let mut created = Vec::new();
+            let value = parts
+                .iter()
+                .find_map(|part| self.definition_in(span, part, bound, &mut created, true))
+                .expect("a value in some cases");
+            let mut written = self.with_value(span, &parts, usize::MAX, bound, value.0);
+            let mut quantifiers = 0;
+            for (x, x_typ) in created {
+                let (reduced, n) = self.exists(span, &x, &x_typ, written, required, depth + 1);
+                written = reduced;
+                quantifiers += n;
+            }
+            if quantifiers == 0 {
+                return (written, 0);
+            }
+            self.forget_fresh(mark);
+        }
+        quantified(&post)
+    }
+
+    /// That one of `cases` holds. Two cases that differ on a condition are written as a
+    /// conditional on it.
+    fn one_of(&self, span: &Span, cases: Vec<Exp>) -> Exp {
+        if let [case1, case2] = &cases[..] {
+            let (parts1, parts2) = (conjuncts(case1), conjuncts(case2));
+            let all = |parts: &[Exp], except: usize| {
+                parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != except)
+                    .fold(mk_bool(span, true), |acc, (_, p)| mk_and(&acc, p))
+            };
+            for (i, c1) in parts1.iter().enumerate() {
+                let Some(not_c1) = self.key(&mk_not(c1)) else {
+                    continue;
+                };
+                let Some(j) = parts2.iter().position(|c2| self.key(c2).as_ref() == Some(&not_c1))
+                else {
+                    continue;
+                };
+                let (rest1, rest2) = (all(&parts1, i), all(&parts2, j));
+                // The condition is the one that is not a negation.
+                return if matches!(&strip(c1).x, ExpX::Unary(UnaryOp::Not, _)) {
+                    self.merge_posts(&parts2[j], &rest2, &rest1)
+                } else {
+                    self.merge_posts(c1, &rest1, &rest2)
+                };
+            }
+        }
+        cases.iter().fold(mk_bool(span, false), |acc, case| mk_or(&acc, case))
     }
 
     fn is_ret(&self, e: &Exp) -> bool {
@@ -2608,52 +3164,121 @@ impl<'a> Engine<'a> {
 
     /// If `e` determines the variable `x`, wholly or in some cases: its value. A case that
     /// `e` leaves open is a new variable in the value. Also whether `e` says nothing else.
+    /// With `held`, `e` also determines `x` where it says that a value without `x` in it is a
+    /// struct or enum variant with `x` in a field: `x` is then that field of the value.
     fn definition_in(
         &mut self,
         span: &Span,
         e: &Exp,
         x: &VarIdent,
         created: &mut Vec<(VarIdent, Typ)>,
+        held: bool,
     ) -> Option<(Exp, bool)> {
         let is_x = |e: &Exp| matches!(&strip(e).x, ExpX::Var(y) if y == x);
         let uses = |e: &Exp| free_vars_exp(e).contains_key(x);
         match &strip(e).x {
-            ExpX::Binary(BinaryOp::Eq, _, _) => as_definition_of(e, x).map(|value| (value, true)),
+            ExpX::Binary(BinaryOp::Eq, _, _) => {
+                if let Some(value) = as_definition_of(e, x) {
+                    return Some((value, true));
+                }
+                let ExpX::Binary(BinaryOp::Eq, e1, e2) = &strip(e).x else {
+                    return None;
+                };
+                let (target, value) = if !uses(e1) { (e1, e2) } else { (e2, e1) };
+                if !held || uses(target) {
+                    return None;
+                }
+                self.held_in(span, target, value, x, created).map(|value| (value, false))
+            }
             ExpX::Var(_) if is_x(e) => Some((mk_bool(span, true), true)),
             ExpX::Unary(UnaryOp::Not, inner) if is_x(inner) => Some((mk_bool(span, false), true)),
             ExpX::Binary(BinaryOp::And, e1, e2) => {
-                let found = match self.definition_in(span, e1, x, created) {
+                let found = match self.definition_in(span, e1, x, created, held) {
                     Some(found) => Some(found),
-                    None => self.definition_in(span, e2, x, created),
+                    None => self.definition_in(span, e2, x, created, held),
                 };
                 found.map(|(value, _)| (value, false))
             }
             ExpX::If(cond, e1, e2) if !uses(cond) => {
-                let value1 = self.definition_in(span, e1, x, created).map(|(value, _)| value);
-                let value2 = self.definition_in(span, e2, x, created).map(|(value, _)| value);
-                let (value1, value2) = match (value1, value2) {
-                    (None, None) => return None,
-                    (Some(value1), Some(value2)) => (value1, value2),
-                    (Some(value), None) => {
-                        let (bound, other) = self.fresh_var(span, &value.typ);
-                        created.push((bound, other.typ.clone()));
-                        (value, other)
-                    }
-                    (None, Some(value)) => {
-                        let (bound, other) = self.fresh_var(span, &value.typ);
-                        created.push((bound, other.typ.clone()));
-                        (other, value)
-                    }
-                };
-                let x = ExpX::If(cond.clone(), value1.clone(), value2);
-                Some((SpannedTyped::new(span, &value1.typ, x), false))
+                let value1 = self.definition_in(span, e1, x, created, held).map(|(value, _)| value);
+                let value2 = self.definition_in(span, e2, x, created, held).map(|(value, _)| value);
+                Some((self.either_value(span, cond, value1, value2, created)?, false))
             }
             ExpX::Binary(BinaryOp::Implies, cond, e1) if !uses(cond) => {
-                let (value, _) = self.definition_in(span, e1, x, created)?;
+                let (value, _) = self.definition_in(span, e1, x, created, held)?;
                 let (bound, other) = self.fresh_var(span, &value.typ);
                 created.push((bound, other.typ.clone()));
                 let x = ExpX::If(cond.clone(), value.clone(), other);
                 Some((SpannedTyped::new(span, &value.typ, x), false))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value that is `value1` where `cond` holds and `value2` where it does not. One that
+    /// is not known is a new variable, added to `created`. `None` if neither is known.
+    fn either_value(
+        &mut self,
+        span: &Span,
+        cond: &Exp,
+        value1: Option<Exp>,
+        value2: Option<Exp>,
+        created: &mut Vec<(VarIdent, Typ)>,
+    ) -> Option<Exp> {
+        let (value1, value2) = match (value1, value2) {
+            (None, None) => return None,
+            (Some(value1), Some(value2)) => {
+                if matches!((self.key(&value1), self.key(&value2)), (Some(k1), Some(k2)) if k1 == k2)
+                {
+                    return Some(value1);
+                }
+                (value1, value2)
+            }
+            (Some(value), None) => {
+                let (bound, other) = self.fresh_var(span, &value.typ);
+                created.push((bound, other.typ.clone()));
+                (value, other)
+            }
+            (None, Some(value)) => {
+                let (bound, other) = self.fresh_var(span, &value.typ);
+                created.push((bound, other.typ.clone()));
+                (other, value)
+            }
+        };
+        let x = ExpX::If(cond.clone(), value1.clone(), value2);
+        Some(SpannedTyped::new(span, &value1.typ, x))
+    }
+
+    /// If `value`, which `target` is equal to, is the variable `x` or a constructor with `x`
+    /// in a field, in all cases or in some: `x` as `target` or that field of it.
+    fn held_in(
+        &mut self,
+        span: &Span,
+        target: &Exp,
+        value: &Exp,
+        x: &VarIdent,
+        created: &mut Vec<(VarIdent, Typ)>,
+    ) -> Option<Exp> {
+        match &strip(value).x {
+            ExpX::Var(y) if y == x => Some(target.clone()),
+            ExpX::Ctor(dt, variant, binders) if **variant != REFERENCE => {
+                binders.iter().filter(|b| free_vars_exp(&b.a).contains_key(x)).find_map(|b| {
+                    let opr = crate::ast::FieldOpr {
+                        datatype: dt.clone(),
+                        variant: variant.clone(),
+                        field: b.name.clone(),
+                        get_variant: false,
+                        check: crate::ast::VariantCheck::None,
+                    };
+                    let read = ExpX::UnaryOpr(UnaryOpr::Field(opr), target.clone());
+                    let read = SpannedTyped::new(&target.span, &b.a.typ, read);
+                    self.held_in(span, &read, &b.a, x, created)
+                })
+            }
+            ExpX::If(cond, e1, e2) if !free_vars_exp(cond).contains_key(x) => {
+                let value1 = self.held_in(span, target, e1, x, created);
+                let value2 = self.held_in(span, target, e2, x, created);
+                self.either_value(span, cond, value1, value2, created)
             }
             _ => None,
         }
@@ -2682,29 +3307,69 @@ impl<'a> Engine<'a> {
         if !matches!(&strip(value).x, ExpX::Ctor(Dt::Path(_), _, _)) {
             return None;
         }
-        // field name -> the variable that stands for that field of `x`
-        let mut fields: Vec<(Ident, Exp)> = Vec::new();
-        let mut created: Vec<(VarIdent, Typ)> = Vec::new();
-        let value = crate::sst_visitor::map_exp_visitor(value, &mut |e| match &e.x {
-            ExpX::UnaryOpr(UnaryOpr::Field(opr), inner) if is_x(inner) => {
-                if let Some((_, var)) = fields.iter().find(|(f, _)| *f == opr.field) {
-                    return var.clone();
-                }
-                let (bound, bound_exp) = self.fresh_var(span, &e.typ);
-                created.push((bound, bound_exp.typ.clone()));
-                fields.push((opr.field.clone(), bound_exp.clone()));
-                bound_exp
-            }
-            _ => e.clone(),
-        });
-        if created.is_empty() || free_vars_exp(&value).contains_key(x) {
-            return None;
-        }
+        let (value, created) = self.with_field_variables(span, e, x)?;
         for (bound, _) in created.iter() {
             st.pending.insert(bound.clone());
         }
         self.undetermined_fields.entry(x.clone()).or_default().extend(created);
         Some(value)
+    }
+
+    /// If `e` is `x == value` where `value` reads `x` itself only as a field `x.field`, or as
+    /// an element `x[i]` of a sequence: `value` with a new variable for each such field or
+    /// element, and those variables.
+    fn with_field_variables(
+        &mut self,
+        span: &Span,
+        e: &Exp,
+        x: &VarIdent,
+    ) -> Option<(Exp, Vec<(VarIdent, Typ)>)> {
+        let ExpX::Binary(BinaryOp::Eq, e1, e2) = &strip(e).x else {
+            return None;
+        };
+        let is_x = |e: &Exp| matches!(&strip(e).x, ExpX::Var(y) if y == x);
+        let value = if is_x(e1) {
+            e2
+        } else if is_x(e2) {
+            e1
+        } else {
+            return None;
+        };
+        let mark = self.fresh;
+        // field name, or printed index -> the variable that stands for that part of `x`
+        let mut parts: Vec<(String, Exp)> = Vec::new();
+        let mut created: Vec<(VarIdent, Typ)> = Vec::new();
+        let value = crate::sst_visitor::map_exp_visitor(value, &mut |e| {
+            let part = match &e.x {
+                ExpX::UnaryOpr(UnaryOpr::Field(opr), inner) if is_x(inner) => {
+                    Some(format!(".{}", opr.field))
+                }
+                ExpX::Call(CallFun::Fun(fun, _), _, args)
+                    if args.len() == 2
+                        && is_x(&args[0])
+                        && crate::ast_util::fun_as_friendly_rust_name(fun)
+                            == "vstd::seq::Seq::index" =>
+                {
+                    self.key(&args[1]).map(|index| format!("[{}]", index))
+                }
+                _ => None,
+            };
+            let Some(part) = part else {
+                return e.clone();
+            };
+            if let Some((_, var)) = parts.iter().find(|(p, _)| *p == part) {
+                return var.clone();
+            }
+            let (bound, bound_exp) = self.fresh_var(span, &e.typ);
+            created.push((bound, bound_exp.typ.clone()));
+            parts.push((part, bound_exp.clone()));
+            bound_exp
+        });
+        if created.is_empty() || free_vars_exp(&value).contains_key(x) {
+            self.forget_fresh(mark);
+            return None;
+        }
+        Some((value, created))
     }
 
     /// The final value that `x` stood for is `value`.
@@ -2840,6 +3505,7 @@ impl<'a> Engine<'a> {
                         let mut ended = Vec::new();
                         self.resolutions(&st, &typ, &value, &cond, &mut ended)?;
                         let mut post_here = mk_bool(&stm.span, true);
+                        let mut pre_here = mk_bool(&stm.span, true);
                         let mut defined: HashMap<VarIdent, Exp> = HashMap::new();
                         for (cond, future, current) in ended {
                             let now = |e: &Exp| subst_exp(&HashMap::new(), &defined, e);
@@ -2861,6 +3527,7 @@ impl<'a> Engine<'a> {
                                     let fact =
                                         mk_binary(&stm.span, BinaryOp::Eq, &future, &current);
                                     post_here = mk_and(&post_here, &fact);
+                                    pre_here = mk_and(&pre_here, &fact);
                                 }
                                 ExpX::Var(x) if !st.pending.contains(x) => {}
                                 // A parameter's, or one known only in some cases: this is
@@ -2873,7 +3540,7 @@ impl<'a> Engine<'a> {
                             }
                         }
                         let (pre, post) = self.run(work, st)?;
-                        return Ok((pre, mk_and(&post_here, &post)));
+                        return Ok((mk_implies(&pre_here, &pre), mk_and(&post_here, &post)));
                     }
                     let e = self.eval(&st, e)?;
                     return self.assumption(work, st, &e);
@@ -3282,7 +3949,8 @@ impl<'a> Engine<'a> {
                 names.sort_by_key(|x| std::cmp::Reverse(fresh_index(x)));
                 let mut created = Vec::new();
                 let mut pending = names.iter().find_map(|x| {
-                    let (value, whole) = self.definition_in(span, &instance, x, &mut created)?;
+                    let (value, whole) =
+                        self.definition_in(span, &instance, x, &mut created, false)?;
                     Some((x.clone(), value, whole))
                 });
                 // `*final(x) == Struct { f: final(x).f, g: e }` gives the final value too,
@@ -3366,18 +4034,7 @@ impl<'a> Engine<'a> {
                 };
                 // Where the result is used, the precondition must hold for every such
                 // value and the postcondition holds for some such value.
-                let uses = |e: &Exp| free_vars_exp(e).contains_key(&bound);
-                let pre = if uses(&pre) {
-                    mk_quant(span, air::ast::Quant::Forall, &bound, &typ, &pre)
-                } else {
-                    pre
-                };
-                let post = if uses(&post) {
-                    mk_quant(span, air::ast::Quant::Exists, &bound, &typ, &post)
-                } else {
-                    post
-                };
-                (pre, post)
+                self.quantify(span, &bound, &typ, pre, post)
             }
         };
         let (pre, post) = (mk_and(&pre_here, &pre), mk_and(&determined, &post));

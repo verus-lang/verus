@@ -408,7 +408,7 @@ fn callee_quantifier_renamed() {
         fn pick_r1(a: u8) -> (r: u8)
             ensures forall|r1: u8| related(r1, a, r),
         { a }
-        fn calls_pick_r1(a: u8) -> (u8, u8) { (pick_r1(a), 0) }
+        fn calls_pick_r1(a: u8) -> bool { pick_r1(a) == 0 }
     };
     let fs = infer("callee_quantifier_renamed", &code);
     // The callee's bound variable k is printed as k_1 because the caller's parameter k is
@@ -419,7 +419,7 @@ fn callee_quantifier_renamed() {
     let c = get(&fs, "calls_pick_r1");
     assert_eq!(
         strs(&c.ensures),
-        ["exists|r1: u8| (forall|r1_1: u8| crate::related(r1_1, a, r1)) && ret == (r1, 0)"]
+        ["exists|r1: u8| (forall|r1_1: u8| crate::related(r1_1, a, r1)) && ret == (r1 == 0)"]
     );
 }
 
@@ -431,14 +431,14 @@ fn callee_existential() {
         fn pick(a: u8) -> (r: u8)
             ensures exists|k: u8| related(k, a, r),
         { assert(related(a, a, a)); a }
-        fn calls_pick(a: u8) -> (u8, u8) { (pick(a), 0) }
+        fn calls_pick(a: u8) -> bool { pick(a) == 0 }
     };
     let fs = infer_and_round_trip("callee_existential", &code);
     // What the callee's postcondition says exists is one more variable of the caller's
     // quantifier, r1, next to the one for the callee's result, r2.
     assert_eq!(
         strs(&get(&fs, "calls_pick").ensures),
-        ["exists|r1: u8, r2: u8| crate::related(r1, a, r2) && ret == (r2, 0)"]
+        ["exists|r1: u8, r2: u8| crate::related(r1, a, r2) && ret == (r2 == 0)"]
     );
 }
 
@@ -448,6 +448,9 @@ fn quantified_result_types() {
         use vstd::prelude::*;
         use core::num::NonZeroU32;
         struct Point { x: u8 }
+        pub uninterp spec fn seen<T>(t: T) -> bool;
+        #[verifier::external_body]
+        fn see<T>(t: T) -> (r: bool) ensures r == seen(t) { true }
         fn point(a: u8) -> (r: Point) ensures r.x <= a { Point { x: a } }
         fn pair(a: u8) -> (r: (u8, bool)) ensures r.0 <= a { (a, true) }
         fn array(a: u8) -> (r: [u8; 2]) ensures r[0] <= a { [a, a] }
@@ -455,16 +458,17 @@ fn quantified_result_types() {
         fn text(s: &str) -> (r: &str) ensures r@.len() <= s@.len() { s }
         fn nonzero(n: NonZeroU32) -> (r: NonZeroU32) ensures r@ <= n@ { n }
         fn vector(v: Vec<u8>) -> (r: Vec<u8>) ensures r@.len() <= v@.len() { v }
-        fn calls_point(a: u8) -> (Point, u8) { (point(a), 0) }
-        fn calls_pair(a: u8) -> ((u8, bool), u8) { (pair(a), 0) }
-        fn calls_array(a: u8) -> ([u8; 2], u8) { (array(a), 0) }
-        fn calls_slice(v: &[u8]) -> (&[u8], u8) { (slice(v), 0) }
-        fn calls_text(s: &str) -> (&str, u8) { (text(s), 0) }
-        fn calls_nonzero(n: NonZeroU32) -> (NonZeroU32, u8) { (nonzero(n), 0) }
-        fn calls_vector(v: Vec<u8>) -> (Vec<u8>, u8) { (vector(v), 0) }
+        fn calls_point(a: u8) -> bool { see(point(a)) }
+        fn calls_pair(a: u8) -> bool { see(pair(a)) }
+        fn calls_array(a: u8) -> bool { see(array(a)) }
+        fn calls_slice(v: &[u8]) -> bool { see(slice(v)) }
+        fn calls_text(s: &str) -> bool { see(text(s)) }
+        fn calls_nonzero(n: NonZeroU32) -> bool { see(nonzero(n)) }
+        fn calls_vector(v: Vec<u8>) -> bool { see(vector(v)) }
     };
-    // The results are returned inside a pair, so that each stays a quantified variable.
-    // Verus finds triggers for these quantifiers, so the pasted source verifies.
+    // Each result is passed on to `see`, whose specification does not say what it is, so
+    // that it stays a quantified variable. Verus finds triggers for these quantifiers, so
+    // the pasted source verifies.
     let fs = infer_and_round_trip("quantified_result_types", &code);
     for (function, typ) in [
         ("calls_point", "crate::Point"),
@@ -480,6 +484,143 @@ fn quantified_result_types() {
         let ensures = &get(&fs, function).ensures;
         assert!(ensures[0].starts_with(&format!("exists|r1: {}| ", typ)), "{}", ensures[0]);
     }
+}
+
+#[test]
+fn callee_result_known_by_its_view() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn copy(v: &Vec<u8>) -> Vec<u8> { vstd::slice::slice_to_vec(v.as_slice()) }
+        fn first_of_copy(v: &Vec<u8>) -> u8 {
+            let w = vstd::slice::slice_to_vec(v.as_slice());
+            w[0]
+        }
+        fn len_of_copy(v: &Vec<u8>) -> usize {
+            let w = vstd::slice::slice_to_vec(v.as_slice());
+            w.len()
+        }
+    };
+    let fs = infer_and_round_trip("callee_result_known_by_its_view", &code);
+    // vstd gives the slice and the copy by their views only: `r@ == v@`. A result that is
+    // used only as its view is written as that view, so nothing is quantified.
+    let copy = get(&fs, "copy");
+    assert_eq!(strs(&copy.ensures), ["ret@ == v@"]);
+    let first = get(&fs, "first_of_copy");
+    assert_eq!(strs(&first.requires), ["0 < v@.len()"]);
+    assert_eq!(first.returns.as_deref(), Some("v@[0]"));
+    // The length of a vector is not written through its view, so here the copy stays a
+    // quantified variable.
+    assert_eq!(
+        strs(&get(&fs, "len_of_copy").ensures),
+        ["exists|r2: Vec<u8>| r2@ == v@ && ret == vstd::std_specs::vec::spec_vec_len(&r2)"]
+    );
+}
+
+#[test]
+fn callee_result_held_in_a_value() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Holder { items: Vec<u8>, n: u8 }
+        fn vector(n: u8) -> (r: Vec<u8>) ensures r@.len() <= n { Vec::new() }
+        fn holder(n: u8) -> Holder { Holder { items: vector(n), n } }
+        fn maybe_holder(n: u8) -> Option<Holder> {
+            if n > 0 { Some(Holder { items: vector(n), n }) } else { None }
+        }
+        fn bump(h: &mut Holder, c: bool)
+            ensures
+                *final(h) == (if c { Holder { items: final(h).items, n: 1 } }
+                    else { Holder { items: final(h).items, n: 2 } }),
+                final(h).items@ == old(h).items@.push(0),
+        { h.items.push(0); if c { h.n = 1; } else { h.n = 2; } }
+        fn bump_and_reset(h: &mut Holder, c: bool) -> u8 { bump(h, c); h.n = 0; h.items[0] }
+    };
+    let fs = infer_and_round_trip("callee_result_held_in_a_value", &code);
+    // `vector` does not say which vector it returns. The function's result holds that
+    // vector in a field, so it is written as that field of the result.
+    assert_eq!(
+        strs(&get(&fs, "holder").ensures),
+        ["ret.items@.len() <= n", "ret == (crate::Holder { items: ret.items, n: n })"]
+    );
+    // Likewise where the result holds it in one case only, inside an enum variant.
+    assert_eq!(
+        strs(&get(&fs, "maybe_holder").ensures),
+        ["if n > 0 { ret->Some_0.items@.len() <= n && ret == \
+          Some::<crate::Holder>((crate::Holder { items: ret->Some_0.items, n: n })) } else { ret \
+          == None::<crate::Holder> }"]
+    );
+    // `bump` gives the value it leaves in `h` but for the field `items`, of which it gives
+    // the view. That value is not the final one here, so it has no name; it is written
+    // out, and its field `items`, of which only the view is used, as that view.
+    let b = get(&fs, "bump_and_reset");
+    assert_eq!(strs(&b.requires), ["0 < h.items@.push(0u8).len()"]);
+    assert_eq!(
+        strs(&b.ensures),
+        [
+            "final(h).items@ == old(h).items@.push(0u8)",
+            "*final(h) == (crate::Holder { items: final(h).items, n: 0 })"
+        ]
+    );
+    assert_eq!(b.returns.as_deref(), Some("final(h).items@[0]"));
+}
+
+#[test]
+fn callee_result_of_enum_type() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        use core::num::NonZeroU32;
+        struct Node { max: Option<u8>, pair: Option<Box<(u8, u16)>> }
+        struct Generation(NonZeroU32);
+        fn get_max(n: &Node) -> &u8 { n.max.as_ref().unwrap() }
+        fn first(n: &Node) -> Option<&u8> {
+            match n.pair.as_ref() { Some(p) => Some(&p.0), None => None }
+        }
+        fn generation(g: u32) -> Option<Generation> {
+            match NonZeroU32::new(g) { Some(v) => Some(Generation(v)), None => None }
+        }
+    };
+    let fs = infer_and_round_trip("callee_result_of_enum_type", &code);
+    // vstd gives the result of `as_ref` by cases: `(r is Some) == (o is Some)` and
+    // `r is Some ==> o->Some_0 == r->Some_0`. The result is `None` or `Some(x)`; taken one
+    // at a time, the first is excluded by the precondition and the second gives `x`.
+    let m = get(&fs, "get_max");
+    assert_eq!(strs(&m.requires), ["n.max is Some"]);
+    assert_eq!(m.returns.as_deref(), Some("&n.max->Some_0"));
+    // Where both cases are possible, they are the branches of a conditional.
+    assert_eq!(
+        get(&fs, "first").returns.as_deref(),
+        Some("if n.pair is Some { Some::<&u8>(&n.pair->Some_0.0) } else { None::<&u8> }")
+    );
+    // `NonZero::new` gives its `Some(x)` by the view of `x`. The function's result holds
+    // `x`, so `x` is written as that part of the result.
+    assert_eq!(
+        strs(&get(&fs, "generation").ensures),
+        ["if <u32 as vstd::std_specs::nonzero::ZeroablePrimitiveSpec>::is_zero(g) { ret == \
+          None::<crate::Generation> } else { ret->Some_0.0@ == g && ret is Some }"]
+    );
+}
+
+#[test]
+fn callee_result_that_nothing_depends_on() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn bounded(a: u8) -> (r: u8)
+            ensures r <= a,
+        { a / 2 }
+        fn ignores_result(a: u8, b: u8) -> u8 { let _x = bounded(a); b + 1 }
+        fn take(o: Option<u8>) -> u8 { let mut o = o; o.take().unwrap() }
+    };
+    let fs = infer_and_round_trip("callee_result_that_nothing_depends_on", &code);
+    // What is required after the call does not depend on the call's result, so it is
+    // required whatever the callee says of that result.
+    let i = get(&fs, "ignores_result");
+    assert_eq!(strs(&i.requires), ["b + 1 <= u8::MAX"]);
+    assert_eq!(i.returns.as_deref(), Some("(b + 1) as u8"));
+    // `take` leaves `None` in the local `o`, which the function's result and the final
+    // values of its parameters do not depend on: the postcondition does not mention it.
+    let t = get(&fs, "take");
+    assert_eq!(strs(&t.requires), ["o is Some"]);
+    assert!(t.ensures.is_empty());
+    assert_eq!(t.returns.as_deref(), Some("o->Some_0"));
 }
 
 #[test]
@@ -798,15 +939,19 @@ fn generic_result_types() {
         use alloc::rc::Rc;
         struct Point { x: u8 }
         pub open spec fn allowed<T>(t: T) -> bool { true }
+        pub uninterp spec fn seen<T>(t: T) -> bool;
+        #[verifier::external_body]
+        fn see<T>(t: T) -> (r: bool) ensures r == seen(t) { true }
         fn any<T>(a: T) -> (r: T) ensures allowed(r) { a }
         fn any_item<I: Iterator>(x: I::Item) -> (r: I::Item) ensures allowed(r) { x }
         fn boxed(a: u8) -> (r: Box<Point>) ensures r.x <= a { Box::new(Point { x: a }) }
         fn shared(a: u8) -> (r: Rc<Point>) ensures r.x <= a { Rc::new(Point { x: a }) }
-        fn calls_any<T>(a: T) -> (T, u8) { (any(a), 0) }
-        fn calls_any_item<I: Iterator>(x: I::Item) -> (I::Item, u8) { (any_item::<I>(x), 0) }
-        fn calls_boxed(a: u8) -> (Box<Point>, u8) { (boxed(a), 0) }
-        fn calls_shared(a: u8) -> (Rc<Point>, u8) { (shared(a), 0) }
+        fn calls_any<T>(a: T) -> bool { see(any(a)) }
+        fn calls_any_item<I: Iterator>(x: I::Item) -> bool { see(any_item::<I>(x)) }
+        fn calls_boxed(a: u8) -> bool { see(boxed(a)) }
+        fn calls_shared(a: u8) -> bool { see(shared(a)) }
     };
+    // As in `quantified_result_types`, each result stays a quantified variable.
     let fs = infer_and_round_trip("generic_result_types", &code);
     for (function, typ) in [
         ("calls_any", "T"),
@@ -1663,6 +1808,33 @@ fn vec_element_assignment() {
 }
 
 #[test]
+fn vec_element_assignments_in_sequence() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        fn set_two(v: &mut Vec<u8>, i: usize, j: usize) { v[i] = 0; v[j] = 1; }
+    };
+    // The second index must be within the vector that the first assignment leaves, which is
+    // known by then: the element written is the value assigned.
+    let fs = infer_and_round_trip("vec_element_assignments_in_sequence", &code);
+    let set_two = get(&fs, "set_two");
+    assert_eq!(
+        strs(&set_two.requires),
+        [
+            "i < v@.len()",
+            "0 == v@.update(i as int, 0u8)[i as int] ==> j < v@.update(i as int, 0u8).len()"
+        ]
+    );
+    assert_eq!(
+        strs(&set_two.ensures),
+        [
+            "0 == old(v)@.update(i as int, 0u8)[i as int]",
+            "final(v)@ == old(v)@.update(i as int, 0u8).update(j as int, 1u8)",
+            "1 == final(v)@[j as int]"
+        ]
+    );
+}
+
+#[test]
 fn mut_ref_local_reassigned() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -1798,6 +1970,37 @@ fn mut_ref_in_callee_result() {
     assert_eq!(
         strs(&get(&fs, "unwrapped").ensures),
         ["*final(s) == (crate::Slab { n: *final(ret), m: old(s).m })", "*ret == old(s).n"]
+    );
+}
+
+#[test]
+fn mut_ref_in_callee_result_by_nested_cases() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Slab { n: u8, m: u8 }
+        fn get(s: &mut Slab, a: bool, b: bool) -> (r: Option<&mut u8>)
+            ensures
+                if a {
+                    if b {
+                        r is Some && *r->Some_0 == old(s).n
+                            && *final(s) == (Slab { n: *final(r->Some_0), m: old(s).m })
+                    } else { r is None && *final(s) == *old(s) }
+                } else { r is None && *final(s) == *old(s) },
+        { if a { if b { Some(&mut s.n) } else { None } } else { None } }
+        fn pass_on(s: &mut Slab, a: bool, b: bool) -> Option<&mut u8> { get(s, a, b) }
+    };
+    let fs = infer_and_round_trip("mut_ref_in_callee_result_by_nested_cases", &code);
+    // The callee says what the reference points to only where both `a` and `b` hold. The
+    // result is `Some` only there too, so what it points to elsewhere is not asked for,
+    // and nothing is quantified.
+    assert_eq!(
+        strs(&get(&fs, "pass_on").ensures),
+        [
+            "*final(s) == (if a { if b { (crate::Slab { n: *final(ret->Some_0), m: old(s).m }) } \
+             else { *old(s) } } else { *old(s) })",
+            "if if a { !b } else { true } { ret is None } else { ret is Some && *ret->Some_0 == \
+             old(s).n }"
+        ]
     );
 }
 
