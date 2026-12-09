@@ -1332,6 +1332,32 @@ impl<'tcx> rustc_middle::ty::TypeFolder<TyCtxt<'tcx>> for MapClosureTypes<'tcx> 
     }
 }
 
+fn with_input_runs_no_exec_code<'tcx>(bctx: &BodyCtxt<'tcx>, e: &'tcx Expr<'tcx>) -> bool {
+    // An overloaded deref, also one that rustc inserts, calls a `Deref` impl
+    let builtin_adjustments = bctx.types.expr_adjustments(e).iter().all(|a| {
+        matches!(
+            a.kind,
+            Adjust::Deref(DerefAdjustKind::Builtin) | Adjust::Borrow(_) | Adjust::Pointer(_)
+        )
+    });
+    builtin_adjustments
+        && match &e.kind {
+            ExprKind::Path(_) => true,
+            ExprKind::Field(base, _)
+            | ExprKind::AddrOf(_, _, base)
+            | ExprKind::Unary(UnOp::Deref, base) => {
+                !bctx.types.is_method_call(e) && with_input_runs_no_exec_code(bctx, base)
+            }
+            ExprKind::Tup(elems) => elems.iter().all(|e| with_input_runs_no_exec_code(bctx, e)),
+            // `Ghost(..)` and `Tracked(..)`, whose argument VIR checks as ghost code
+            ExprKind::Call(_, [_]) => {
+                get_ghost_block_opt(bctx.ctxt.tcx.hir_attrs(e.hir_id))
+                    == Some(GhostBlockAttr::Wrapper)
+            }
+            _ => false,
+        }
+}
+
 /// `proof_with!{..} f(args)` (and `#[verus_spec(with ..)] f(args)`) on a call to a
 /// `#[verus_spec(with ..)]` function expands, in the verification run, to
 /// `verus_builtin::proof_with_callee(_VERUS_VERIFIED_f(args, ghost_args), f(args))`,
@@ -1381,6 +1407,21 @@ pub(crate) fn check_proof_with_callee<'tcx>(
     let Some(verified_call) = proof_with_verified_call(bctx, verified) else {
         return err_span(verified.span, "ill-formed `proof_with!` call");
     };
+    // The `with` inputs are the arguments that the verified call has after the compiled call's
+    let call_args = |e: &'tcx Expr<'tcx>| match &e.kind {
+        ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => *args,
+        _ => &[],
+    };
+    for input in call_args(verified_call).iter().skip(call_args(compiled_call).len()) {
+        if !with_input_runs_no_exec_code(bctx, input) {
+            return err_span(
+                input.span,
+                "a `with` input must not run exec code, because the compiled program does not \
+                evaluate it; use a variable, `Ghost(..)` or `Tracked(..)`, or compute the value \
+                in a `let` before the call",
+            );
+        }
+    }
     let Some((ver_id, ver_args)) = resolved_callee(bctx, verified_call) else {
         return err_span(verified_call.span, "ill-formed `proof_with!` call");
     };

@@ -880,6 +880,98 @@ test_verify_one_file! {
     } => Err(e) => assert_any_vir_error_msg(e, "with ghost inputs/outputs cannot be applied to a non-call expression")
 }
 
+const WITH_INPUT_FNS: &str = code_str! {
+    use vstd::prelude::*;
+
+    verus! {
+    pub fn set(c: &mut u32) -> (g: Ghost<u8>)
+        ensures *final(c) == 5
+    {
+        *c = 5;
+        Ghost(7)
+    }
+
+    pub struct W {
+        pub g: Ghost<u8>,
+    }
+
+    pub struct D {
+        pub w: W,
+    }
+
+    impl core::ops::Deref for D {
+        type Target = W;
+
+        fn deref(&self) -> (r: &W)
+            ensures r == &self.w
+        {
+            &self.w
+        }
+    }
+    }
+
+    #[verus_spec(r => with Ghost(g): Ghost<u8> ensures r == x)]
+    pub fn f(x: u32) -> u32 {
+        x
+    }
+
+    #[verus_verify]
+    impl W {
+        #[verus_spec(r => with Ghost(a): Ghost<u8>, Ghost(b): Ghost<u8> ensures r == x)]
+        pub fn m(&self, x: u32) -> u32 {
+            x
+        }
+    }
+};
+
+const WITH_INPUT_ERROR: &str = "a `with` input must not run exec code";
+
+test_verify_one_file! {
+    #[test] test_with_inputs_that_run_exec_code_rejected WITH_INPUT_FNS.to_string() + code_str! {
+        // The binary never runs `set`, so the postcondition would not hold at run time
+        #[verus_spec(r => ensures r == 5)]
+        pub fn exec_call() -> u32 {
+            let mut c: u32 = 0;
+            proof_with!{set(&mut c)}
+            f(1);
+            c
+        }
+
+        // `Deref::deref` runs for the field access
+        #[verus_spec]
+        pub fn implicit_deref(d: D) {
+            proof_with!{d.g}
+            f(2);
+        }
+
+        #[verus_spec]
+        pub fn explicit_deref_in_second_input(w: W, d: D) {
+            proof_with!{Ghost(7u8), (*d).g}
+            w.m(3);
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[WITH_INPUT_ERROR; 3])
+}
+
+test_verify_one_file! {
+    #[test] test_with_inputs_without_exec_code_accepted WITH_INPUT_FNS.to_string() + code_str! {
+        #[verus_spec(r => ensures r == 5)]
+        pub fn exec_value_computed_before_the_call() -> u32 {
+            let mut c: u32 = 0;
+            let g = set(&mut c);
+            proof_with!{g}
+            f(1);
+            c
+        }
+
+        #[verus_verify(external_body)]
+        #[verus_spec]
+        pub fn unverified() -> u32 {
+            proof_with!{Ghost::assume_new()}
+            f(2)
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] test_dual_spec code!{
         #[verus_verify(dual_spec(spec_f))]
