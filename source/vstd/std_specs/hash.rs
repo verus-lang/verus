@@ -111,14 +111,19 @@ pub assume_specification[ DefaultHasher::finish ](state: &DefaultHasher) -> (res
 /// `<Key as PartialEqSpec>::obeys_eq_spec()` is true and executable
 /// equality is reflexive, symmetric, and transitive; (2) the hash
 /// function is deterministic; (3) executable-equal keys have equal
-/// hashes; and (4) if `Key` implements `Clone`, cloning produces a
-/// result structurally identical and executable-equal to its input.
-/// `Key` need not implement `Clone`. Requirement (2) isn't satisfied
-/// by having `Key` implement `Hash`, since this trait doesn't mandate
-/// determinism.
+/// hashes; (4) if `Key` implements `Clone`, cloning produces a
+/// result structurally identical and executable-equal to its input;
+/// and (5) if `Key` is `Sized`, `Hash::hash_slice` is deterministic and
+/// executable-equal slices (same length, elementwise executable-equal)
+/// have equal hashes. `Key` need not implement `Clone`. Requirement (2)
+/// isn't satisfied by having `Key` implement `Hash`, since this trait
+/// doesn't mandate determinism. Requirement (5) holds if `Key` doesn't
+/// override `hash_slice`, whose default hashes each element in order; it
+/// matters because the `Hash` impls of slices and `Vec`s call `hash_slice`.
 ///
 /// The standard library has axioms that all primitive types, `String`, `str`,
-/// and `Box`es of primitive types obey this model. If you want to use some other key
+/// and `Box`es of primitive types obey this model, as do `Vec`s, `Option`s and
+/// tuples (of arity 1-4) of types that obey it. If you want to use some other key
 /// type `MyKey`, you need to explicitly state your assumption that it
 /// does so with
 /// `assume(vstd::std_specs::hash::obeys_key_model::<MyKey>())`.
@@ -300,6 +305,79 @@ pub broadcast proof fn axiom_box_integer_type_obeys_hash_table_key_model<Key: In
 {
     admit();
 }
+
+pub broadcast axiom fn axiom_char_obeys_hash_table_key_model()
+    ensures
+        #[trigger] obeys_key_model::<char>(),
+;
+
+// `Vec`'s `Hash` writes the length and then calls `T::hash_slice` on the elements, and
+// its `==` compares lengths and then elements in order. So equal vectors of a key-model
+// element type hash identically, by requirement (5) of `obeys_key_model::<T>`.
+// Restricted to the `Global` allocator: requirement (4) asks a clone to be structurally
+// identical to the original, and a custom allocator's `Clone` need not preserve that.
+pub broadcast axiom fn axiom_vec_obeys_hash_table_key_model<T: Hash + Eq>()
+    requires
+        obeys_key_model::<T>(),
+    ensures
+        #[trigger] obeys_key_model::<Vec<T>>(),
+;
+
+// `Option`'s derived `Hash` hashes the discriminant and then the payload,
+// and its derived `==` compares discriminants and then payloads.
+pub broadcast axiom fn axiom_option_obeys_hash_table_key_model<T: Hash + Eq>()
+    requires
+        obeys_key_model::<T>(),
+    ensures
+        #[trigger] obeys_key_model::<Option<T>>(),
+;
+
+// A tuple's `Hash` hashes each element in order, and its `==` compares elements in order.
+// (Arities 1-4, matching the tuple impls in `contrib::exec_spec`.)
+// Skipped by verusfmt, which rewrites the 1-tuple type `(T0,)` to `(T0)`.
+#[verusfmt::skip]
+pub broadcast axiom fn axiom_tuple1_obeys_hash_table_key_model<T0: Hash + Eq>()
+    requires
+        obeys_key_model::<T0>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0,)>(),
+;
+
+pub broadcast axiom fn axiom_tuple2_obeys_hash_table_key_model<T0: Hash + Eq, T1: Hash + Eq>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1)>(),
+;
+
+pub broadcast axiom fn axiom_tuple3_obeys_hash_table_key_model<
+    T0: Hash + Eq,
+    T1: Hash + Eq,
+    T2: Hash + Eq,
+>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+        obeys_key_model::<T2>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1, T2)>(),
+;
+
+pub broadcast axiom fn axiom_tuple4_obeys_hash_table_key_model<
+    T0: Hash + Eq,
+    T1: Hash + Eq,
+    T2: Hash + Eq,
+    T3: Hash + Eq,
+>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+        obeys_key_model::<T2>(),
+        obeys_key_model::<T3>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1, T2, T3)>(),
+;
 
 // Our model for the external trait `BuildHasher` is that for any two
 // `Hasher`s it builds, if they're both given the same write sequence
@@ -2372,6 +2450,13 @@ pub broadcast group group_hash_axioms {
     axiom_isize_obeys_hash_table_key_model,
     axiom_box_bool_obeys_hash_table_key_model,
     axiom_box_integer_type_obeys_hash_table_key_model,
+    axiom_char_obeys_hash_table_key_model,
+    axiom_vec_obeys_hash_table_key_model,
+    axiom_option_obeys_hash_table_key_model,
+    axiom_tuple1_obeys_hash_table_key_model,
+    axiom_tuple2_obeys_hash_table_key_model,
+    axiom_tuple3_obeys_hash_table_key_model,
+    axiom_tuple4_obeys_hash_table_key_model,
     axiom_random_state_builds_valid_hashers,
     axiom_spec_hash_map_len,
     axiom_spec_hash_set_len,
