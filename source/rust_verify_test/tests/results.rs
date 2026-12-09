@@ -18,6 +18,30 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file! {
+    #[test] test_map_constructor_with_type_invariant_rejected verus_code! {
+        use vstd::prelude::*;
+
+        enum Response {
+            Created(u64),
+        }
+
+        impl Response {
+            #[verifier::type_invariant]
+            spec fn valid(&self) -> bool {
+                match *self {
+                    Response::Created(value) => value > 0,
+                }
+            }
+        }
+
+        fn wrap(value: Result<u64, ()>) -> Result<Response, ()> {
+            value.map(Response::Created)
+        }
+    } => Err(err) => assert_vir_error_msg(
+        err, "using this datatype constructor as a function value is not supported")
+}
+
+test_verify_one_file! {
     #[test] test_map_constructor_postcondition verus_code! {
         use vstd::prelude::*;
 
