@@ -403,6 +403,27 @@ fn trigger_rejected() {
     assert_eq!(source, TRIGGER_REJECTED_EXPECTED);
 }
 
+#[test]
+fn trait_postcondition_not_met() {
+    // vstd gives `From::from` a postcondition that holds only of types that say what their
+    // conversion is. The error is reported at that postcondition, in vstd, and names the
+    // function as the place that does not meet it.
+    let (report, _) = infer(verus_code_str! {
+        use vstd::prelude::*;
+
+        struct W(u8);
+
+        impl From<u8> for W {
+            fn from(x: u8) -> W { W(x) }
+        }
+    });
+    // Verus names the function by its `impl` block.
+    let from = report.functions.iter().find(|f| f.name.ends_with("::from")).unwrap();
+    assert_eq!(from.status, Status::Applied);
+    assert_eq!(from.check, Some(Check::Failed));
+    assert_eq!(from.errors, ["postcondition not satisfied"]);
+}
+
 const CROSS_MODULE_INPUT: &str = verus_code_str! {
     use vstd::prelude::*;
 

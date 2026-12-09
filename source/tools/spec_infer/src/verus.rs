@@ -67,7 +67,14 @@ struct RawSpan {
     file_name: String,
     line_start: usize,
     is_primary: bool,
+    #[serde(default)]
+    label: Option<String>,
 }
+
+/// The labels Verus puts on the place where a function returns without its postcondition.
+/// The postcondition itself, which is the primary span, can belong to another function: the
+/// trait method that this one implements.
+const EXIT_LABELS: [&str; 2] = ["at the end of the function body", "at this exit"];
 
 #[derive(Deserialize)]
 struct RawDiagnostic {
@@ -81,7 +88,8 @@ struct RawDiagnostic {
 #[derive(Clone, Debug)]
 pub struct VerusError {
     pub message: String,
-    /// (file, line) of each primary span.
+    /// (file, line) of each place the error is about: where a function returns without its
+    /// postcondition, if the error says so, and otherwise each primary span.
     pub locations: Vec<(PathBuf, usize)>,
 }
 
@@ -116,10 +124,13 @@ pub fn run_verus(verus: &Path, file: &Path, extra_args: &[String]) -> Result<Ver
                 .map_err(|e| format!("could not read the spec-infer report: {}", e))?;
             records.append(&mut rs);
         } else if diagnostic.level == "error" && !diagnostic.spans.is_empty() {
+            let is_exit =
+                |s: &&RawSpan| s.label.as_deref().is_some_and(|l| EXIT_LABELS.contains(&l));
+            let at_exit = diagnostic.spans.iter().any(|s| is_exit(&s));
             let locations = diagnostic
                 .spans
                 .iter()
-                .filter(|s| s.is_primary)
+                .filter(|s| if at_exit { is_exit(s) } else { s.is_primary })
                 .map(|s| (PathBuf::from(&s.file_name), s.line_start))
                 .collect();
             errors.push(VerusError { message: diagnostic.message, locations });
