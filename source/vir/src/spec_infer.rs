@@ -94,9 +94,31 @@ pub struct FunctionReport {
     pub all_callees: Vec<CalleeInfo>,
 }
 
+/// How the crate's source names things, as far as the Rust compiler knows it and the
+/// expressions that the analysis works on do not say.
+#[derive(Clone, Debug)]
+pub struct SourceNames {
+    /// Whether the standard prelude is in scope, with `Vec`, `Box` and `String`. It is not in
+    /// a `no_std` crate.
+    pub std_prelude: bool,
+    /// The name under which the crate's source reaches the `alloc` library: `alloc` if the
+    /// crate declares it, otherwise `std`.
+    pub alloc: String,
+    /// For a type of the crate, the paths that name it, shortest first, each with the module
+    /// inside which that path can be used (`None`: anywhere in the crate). A type that a
+    /// private module declares and another module exports has more than one.
+    pub paths: HashMap<crate::ast::Path, Vec<(String, Option<crate::ast::Path>)>>,
+}
+
+impl Default for SourceNames {
+    fn default() -> Self {
+        SourceNames { std_prelude: true, alloc: "alloc".to_string(), paths: HashMap::new() }
+    }
+}
+
 /// Infer a specification for each exec function of the current module that has a body and no
 /// specification, and report the result per function.
-pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
+pub fn infer_krate(ctx: &Ctx, krate: &KrateSst, names: &SourceNames) -> Vec<FunctionReport> {
     let mut reports: Vec<FunctionReport> = Vec::new();
     let helpers = Helpers::new(ctx);
     for function in krate.functions.iter() {
@@ -108,7 +130,7 @@ pub fn infer_krate(ctx: &Ctx, krate: &KrateSst) -> Vec<FunctionReport> {
         let outcome = if has_requires(ctx, &helpers, function) || function.x.has.has_ensures {
             Outcome::Skipped
         } else {
-            match infer_function(ctx, &helpers, function, check) {
+            match infer_function(ctx, &helpers, names, function, check) {
                 Ok(spec) => Outcome::Inferred(spec),
                 Err(reason) => Outcome::Unsupported(reason),
             }
@@ -227,15 +249,27 @@ fn is_abstract_call(
         })
 }
 
+/// Whether the trait method `fun` has a body in the trait, in this crate. What that body
+/// requires becomes a precondition of the method, so a caller's specification waits for it
+/// even where the call is specified by `call_ensures`.
+fn has_default_body(ctx: &Ctx, fun: &Fun) -> bool {
+    fun.path.krate == ctx.global.crate_name
+        && ctx.func_sst_map.get(fun).is_some_and(|f| {
+            matches!(&f.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. })
+                && f.x.has.has_body
+        })
+}
+
 /// The functions called by statements of `body`, in order of first appearance, apart from
-/// those whose calls are specified by `call_ensures`.
+/// those whose calls are specified by `call_ensures` alone.
 fn callees_of_body(ctx: &Ctx, helpers: &Helpers, body: &Stm) -> Vec<CalleeInfo> {
     let mut seen: HashSet<Fun> = HashSet::new();
     let mut callees: Vec<CalleeInfo> = Vec::new();
     let _ = crate::sst_visitor::stm_visitor_dfs::<(), _>(body, &mut |stm| {
         if let StmX::Call { fun: CallTarget::Fun(fun), resolved_method, typ_args, .. } = &stm.x {
             // A call to a trait method is a call to the implementation that runs, if known.
-            let known = !is_abstract_call(ctx, fun, typ_args, resolved_method);
+            let known = !is_abstract_call(ctx, fun, typ_args, resolved_method)
+                || has_default_body(ctx, fun);
             let fun = implementation(ctx, fun, resolved_method).map_or(fun, |(f, _)| &f.x.name);
             if known && seen.insert(fun.clone()) {
                 callees.push(callee_info(ctx, helpers, fun));
@@ -436,6 +470,7 @@ impl Helpers {
 fn infer_function(
     ctx: &Ctx,
     helpers: &Helpers,
+    names: &SourceNames,
     function: &FunctionSst,
     check: &FuncCheckSst,
 ) -> Result<InferredSpec, String> {
@@ -455,6 +490,8 @@ fn infer_function(
             ret_name: ret_name.clone(),
             renamed: Default::default(),
             helpers,
+            names,
+            module: function.x.owning_module.clone(),
             visibility: match ctx.func_map.get(&function.x.name) {
                 Some(f) => f.x.visibility.clone(),
                 None => crate::ast::Visibility { restricted_to: None },
@@ -497,9 +534,13 @@ fn infer_function(
 
     let requires = conjuncts(&pre);
     let mut ensures = conjuncts(&post);
+    // A constant states its value as `ensures NAME == e`, and the body of a method in a
+    // trait as `default_ensures`: neither has a `returns` clause.
+    let is_const = matches!(function.x.item_kind, crate::ast::ItemKind::Const);
+    let is_default = matches!(function.x.kind, crate::ast::FunctionKind::TraitMethodDecl { .. });
     // A postcondition `ret == e` is reported as `returns e`, which must have the return type.
     let mut returns_text: Option<String> = None;
-    if let Some(ret) = &ret {
+    if let (Some(ret), false) = (&ret, is_const || is_default) {
         let definition =
             ensures.iter().enumerate().find_map(|(i, e)| Some((i, as_definition_of(e, ret)?)));
         if let Some((i, value)) = definition {
@@ -534,11 +575,15 @@ fn infer_function(
     engine.printer.dereferenced_self.take();
     let requires_text = requires_text?;
     let ensures_text = print_all(&ensures)?;
+    // A body in a trait states what it requires on the trait's method, as any function does.
     if matches!(&function.x.kind, crate::ast::FunctionKind::TraitMethodImpl { .. })
         && !requires_text.is_empty()
         && requires_fn.is_none()
     {
         return Err("trait method implementation needs a precondition".to_string());
+    }
+    if is_const && !requires_text.is_empty() {
+        return Err("constant needs a precondition".to_string());
     }
     let requires_fn = requires_fn
         .and_then(|f| f.path.segments.last()?.name().map(|name| (**name).clone()))
@@ -573,6 +618,12 @@ fn pick_ret_name(function: &FunctionSst, param_names: &HashSet<VarIdent>) -> Str
     let source_name = &function.x.outer_ret.x.name.0;
     if function.x.has.has_return_name && is_source_ident(source_name) {
         return (**source_name).clone();
+    }
+    // The specification of a constant names its value as the constant.
+    if matches!(function.x.item_kind, crate::ast::ItemKind::Const) {
+        if let Some(name) = function.x.name.path.segments.last().and_then(|s| s.name()) {
+            return (**name).clone();
+        }
     }
     let mut name = "ret".to_string();
     while param_names.iter().any(|p| *p.0 == name) {
@@ -875,14 +926,37 @@ fn resolve_typ(typ: &Typ, typ_args: &HashMap<Ident, Typ>) -> Typ {
     }
 }
 
-/// How many `&` a type starts with, where a type parameter stands for its argument in
-/// `typ_args`.
-fn ref_depth(typ: &Typ, typ_args: &HashMap<Ident, Typ>) -> usize {
+/// The references and smart pointers (`&`, `Box`, `Rc`, `Arc`) that a type starts with, from
+/// the outside in, where a type parameter stands for its argument in `typ_args`. Verus sees
+/// through them, so expressions do not say where one is added or removed; source must.
+fn pointers(typ: &Typ, typ_args: &HashMap<Ident, Typ>) -> Vec<crate::ast::TypDecoration> {
+    use crate::ast::TypDecoration::{Arc, Box, Rc, Ref};
     match &**typ {
-        TypX::Decorate(crate::ast::TypDecoration::Ref, _, inner) => 1 + ref_depth(inner, typ_args),
-        TypX::TypParam(x) => typ_args.get(x).map_or(0, |t| ref_depth(t, &HashMap::new())),
-        _ => 0,
+        TypX::Decorate(d @ (Ref | Box | Rc | Arc), _, inner) => {
+            let mut all = vec![*d];
+            all.extend(pointers(inner, typ_args));
+            all
+        }
+        TypX::TypParam(x) => typ_args.get(x).map_or(vec![], |t| pointers(t, &HashMap::new())),
+        _ => vec![],
     }
+}
+
+/// The smart pointers among the pointers that a type starts with.
+fn owners(typ: &Typ) -> Vec<crate::ast::TypDecoration> {
+    let is_owner = |d: &crate::ast::TypDecoration| *d != crate::ast::TypDecoration::Ref;
+    pointers(typ, &HashMap::new()).into_iter().filter(is_owner).collect()
+}
+
+/// What to do to a value whose type starts with the pointers `have` where one that starts
+/// with `want` is needed: how many times to dereference it, and the pointers to put it
+/// behind then, from the inside out.
+fn repoint(
+    have: &[crate::ast::TypDecoration],
+    want: &[crate::ast::TypDecoration],
+) -> (usize, Vec<crate::ast::TypDecoration>) {
+    let shared = have.iter().rev().zip(want.iter().rev()).take_while(|(h, w)| h == w).count();
+    (have.len() - shared, want[..want.len() - shared].iter().rev().copied().collect())
 }
 
 fn is_nonneg(e: &Exp) -> bool {
@@ -1320,6 +1394,36 @@ impl<'a> Engine<'a> {
             ExpX::Binary(BinaryOp::Eq, e1, e2) if different_variants(e1, e2) => {
                 mk_bool(&e.span, false)
             }
+            // Two integer literals are equal or they are not.
+            ExpX::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), e1, e2) => {
+                match (&strip(e1).x, &strip(e2).x) {
+                    (ExpX::Const(Constant::Int(i1)), ExpX::Const(Constant::Int(i2))) => {
+                        mk_bool(&e.span, (i1 == i2) == matches!(op, BinaryOp::Eq))
+                    }
+                    _ => e.clone(),
+                }
+            }
+            // Arithmetic on two natural-number literals.
+            ExpX::Binary(BinaryOp::Arith(op), e1, e2) => match (&strip(e1).x, &strip(e2).x) {
+                (ExpX::Const(Constant::Int(i1)), ExpX::Const(Constant::Int(i2)))
+                    if *i1 >= BigInt::from(0) && *i2 >= BigInt::from(0) =>
+                {
+                    let zero = *i2 == BigInt::from(0);
+                    let value = match op {
+                        ArithOp::Add => Some(i1 + i2),
+                        ArithOp::Mul => Some(i1 * i2),
+                        ArithOp::Sub if i1 >= i2 => Some(i1 - i2),
+                        ArithOp::EuclideanDiv if !zero => Some(i1 / i2),
+                        ArithOp::EuclideanMod if !zero => Some(i1 % i2),
+                        _ => None,
+                    };
+                    match value {
+                        Some(value) => e.new_x(ExpX::Const(Constant::Int(value))),
+                        None => e.clone(),
+                    }
+                }
+                _ => e.clone(),
+            },
             // An integer literal is an `int` already.
             ExpX::Unary(UnaryOp::CastToInteger, inner)
                 if matches!(&strip(inner).x, ExpX::Const(Constant::Int(_))) =>
@@ -3426,8 +3530,28 @@ impl<'a> Engine<'a> {
                 let x = ExpX::Ctor(opr.datatype.clone(), opr.variant.clone(), Arc::new(binders));
                 self.write(st, inner, SpannedTyped::new(&place.span, &old.typ, x))
             }
-            ExpX::Binary(BinaryOp::Index(..), _, _) => {
-                Err("assignment to an element of an array or slice".to_string())
+            // `place[index] = value`: the array or slice with that element replaced, which
+            // vstd has a function for.
+            ExpX::Binary(BinaryOp::Index(..), inner, index) => {
+                use crate::ast::{Primitive, TypDecoration};
+                let old = self.eval(st, &place_value(inner))?;
+                let index = self.eval(st, &place_value(index))?;
+                let container = undecorate_typ(&old.typ);
+                let (fun, typs, typ) = match &*container {
+                    TypX::Primitive(Primitive::Array, typs) => {
+                        (crate::def::fn_array_update(), typs, container.clone())
+                    }
+                    // The function takes a slice by reference and gives one back.
+                    TypX::Primitive(Primitive::Slice, typs) => (
+                        crate::def::fn_slice_update(),
+                        typs,
+                        Arc::new(TypX::Decorate(TypDecoration::Ref, None, container.clone())),
+                    ),
+                    _ => return unsupported(),
+                };
+                let args = Arc::new(vec![old, index, value]);
+                let updated = ExpX::Call(CallFun::Fun(fun, None), typs.clone(), args);
+                self.write(st, inner, SpannedTyped::new(&place.span, &typ, updated))
             }
             _ => unsupported(),
         }
@@ -3816,7 +3940,8 @@ impl<'a> Engine<'a> {
                 all_enss.extend(own_enss);
                 self.callees.push(function.x.name.clone());
             }
-            None if is_abstract_call(self.ctx, fun, typ_args, resolved) => {}
+            None if is_abstract_call(self.ctx, fun, typ_args, resolved)
+                && !has_default_body(self.ctx, fun) => {}
             None => self.callees.push(fun.clone()),
         }
         // What is asked of, or known about, a call to a named function is that function's
@@ -4071,6 +4196,9 @@ struct Printer<'a> {
     /// because a different variable of the same name is free in the binder's body.
     renamed: std::cell::RefCell<HashMap<VarIdent, String>>,
     helpers: &'a Helpers,
+    names: &'a SourceNames,
+    /// The module of the analysed function, where its specification is written.
+    module: Option<crate::ast::Path>,
     /// Where the analysed function is visible. Its specification is read everywhere there.
     visibility: crate::ast::Visibility,
     /// The helpers that the printed clauses call and that do not exist yet.
@@ -4113,11 +4241,14 @@ impl<'a> Printer<'a> {
             TypX::Int(range) => Ok(int_range_name(range)),
             TypX::ConstInt(i) => Ok(format!("{}", i)),
             // A type or const parameter of the function, or `Self`.
+            TypX::TypParam(x) if *x == crate::def::trait_self_type_param() => {
+                Ok("Self".to_string())
+            }
             TypX::TypParam(x) => Ok((**x).clone()),
             // An associated type: `<T as Trait<..>>::Name`.
             TypX::Projection { trait_typ_args, trait_path, name } => {
                 let (Some(trait_name), Some(self_typ)) =
-                    (source_path(self.ctx, trait_path), trait_typ_args.first())
+                    (self.path(trait_path), trait_typ_args.first())
                 else {
                     return unsupported();
                 };
@@ -4135,9 +4266,9 @@ impl<'a> Printer<'a> {
                 let inner = self.typ(inner)?;
                 match decoration {
                     TypDecoration::Ref => Ok(format!("&{}", inner)),
-                    TypDecoration::Box => Ok(format!("Box<{}>", inner)),
-                    TypDecoration::Rc => Ok(format!("alloc::rc::Rc<{}>", inner)),
-                    TypDecoration::Arc => Ok(format!("alloc::sync::Arc<{}>", inner)),
+                    TypDecoration::Box => Ok(format!("{}<{}>", self.box_path(), inner)),
+                    TypDecoration::Rc => Ok(format!("{}<{}>", self.rc_path(), inner)),
+                    TypDecoration::Arc => Ok(format!("{}<{}>", self.arc_path(), inner)),
                     _ => unsupported(),
                 }
             }
@@ -4178,9 +4309,10 @@ impl<'a> Printer<'a> {
         typs.iter().filter(|t| !is_global(t)).map(|t| self.typ(t)).collect()
     }
 
-    /// Print `e` where a value of type `expected` is needed: borrowed where `expected` takes
-    /// more references than `e` has, and cast where it is another integer type. A type
-    /// parameter in `expected` stands for its argument in `typ_args`.
+    /// Print `e` where a value of type `expected` is needed: dereferenced, borrowed or put in
+    /// a `Box` where the two types differ in their references and smart pointers, and cast
+    /// where `expected` is another integer type. A type parameter in `expected` stands for
+    /// its argument in `typ_args`.
     fn print_at(
         &self,
         e: &Exp,
@@ -4188,13 +4320,22 @@ impl<'a> Printer<'a> {
         typ_args: &HashMap<Ident, Typ>,
         prec: u32,
     ) -> Result<String, String> {
-        let borrows =
-            ref_depth(expected, typ_args).saturating_sub(ref_depth(&e.typ, &HashMap::new()));
+        let have = |e: &Exp| pointers(&e.typ, &HashMap::new());
         let range = int_range_of_typ(&resolve_typ(expected, typ_args));
-        // Branches that differ in how many `&` they have are each brought to `expected`.
+        // Branches that differ in their pointers are each brought to `expected`.
         if let ExpX::If(cond, e1, e2) = &strip(e).x {
-            let depth = |e: &Exp| ref_depth(&e.typ, &HashMap::new());
-            if depth(e1) != depth(e2) {
+            fn branches<'e>(e: &'e Exp, out: &mut Vec<&'e Exp>) {
+                match &strip(e).x {
+                    ExpX::If(_, e1, e2) => {
+                        branches(e1, out);
+                        branches(e2, out);
+                    }
+                    _ => out.push(e),
+                }
+            }
+            let mut all = Vec::new();
+            branches(e, &mut all);
+            if all.iter().any(|branch| have(branch) != have(all[0])) {
                 let s = format!(
                     "if {} {{ {} }} else {{ {} }}",
                     self.print(cond, 0)?,
@@ -4204,11 +4345,53 @@ impl<'a> Printer<'a> {
                 return Ok(if prec == 0 { s } else { format!("({})", s) });
             }
         }
-        if borrows == 0 {
+        let (derefs, wraps) = repoint(&have(e), &pointers(expected, typ_args));
+        if derefs == 0 && wraps.is_empty() {
             return self.print_as(e, range, prec);
         }
-        let s = format!("{}{}", "&".repeat(borrows), self.print_as(e, range, P_UNARY)?);
-        Ok(if P_UNARY >= prec { s } else { format!("({})", s) })
+        let at = |(s, inner): (String, u32), prec: u32| {
+            if inner >= prec { s } else { format!("({})", s) }
+        };
+        let mut printed = if derefs == 0 {
+            self.print_prec(e)?
+        } else {
+            (format!("{}{}", "*".repeat(derefs), self.print(e, P_UNARY)?), P_UNARY)
+        };
+        if let (Some(expected), Some(actual)) = (range, source_int_range(e)) {
+            if expected != actual {
+                printed = (format!("{} as {}", at(printed, P_AS), int_range_name(&expected)), P_AS);
+            }
+        }
+        Ok(at(self.behind(printed, &wraps), prec))
+    }
+
+    /// `printed` (source and its precedence) put behind each of `pointers`, from the inside
+    /// out: `&x`, `Box::new(x)`.
+    fn behind(
+        &self,
+        printed: (String, u32),
+        pointers: &[crate::ast::TypDecoration],
+    ) -> (String, u32) {
+        use crate::ast::TypDecoration;
+        let at = |(s, inner): (String, u32), prec: u32| {
+            if inner >= prec { s } else { format!("({})", s) }
+        };
+        pointers.iter().fold(printed, |printed, pointer| match pointer {
+            TypDecoration::Ref => (format!("&{}", at(printed, P_UNARY)), P_UNARY),
+            TypDecoration::Box => (format!("{}::new({})", self.box_path(), printed.0), P_ATOM),
+            TypDecoration::Rc => (format!("{}::new({})", self.rc_path(), printed.0), P_ATOM),
+            _ => (format!("{}::new({})", self.arc_path(), printed.0), P_ATOM),
+        })
+    }
+
+    /// `Rc`, as the crate's source names it.
+    fn rc_path(&self) -> String {
+        format!("{}::rc::Rc", self.names.alloc)
+    }
+
+    /// `Arc`, as the crate's source names it.
+    fn arc_path(&self) -> String {
+        format!("{}::sync::Arc", self.names.alloc)
     }
 
     /// Whether the specification of the analysed function may not read the fields of `dt` or
@@ -4372,17 +4555,57 @@ impl<'a> Printer<'a> {
         Ok(name)
     }
 
+    /// A path as written in the crate's source, if every segment of it can be named there.
+    fn path(&self, path: &crate::ast::Path) -> Option<String> {
+        let text = source_path(self.ctx, path)?;
+        Some(match text.strip_prefix("alloc::") {
+            Some(rest) => format!("{}::{}", self.names.alloc, rest),
+            None => text,
+        })
+    }
+
     /// A datatype's path as written in source. The standard types that every module has in
-    /// scope are written without a path.
+    /// scope are written without a path. A type of the crate is written by the path of its
+    /// definition if the analysed function's module can use that path, and otherwise by the
+    /// shortest path that it can use: the path of the definition may go through a module
+    /// that is private there.
     fn datatype_path(&self, path: &crate::ast::Path) -> Option<String> {
         let full = source_path(self.ctx, path)?;
-        Some(match full.as_str() {
-            "core::option::Option" => "Option".to_string(),
-            "core::result::Result" => "Result".to_string(),
-            "alloc::vec::Vec" => "Vec".to_string(),
-            "alloc::string::String" => "String".to_string(),
-            _ => full,
-        })
+        let in_prelude = |name: &str| self.names.std_prelude.then(|| name.to_string());
+        let standard = match full.as_str() {
+            "core::option::Option" => Some("Option".to_string()),
+            "core::result::Result" => Some("Result".to_string()),
+            "alloc::vec::Vec" => in_prelude("Vec"),
+            "alloc::string::String" => in_prelude("String"),
+            _ => None,
+        };
+        if standard.is_some() {
+            return standard;
+        }
+        let usable = |scope: &Option<crate::ast::Path>| match (scope, &self.module) {
+            (None, _) => true,
+            (Some(scope), Some(module)) => {
+                scope.krate == module.krate
+                    && module.segments.len() >= scope.segments.len()
+                    && module.segments[..scope.segments.len()] == scope.segments[..]
+            }
+            (Some(_), None) => false,
+        };
+        // The path of the definition if the module can use it, otherwise the shortest one.
+        let exported = self.names.paths.get(path).and_then(|paths| {
+            let usable = || paths.iter().filter(|(_, scope)| usable(scope)).map(|(text, _)| text);
+            usable().find(|text| **text == full).or_else(|| usable().next()).cloned()
+        });
+        exported.or_else(|| self.path(path))
+    }
+
+    /// `Box`, as the crate's source names it.
+    fn box_path(&self) -> String {
+        if self.names.std_prelude {
+            "Box".to_string()
+        } else {
+            format!("{}::boxed::Box", self.names.alloc)
+        }
     }
 
     /// `Type { field: value }`, `Type(value)`, `Enum::Variant(value)` and so on.
@@ -4566,15 +4789,11 @@ impl<'a> Printer<'a> {
                 segments[0] = "crate";
             }
             let nameable = segments.iter().all(|s| is_source_ident(s));
-            (fun_source_path_opt(self.ctx, fun).is_none() && nameable).then(|| segments.join("::"))
+            (self.path(&fun.path).is_none() && nameable).then(|| segments.join("::"))
         };
         let is_method = match &params {
             Some(params) if params.first().is_some_and(|p| p.x.name.0.as_str() == "self") => true,
-            _ => {
-                through_type.is_none()
-                    && fun_source_path_opt(self.ctx, fun).is_none()
-                    && !args.is_empty()
-            }
+            _ => through_type.is_none() && self.path(&fun.path).is_none() && !args.is_empty(),
         };
         // The trait a trait function belongs to, with its number of type parameters. The
         // call's type arguments are the implementing type, then the trait's, then the
@@ -4598,7 +4817,7 @@ impl<'a> Printer<'a> {
         let is_trait_fun = self.trait_fun_path(fun, typs).is_some();
         // A constant is a function with no parameters to Verus, and is written by its path.
         if function.is_some_and(|f| matches!(f.x.item_kind, crate::ast::ItemKind::Const)) {
-            return match fun_source_path_opt(self.ctx, fun) {
+            return match self.path(&fun.path) {
                 Some(source_path) => Ok((source_path, P_ATOM)),
                 None => Err(cannot_print(fun)),
             };
@@ -4619,32 +4838,7 @@ impl<'a> Printer<'a> {
                 Some(params) if i < params.len() => Some(&params[i].x.typ),
                 _ => None,
             };
-            let (wanted, given) = match param_typ {
-                Some(typ) if !(method_syntax && i == 0) => {
-                    (ref_depth(typ, &typ_args), ref_depth(&args[i].typ, &HashMap::new()))
-                }
-                _ => (0, 0),
-            };
-            let borrows = wanted.saturating_sub(given);
-            // A parameter of a generic type that the call does not give can be the reference.
-            let generic = param_typ.is_some_and(|typ| match &**typ {
-                TypX::TypParam(x) => !typ_args.contains_key(x),
-                _ => false,
-            });
-            if given > wanted && !generic {
-                let s = self.print(&args[i], P_UNARY)?;
-                let s = format!("{}{}", "*".repeat(given - wanted), s);
-                return Ok(if P_UNARY < prec { format!("({})", s) } else { s });
-            }
-            // A conditional whose branches differ in how many `&` they have.
-            if let (ExpX::If(_, e1, e2), Some(typ)) = (&strip(&args[i]).x, param_typ) {
-                let depth = |e: &Exp| ref_depth(&e.typ, &HashMap::new());
-                if depth(e1) != depth(e2) && !(method_syntax && i == 0) {
-                    return self.print_at(&args[i], typ, &typ_args, prec);
-                }
-            }
-            let borrow = borrows > 0;
-            let expected = param_typ.and_then(|typ| int_range_of_typ(&resolve_typ(typ, &typ_args)));
+            let receiver = method_syntax && i == 0;
             // A literal for a parameter of generic type is given its type as a suffix.
             let declared = param_typ.and_then(|typ| int_range_of_typ(typ));
             let literal = match (&strip(&args[i]).x, declared, int_range_of_typ(&args[i].typ)) {
@@ -4653,13 +4847,20 @@ impl<'a> Printer<'a> {
                 }
                 _ => None,
             };
-            let inner_prec = if borrow { P_UNARY } else { prec };
-            let s = match literal {
-                Some(literal) => literal,
-                None => self.print_as(&args[i], expected, inner_prec)?,
-            };
-            let s = format!("{}{}", "&".repeat(borrows), s);
-            Ok(if borrow && P_UNARY < prec { format!("({})", s) } else { s })
+            match (literal, param_typ) {
+                (Some(literal), Some(typ)) if !receiver => {
+                    let (_, wraps) = repoint(&[], &pointers(typ, &typ_args));
+                    let (s, inner) = self.behind((literal, P_ATOM), &wraps);
+                    Ok(if inner >= prec { s } else { format!("({})", s) })
+                }
+                (Some(literal), _) => Ok(literal),
+                (None, Some(typ)) if !receiver => self.print_at(&args[i], typ, &typ_args, prec),
+                (None, typ) => {
+                    let expected =
+                        typ.and_then(|typ| int_range_of_typ(&resolve_typ(typ, &typ_args)));
+                    self.print_as(&args[i], expected, prec)
+                }
+            }
         };
         if method_syntax && args.len() >= 1 {
             let receiver = print_arg(0, P_ATOM)?;
@@ -4681,7 +4882,7 @@ impl<'a> Printer<'a> {
         if let Some(function_path) = through_type {
             return Ok((format!("{}({})", function_path, printed_args), P_ATOM));
         }
-        let Some(source_path) = fun_source_path_opt(self.ctx, fun) else {
+        let Some(source_path) = self.path(&fun.path) else {
             return Err(cannot_print(fun));
         };
         Ok((format!("{}({})", source_path, printed_args), P_ATOM))
@@ -4697,7 +4898,7 @@ impl<'a> Printer<'a> {
         let FunctionKind::TraitMethodDecl { trait_path, .. } = &function.x.kind else {
             return None;
         };
-        let trait_name = source_path(self.ctx, trait_path)?;
+        let trait_name = self.path(trait_path)?;
         let name = fun.path.segments.last().and_then(|s| s.name())?;
         let implementation = (|| {
             let params = self.ctx.trait_map.get(trait_path)?.x.typ_params.len();
@@ -4735,8 +4936,17 @@ impl<'a> Printer<'a> {
         Ok(if inner >= prec && !is_cast { s } else { format!("({})", s) })
     }
 
-    /// Print `e` as an operand of `is` or `->`, which do not dereference it: `(*old(x)) is V`.
+    /// Print `e` as an operand of `is` or `->`, which do not dereference it: `(*old(x)) is V`,
+    /// and `(**x) is V` for an `x: &Rc<E>`. A plain reference to the enum is looked through.
     fn print_dereferenced(&self, e: &Exp) -> Result<String, String> {
+        let have = pointers(&e.typ, &HashMap::new());
+        let derefs = have
+            .iter()
+            .rposition(|d| *d != crate::ast::TypDecoration::Ref)
+            .map_or(0, |innermost| innermost + 1);
+        if derefs > 0 {
+            return Ok(format!("({}{})", "*".repeat(derefs), self.print(e, P_UNARY)?));
+        }
         let (s, inner) = self.print_prec(e)?;
         Ok(if inner >= P_ATOM { s } else { format!("({})", s) })
     }
@@ -4847,13 +5057,24 @@ impl<'a> Printer<'a> {
                 let escaped: String = bytes.iter().map(|b| format!("\\x{:02x}", b)).collect();
                 Ok((format!("b\"{}\"", escaped), P_ATOM))
             }
+            ExpX::Const(Constant::StrSlice(s)) => Ok((format!("{:?}", s), P_ATOM)),
             ExpX::ArrayLiteral(elements) => {
-                let expected = match &*undecorate_typ(&e.typ) {
-                    TypX::Primitive(_, typs) => typs.first().and_then(|t| int_range_of_typ(t)),
+                let element_typ = match &*undecorate_typ(&e.typ) {
+                    TypX::Primitive(_, typs) => typs.first().cloned(),
                     _ => None,
                 };
-                let elements: Result<Vec<String>, String> =
-                    elements.iter().map(|x| self.print_as(x, expected, 0)).collect();
+                // Nothing in `[]` says what its elements are, so it is given its type.
+                if elements.is_empty() {
+                    let typ = self.typ(&undecorate_typ(&e.typ))?;
+                    return Ok((format!("({{ let empty: {} = []; empty }})", typ), P_ATOM));
+                }
+                let elements: Result<Vec<String>, String> = elements
+                    .iter()
+                    .map(|x| match &element_typ {
+                        Some(typ) => self.print_at(x, typ, &HashMap::new(), 0),
+                        None => self.print(x, 0),
+                    })
+                    .collect();
                 Ok((format!("[{}]", elements?.join(", ")), P_ATOM))
             }
             // A reference has a value now and one at the end; which one is meant must be said.
@@ -4900,8 +5121,7 @@ impl<'a> Printer<'a> {
                     TypX::FnDef(_, typs, _) => typs.clone(),
                     _ => Arc::new(vec![]),
                 };
-                match self.trait_fun_path(fun, &typs).or_else(|| fun_source_path_opt(self.ctx, fun))
-                {
+                match self.trait_fun_path(fun, &typs).or_else(|| self.path(&fun.path)) {
                     Some(path) => Ok((path, P_ATOM)),
                     None => {
                         Err(format!("cannot print the function {}", fun_source_path(self.ctx, fun)))
@@ -4945,6 +5165,27 @@ impl<'a> Printer<'a> {
                 };
                 let private =
                     matches!(&field.datatype, Dt::Path(_)) && self.is_private(&field.datatype)?;
+                // `->` is a method that Verus adds to the enums of the crate, and vstd to
+                // `Option` and `Result`. The field of any other enum is read by name.
+                if let (Dt::Path(path), true, false) = (&field.datatype, is_enum, private) {
+                    let has_arrow = path.krate == self.ctx.global.crate_name
+                        || matches!(self.datatype_path(path).as_deref(), Some("Option" | "Result"));
+                    if !has_arrow {
+                        let derefs = pointers(&inner.typ, &HashMap::new()).len();
+                        let value = match derefs {
+                            0 => self.print(inner, 0)?,
+                            n => format!("{}{}", "*".repeat(n), self.print(inner, P_UNARY)?),
+                        };
+                        let s = format!(
+                            "vstd::prelude::get_variant_field::<_, {}>({}, \"{}\", \"{}\")",
+                            self.typ(&e.typ)?,
+                            value,
+                            field.variant,
+                            field.field
+                        );
+                        return Ok((s, P_ATOM));
+                    }
+                }
                 // `->` does not look through a reference as `.` does.
                 let inner = if is_enum && !private {
                     self.print_dereferenced(inner)?
@@ -4981,6 +5222,15 @@ impl<'a> Printer<'a> {
                 let op = if matches!(op, BinaryOp::Eq) { "==" } else { "!=" };
                 let side = |e: &Exp| self.print_at(e, &reference, &HashMap::new(), P_CMP + 1);
                 Ok((format!("{} {} {}", side(e1)?, op, side(e2)?), P_CMP))
+            }
+            // Two values are compared behind the same smart pointers.
+            ExpX::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), e1, e2)
+                if owners(&e1.typ) != owners(&e2.typ) =>
+            {
+                let op = if matches!(op, BinaryOp::Eq) { "==" } else { "!=" };
+                let left = self.print_left_of(op, e1, P_CMP + 1)?;
+                let right = self.print_at(e2, &e1.typ, &HashMap::new(), P_CMP + 1)?;
+                Ok((format!("{} {} {}", left, op, right), P_CMP))
             }
             ExpX::BinaryOpr(crate::ast::BinaryOpr::ExtEq(deep, _), e1, e2) => {
                 let op = if *deep { "=~~=" } else { "=~=" };
@@ -5109,7 +5359,19 @@ impl<'a> Printer<'a> {
                             .iter()
                             .map(|b| Ok(format!("{}: {}", self.var(&b.name)?, self.typ(&b.a)?)))
                             .collect();
-                        Ok(format!("{}|{}| {}", q, binders?.join(", "), self.print(body, 0)?))
+                        // The triggers that the quantifier was written with.
+                        let (triggers, body) = match &body.x {
+                            ExpX::WithTriggers(triggers, body) => (triggers.to_vec(), body),
+                            _ => (vec![], body),
+                        };
+                        let mut attributes = String::new();
+                        for trigger in triggers {
+                            let terms: Result<Vec<String>, String> =
+                                trigger.iter().map(|t| self.print(t, 0)).collect();
+                            attributes.push_str(&format!("#![trigger {}] ", terms?.join(", ")));
+                        }
+                        let body = self.print(body, 0)?;
+                        Ok(format!("{}|{}| {}{}", q, binders?.join(", "), attributes, body))
                     })();
                     for x in added {
                         self.renamed.borrow_mut().remove(&x);
@@ -5139,6 +5401,8 @@ impl<'a> Printer<'a> {
             ExpX::Ctor(Dt::Path(path), variant, binders) => {
                 self.ctor(path, variant, binders, &e.typ)
             }
+            // Triggers are written where their quantifier is; anywhere else they have none.
+            ExpX::WithTriggers(_, body) => self.print_prec(body),
             // A const generic parameter used as a value.
             ExpX::NullaryOpr(crate::ast::NullaryOpr::ConstGeneric(typ)) => {
                 Ok((self.typ(typ)?, P_ATOM))

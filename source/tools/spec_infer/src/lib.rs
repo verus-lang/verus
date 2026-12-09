@@ -491,9 +491,6 @@ pub fn run(config: &Config) -> Result<Report, String> {
         if ready.is_empty() {
             break run;
         }
-        // Verus reports modules in no fixed order; the edits are made in source order.
-        let mut ready = ready;
-        ready.sort_by_key(|(r, _)| (r.file.clone(), r.line, r.name.clone()));
         let (ready, ids): (Vec<&Record>, Vec<&Id>) = ready.into_iter().unzip();
 
         rounds += 1;

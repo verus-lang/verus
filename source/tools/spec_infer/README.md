@@ -21,6 +21,31 @@ function is ready.
 Each run of Verus also verifies the file, which checks the specifications written in the
 previous round.
 
+## Constants and trait methods
+
+An `exec const` gets an `ensures` clause that names its value as the constant. Verus's syntax
+for that takes the value as a block, so the item is rewritten:
+
+```rust
+exec const LIMIT: u8 = 10;
+```
+
+becomes
+
+```rust
+exec const LIMIT: u8
+    ensures
+        LIMIT == 10,
+{
+    10
+}
+```
+
+A method with a body in a `trait` block gets `default_ensures`: what the body ensures holds
+only for the implementations that do not replace it. If the body needs a precondition, it is
+added to the `requires` clause of the trait's method, after the call to the method's
+`_requires` function. It then binds the callers of every implementation.
+
 ## Private fields
 
 Verus does not let the specification of a function name a field, or construct a value of a

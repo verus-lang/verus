@@ -443,6 +443,24 @@ fn callee_existential() {
 }
 
 #[test]
+fn callee_quantifier_triggers() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn all_positive(v: &Vec<u8>) -> (r: bool)
+            ensures r == forall|i: int| #![trigger v@[i]] 0 <= i < v@.len() ==> v@[i] > 0,
+        { unimplemented!() }
+        fn calls_all_positive(v: &Vec<u8>) -> bool { all_positive(v) }
+    };
+    // A quantifier of the callee keeps the triggers it was written with.
+    let fs = infer_and_round_trip("callee_quantifier_triggers", &code);
+    assert_eq!(
+        get(&fs, "calls_all_positive").returns.as_deref(),
+        Some("forall|i: int| #![trigger v@[i]] 0 <= i && i < v@.len() ==> v@[i] > 0")
+    );
+}
+
+#[test]
 fn quantified_result_types() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -635,6 +653,8 @@ fn constructors() {
         fn make_enum(a: u8) -> Shape { if a == 0 { Shape::Empty } else { Shape::Dot(a) } }
         fn make_array(a: u8) -> [u8; 2] { [a, 0] }
         fn make_bytes() -> &'static [u8; 2] { b"\x00\xff" }
+        fn make_empty_array() -> [u8; 0] { [] }
+        fn make_str() -> &'static str { "a\"b" }
     };
     let fs = infer_and_round_trip("constructors", &code);
     let returns = |name: &str| get(&fs, name).returns.clone().unwrap();
@@ -647,6 +667,9 @@ fn constructors() {
     );
     assert_eq!(returns("make_array"), "[a, 0]");
     assert_eq!(returns("make_bytes"), "b\"\\x00\\xff\"");
+    // Nothing in `[]` gives the type of its elements, so it is written with its type.
+    assert_eq!(returns("make_empty_array"), "({ let empty: [u8; 0] = []; empty })");
+    assert_eq!(returns("make_str"), "\"a\\\"b\"");
 }
 
 #[test]
@@ -683,6 +706,36 @@ fn match_binding() {
     // A tuple or struct pattern always matches, so it adds no condition.
     assert_eq!(returns("first_or_second"), "if p.0 is Some { p.0->Some_0 } else { p.1 }");
     assert_eq!(returns("x_of"), "p.x");
+}
+
+#[test]
+fn match_on_enum_behind_pointer() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        use std::rc::Rc;
+        use core::ops::Bound;
+        enum Shape { Empty, Dot(u8) }
+        fn dot(s: &Rc<Shape>) -> u8 {
+            match &**s { Shape::Dot(d) => *d, Shape::Empty => 0 }
+        }
+        fn included(b: &Box<Bound<u8>>) -> u8 {
+            match &**b { Bound::Included(x) => *x, _ => 0 }
+        }
+    };
+    let fs = infer_and_round_trip("match_on_enum_behind_pointer", &code);
+    // `is` and `->` look through a reference to an enum, but not through a `Box` or `Rc`.
+    assert_eq!(
+        get(&fs, "dot").returns.as_deref(),
+        Some("if (**s) is Dot { (**s)->Dot_0 } else { 0 }")
+    );
+    // `->` exists for the enums of the crate, `Option` and `Result`. A field of another
+    // enum is read by name.
+    assert_eq!(
+        get(&fs, "included").returns.as_deref(),
+        Some(
+            "if (**b) is Included { vstd::prelude::get_variant_field::<_, u8>(**b, \"Included\", \"0\") } else { 0 }"
+        )
+    );
 }
 
 #[test]
@@ -823,6 +876,42 @@ fn reference_argument() {
 }
 
 #[test]
+fn values_behind_pointers() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        use std::rc::Rc;
+        struct Leaf { key: u8 }
+        struct Node { leaf: Option<Box<Leaf>>, shared: Rc<u8> }
+        fn make(key: u8, shared: u8) -> Node {
+            Node { leaf: Some(Box::new(Leaf { key })), shared: Rc::new(shared) }
+        }
+        fn unbox(leaf: Box<Leaf>) -> Leaf { *leaf }
+        fn push_copy(v: &mut Vec<u8>, x: &u8) { v.push(*x); }
+        fn pick(b: bool, x: Box<u8>, y: &u8) -> Box<u8> { if b { x } else { Box::new(*y) } }
+        fn some_key() -> (r: u8) ensures r > 0 { 1 }
+        fn boxed_leaf() -> Box<Leaf> { Box::new(Leaf { key: some_key() }) }
+    };
+    // Verus sees through `&`, `Box` and `Rc`, so its expressions do not say where a value
+    // is put behind one or taken out. The source has to, wherever the types differ.
+    let fs = infer_and_round_trip("values_behind_pointers", &code);
+    assert_eq!(
+        get(&fs, "make").returns.as_deref(),
+        Some(
+            "(crate::Node { leaf: Some::<Box<crate::Leaf>>(Box::new((crate::Leaf { key: key }))), shared: std::rc::Rc::new(shared) })"
+        )
+    );
+    assert_eq!(get(&fs, "unbox").returns.as_deref(), Some("*leaf"));
+    assert_eq!(strs(&get(&fs, "push_copy").ensures), ["final(v)@ == old(v)@.push(*x)"]);
+    // Each branch is brought to the result's type on its own.
+    assert_eq!(get(&fs, "pick").returns.as_deref(), Some("if b { x } else { Box::new(*y) }"));
+    // The two sides of an equation are behind the same pointers.
+    assert_eq!(
+        strs(&get(&fs, "boxed_leaf").ensures),
+        ["ret.key > 0", "ret == Box::new((crate::Leaf { key: ret.key }))"]
+    );
+}
+
+#[test]
 fn spec_function_without_parameters() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -893,6 +982,32 @@ fn trait_spec_functions() {
     // The trait's type arguments are written. With `&u8` for `Self` and for `T`, the
     // parameters `&self` and `other: &T` each take a reference to a reference.
     assert_eq!(returns("calls_is_match"), "<&u8 as crate::Matches<&u8>>::matches(&a, &b)");
+}
+
+#[test]
+fn trait_default_method() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub trait Shape {
+            spec fn spec_side(&self) -> u8;
+            fn side(&self) -> (r: u8)
+                ensures r == self.spec_side();
+            fn half_side(&self) -> u8 { self.side() / 2 }
+            fn side_part(&self, parts: u8) -> u8 { self.side() / parts }
+        }
+        fn third<S: Shape>(s: &S) -> u8 { s.side_part(3) }
+    };
+    // The body of a method in a trait holds for the implementations that do not replace
+    // it, so its postcondition is not a `returns` clause: the outer tool writes it as
+    // `default_ensures`. `Self` is the implementing type.
+    let fs = infer("trait_default_method", &code);
+    let f = get(&fs, "half_side");
+    assert_eq!(strs(&f.ensures), ["ret == (<Self as crate::Shape>::spec_side(self) / 2) as u8"]);
+    assert_eq!(f.returns, None);
+    // What the body requires is a precondition of the trait's method.
+    assert_eq!(strs(&get(&fs, "side_part").requires), ["parts != 0"]);
+    // So a caller waits for it, also where the implementation that runs is not known.
+    assert_eq!(get(&fs, "third").callees[0].name, "crate::Shape::side_part");
 }
 
 #[test]
@@ -1536,6 +1651,69 @@ fn constant_in_specification() {
 }
 
 #[test]
+fn exec_constant() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Symbol(u8);
+        exec const PAD: Symbol = Symbol(61);
+    };
+    // A constant's specification names its value as the constant, and is an `ensures`
+    // clause: `exec const PAD: Symbol ensures PAD == .. { .. }`.
+    let fs = infer("exec_constant", &code);
+    let pad = get(&fs, "PAD");
+    assert_eq!(strs(&pad.ensures), ["PAD == crate::Symbol(61)"]);
+    assert_eq!(pad.ret_name.as_deref(), Some("PAD"));
+    assert_eq!(pad.returns, None);
+}
+
+#[test]
+fn type_exported_from_private_module() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub mod shapes {
+            mod square {
+                pub struct Square { pub side: u8 }
+                pub fn make(side: u8) -> Square { Square { side } }
+            }
+            pub use square::Square;
+        }
+        pub fn unit() -> shapes::Square { shapes::Square { side: 1 } }
+    };
+    let fs = infer_and_round_trip("type_exported_from_private_module", &code);
+    // A type is named by the path of its definition where that path can be used.
+    assert_eq!(
+        get(&fs, "make").returns.as_deref(),
+        Some("(crate::shapes::square::Square { side: side })")
+    );
+    // Elsewhere `square` is private, and the type is named by the path that exports it.
+    assert_eq!(get(&fs, "unit").returns.as_deref(), Some("(crate::shapes::Square { side: 1 })"));
+}
+
+#[test]
+fn standard_types_without_prelude() {
+    let code = "
+        #![no_std]
+        extern crate alloc;
+        use vstd::prelude::*;
+        verus! {
+            pub fn none() -> Option<alloc::vec::Vec<u8>> { None }
+            pub fn boxed(x: u8) -> alloc::boxed::Box<u8> { alloc::boxed::Box::new(x) }
+        }
+    ";
+    // A `no_std` crate has no `Vec` or `Box` in scope: they are written by their paths.
+    let options = ["observer=spec-infer", "no-auto-import-verus_builtin"];
+    let result = verify_one_file("standard_types_without_prelude", code.to_string(), &options);
+    let fs = parse(match &result {
+        Ok(err) | Err(err) => err,
+    });
+    assert_eq!(get(&fs, "none").returns.as_deref(), Some("None::<alloc::vec::Vec<u8>>"));
+    assert_eq!(get(&fs, "boxed").returns.as_deref(), Some("alloc::boxed::Box::new(x)"));
+    let pasted = paste(code, &fs);
+    let result = verify_one_file("standard_types_without_prelude_pasted", pasted, &options[1..]);
+    assert!(result.is_ok(), "pasted source does not verify");
+}
+
+#[test]
 fn mut_ref_parameter() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -1835,6 +2013,53 @@ fn vec_element_assignments_in_sequence() {
 }
 
 #[test]
+fn array_element_assignment() {
+    let code = verus_code! {
+        use vstd::prelude::*;
+        struct Table { cells: [u8; 4] }
+        fn set(t: &mut Table, i: usize, x: u8) { t.cells[i] = x; }
+        fn set_slice(s: &mut [u8], i: usize, x: u8) { s[i] = x; }
+        fn set_two(a: &mut [u8; 4], x: u8, y: u8) -> u8 { a[0] = x; a[1] = y; a[0] }
+    };
+    // vstd has a function for an array, and one for a slice, with one element replaced.
+    let fs = infer_and_round_trip("array_element_assignment", &code);
+    let set = get(&fs, "set");
+    assert_eq!(strs(&set.requires), ["i < t.cells@.len()"]);
+    assert_eq!(
+        strs(&set.ensures),
+        [
+            "*final(t) == (crate::Table { cells: vstd::array::spec_array_update(old(t).cells, i as int, x) })"
+        ]
+    );
+    assert_eq!(
+        strs(&get(&fs, "set_slice").ensures),
+        ["&*final(s) == vstd::slice::spec_slice_update(&*old(s), i as int, x)"]
+    );
+    // A later assignment, and a read, are of the array that the earlier assignments left.
+    let set_two = get(&fs, "set_two");
+    assert_eq!(
+        strs(&set_two.requires),
+        [
+            "0 < a@.len()",
+            "1 < vstd::array::spec_array_update(*a, 0, x)@.len()",
+            "0 < vstd::array::spec_array_update(vstd::array::spec_array_update(*a, 0, x), 1, y)@.len()"
+        ]
+    );
+    assert_eq!(
+        strs(&set_two.ensures),
+        [
+            "*final(a) == vstd::array::spec_array_update(vstd::array::spec_array_update(*old(a), 0, x), 1, y)"
+        ]
+    );
+    assert_eq!(
+        set_two.returns.as_deref(),
+        Some(
+            "vstd::array::spec_array_update(vstd::array::spec_array_update(*old(a), 0, x), 1, y)[0]"
+        )
+    );
+}
+
+#[test]
 fn mut_ref_local_reassigned() {
     let code = verus_code! {
         use vstd::prelude::*;
@@ -2081,7 +2306,10 @@ fn unsupported_functions() {
         impl Shape for Square {
             fn area(&self) -> u8 { self.side * self.side }
         }
-        fn element(a: &mut [u8; 4], i: usize) { a[i] = 0; }
+        const fn half(x: u8) -> (r: u8)
+            requires x % 2 == 0,
+        { x / 2 }
+        exec const ODD_HALF: u8 = half(3);
         fn references_in_collection(v: Vec<&mut u8>) { }
     };
     let fs = infer("unsupported_functions", &code);
@@ -2094,7 +2322,9 @@ fn unsupported_functions() {
     // `area` needs `self.side * self.side <= u8::MAX`, and Verus takes the preconditions of a
     // trait method's implementation from the trait declaration only.
     assert_eq!(reason("area"), "trait method implementation needs a precondition");
-    assert_eq!(reason("element"), "assignment to an element of an array or slice");
+    // A constant has no `requires`, and the call that gives this one its value needs
+    // `3 % 2 == 0`.
+    assert_eq!(reason("ODD_HALF"), "constant needs a precondition");
     // The analysis follows a reference into a struct, enum or tuple, but not into a `Vec`.
     assert_eq!(
         reason("references_in_collection"),

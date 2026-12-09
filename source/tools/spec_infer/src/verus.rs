@@ -125,6 +125,9 @@ pub fn run_verus(verus: &Path, file: &Path, extra_args: &[String]) -> Result<Ver
             errors.push(VerusError { message: diagnostic.message, locations });
         }
     }
+    // Verus reports the modules in an order that changes from run to run. What the tool
+    // writes must not depend on it, so the functions are taken in source order.
+    records.sort_by(|a, b| (&a.file, a.line, &a.name).cmp(&(&b.file, b.line, &b.name)));
     let completed = stdout.lines().any(|l| l.starts_with("verification results::"));
     if !completed && errors.is_empty() {
         return Err(format!("Verus failed without reporting an error:\n{}{}", stdout, stderr));

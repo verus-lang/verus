@@ -78,10 +78,31 @@ pub struct StructLoc {
     helper_block: Option<(usize, Vec<String>)>,
 }
 
-/// Where one function is in a source file.
+/// What kind of item a specification is written on, which decides its syntax.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FnKind {
+    Fn,
+    /// A method with a body in a `trait` block. Its postconditions are those of that body
+    /// only, so they are written as `default_ensures`.
+    TraitDefault,
+    /// A constant written as `const X: T = value;`. With a specification it is written
+    /// `const X: T ensures .. { value }`: the specification replaces the text from the end
+    /// of the type to the start of the value, and a `}` replaces the `;` at `semi`. A value
+    /// that is `braced` is a block already and keeps its own braces.
+    ConstWithValue {
+        type_end: usize,
+        semi: usize,
+        braced: bool,
+    },
+    /// A constant written with a block: `const X: T { value }`.
+    ConstWithBlock,
+}
+
+/// Where one function or constant is in a source file.
 #[derive(Clone, Debug)]
 pub struct FnLoc {
     pub ident: String,
+    pub kind: FnKind,
     /// Which function this is among those named `ident` in the file, in source order.
     /// Together with `ident` this identifies the function across edits to signatures.
     pub ordinal: usize,
@@ -92,10 +113,12 @@ pub struct FnLoc {
     pub last_line: usize,
     /// Byte range of the return type, if it is written and not already named.
     unnamed_ret_type: Option<(usize, usize)>,
-    /// Byte offset of the `{` that opens the body.
+    /// Byte offset of the `{` that opens the body, or of the start of a constant's value.
     body_open: usize,
     /// Byte offset of the start of the signature's line.
     sig_line_start: usize,
+    /// Byte offset of the end of the last condition of the `requires` clause, if there is one.
+    requires_end: Option<usize>,
     /// For a method of a trait implementation: how to write the spec function that gives the
     /// method's precondition.
     requires_fn: Option<RequiresFnLoc>,
@@ -242,28 +265,52 @@ impl<'a> Collector<'a> {
         sig_start: &impl ToTokens,
         sig: &Signature,
         body: &verus_syn::Block,
+        kind: FnKind,
         requires_fn: Option<RequiresFnLoc>,
     ) {
-        let (Some((first, last)), Some((sig_first, _))) = (extent(item), extent(sig_start)) else {
-            return;
-        };
         let unnamed_ret_type = match &sig.output {
             ReturnType::Type(_, _, None, typ) => {
                 extent(typ).map(|(start, end)| (self.source.offset(start), self.source.offset(end)))
             }
             _ => None,
         };
+        let body_open = self.source.offset(body.brace_token.span.open().start());
+        // Further preconditions go after the last one that the signature has.
+        let requires_end = sig.spec.requires.as_ref().and_then(|r| {
+            let (_, end) = extent(r.exprs.exprs.last()?)?;
+            Some(self.source.offset(end))
+        });
         let ident = sig.ident.to_string();
+        let written = (unnamed_ret_type, requires_end, requires_fn);
+        self.found(item, sig_start, ident, kind, written, body_open);
+    }
+
+    /// Record the function or constant `item`, whose signature starts with `sig_start`.
+    fn found(
+        &mut self,
+        item: &impl ToTokens,
+        sig_start: &impl ToTokens,
+        ident: String,
+        kind: FnKind,
+        written: (Option<(usize, usize)>, Option<usize>, Option<RequiresFnLoc>),
+        body_open: usize,
+    ) {
+        let (unnamed_ret_type, requires_end, requires_fn) = written;
+        let (Some((first, last)), Some((sig_first, _))) = (extent(item), extent(sig_start)) else {
+            return;
+        };
         let ordinal = self.found.iter().filter(|f| f.ident == ident).count();
         self.found.push(FnLoc {
             ident,
+            kind,
             ordinal,
             sig_line: sig_first.line,
             first_line: first.line,
             last_line: last.line,
             unnamed_ret_type,
-            body_open: self.source.offset(body.brace_token.span.open().start()),
+            body_open,
             sig_line_start: self.source.line_starts[sig_first.line - 1],
+            requires_end,
             requires_fn,
         });
     }
@@ -358,6 +405,39 @@ impl<'a> Collector<'a> {
                 ),
             ));
         }
+    }
+
+    /// Record a constant that has a value.
+    fn constant(
+        &mut self,
+        item: &impl ToTokens,
+        sig_start: &impl ToTokens,
+        ident: &verus_syn::Ident,
+        typ: &impl ToTokens,
+        block: Option<&verus_syn::Block>,
+        value: Option<&verus_syn::Expr>,
+        semi: Option<&verus_syn::Token![;]>,
+    ) {
+        let (kind, body_open) = match (block, value, semi, extent(typ)) {
+            (Some(block), _, _, _) => {
+                (FnKind::ConstWithBlock, self.source.offset(block.brace_token.span.open().start()))
+            }
+            (None, Some(value), Some(semi), Some((_, type_end))) => {
+                let Some((value_start, _)) = extent(value) else {
+                    return;
+                };
+                let braced = matches!(value, verus_syn::Expr::Block(b)
+                    if b.attrs.is_empty() && b.label.is_none());
+                let kind = FnKind::ConstWithValue {
+                    type_end: self.source.offset(type_end),
+                    semi: self.source.offset(semi.span.start()),
+                    braced,
+                };
+                (kind, self.source.offset(value_start))
+            }
+            _ => return,
+        };
+        self.found(item, sig_start, ident.to_string(), kind, (None, None, None), body_open);
     }
 
     /// The source text of `node`.
@@ -490,9 +570,22 @@ impl<'a> Collector<'a> {
                     // The signature starts at the visibility if there is one.
                     let mut sig_start = f.vis.to_token_stream();
                     sig_start.extend(f.sig.to_token_stream());
-                    self.function(f, &sig_start, &f.sig, &f.block, None);
+                    self.function(f, &sig_start, &f.sig, &f.block, FnKind::Fn, None);
                 }
-                Item::Trait(t) => self.trait_requires(t),
+                Item::Const(c) => {
+                    let mut sig_start = c.vis.to_token_stream();
+                    sig_start.extend(c.mode.to_token_stream());
+                    sig_start.extend(c.const_token.to_token_stream());
+                    self.constant(
+                        c,
+                        &sig_start,
+                        &c.ident,
+                        &c.ty,
+                        c.block.as_deref(),
+                        c.expr.as_deref(),
+                        c.semi_token.as_ref(),
+                    );
+                }
                 Item::Mod(m) => {
                     if let Some((_, items)) = &m.content {
                         self.items(items);
@@ -501,15 +594,47 @@ impl<'a> Collector<'a> {
                 Item::Impl(i) => {
                     self.helper_block(i);
                     for impl_item in i.items.iter() {
-                        if let ImplItem::Fn(f) = impl_item {
-                            if f.semi_token.is_none() {
+                        match impl_item {
+                            ImplItem::Fn(f) if f.semi_token.is_none() => {
                                 let mut sig_start = f.vis.to_token_stream();
                                 sig_start.extend(f.sig.to_token_stream());
                                 let requires_fn = match &i.trait_ {
                                     Some(_) => self.requires_fn(i, f),
                                     None => None,
                                 };
-                                self.function(f, &sig_start, &f.sig, &f.block, requires_fn);
+                                self.function(
+                                    f,
+                                    &sig_start,
+                                    &f.sig,
+                                    &f.block,
+                                    FnKind::Fn,
+                                    requires_fn,
+                                );
+                            }
+                            ImplItem::Const(c) => {
+                                let mut sig_start = c.vis.to_token_stream();
+                                sig_start.extend(c.mode.to_token_stream());
+                                sig_start.extend(c.const_token.to_token_stream());
+                                self.constant(
+                                    c,
+                                    &sig_start,
+                                    &c.ident,
+                                    &c.ty,
+                                    c.block.as_deref(),
+                                    c.expr.as_deref(),
+                                    c.semi_token.as_ref(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Item::Trait(t) => {
+                    self.trait_requires(t);
+                    for trait_item in t.items.iter() {
+                        if let verus_syn::TraitItem::Fn(f) = trait_item {
+                            if let Some(body) = &f.default {
+                                self.function(f, &f.sig, &f.sig, body, FnKind::TraitDefault, None);
                             }
                         }
                     }
@@ -549,8 +674,9 @@ impl<'a> Collector<'a> {
     }
 }
 
-/// Every function with a body in `text`, including those inside `verus!` blocks, inline
-/// modules and `impl` blocks, in source order.
+/// Every function with a body in `text`, and every constant with a value and no
+/// specification, including those inside `verus!` blocks, inline modules, `impl` blocks and
+/// (for functions) `trait` blocks, in source order.
 pub fn functions(text: &str) -> Result<Vec<FnLoc>, String> {
     let file = verus_syn::parse_file(text).map_err(|e| format!("could not parse source: {}", e))?;
     Ok(collect(text, &file).found)
@@ -879,13 +1005,34 @@ pub fn insert_clauses_and_text(
                 }
             }
         };
+        // A signature that has a `requires` clause gets the conditions added to it.
+        if let (Some(end), false) = (loc.requires_end, requires.is_empty()) {
+            let lines: Vec<String> =
+                requires.iter().map(|line| format!(",\n{}        {}", indent, line)).collect();
+            changes.push((end, 0, lines.concat()));
+            requires = &[];
+        }
         section("requires", requires);
-        section("ensures", &clauses.ensures);
+        let ensures = if loc.kind == FnKind::TraitDefault { "default_ensures" } else { "ensures" };
+        section(ensures, &clauses.ensures);
         section("returns", clauses.returns.as_slice());
         block.push_str(&format!("\n{}", indent));
-        // Replace the whitespace between the signature and `{`.
-        let before = text[..loc.body_open].trim_end().len();
-        changes.push((before, loc.body_open - before, block));
+        match loc.kind {
+            // `const X: T = value;` becomes `const X: T ensures .. { value }`.
+            FnKind::ConstWithValue { type_end, semi, braced } => {
+                if !braced {
+                    block.push_str(&format!("{{\n{}    ", indent));
+                }
+                changes.push((type_end, loc.body_open - type_end, block));
+                let close = if braced { String::new() } else { format!("\n{}}}", indent) };
+                changes.push((semi, 1, close));
+            }
+            _ => {
+                // Replace the whitespace between the signature and `{`.
+                let before = text[..loc.body_open].trim_end().len();
+                changes.push((before, loc.body_open - before, block));
+            }
+        }
     }
     changes.sort_by_key(|(offset, _, _)| std::cmp::Reverse(*offset));
     let mut out = text.to_string();

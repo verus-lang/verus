@@ -348,6 +348,8 @@ pub struct Verifier {
     crate_id: Option<CrateId>,
     air_no_span: Option<vir::messages::Span>,
     span_resolver: Option<vir::vir_observer::SpanResolver>,
+    /// For the `spec-infer` observer: how the crate's source names things.
+    source_names: Option<Arc<vir::spec_infer::SourceNames>>,
     current_crate_modules: Option<Vec<vir::ast::Module>>,
     crate_items: Option<Arc<crate::external::CrateItems>>,
     warning_ctx: Option<Arc<vir::context::WarningCtx>>,
@@ -539,6 +541,7 @@ impl Verifier {
             crate_id: None,
             air_no_span: None,
             span_resolver: None,
+            source_names: None,
             current_crate_modules: None,
             crate_items: None,
             warning_ctx: None,
@@ -588,6 +591,7 @@ impl Verifier {
             crate_id: self.crate_id.clone(),
             air_no_span: self.air_no_span.clone(),
             span_resolver: self.span_resolver.clone(),
+            source_names: self.source_names.clone(),
             current_crate_modules: self.current_crate_modules.clone(),
             crate_items: self.crate_items.clone(),
             warning_ctx: self.warning_ctx.clone(),
@@ -1968,6 +1972,15 @@ impl Verifier {
             .find(|m| &m.x.path == bucket_id.module())
             .expect("module in krate")
             .clone();
+        let observers = crate::observers::create_observer_from_args(self.args.observer.as_deref())
+            .expect("observer arguments are checked in verify_crate_inner");
+        if let (Some(observer), Some(names)) = (&observers.vir, &self.source_names) {
+            use crate::spec_infer_observer::SpecInferObserver;
+            if let Some(o) = observer.borrow_mut().as_any_mut().downcast_mut::<SpecInferObserver>()
+            {
+                o.set_source_names(names.clone());
+            }
+        }
         let mut ctx = vir::context::Ctx::new(
             &pruned_krate,
             global_ctx,
@@ -1978,11 +1991,7 @@ impl Verifier {
             used_builtins,
             fndef_types,
             resolved_typs.unwrap(),
-            vir::vir_observer::Observers {
-                span_resolver: self.span_resolver.clone(),
-                ..crate::observers::create_observer_from_args(self.args.observer.as_deref())
-                    .expect("observer arguments are checked in verify_crate_inner")
-            },
+            vir::vir_observer::Observers { span_resolver: self.span_resolver.clone(), ..observers },
         )?;
         if self.args.log_all || self.args.log_args.log_vir_poly {
             let mut file =
@@ -2811,6 +2820,11 @@ impl Verifier {
         }
 
         self.vir_crate = Some(merged_crate.clone());
+        if self.args.observer.as_deref() == Some("spec-infer") {
+            let verus_items = self.verus_items.as_ref().expect("verus_items");
+            let names = crate::spec_infer_observer::source_names(tcx, verus_items);
+            self.source_names = Some(Arc::new(names));
+        }
         self.warning_ctx = Some(query.get_updated_warning_ctx().map_err(map_query_err)?);
 
         /*if !self.args.no_lifetime {
