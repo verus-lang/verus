@@ -315,7 +315,7 @@ fn compile_partial_eq(exec_name: &Ident, eq_body: TokenStream2) -> TokenStream2 
             }
 
             open spec fn eq_spec(&self, other: &Self) -> bool {
-                self.deep_view() == other.deep_view()
+                #vstd::view::DeepView::deep_view(self) == #vstd::view::DeepView::deep_view(other)
             }
         }
 
@@ -495,7 +495,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
             let field_views = fields_named.named.iter().map(|field| {
                 let field_name = &field.ident;
                 let span = field.span();
-                quote_spanned! { span => #field_name: self.#field_name.deep_view() }
+                quote_spanned! { span => #field_name: #vstd::view::DeepView::deep_view(&self.#field_name) }
             });
 
             quote_spanned! { span => #spec_name { #(#field_views,)* } }
@@ -505,7 +505,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
             let field_views = fields_unnamed.unnamed.iter().enumerate().map(|(i, field)| {
                 let i = Index::from(i);
                 let span = field.span();
-                quote_spanned! { span => self.#i.deep_view() }
+                quote_spanned! { span => #vstd::view::DeepView::deep_view(&self.#i) }
             });
 
             quote_spanned! { span => #spec_name(#(#field_views,)*) }
@@ -552,7 +552,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
                 let field_name = &field.ident;
                 let field_type = compile_type(&field.ty, TypeKind::Ref)?;
                 let span = field.span();
-                Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(this.#field_name.get_ref(), other.#field_name.get_ref()) })
+                Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(&this.#field_name), #vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(&other.#field_name)) })
             }).collect::<Result<Vec<_>, Error>>()?;
 
             quote_spanned! { span => #(#field_eq)&&* }
@@ -563,7 +563,7 @@ fn compile_struct(item_struct: &ItemStruct) -> Result<TokenStream2, Error> {
                 let i = Index::from(i);
                 let field_type = compile_type(&field.ty, TypeKind::Ref)?;
                 let span = field.span();
-                Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(this.#i.get_ref(), other.#i.get_ref()) })
+                Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(&this.#i), #vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(&other.#i)) })
             }).collect::<Result<Vec<_>, Error>>()?;
 
             quote_spanned! { span => #(#field_eq)&&* }
@@ -726,7 +726,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                     let field_views = fields_named.named.iter().map(|field| {
                         let field_name = &field.ident;
                         let span = field.span();
-                        quote_spanned! { span => #field_name: #field_name.deep_view() }
+                        quote_spanned! { span => #field_name: #vstd::view::DeepView::deep_view(#field_name) }
                     });
 
                     quote_spanned! { span => #exec_name::#variant_name { #(#field_names,)* } => #spec_name::#variant_name { #(#field_views,)* } }
@@ -741,7 +741,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                     let field_views = fields_unnamed.unnamed.iter().enumerate().map(|(i, field)| {
                         let field_name = &field_names[i];
                         let span = field.span();
-                        quote_spanned! { span => #field_name.deep_view() }
+                        quote_spanned! { span => #vstd::view::DeepView::deep_view(#field_name) }
                     });
 
                     quote_spanned! { span => #exec_name::#variant_name(#(#field_names,)*) => #spec_name::#variant_name(#(#field_views,)*) }
@@ -821,7 +821,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                         let field_name_other = &field_names_other[i];
                         let field_type = compile_type(&field.ty, TypeKind::Ref)?;
                         let span = field.span();
-                        Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#field_name_this.get_ref(), #field_name_other.get_ref()) })
+                        Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(#field_name_this), #vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(#field_name_other)) })
                     }).collect::<Result<Vec<_>, Error>>()?;
 
                     let field_matches_this = fields_named.named.iter().enumerate().map(|(i, field)| {
@@ -854,7 +854,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                         let field_name_other = &field_names_other[i];
                         let field_type = compile_type(&field.ty, TypeKind::Ref)?;
                         let span = field.span();
-                        Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#field_name_this.get_ref(), #field_name_other.get_ref()) })
+                        Ok(quote_spanned! { span => #vstd::contrib::exec_spec::deep_eq::<#field_type>(#vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(#field_name_this), #vstd::contrib::exec_spec::ToRef::<#field_type>::get_ref(#field_name_other)) })
                     }).collect::<Result<Vec<_>, Error>>()?;
 
                     Ok(quote_spanned! { span => (#exec_name::#variant_name ( #(#field_names_this,)* ), #exec_name::#variant_name ( #(#field_names_other,)* )) => #(#field_eqs)&&* })
@@ -892,7 +892,7 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
                 #[allow(unreachable_patterns)]
                 #[allow(non_snake_case)]
                 #vis fn #method_name(&self) -> (res: bool)
-                    ensures res == matches!(self.deep_view(), #spec_name::#variant_name { .. })
+                    ensures res == matches!(#vstd::view::DeepView::deep_view(self), #spec_name::#variant_name { .. })
                 {
                     match self {
                         # pat => true,
@@ -942,8 +942,8 @@ fn compile_enum(item_enum: &ItemEnum) -> Result<TokenStream2, Error> {
             #[allow(unreachable_patterns)]
             #[allow(non_snake_case)]
             #vis fn #method_name(&self) -> (res: &#typ)
-                requires #(matches!(self.deep_view(), #spec_name::#variant_names { .. }))||*
-                ensures res.deep_view() == self.deep_view().#spec_method()
+                requires #(matches!(#vstd::view::DeepView::deep_view(self), #spec_name::#variant_names { .. }))||*
+                ensures #vstd::view::DeepView::deep_view(res) == #vstd::view::DeepView::deep_view(self).#spec_method()
             {
                 match self {
                     #(#pats)|* => __v,

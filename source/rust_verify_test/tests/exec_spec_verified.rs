@@ -3261,6 +3261,39 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    /// Generated impls call `DeepView::deep_view` and `ToRef::get_ref` by path, so an inherent
+    /// `deep_view`/`get_ref` on the type or a field type can't replace them. Here the inherent
+    /// methods take an extra argument, so method-call syntax would not compile.
+    #[test] test_exec_spec_inherent_deep_view_get_ref_not_used IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct Inner { pub id: u8 }
+            pub struct Outer { pub inner: Inner }
+            pub struct Tup(pub Inner);
+            pub enum E { A(Inner), B { inner: Inner } }
+        }
+
+        impl ExecInner {
+            pub open spec fn deep_view(&self, flip: bool) -> u8 {
+                if flip { 1 } else { self.id }
+            }
+
+            pub fn get_ref(&self, flip: bool) -> &Self {
+                self
+            }
+        }
+
+        fn eqs(o1: &ExecOuter, o2: &ExecOuter, t1: &ExecTup, t2: &ExecTup, e1: &ExecE, e2: &ExecE) {
+            let r1 = o1 == o2;
+            let r2 = t1 == t2;
+            let r3 = e1 == e2;
+            assert(r1 == (o1.deep_view() == o2.deep_view()));
+            assert(r2 == (t1.deep_view() == t2.deep_view()));
+            assert(r3 == (e1.deep_view() == e2.deep_view()));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     /// The generated `Clone` impl names `::core::clone::Clone`, so a local trait named `Clone`
     /// can't take its place and leave the real `Clone` free for a key-changing user impl.
     #[test] test_exec_spec_shadowed_clone_trait IMPORTS.to_string() + verus_code_str! {
@@ -3282,9 +3315,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     /// The generated `DeepView` impl names vstd's trait by path, so a local trait named
-    /// `DeepView` doesn't capture it (this used to crash rustc). The generated spec code still
-    /// calls `deep_view` with method syntax, which needs vstd's trait in scope, so it is a
-    /// clean error.
+    /// `DeepView` doesn't capture it (this used to crash rustc). The other generated impls also
+    /// call `DeepView::deep_view` by path, so they don't need vstd's trait in scope either.
     #[test] test_exec_spec_shadowed_deep_view_trait IMPORTS.to_string() + verus_code_str! {
         pub trait DeepView {
             type V;
@@ -3299,10 +3331,7 @@ test_verify_one_file! {
         fn insert(s: &HashSet<ExecE>) -> HashSet<ExecE> {
             (&s).exec_insert(ExecE::A(ExecInner { id: 0 }))
         }
-    } => Err(err) => {
-        assert!(!err.errors.is_empty());
-        assert!(err.errors.iter().all(|e| e.message.contains("no method named `deep_view` found")));
-    }
+    } => Ok(())
 }
 
 test_verify_one_file! {

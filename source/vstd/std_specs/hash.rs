@@ -314,11 +314,13 @@ pub broadcast axiom fn axiom_char_obeys_hash_table_key_model()
 // `Vec`'s `Hash` writes the length and then calls `T::hash_slice` on the elements, and
 // its `==` compares lengths and then elements in order. So equal vectors of a key-model
 // element type hash identically, by requirement (5) of `obeys_key_model::<T>`.
-pub broadcast axiom fn axiom_vec_obeys_hash_table_key_model<T: Hash + Eq, A: Allocator>()
+// Restricted to the `Global` allocator: requirement (4) asks a clone to be structurally
+// identical to the original, and a custom allocator's `Clone` need not preserve that.
+pub broadcast axiom fn axiom_vec_obeys_hash_table_key_model<T: Hash + Eq>()
     requires
         obeys_key_model::<T>(),
     ensures
-        #[trigger] obeys_key_model::<Vec<T, A>>(),
+        #[trigger] obeys_key_model::<Vec<T>>(),
 ;
 
 // `Option`'s derived `Hash` hashes the discriminant and then the payload,
