@@ -90,6 +90,10 @@ pub enum LineContent {
 
 pub struct LineInfo {
     pub kinds: BTreeSet<CodeKind>,
+    /// Kinds added on top of the line's main kind (e.g. `Proof` for a `Tracked(..)`
+    /// argument on an exec line). They survive later `mark`s of the same line, which
+    /// would otherwise drop them depending on visiting order.
+    pub additional_kinds: BTreeSet<CodeKind>,
     #[allow(dead_code)]
     pub path: Vec<String>,
     pub line_content: BTreeSet<LineContent>,
