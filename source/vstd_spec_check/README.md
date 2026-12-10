@@ -30,44 +30,85 @@ Labels must be inside `verus!`.
 
 ## Running the tests
 
-From `source/vstd`:
+From the repository root:
 
 ```sh
-cargo test --features spec-check --lib
+cargo test --manifest-path source/vstd_spec_check/Cargo.toml --workspace
 ```
 
-or from outside `source/`, e.g. the repository root:
+or from `source/vstd_spec_check`, `cargo test --workspace`. This runs the harnesses generated
+from vstd's labels and the unit tests of the `vstd_spec_check` bridge crate. The usual vcheck
+knobs apply (`PROPTEST_CASES=10000`, `VERUS_SPEC_CHECK_PRINT_EXPANSION=1`, ...).
 
-```sh
-cargo test --manifest-path source/vstd/Cargo.toml --features spec-check --lib
-```
+This directory is a separate cargo workspace, not part of the Verus one:
 
-Use `--lib`. vstd's doctests are Verus examples that don't compile as plain Rust, with or
-without this feature. The usual vcheck knobs apply (`PROPTEST_CASES=10000`,
-`VERUS_SPEC_CHECK_PRINT_EXPANSION=1`, ...).
+- `bridge/`: the `vstd_spec_check` proc-macro crate (see below)
+- `test/`: compiles vstd's own sources (`source/vstd/vstd.rs`) as its library, with the
+  `spec-check` feature and verus-spec-check. Its build script sets `VSTD_KIND=IsVstd`, since
+  `verus_builtin_macros` otherwise recognizes vstd by its package name.
 
-Without passing in `--features spec-check`, no verification changes. `vstd` lists
-Verus SpecCheck as a dev dependency, so `cargo publish` will drop them.
+vstd's own manifest (`source/vstd/Cargo.toml`) has no `spec-check` feature and no
+verus-spec-check dependencies. Cargo resolves a package's dev-dependencies for every command
+(`cargo build` and `cargo verus build` included), so keeping the git dependencies here means
+normal vstd builds never fetch verus-spec-check, and a version mismatch with verus-spec-check
+can only break this workspace. Without the feature, `verus!` strips the labels, so verification
+is unchanged.
 
 ## `verus_spec_check_vstd_ext`
 
-A standalone verus-spec-check project depends on `verus_spec_check_vstd_ext`, and the generated
-harnesses refer to it. vstd can't depend on it (it depends on vstd), so `vstd_spec_check` points
-those paths at `vstd::contrib::spec_check` (`source/vstd/contrib/spec_check.rs`), which provides
-the same items over vstd's own types:
+The generated harnesses refer to `verus_spec_check_vstd_ext`, which re-exports the *published*
+vstd's `contrib::exec_spec`. Those types and traits are distinct from this vstd's, so
+`vstd_spec_check` points most of those paths at `vstd::contrib::spec_check`
+(`source/vstd/contrib/spec_check.rs`), which re-exports this vstd's `contrib::exec_spec` instead.
 
-- everything in `contrib::exec_spec`, plus `exec_mem_contents_from_option`;
-- `resource` (`source/vstd/contrib/spec_check/resource.rs`), the guards that materialize sampled
-  memory for tracked-permission parameters. With it, fns taking `Tracked<&PointsTo<V>>` or
-  `Tracked<&mut PointsTo<V>>` next to their pointer can be labeled, like `raw_ptr::ptr_mut_write`,
-  `ptr_mut_read` and `ptr_ref`.
+The exception is the tracked-permission support (`resource` and `exec_mem_contents_from_option`),
+which comes from the real crate, a dependency of `test/`. It lets fns taking
+`Tracked<&PointsTo<V>>` or `Tracked<&mut PointsTo<V>>` next to their pointer be labeled, like
+`raw_ptr::ptr_mut_write`, `ptr_mut_read` and `ptr_ref`. Its guards are generic over the pointer
+and are handed this vstd's constructors, so the only published-vstd value in those harnesses is
+the sampled `ExecMemContents<V>`. `V` must implement the published vstd's `DeepView`, as
+primitives and std types do.
+
+Depending on that crate means the tests also build the published vstd the tag pins, with its
+`verus_builtin` and `verus_builtin_macros`. Those bring a second `verus_prettyplease`, which
+sets `links`, so `Cargo.toml` here patches it, and the `verus_syn` it's built on, to the
+in-tree copies. That only works while the in-tree copies have the exact versions the published
+crates pin. Otherwise this workspace doesn't resolve (vstd itself is unaffected).
+
+## Path rewriting
+
+The engine writes `::verus_spec_check_vstd_ext::...` and
+`::verus_spec_check::verus_spec_check_{un,}verified!`, the paths a standalone verus-spec-check
+project uses. `bridge/` rewrites them to `crate::contrib::spec_check::...` wherever they occur,
+whatever token precedes them (`->`, `=>`, `>`, `ensures`, ...). Both are crate names, so they
+can only start a path.
 
 ## Updating verus-spec-check
 
-Bump the `tag` in both `source/vstd/Cargo.toml` (the `verus_spec_check` dev-dependency) and
-`Cargo.toml` here (`verus_spec_check_engine`), and set `verus_syn` here to the version that tag
-pins in its `[workspace.dependencies]`. If the tag changes `source/vstd_ext` upstream, mirror the
-change in `vstd::contrib::spec_check`.
+The release is set once, in `[workspace.dependencies]` in `Cargo.toml` here: the `tag` of the
+three verus-spec-check crates, and `verus_syn`, which must be the version that tag pins in its
+own `[workspace.dependencies]`. `bump.sh` maintains both:
+
+```sh
+source/vstd_spec_check/bump.sh          # newest release that resolves against this repository
+source/vstd_spec_check/bump.sh TAG      # a specific release
+source/vstd_spec_check/bump.sh --check  # does the current release still resolve?
+```
+
+A release resolves when its published `verus_builtin_macros` uses the same `verus_prettyplease`
+as `dependencies/` here (see above). Verus bumps those versions when it publishes crates, and
+verus-spec-check follows with a matching release within days, so the pinned release can fall
+behind for a while. `bump.sh` only moves to a release that resolves.
+
+## CI
+
+`.github/workflows/vstd-spec-check.yml`:
+
+- PRs and the merge queue run the tests against the pinned release. If that release no longer
+  resolves (`bump.sh --check` exits 3), the job warns and passes rather than blocking.
+- Nightly runs do the same with `PROPTEST_CASES=10000`.
+- A weekly job (Wednesdays, after verus-spec-check's Monday/Tuesday release, or manually with
+  the `bump` input) runs `bump.sh`, runs the tests, and opens a PR. It isn't auto-merged.
 
 ## Known gaps
 

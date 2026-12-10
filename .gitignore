@@ -8,3 +8,5 @@
 
 source/vstd/Cargo.lock
 source/vstd_spec_check/Cargo.lock
+# written next to the sources by proptest (e.g. vstd's Verus SpecCheck tests) on failures
+*.proptest-regressions

@@ -32,11 +32,9 @@ alloc = []
 allocator = []
 strict_provenance_atomic_ptr = []
 allow_panic = [] # code is allowed to panic.
-spec-check = ["std", "verus_builtin_macros/spec-check"]
-
-[dev-dependencies]
-verus_spec_check = { package = "verus_spec_check_runtime", git = "https://github.com/verus-lang/verus-spec-check", tag = "verus-2026-11-02" }
-vstd_spec_check = { path = "../vstd_spec_check" }
+# `spec-check` is not a feature of this package: vstd's Verus SpecCheck tests build these
+# sources through ../vstd_spec_check/test, which keeps verus-spec-check's git dependencies
+# out of this manifest. See ../vstd_spec_check/README.md.
 
 [package.metadata.verus]
 verify = true
@@ -47,4 +45,6 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(verus_keep_ghost)',
   'cfg(verus_verify_core)',
   'cfg(verus_keep_ghost_body)',
+  # only set by ../vstd_spec_check/test
+  'cfg(feature, values("spec-check"))',
 ] }

@@ -1,0 +1,136 @@
+name: vstd-spec-check
+
+# vstd's Verus SpecCheck tests (source/vstd_spec_check).
+#
+# - PRs and the merge queue: run the tests against the pinned verus-spec-check release. If that
+#   release has fallen behind this repository's verus_syn / verus_prettyplease (Verus bumped
+#   them before verus-spec-check followed), the job warns and passes rather than blocking.
+# - nightly: the same, with many more proptest cases.
+# - weekly (after verus-spec-check's Mon/Tue release), or manually with `bump`: move to the
+#   newest compatible release, run the tests, and open a PR. It is not auto-merged.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+  schedule:
+    - cron: "0 9 * * *" # nightly
+    - cron: "0 12 * * 3" # weekly bump, Wednesdays
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Bump verus-spec-check to the newest compatible release and open a PR"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.schedule }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # make this a required check to gate PRs
+  vstd-spec-check:
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 9 * * *') ||
+      (github.event_name == 'workflow_dispatch' && !inputs.bump)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        uses: actions/checkout@v6
+
+      - name: setup rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: check the pinned verus-spec-check release resolves
+        id: compat
+        run: |
+          status=0
+          source/vstd_spec_check/bump.sh --check || status=$?
+          case $status in
+            0) echo "ok=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::warning title=vstd-spec-check skipped::The pinned verus-spec-check release no longer resolves against this repository's verus_syn / verus_prettyplease. The weekly bump will move it to a compatible release once verus-spec-check publishes one."
+               echo "ok=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit $status ;;
+          esac
+
+      # Run from the repository root: source/.cargo/config.toml would compile vstd with
+      # --cfg verus_keep_ghost, which only works with Verus as the compiler
+      - name: test
+        if: steps.compat.outputs.ok == 'true'
+        run: |
+          if [ "${{ github.event_name }}" = schedule ]; then
+            export PROPTEST_CASES=10000
+          fi
+          cargo test --manifest-path source/vstd_spec_check/Cargo.toml --workspace
+
+  bump:
+    if: >-
+      github.repository == 'verus-lang/verus' && (
+      (github.event_name == 'schedule' && github.event.schedule == '0 12 * * 3') ||
+      (github.event_name == 'workflow_dispatch' && inputs.bump))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@v6
+        with:
+          # a PAT, so the PR triggers CI (pushes made with GITHUB_TOKEN don't)
+          token: ${{ secrets.CRATES_UPDATE_TOKEN }}
+
+      - name: setup rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: bump
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          source/vstd_spec_check/bump.sh | tee bump.log || status=${PIPESTATUS[0]}
+          case $status in
+            0) tag=$(sed -n 's/^verus_spec_check_engine = .*tag = "\([^"]*\)".*/\1/p' source/vstd_spec_check/Cargo.toml)
+               echo "tag=$tag" >> "$GITHUB_OUTPUT" ;;
+            3) echo "Nothing to bump" ;;
+            *) exit $status ;;
+          esac
+
+      - name: test
+        if: steps.bump.outputs.tag != ''
+        run: cargo test --manifest-path source/vstd_spec_check/Cargo.toml --workspace
+
+      - name: open PR
+        if: steps.bump.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.CRATES_UPDATE_TOKEN }}
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          branch="bot/verus-spec-check-$TAG"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[]')" ]; then
+            echo "A PR for $TAG is already open"
+            exit 0
+          fi
+          git config user.name 'Version Bumper Bot'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b "$branch"
+          git commit -am "Bump verus-spec-check to $TAG"
+          git push --force origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Bump verus-spec-check to $TAG" \
+            --body "Automated bump of the verus-spec-check release that vstd's Verus SpecCheck tests run against (source/vstd_spec_check), made by source/vstd_spec_check/bump.sh. The tests passed against $TAG before this PR was opened.
+
+          $(cat bump.log)"

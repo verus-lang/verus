@@ -1,5 +1,5 @@
 //! Runs the [Verus SpecCheck](https://github.com/verus-lang/verus-spec-check) engine over the
-//! labeled items in vstd, for vstd's own `cargo test --features spec-check`
+//! labeled items in vstd, for vstd's Verus SpecCheck tests (`source/vstd_spec_check/test`)
 //!
 //! A verus-spec-check project gets the engine by patching in a fork of
 //! `verus_builtin_macros`. vstd can't do that, since it uses the in-tree macros crate, and the
@@ -7,13 +7,14 @@
 //! So with its `spec-check` feature, `verus!` hands each labeled item list in vstd to
 //! [`vcheck_preprocess!`] (reached through `vstd::contrib::spec_check`) instead.
 //!
-//! The engine writes the paths a standalone verus-spec-check project would use. vstd can't
-//! depend on `verus_spec_check_vstd_ext` (it depends on vstd), so this crate points those
-//! paths into vstd itself:
+//! The engine writes the paths a standalone verus-spec-check project would use, so this crate
+//! points them into vstd itself:
 //!
-//! - `::verus_spec_check_vstd_ext` becomes `crate::contrib::spec_check`, which provides the
-//!   same items over vstd's own types (`contrib::exec_spec`, and the tracked-permission guards
-//!   in `resource`);
+//! - `::verus_spec_check_vstd_ext` becomes `crate::contrib::spec_check`, since the real crate
+//!   re-exports the published vstd's `contrib::exec_spec`, whose types and traits are distinct
+//!   from this vstd's. The exception is the tracked-permission support (`resource`,
+//!   `exec_mem_contents_from_option`), which works across the two, so it stays pointed at the
+//!   real crate (a dependency of `source/vstd_spec_check/test`);
 //! - the engine's macros `::verus_spec_check::verus_spec_check_{un,}verified` become this
 //!   crate's [`verus_spec_check_unverified!`] / [`verus_spec_check_verified!`], again
 //!   through `crate::contrib::spec_check`;
@@ -67,17 +68,26 @@ pub fn verus_spec_check_verified(input: proc_macro::TokenStream) -> proc_macro::
 
 const ENGINE_MACROS: &[&str] = &["verus_spec_check_unverified", "verus_spec_check_verified"];
 
+/// Items the harnesses take from the real `verus_spec_check_vstd_ext` (a test dependency)
+const VSTD_EXT_ITEMS: &[&str] = &["resource", "exec_mem_contents_from_option"];
+
 /// Rewrites the engine's paths for use inside vstd (see the crate docs!)
+///
+/// Matches `::verus_spec_check_vstd_ext` / `::verus_spec_check` wherever they occur, without
+/// looking at the preceding token. Both are crate names, so they only ever start a path, and
+/// a leading `::` can follow almost anything (`->`, `=>`, `>`, `ensures`, ...), so trying to
+/// tell a leading `::` from a continuation `a::b` only loses matches.
 fn to_vstd_paths(tokens: TokenStream) -> TokenStream {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out: Vec<TokenTree> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        if let Some(root) = leading_path_root(&tokens, i, out.last()) {
-            let replace = root == "verus_spec_check_vstd_ext"
-                || (root == "verus_spec_check"
-                    && path_root(&tokens, i + 3)
-                        .is_some_and(|next| ENGINE_MACROS.iter().any(|m| next == *m)));
+        if let Some(root) = path_root(&tokens, i) {
+            let next_is = |names: &[&str]| {
+                path_root(&tokens, i + 3).is_some_and(|next| names.iter().any(|n| next == *n))
+            };
+            let replace = (root == "verus_spec_check_vstd_ext" && !next_is(VSTD_EXT_ITEMS))
+                || (root == "verus_spec_check" && next_is(ENGINE_MACROS));
             if replace {
                 out.extend(bridge_module(root.span()));
                 i += 3;
@@ -109,51 +119,6 @@ fn path_root(tokens: &[TokenTree], i: usize) -> Option<&Ident> {
     }
 }
 
-/// Like [`path_root`], but only for a path that starts at `tokens[i]` (`::ident` after a
-/// keyword, punctuation, or the start of a group), not one that continues `a::b` or `T<..>::b`.
-fn leading_path_root<'a>(
-    tokens: &'a [TokenTree],
-    i: usize,
-    prev: Option<&TokenTree>,
-) -> Option<&'a Ident> {
-    let continues_path = match prev {
-        Some(TokenTree::Punct(p)) => p.as_char() == '>',
-        Some(TokenTree::Ident(id)) => !is_keyword_before_path(&id.to_string()),
-        _ => false,
-    };
-    if continues_path { None } else { path_root(tokens, i) }
-}
-
-/// Keywords that can directly precede a path with a leading `::`, as in `use ::x::y`.
-fn is_keyword_before_path(word: &str) -> bool {
-    matches!(
-        word,
-        "as" | "box"
-            | "break"
-            | "const"
-            | "dyn"
-            | "else"
-            | "for"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "match"
-            | "move"
-            | "mut"
-            | "pub"
-            | "ref"
-            | "return"
-            | "static"
-            | "type"
-            | "unsafe"
-            | "use"
-            | "where"
-            | "while"
-            | "yield"
-    )
-}
-
 /// `crate::contrib::spec_check`, vstd's stand-in for `verus_spec_check_vstd_ext`
 fn bridge_module(span: Span) -> Vec<TokenTree> {
     let mut tokens = Vec::new();
@@ -171,4 +136,75 @@ fn punct(ch: char, spacing: Spacing, span: Span) -> TokenTree {
     let mut punct = Punct::new(ch, spacing);
     punct.set_span(span);
     TokenTree::Punct(punct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_vstd_paths;
+    use quote::quote;
+
+    fn rewrite(tokens: proc_macro2::TokenStream) -> String {
+        to_vstd_paths(tokens).to_string()
+    }
+
+    #[test]
+    fn leading_paths_after_any_token() {
+        let cases = [
+            (
+                quote! { fn f() -> ::verus_spec_check_vstd_ext::X {} },
+                quote! { fn f() -> crate::contrib::spec_check::X {} },
+            ),
+            (
+                quote! { match x { _ => ::verus_spec_check_vstd_ext::f() } },
+                quote! { match x { _ => crate::contrib::spec_check::f() } },
+            ),
+            (
+                quote! { a > ::verus_spec_check_vstd_ext::f() },
+                quote! { a > crate::contrib::spec_check::f() },
+            ),
+            (
+                quote! { ensures ::verus_spec_check_vstd_ext::f(r) },
+                quote! { ensures crate::contrib::spec_check::f(r) },
+            ),
+            (
+                quote! { fn f(x: ::verus_spec_check_vstd_ext::exec_spec_type!(ref T)) },
+                quote! { fn f(x: crate::contrib::spec_check::exec_spec_type!(ref T)) },
+            ),
+            (
+                quote! { use ::verus_spec_check_vstd_ext::*; },
+                quote! { use crate::contrib::spec_check::*; },
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(rewrite(input), expected.to_string());
+        }
+    }
+
+    #[test]
+    fn engine_macros_only() {
+        assert_eq!(
+            rewrite(quote! { ::verus_spec_check::verus_spec_check_unverified! { x } }),
+            quote! { crate::contrib::spec_check::verus_spec_check_unverified! { x } }.to_string(),
+        );
+        let runtime = quote! { fn f() -> ::verus_spec_check::cov_fuzz::CovFuzzRunStats {} };
+        assert_eq!(rewrite(runtime.clone()), runtime.to_string());
+    }
+
+    #[test]
+    fn real_vstd_ext_items_kept() {
+        let kept = quote! {
+            let g = ::verus_spec_check_vstd_ext::resource::VcheckDynResourceGuard::materialize(
+                ::verus_spec_check_vstd_ext::exec_mem_contents_from_option(x),
+            );
+        };
+        assert_eq!(rewrite(kept.clone()), kept.to_string());
+    }
+
+    #[test]
+    fn nested_groups() {
+        assert_eq!(
+            rewrite(quote! { { (Vec::<::verus_spec_check_vstd_ext::T>::new()) } }),
+            quote! { { (Vec::<crate::contrib::spec_check::T>::new()) } }.to_string(),
+        );
+    }
 }

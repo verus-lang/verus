@@ -1,5 +1,4 @@
-# Applies to cargo commands run from inside source/vstd, such as
-# `cargo test --features spec-check --lib` (see ../vstd_spec_check/README.md).
+# Applies to cargo commands run from inside source/vstd, such as `cargo build`.
 #
 # Without this, ../.cargo/config.toml (the Verus development config) would compile vstd with
 # `--cfg verus_keep_ghost`, which only works when Verus is the compiler. cargo-verus doesn't need

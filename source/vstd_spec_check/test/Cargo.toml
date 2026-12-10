@@ -1,0 +1,43 @@
+# Compiles vstd's own sources (../../vstd/vstd.rs) with the `spec-check` feature and the
+# verus-spec-check engine, so `cargo test` runs the harnesses generated from vstd's labels.
+# Never published. See ../Cargo.toml and ../README.md.
+
+[package]
+name = "vstd_spec_check_test"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# Same crate name as vstd, so the sources compile unchanged
+name = "vstd"
+path = "../../vstd/vstd.rs"
+# vstd's doctests are Verus examples that don't compile as plain Rust
+doctest = false
+
+[dependencies]
+verus_builtin_macros = { path = "../../builtin_macros", features = ["spec-check"] }
+verus_builtin = { path = "../../builtin" }
+verus_state_machines_macros = { path = "../../state_machines_macros" }
+vstd_spec_check = { path = "../bridge" }
+verus_spec_check = { workspace = true }
+verus_spec_check_vstd_ext = { workspace = true }
+
+# Mirrors vstd's features (vstd's sources test for them), plus `spec-check`, which only
+# exists here
+[features]
+default = ["std", "spec-check"]
+std = ["alloc"]
+alloc = []
+allocator = []
+strict_provenance_atomic_ptr = []
+allow_panic = []
+spec-check = ["std"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(verus_keep_ghost)',
+  'cfg(verus_verify_core)',
+  'cfg(verus_keep_ghost_body)',
+] }

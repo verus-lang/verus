@@ -11,10 +11,10 @@
 //! always depending on verus-spec-check.
 //!
 //! With the `spec-check` cargo feature, a labeled item list in vstd is instead handed, prior
-//! to other `verus!` processing, to `vstd::contrib::spec_check::vcheck_preprocess!`. In vstd's
-//! `cargo test --features spec-check` build that macro runs the verus-spec-check engine over the
-//! list and re-enters `verus!` through `verus_spec_check_resume!`, which then strips whatever
-//! labels are left. In every other build it forwards straight to `verus_spec_check_resume!`.
+//! to other `verus!` processing, to `vstd::contrib::spec_check::vcheck_preprocess!`, which runs
+//! the verus-spec-check engine over the list and re-enters `verus!` through
+//! `verus_spec_check_resume!`, which then strips whatever labels are left. Only vstd's Verus
+//! SpecCheck test build (`source/vstd_spec_check/test`) enables the feature.
 //! See `source/vstd_spec_check/README.md`.
 
 use verus_syn::visit_mut::{self, VisitMut};

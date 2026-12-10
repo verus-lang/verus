@@ -1,23 +1,34 @@
-# Bridge between vstd and verus-spec-check, used only by vstd's own
-# `cargo test --features spec-check` (it is a dev-dependency of vstd).
-# Not part of the Verus workspace and never published. See README.md.
+# vstd's Verus SpecCheck tests. Not part of the Verus workspace and never published.
+# See README.md.
+#
+# - `bridge`: the `vstd_spec_check` proc-macro crate, which runs the verus-spec-check engine
+#   over vstd's labeled items and points the generated paths into vstd
+# - `test`: compiles vstd's own sources with the `spec-check` feature and the engine. Keeping
+#   the git dependencies here, rather than in source/vstd/Cargo.toml, means a normal vstd build
+#   never resolves verus-spec-check (cargo resolves a package's dev-dependencies for every
+#   command, `cargo build` and `cargo verus build` included).
+#
+# Run everything with
+#   cargo test --manifest-path source/vstd_spec_check/Cargo.toml --workspace
 
-[package]
-name = "vstd_spec_check"
-version = "0.0.0"
-edition = "2021"
-license = "MIT"
-publish = false
-description = "Runs the verus-spec-check engine over the labeled items in vstd"
+[workspace]
+members = ["bridge", "test"]
+resolver = "2"
 
-[lib]
-proc-macro = true
-
-[dependencies]
-proc-macro2 = "1.0.106"
-quote = "1.0"
-# Keep `tag` in sync with the `verus_spec_check` dev-dependency in ../vstd/Cargo.toml
-verus_spec_check_engine = { git = "https://github.com/verus-lang/verus-spec-check", tag = "verus-2026-11-02" }
-# Must be the verus_syn the engine is built against (its `[workspace.dependencies]` pin at the
-# tag above), since the engine's preprocessing pass takes `verus_syn` items
+[workspace.dependencies]
+# The verus-spec-check release these tests run against: bump with ./bump.sh, which also sets
+# verus_syn below and checks that the release is compatible with this repository.
+verus_spec_check = { package = "verus_spec_check_runtime", git = "https://github.com/verus-lang/verus-spec-check", tag = "verus-2026-11-22" }
+verus_spec_check_engine = { git = "https://github.com/verus-lang/verus-spec-check", tag = "verus-2026-11-22" }
+verus_spec_check_vstd_ext = { git = "https://github.com/verus-lang/verus-spec-check", tag = "verus-2026-11-22" }
+# The verus_syn that release pins in its `[workspace.dependencies]`: the engine's preprocessing
+# pass takes `verus_syn` items
 verus_syn = { version = "=0.0.0-2026-11-01-0251", features = ["full", "visit", "visit-mut", "extra-traits"] }
+
+# verus_spec_check_vstd_ext depends on the published verus_builtin_macros, which would bring a
+# second verus_prettyplease. That crate sets `links`, so the graph may only hold one: use the
+# in-tree copies of it and of the verus_syn it's built on. This only applies while the in-tree
+# copies have the exact versions the published crates pin (./bump.sh checks).
+[patch.crates-io]
+verus_prettyplease = { path = "../../dependencies/prettyplease" }
+verus_syn = { path = "../../dependencies/syn" }

@@ -1,0 +1,19 @@
+# Bridge between vstd and verus-spec-check, used only by vstd's Verus SpecCheck tests
+# (../test). Never published. See ../README.md.
+
+[package]
+name = "vstd_spec_check"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Runs the verus-spec-check engine over the labeled items in vstd"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.106"
+quote = "1.0"
+verus_spec_check_engine = { workspace = true }
+verus_syn = { workspace = true }
