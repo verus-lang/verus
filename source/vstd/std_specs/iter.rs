@@ -999,8 +999,6 @@ pub broadcast axiom fn filter_map_postcondition<B, I, F>(i: I, f: F, r: core::it
                         && (IteratorSpec::produces(&r)[k] ==>
                             i.produces()[j] && f.ensures((#[trigger] i.remaining()[j],), Some(IteratorSpec::remaining(&r)[k])))
             &&& IteratorSpec::decrease(&r) is Some == i.decrease() is Some
-            &&& filter_map_iter(r) == i
-            &&& filter_map_fun(r) == f
             }
         },
 ;
