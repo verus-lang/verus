@@ -4,6 +4,7 @@ use super::iter::IteratorSpec;
 verus! {
 
 // array == array
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq<U>, U, const N: usize>[ <[T; N] as PartialEq<[U; N]>>::eq ](
     left: &[T; N],
     right: &[U; N],
@@ -25,6 +26,7 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U; N]> for [T; N] wher
 }
 
 // slice ref == array
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<'a, T: PartialEq<U>, U, const N: usize>[ <&'a [T] as PartialEq<
     [U; N],
 >>::eq ](left: &&'a [T], right: &[U; N]) -> bool
@@ -49,6 +51,7 @@ impl<'a, T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U; N]> for &'a [T]
 }
 
 // array == slice ref
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<'a, T: PartialEq<U>, U, const N: usize>[ <[T; N] as PartialEq<&[U]>>::eq ](
     left: &[T; N],
     right: &&[U],
@@ -74,6 +77,7 @@ impl<'a, T, U, const N: usize> super::cmp::PartialEqSpecImpl<&'a [U]> for [T; N]
 }
 
 // slice == array
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq<U>, U, const N: usize>[ <[T] as PartialEq<[U; N]>>::eq ](
     left: &[T],
     right: &[U; N],
@@ -99,6 +103,7 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U; N]> for [T] where
 }
 
 // array == slice
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq<U>, U, const N: usize>[ <[T; N] as PartialEq<[U]>>::eq ](
     left: &[T; N],
     right: &[U],
@@ -123,6 +128,7 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U]> for [T; N] where
     }
 }
 
+// Built under `verus_verify_core` too: we aren't verifying this struct in rustlib yet
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -132,6 +138,7 @@ pub uninterp spec fn array_into_iter_elts<T, const N: usize>(
     iter: core::array::IntoIter<T, N>,
 ) -> Seq<T>;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, const N: usize>[ <[T; N] as IntoIterator>::into_iter ](
     array: [T; N],
 ) -> (iter: <[T; N] as IntoIterator>::IntoIter)

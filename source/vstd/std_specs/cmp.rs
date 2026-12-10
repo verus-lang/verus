@@ -12,6 +12,8 @@ use core::marker::PointeeSized;
 use verus as verus_skip_verusfmt;
 verus_skip_verusfmt! {
 
+// Built under `verus_verify_core` too: its spec extension `PartialEqSpec` is part of vstd's API,
+// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(PartialEqSpec via PartialEqSpecImpl)]
 pub trait ExPartialEq<Rhs: PointeeSized = Self>: PointeeSized {
@@ -34,6 +36,8 @@ pub trait ExPartialEq<Rhs: PointeeSized = Self>: PointeeSized {
             call_ensures(Self::eq, (self, other), !r);
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Eq` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExEq: PartialEq + PointeeSized {
     type ExternalTraitSpecificationFor: Eq;
@@ -42,11 +46,14 @@ pub trait ExEq: PartialEq + PointeeSized {
     fn assert_fields_are_eq(&self);
 }
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct ExAssertParamIsEq<T: Eq + PointeeSized>(core::cmp::AssertParamIsEq<T>);
 
+// Built under `verus_verify_core` too: its spec extension `PartialOrdSpec` is part of vstd's API,
+// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(PartialOrdSpec via PartialOrdSpecImpl)]
 pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized {
@@ -123,6 +130,8 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
     ;
 }
 
+// Built under `verus_verify_core` too: its spec extension `OrdSpec` is part of vstd's API,
+// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(OrdSpec via OrdSpecImpl)]
 pub trait ExOrd: Eq + PartialOrd + PointeeSized {
@@ -371,8 +380,10 @@ impl PartialEqSpecImpl for bool {
     }
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <bool as PartialEq<bool>>::eq ](x: &bool, y: &bool) -> bool;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <bool as PartialEq<bool>>::ne ](x: &bool, y: &bool) -> bool;
 
 /* char */
@@ -419,18 +430,24 @@ impl OrdSpecImpl for char {
     }
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as Ord>::cmp ](x: &char, y: &char) -> Ordering;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as PartialOrd<char>>::partial_cmp ](x: &char, y: &char) -> Option<
     Ordering,
 >;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as PartialOrd<char>>::lt ](x: &char, y: &char) -> bool;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as PartialOrd<char>>::le ](x: &char, y: &char) -> bool;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as PartialOrd<char>>::gt ](x: &char, y: &char) -> bool;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <char as PartialOrd<char>>::ge ](x: &char, y: &char) -> bool;
 
 /* floating point */
@@ -458,74 +475,88 @@ pub uninterp spec fn gt_ensures<A>(x: A, y: A, o: bool) -> bool;
 pub uninterp spec fn ge_ensures<A>(x: A, y: A, o: bool) -> bool;
 
 // Warning: floating-point eq is not the same as spec ==
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialEq<f32>>::eq ](x: &f32, y: &f32) -> (o: bool)
     ensures
         eq_ensures::<f32>(*x, *y, o),
 ;
 
 // Warning: floating-point ne is not the same as spec !=
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialEq<f32>>::ne ](x: &f32, y: &f32) -> (o: bool)
     ensures
         ne_ensures::<f32>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialOrd<f32>>::partial_cmp ](x: &f32, y: &f32) -> (o: Option<Ordering>)
     ensures
         partial_cmp_ensures::<f32>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialOrd<f32>>::lt ](x: &f32, y: &f32) -> (o: bool)
     ensures
         lt_ensures::<f32>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialOrd<f32>>::le ](x: &f32, y: &f32) -> (o: bool)
     ensures
         le_ensures::<f32>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialOrd<f32>>::gt ](x: &f32, y: &f32) -> (o: bool)
     ensures
         gt_ensures::<f32>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f32 as PartialOrd<f32>>::ge ](x: &f32, y: &f32) -> (o: bool)
     ensures
         ge_ensures::<f32>(*x, *y, o),
 ;
 
 // Warning: floating-point eq is not the same as spec ==
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialEq<f64>>::eq ](x: &f64, y: &f64) -> (o: bool)
     ensures
         eq_ensures::<f64>(*x, *y, o),
 ;
 
 // Warning: floating-point ne is not the same as spec !=
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialEq<f64>>::ne ](x: &f64, y: &f64) -> (o: bool)
     ensures
         ne_ensures::<f64>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialOrd<f64>>::partial_cmp ](x: &f64, y: &f64) -> (o: Option<Ordering>)
     ensures
         partial_cmp_ensures::<f64>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialOrd<f64>>::lt ](x: &f64, y: &f64) -> (o: bool)
     ensures
         lt_ensures::<f64>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialOrd<f64>>::le ](x: &f64, y: &f64) -> (o: bool)
     ensures
         le_ensures::<f64>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialOrd<f64>>::gt ](x: &f64, y: &f64) -> (o: bool)
     ensures
         gt_ensures::<f64>(*x, *y, o),
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ <f64 as PartialOrd<f64>>::ge ](x: &f64, y: &f64) -> (o: bool)
     ensures
         ge_ensures::<f64>(*x, *y, o),
@@ -546,6 +577,7 @@ where
     }
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialEq<&B>>::eq ](
     a: &&'a A,
     b: &&B,
@@ -554,6 +586,7 @@ where
     A: PartialEq<B>,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialEq<&B>>::ne ](
     a: &&'a A,
     b: &&B,
@@ -575,6 +608,7 @@ where
     }
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::partial_cmp ](
     a: &&'a A,
     b: &&B,
@@ -583,6 +617,7 @@ where
     A: PartialOrd<B>,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::lt ](
     a: &&'a A,
     b: &&B,
@@ -591,6 +626,7 @@ where
     A: PartialOrd<B>,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::le ](
     a: &&'a A,
     b: &&B,
@@ -599,6 +635,7 @@ where
     A: PartialOrd<B>,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::gt ](
     a: &&'a A,
     b: &&B,
@@ -607,6 +644,7 @@ where
     A: PartialOrd<B>,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::ge ](
     a: &&'a A,
     b: &&B,
@@ -625,6 +663,7 @@ impl<A: PointeeSized + Ord> OrdSpecImpl for &A {
     }
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<'a, A: PointeeSized + Ord>[ <&'a A as Ord>::cmp ](
     a: &&'a A,
     b: &&'a A,

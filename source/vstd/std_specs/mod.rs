@@ -2,6 +2,7 @@
 pub mod alloc;
 
 pub mod array;
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub mod atomic;
 #[cfg(not(verus_verify_core))]
 pub mod bits;
@@ -37,6 +38,7 @@ pub mod range;
 pub mod result;
 
 pub mod slice;
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub mod task;
 
 #[cfg(feature = "alloc")]

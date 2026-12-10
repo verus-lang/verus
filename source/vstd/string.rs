@@ -20,7 +20,7 @@ use super::std_specs::fmt::DisplaySpec;
 use super::std_specs::iter::IteratorSpec;
 #[cfg(verus_keep_ghost)]
 use super::std_specs::range::{
-    ExRange, RangeBoundsSpec, slice_range_end, slice_range_start, slice_range_valid,
+    RangeBoundsSpec, slice_range_end, slice_range_start, slice_range_valid,
     spec_range_inclusive_is_empty,
 };
 use super::utf8::*;

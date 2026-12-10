@@ -19,6 +19,8 @@ use core::borrow::Borrow;
 
 verus! {
 
+// Built under `verus_verify_core` too: its spec extension `BorrowSpec` is part of vstd's API,
+// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(BorrowSpec via BorrowSpecImpl)]
 pub trait ExBorrow<Borrowed: ?Sized> {

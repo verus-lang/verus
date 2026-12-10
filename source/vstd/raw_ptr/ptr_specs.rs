@@ -17,6 +17,8 @@ verus! {
 ///
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*mut T>>::eq ](
     x: &*mut T,
@@ -30,6 +32,8 @@ pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*m
 ///
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*const T as PartialEq<*const T>>::eq ](
     x: &*const T,
@@ -430,6 +434,7 @@ macro_rules! pointer_specs {
 
             #[verifier::when_used_as_spec(spec_addr)]
             #[cfg(verus_keep_ghost)]
+            #[cfg(not(verus_verify_core))]
             pub assume_specification<T: ::core::marker::PointeeSized>[<*$mu T>::addr](p: *$mu T) -> (addr: usize)
                 ensures addr == spec_addr(p)
                 opens_invariants none

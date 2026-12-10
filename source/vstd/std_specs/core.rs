@@ -4,11 +4,14 @@ use core::marker::PointeeSized;
 use verus as verus_skip_verusfmt;
 verus_skip_verusfmt! {
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_trait_specification]
 pub trait ExTuple {
     type ExternalTraitSpecificationFor: core::marker::Tuple;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify these yet:
+// `FnOnce`, `FnMut` and `Fn` are `const trait`s, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExFnOnce<Args: core::marker::Tuple> {
     type ExternalTraitSpecificationFor: core::ops::FnOnce<Args>;
@@ -77,6 +80,8 @@ pub trait ExIndexMut<Idx>: core::ops::Index<Idx> where Idx: ?Sized {
 }
 
 verus_skip_verusfmt! {
+// `ExInteger` and `ExSpecOrd` are built under `verus_verify_core` too:
+// `Integer` and `SpecOrd` are `verus_builtin` traits, not core items.
 #[verifier::external_trait_specification]
 pub trait ExInteger: Copy {
     type ExternalTraitSpecificationFor: Integer;
@@ -99,6 +104,8 @@ pub trait ExAllocatorClone: core::alloc::Allocator + Clone {
     type ExternalTraitSpecificationFor: core::alloc::AllocatorClone;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Freeze` is an `auto trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExFreeze: PointeeSized {
     type ExternalTraitSpecificationFor: core::marker::Freeze;
@@ -107,6 +114,8 @@ pub trait ExFreeze: PointeeSized {
 // Declaring the methods means an impl of `Hasher` cannot add a `requires` clause, which
 // std's callers (such as the `Hash` impls) would not satisfy. The unstable `write_str` and
 // `write_length_prefix` are not declared.
+// Built under `verus_verify_core` too, since rustlib doesn't verify this yet:
+// wrapping `Hasher` in `verus!` would bring in its default method bodies (e.g. `write_u8`).
 #[verifier::external_trait_specification]
 pub trait ExHasher {
     type ExternalTraitSpecificationFor: core::hash::Hasher;
@@ -142,6 +151,8 @@ pub trait ExHasher {
 
 // Declaring the methods means an impl of `Hash` cannot add a `requires` clause, which
 // std's callers (such as `HashMap::insert`) would not satisfy.
+// Built under `verus_verify_core` too, since rustlib doesn't verify this yet:
+// wrapping `Hash` in `verus!` would bring in its default `hash_slice` body.
 #[verifier::external_trait_specification]
 pub trait ExHash: PointeeSized {
     type ExternalTraitSpecificationFor: core::hash::Hash;
@@ -151,6 +162,9 @@ pub trait ExHash: PointeeSized {
     fn hash_slice<H: core::hash::Hasher>(data: &[Self], state: &mut H) where Self: Sized;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// wrapping `Pointee` in `verus!` breaks the lifetime check,
+// which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`.
 #[verifier::external_trait_specification]
 pub trait ExPtrPointee: PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Pointee;
@@ -159,34 +173,42 @@ pub trait ExPtrPointee: PointeeSized {
         Copy + Send + Sync + Ord + core::hash::Hash + Unpin + core::fmt::Debug + Sized + core::marker::Freeze;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Thin` is a trait alias, which `verus!` can't declare.
 #[verifier::external_trait_specification]
 pub trait ExThin: core::ptr::Pointee<Metadata = ()> + PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Thin;
 }
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 #[verifier::external_trait_specification]
 pub trait ExBorrow<Borrowed> where Borrowed: ?Sized {
     type ExternalTraitSpecificationFor: core::borrow::Borrow<Borrowed>;
 }
 
+// Built under `verus_verify_core` too: `Structural` is a `verus_builtin` trait, not a core item.
 #[verifier::external_trait_specification]
 pub trait ExStructural {
     type ExternalTraitSpecificationFor: Structural;
 }
 
 // Since this trait involves the unstable library feature `const_destruct`,
-// we only enable it when verifying core
+// we only enable it when verifying core.
+// rustlib can't declare it yet: `Destruct` is a `const trait`, which `verus!` can't parse.
 #[cfg(verus_verify_core)]
 #[verifier::external_trait_specification]
 trait ExDestruct: PointeeSized {
     type ExternalTraitSpecificationFor: core::marker::Destruct;
 }
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_trait_specification]
 pub trait ExMetaSized {
     type ExternalTraitSpecificationFor: core::marker::MetaSized;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `swap`'s body calls `intrinsics::typed_swap_nonoverlapping`, which has no spec.
 pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
     ensures
         *final(a) == *old(b),
@@ -195,6 +217,7 @@ pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
     no_unwind
 ;
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 pub struct ExOrdering(core::cmp::Ordering);
 
@@ -214,29 +237,35 @@ pub struct ExResult<T, E>(core::result::Result<T, E>);
 // this is mostly here because I wanted an easy way to test
 // the combination of external_type_specification & external_body
 // in a cross-crate context.
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExDuration(core::time::Duration);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::accept_recursive_types(V)]
 pub struct ExPhantomData<V: PointeeSized>(core::marker::PhantomData<V>);
 
+#[cfg(not(verus_verify_core))]
 pub assume_specification[ core::intrinsics::likely ](b: bool) -> (c: bool)
     ensures
         c == b,
 ;
 
+#[cfg(not(verus_verify_core))]
 pub assume_specification[ core::intrinsics::unlikely ](b: bool) -> (c: bool)
     ensures
         c == b,
 ;
 
+#[cfg(not(verus_verify_core))]
 pub assume_specification[ core::intrinsics::unreachable ]() -> !
     requires
         false,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<T, F: FnOnce() -> T>[ bool::then ](b: bool, f: F) -> (ret: Option<T>)
     requires
         b ==> f.requires(()),
@@ -248,25 +277,30 @@ pub assume_specification<T, F: FnOnce() -> T>[ bool::then ](b: bool, f: F) -> (r
         },
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
     ensures
         ret == value,
 ;
 
-pub assume_specification [core::panicking::panic] (s: &'static str) -> !
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
+pub assume_specification [core::panicking::panic](s: &'static str) -> !
     requires
         false,
 ;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification [core::panicking::panic_fmt] (s: core::fmt::Arguments<'_>) -> !
     requires
         false,
 ;
 
 // Called by `assert_eq!` and `assert_ne!`; not external_body, since the macros construct an `AssertKind`
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 #[verifier::external_type_specification]
 pub struct ExAssertKind(core::panicking::AssertKind);
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<T, U>[ core::panicking::assert_failed::<T, U> ](
     kind: core::panicking::AssertKind,
     left: &T,
@@ -282,6 +316,7 @@ pub assume_specification<T, U>[ core::panicking::assert_failed::<T, U> ](
 
 } // verus!
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]

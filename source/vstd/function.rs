@@ -1,5 +1,9 @@
 use super::prelude::*;
 
+// Everything in this file is built under `verus_verify_core` too:
+// the external specifications are for `verus_builtin`'s proof-fn items, not core items,
+// and the axioms are about Verus's built-in `call_requires` / `call_ensures` / `call_opens_invariants`,
+// which rustlib can't prove.
 verus! {
 
 #[verifier::external_type_specification]
