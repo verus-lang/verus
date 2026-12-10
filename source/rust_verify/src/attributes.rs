@@ -1809,7 +1809,11 @@ pub(crate) fn forbid_unsafe_attributes<'tcx>(
     let allow =
         parse_attrs_opt(attrs, None).iter().any(|a| matches!(a, Attr::AssumeUnsupportedAttributes));
 
-    if allow && ctxt.cmd_line_args.no_cheating {
+    if allow
+        && ctxt.cmd_line_args.no_cheating
+        && let Ok(trust) = crate::no_cheating::effective_trust(tcx, owner_id.to_def_id())
+        && !trust.permits_assumptions()
+    {
         let span = tcx.hir_span(owner_id.into());
         errors.push(err_span_bare(
             span,
