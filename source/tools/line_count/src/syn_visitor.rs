@@ -429,8 +429,57 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
     }
 
     fn visit_expr_closure(&mut self, i: &'ast verus_syn::ExprClosure) {
-        // TODO
-        verus_syn::visit::visit_expr_closure(self, i);
+        // A closure's `requires` / `ensures` are its contract, classified like a
+        // function's. They are marked here and not visited, so that `visit_expr`
+        // does not re-mark them with the mode of the enclosing body.
+        if let Some(requires) = &i.requires {
+            self.mark(requires, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+        }
+        if let Some(ensures) = &i.ensures {
+            self.mark(ensures, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+        }
+        // As for function signatures, `Ghost`/`Tracked` parameter and return types
+        // add a ghost kind to their lines (nothing to add inside spec code)
+        if self.in_body.is_some_and(|k| k != CodeKind::Spec) {
+            for arg in &i.inputs {
+                if let verus_syn::Pat::Type(pt) = &arg.pat {
+                    self.mark_ghost_types(&pt.ty);
+                }
+            }
+            if let verus_syn::ReturnType::Type(_, _, _, ty) = &i.output {
+                self.mark_ghost_types(ty);
+            }
+        }
+        for it in &i.attrs {
+            self.visit_attribute(it);
+        }
+        for arg in &i.inputs {
+            self.visit_closure_arg(arg);
+        }
+        self.visit_return_type(&i.output);
+        for it in &i.inner_attrs {
+            self.visit_attribute(it);
+        }
+        self.visit_expr(&i.body);
+    }
+
+    fn visit_atomically_block(&mut self, i: &'ast verus_syn::AtomicallyBlock) {
+        // `f(..) atomically |update| { .. }` (optionally `atomically loop`, with
+        // invariants) is erased entirely: the block is ghost code, so it is proof,
+        // and its invariants are proof directives as for ordinary loops.
+        self.mark(i, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofBlock);
+        if let Some(it) = &i.invariant_except_breaks {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        if let Some(it) = &i.invariants {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        if let Some(it) = &i.ensures {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        self.in_proof_directive += 1;
+        self.visit_block(&i.body);
+        self.in_proof_directive -= 1;
     }
 
     fn visit_expr_loop(&mut self, i: &'ast verus_syn::ExprLoop) {
