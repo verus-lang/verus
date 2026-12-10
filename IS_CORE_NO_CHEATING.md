@@ -333,8 +333,28 @@ Costs and open points:
   where either needs one, rustlib has its own (verified, or marked trusted in rustlib), equivalent to vstd's.
 - **Unchecked specs on items with built-in meaning** are marked `#[verus::trusted(spec)]` in rustlib.
   First case: raw-pointer `lt` / `le` / `gt` / `ge`, and `eq` / `ne` once vstd's `ptr_specs.rs` specs are cfg'd out.
+- **Trait methods inherit only `trusted(spec)` (`--is-core` only):**
+  trusting a trait trusts its interface (generics, bounds, supertraits, associated types, method signatures and specs),
+  not its default bodies, which are one overridable implementation.
+  So a method of a trusted trait with no trust attribute of its own gets `TrustedSpec`:
+  its default body isn't walked for closure and may not make assumptions.
+  An explicit `#[verus::trusted]` on the method keeps it fully trusted; `untrusted` / `trusted(spec)` are unchanged.
+  A trusted claim about a specific default method's behavior (e.g. vstd's `map_postcondition` about `Iterator::map`)
+  refers to that method, so it needs `trusted(spec)` (or `trusted`),
+  and in rustlib its body relies on the exec check (rustlib item 25).
+  Outside `--is-core`, a trusted trait's methods are fully trusted, as before.
+  rustlib marks the core traits the closure reaches `#[verus::trusted]` (`Iterator`, `From`, `Fn`, ops traits, ...),
+  the types their signatures mention `#[verus::trusted]` (fields only, not impls),
+  and the functions the closure reaches directly `trusted(spec)` (`mem::swap`, `mem::forget`, slice `len`, ...).
+  Remaining gaps, documented in the guide (`tcb.md`):
+  - untrusted spec impls supply functions that trusted axioms constrain
+    (e.g. an axiom about `Iterator::next`, with each iterator's impl untrusted);
+  - exec bodies under a trusted spec rely on rustlib's exec check.
 - **Diagnostic items:** under every `--no-cheating` run (not only `--is-core`),
   a local item carrying a `verus::*` diagnostic item must be trusted.
+  A trait method without a default body needs only `trusted(spec)` (e.g. inherited from a trusted trait under `--is-core`),
+  since it has no body that could make assumptions;
+  this lets `verus_builtin`'s trait methods pass with its one module-level marker.
   Normal crates have no such items, so this costs nothing there,
   and it covers a `--no-vstd` crate defining `verus::vstd::*` items.
 - **Snapshot:** the `tcb-extraction` branch (`--emit-trust-manifest` and `verus-trust-audit`),
@@ -424,5 +444,8 @@ plus the invocation that produced it, instead of failing.
   Test that a trusted item referencing an untrusted local item is rejected
   through `when_used_as_spec`, a broadcast group or `broadcast use`,
   and the target of an `external_*_specification` or `assume_specification`.
+  Known miss: `RefChecker` checks method calls' type-dependent targets,
+  but not type-relative paths in expressions (`Seq::<A>::empty()`, `T::method(x)`, `<S>::f()`),
+  so a trusted item can call an untrusted associated function that way unnoticed.
 - §1's to-checks: every inserted panic is proven unreachable,
   and drop glue never calls code with an unchecked precondition.

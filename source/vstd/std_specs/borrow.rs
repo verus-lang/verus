@@ -28,8 +28,10 @@ pub trait ExBorrow<Borrowed: ?Sized> {
 
     spec fn obeys_borrow_spec() -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn borrow_spec(&self) -> &Borrowed;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn borrow(&self) -> (result: &Borrowed)
         ensures
             Self::obeys_borrow_spec() ==> result == self.borrow_spec(),

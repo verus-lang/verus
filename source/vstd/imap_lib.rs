@@ -29,6 +29,7 @@ impl<K, V> IMap<K, V> {
     }
 
     /// Returns true if the key `k` is in the domain of `self`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn contains_key(self, k: K) -> bool {
         self.dom().contains(k)
@@ -102,6 +103,7 @@ impl<K, V> IMap<K, V> {
     ///    imap![1 => 10, 2 => 11].le(imap![1 => 10, 2 => 11, 3 => 12])
     /// );
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn submap_of(self, m2: Self) -> bool {
         forall|k: K| #[trigger]
             self.dom().contains(k) ==> #[trigger] m2.dom().contains(k) && self[k] == m2[k]
@@ -125,6 +127,7 @@ impl<K, V> IMap<K, V> {
     ///    map![1 => 10, 2 => 11].union_prefer_right(map![1 => 20, 3 => 13])
     ///    =~= map![1 => 20, 2 => 11, 3 => 13]);
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn union_prefer_right(self, m2: Self) -> Self {
         Self::new(
             |k: K| self.dom().contains(k) || m2.dom().contains(k),
@@ -148,6 +151,7 @@ impl<K, V> IMap<K, V> {
     ///    imap![1 => 10, 2 => 11, 3 => 12].remove_keys(iset!{2, 3, 4})
     ///    =~= imap![1 => 10]);
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn remove_keys(self, keys: ISet<K>) -> Self {
         Self::new(|k: K| self.dom().contains(k) && !keys.contains(k), |k: K| self[k])
     }
@@ -163,6 +167,7 @@ impl<K, V> IMap<K, V> {
     ///    map![1 => 10, 2 => 11, 3 => 12].remove_keys(set!{2, 3, 4})
     ///    =~= map![2 => 11, 3 => 12]);
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn restrict(self, keys: ISet<K>) -> Self {
         Self::new(|k: K| self.dom().contains(k) && keys.contains(k), |k: K| self[k])
     }

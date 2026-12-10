@@ -14,6 +14,7 @@ broadcast use ptr_model::group_raw_ptr_axioms;
 /// Internally represented as a possibly-valid value of type `T`,
 /// along with a `PointsToUntyped` permission to the underlying bytes,
 /// and the (ghost) metadata of the `*mut T` pointer.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub tracked struct PointsToUnaligned<T: ?Sized> {
     val: TypedValue<T>,
     pt_untyped: PointsToUntyped,
@@ -26,16 +27,19 @@ impl<T: ?Sized> PTPhysSealed for PointsToUnaligned<T> {
 
 impl<T: ?Sized> PointsToUnaligned<T> {
     /// The (possibly-valid) typed value that this permission tracks.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn typed_value(self) -> TypedValue<T> {
         self.val
     }
 
     /// The underlying `PointsToUntyped` permission to the pointed-to bytes.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn pt_untyped(self) -> PointsToUntyped {
         self.pt_untyped
     }
 
     /// The metadata of the `*mut T` pointer this permission is for.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn metadata(self) -> Metadata<T> {
         self.metadata@.metadata()
     }
@@ -117,6 +121,7 @@ impl<T: ?Sized> PointsToUnaligned<T> {
     /// into one borrowed `PointsToUnaligned` permission.
     /// This is the borrowed version of building the permission from its parts.
     /// It says nothing about `wf()`: callers prove it from the parts.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_raw_parts_ref<'a>(
         tracked pt_untyped: &'a PointsToUntyped,
         tracked typed_value: &'a TypedValue<T>,
@@ -132,6 +137,7 @@ impl<T: ?Sized> PointsToUnaligned<T> {
     /// into one mutably borrowed `PointsToUnaligned` permission.
     /// The borrowed parts' final values are the final permission's parts.
     /// It says nothing about `wf()`: callers prove it from the parts.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_raw_parts_mut<'a>(
         tracked pt_untyped: &'a mut PointsToUntyped,
         tracked typed_value: &'a mut TypedValue<T>,
@@ -205,6 +211,7 @@ impl<T: ?Sized> PTPhysSealed for PointsTo<T> {
 
 impl<T: ?Sized> PointsTo<T> {
     /// The underlying `PointsToUnaligned` permission to the pointed-to memory.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn pt_unaligned(self) -> PointsToUnaligned<T> {
         self.pt_unaligned
     }
@@ -270,6 +277,7 @@ impl<T: ?Sized> PointsTo<T> {
 
     /// A mutably borrowed `PointsToUnaligned<T>` acts as a mutably borrowed `PointsTo<T>`
     /// (the `&mut` counterpart of `from_raw_parts_ref`).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_raw_parts_mut<'a>(
         tracked pt_unaligned: &'a mut PointsToUnaligned<T>,
     ) -> (tracked out: &'a mut Self)

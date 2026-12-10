@@ -30,6 +30,7 @@ pub closed spec fn spec_u16_to_le_bytes(x: u16) -> Seq<u8> {
     ]
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub closed spec fn spec_u16_from_le_bytes(s: Seq<u8>) -> u16
     recommends
         s.len() == 2,
@@ -84,6 +85,7 @@ pub proof fn lemma_auto_spec_u16_to_from_le_bytes()
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub exec fn u16_from_le_bytes(s: &[u8]) -> (x: u16)
     requires
@@ -124,6 +126,7 @@ pub closed spec fn spec_u32_to_le_bytes(x: u32) -> Seq<u8> {
     ]
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub closed spec fn spec_u32_from_le_bytes(s: Seq<u8>) -> u32
     recommends
         s.len() == 4,
@@ -187,6 +190,7 @@ pub proof fn lemma_auto_spec_u32_to_from_le_bytes()
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub exec fn u32_from_le_bytes(s: &[u8]) -> (x: u32)
     requires
@@ -252,6 +256,7 @@ pub open spec fn spec_u64_to_le_bytes_open(x: u64) -> Seq<u8> {
     ]
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub closed spec fn spec_u64_from_le_bytes(s: Seq<u8>) -> u64
     recommends
         s.len() == 8,
@@ -352,6 +357,7 @@ pub proof fn spec_u64_to_le_bytes_to_open(x: u64)
 {
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub exec fn u64_from_le_bytes(s: &[u8]) -> (x: u64)
     requires
@@ -404,6 +410,7 @@ pub closed spec fn spec_u128_to_le_bytes(x: u128) -> Seq<u8> {
     ]
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub closed spec fn spec_u128_from_le_bytes(s: Seq<u8>) -> u128
     recommends
         s.len() == 16,
@@ -547,6 +554,7 @@ pub proof fn lemma_auto_spec_u128_to_from_le_bytes()
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub exec fn u128_from_le_bytes(s: &[u8]) -> (x: u128)
     requires

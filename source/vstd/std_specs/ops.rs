@@ -20,6 +20,7 @@ use super::super::prelude::*;
 // The external trait specifications these macros generate are built under `verus_verify_core` too:
 // their spec extensions (`AddSpec`, `NegSpec`, ...) are part of vstd's API,
 // used by vstd's specs and its impls for std types, and by rustlib.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! def_un_ops_spec {
     ($trait:path, $extrait: ident, $spec_trait:ident, $impl_trait:ident, $fun:ident, $obeys:ident, $req:ident, $spec:ident) => {
         $crate::vstd::prelude::verus! {
@@ -32,12 +33,15 @@ macro_rules! def_un_ops_spec {
 
                 spec fn $obeys() -> bool;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $req(self) -> bool
                     where Self: Sized;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $spec(self) -> Self::Output
                     where Self: Sized;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 fn $fun(self) -> (ret: Self::Output)
                     requires
                         self.$req(),
@@ -48,6 +52,7 @@ macro_rules! def_un_ops_spec {
 };
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! def_bin_ops_spec {
     ($trait:path, $extrait: ident, $spec_trait:ident, $impl_trait:ident, $fun:ident, $obeys:ident, $req:ident, $spec:ident) => {
         $crate::vstd::prelude::verus! {
@@ -60,12 +65,15 @@ macro_rules! def_bin_ops_spec {
 
                 spec fn $obeys() -> bool;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $req(self, rhs: Rhs) -> bool
                     where Self: Sized;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $spec(self, rhs: Rhs) -> Self::Output
                     where Self: Sized;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 fn $fun(self, rhs: Rhs) -> (ret: Self::Output)
                     requires
                         self.$req(rhs),
@@ -76,6 +84,7 @@ macro_rules! def_bin_ops_spec {
 };
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! def_bin_ops_assign_spec {
     ($trait:path, $extrait: ident, $spec_trait:ident, $impl_trait:ident, $fun:ident, $obeys:ident, $req:ident, $spec:ident) => {
         $crate::vstd::prelude::verus! {
@@ -86,10 +95,13 @@ macro_rules! def_bin_ops_assign_spec {
 
                 spec fn $obeys() -> bool;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $req(&self, rhs: Rhs) -> bool;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 spec fn $spec(&self, rhs: Rhs) -> &Self;
 
+                #[cfg_attr(verus_verify_core, verus::trusted)]
                 fn $fun(&mut self, rhs: Rhs)
                     requires
                         self.$req(rhs),
@@ -739,6 +751,7 @@ def_bop_assign_impls_shift!(core::ops::ShrAssign, ShrAssignSpecImpl, shr_assign,
 
 verus! {
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verusfmt::skip]
 // Note: we do not assume that floating point types have obeys_*_spec() == true
 // because Rust floating point operations are not guaranteed to be deterministic.
@@ -749,12 +762,16 @@ verus! {
 
 pub uninterp spec fn neg_ensures<A>(x: A, o: A) -> bool;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn add_ensures<A>(x: A, y: A, o: A) -> bool;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn sub_ensures<A>(x: A, y: A, o: A) -> bool;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn mul_ensures<A>(x: A, y: A, o: A) -> bool;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn div_ensures<A>(x: A, y: A, o: A) -> bool;
 
 #[cfg(not(verus_verify_core))]  // not verified in rustlib yet

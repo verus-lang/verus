@@ -515,6 +515,7 @@ verus_skip_verusfmt! {
 // so we specify that type here.
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `Iter`'s fields are raw pointers, and the iterator model below isn't connected to them.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -522,6 +523,7 @@ pub struct ExIter<'a, T: 'a>(Iter<'a, T>);
 
 // To allow reasoning about the "contents" of the slice iterator, without using
 // a prophecy, we need a function that gives us the underlying sequence of the original slice.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn into_iter_elts<'a, T: 'a>(i: Iter<'a, T>) -> Seq<T>;
 
 impl <'a, T: 'a> super::iter::IteratorSpecImpl for Iter<'a, T> {
@@ -529,11 +531,13 @@ impl <'a, T: 'a> super::iter::IteratorSpecImpl for Iter<'a, T> {
         true
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
     #[verifier::prophetic]
     open spec fn produces(&self) -> Seq<bool> {
         Seq::new(IteratorSpec::remaining(self).len(), |i: int| true)
     }
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
@@ -547,6 +551,7 @@ impl <'a, T: 'a> super::iter::IteratorSpecImpl for Iter<'a, T> {
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `iter` builds an `Iter` from raw pointers, which the iterator model isn't connected to.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>)
     ensures
         IteratorSpec::remaining(&iter) == s@.as_ref(),
@@ -559,6 +564,7 @@ pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>
 
 // Built under `verus_verify_core` too,
 // since rustlib doesn't verify this yet.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_iter] (s: &'a [T]) ->
     (iter: Iter<'a, T>)
     ensures
@@ -573,6 +579,7 @@ pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_ite
  ***********************************************************************************************/
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `IterMut`'s fields are raw pointers, and the iterator model below isn't connected to them.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -585,6 +592,7 @@ impl<'a, T: 'a> super::iter::IteratorSpecImpl for IterMut<'a, T> {
         true
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
@@ -593,6 +601,7 @@ impl<'a, T: 'a> super::iter::IteratorSpecImpl for IterMut<'a, T> {
         Seq::new(IteratorSpec::remaining(self).len(), |i: int| true)
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
@@ -601,6 +610,7 @@ impl<'a, T: 'a> super::iter::IteratorSpecImpl for IterMut<'a, T> {
 // Also covers `vec.iter_mut(), which reaches this slice fn through `Vec`'s `DerefMut`
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `iter_mut` builds an `IterMut` from raw pointers, which the iterator model isn't connected to.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter: IterMut<'a, T>)
     ensures
         IteratorSpec::remaining(&iter).len() == old(slice)@.len() == final(slice)@.len(),

@@ -10,6 +10,7 @@ verus! {
 pub trait ExDefault: Sized {
     type ExternalTraitSpecificationFor: core::default::Default;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn default() -> (r: Self);
 }
 

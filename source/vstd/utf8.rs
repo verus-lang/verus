@@ -35,35 +35,41 @@ broadcast use super::seq::group_seq_lemmas;
 
 /// True when the given byte conforms to the bit pattern for the first byte of a 1-byte UTF-8 encoding of a single codepoint.
 /// The byte must have the form 0xxxxxxx.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_leading_byte_width_1(byte: u8) -> bool {
     0x00 <= byte <= 0x7f
 }
 
 /// True when the given byte conforms to the bit pattern for the first byte of a 2-byte UTF-8 encoding of a single codepoint.
 /// The byte must have the form 110xxxxx.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_leading_byte_width_2(byte: u8) -> bool {
     0xc0 <= byte <= 0xdf
 }
 
 /// True when the given byte conforms to the bit pattern for the first byte of a 3-byte UTF-8 encoding of a single codepoint.
 /// The byte must have the form 1110xxxx.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_leading_byte_width_3(byte: u8) -> bool {
     0xe0 <= byte <= 0xef
 }
 
 /// True when the given byte conforms to the bit pattern for the first byte of a 4-byte UTF-8 encoding of a single codepoint.
 /// The byte must have the form 11110xxx.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_leading_byte_width_4(byte: u8) -> bool {
     0xf0 <= byte <= 0xf7
 }
 
 /// True when the given byte conforms to the bit pattern for a continuation byte of a UTF-8 encoding of a single codepoint.
 /// The byte must have the form 10xxxxxx.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_continuation_byte(byte: u8) -> bool {
     0x80 <= byte <= 0xbf
 }
 
 /// Value of the 6 data bits from the given continuation byte, assuming that it is a valid continuation byte for a UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn continuation_bits(byte: u8) -> u32
     recommends
         is_continuation_byte(byte),
@@ -73,6 +79,7 @@ pub open spec fn continuation_bits(byte: u8) -> u32
 }
 
 /// Value of the 7 data bits from the given byte, assuming that it is a valid leading byte for a 1-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn leading_bits_width_1(byte: u8) -> u32
     recommends
         is_leading_byte_width_1(byte),
@@ -82,6 +89,7 @@ pub open spec fn leading_bits_width_1(byte: u8) -> u32
 }
 
 /// Value of the 5 data bits from the given byte, assuming that it is a valid leading byte for a 2-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn leading_bits_width_2(byte: u8) -> u32
     recommends
         is_leading_byte_width_2(byte),
@@ -91,6 +99,7 @@ pub open spec fn leading_bits_width_2(byte: u8) -> u32
 }
 
 /// Value of the 4 data bits from the given byte, assuming that it is a valid leading byte for a 3-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn leading_bits_width_3(byte: u8) -> u32
     recommends
         is_leading_byte_width_3(byte),
@@ -100,6 +109,7 @@ pub open spec fn leading_bits_width_3(byte: u8) -> u32
 }
 
 /// Value of the 3 data bits from the given byte, assuming that it is a valid leading byte for a 4-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn leading_bits_width_4(byte: u8) -> u32
     recommends
         is_leading_byte_width_4(byte),
@@ -109,6 +119,7 @@ pub open spec fn leading_bits_width_4(byte: u8) -> u32
 }
 
 /// The codepoint encoded by the given byte, assuming that it is a valid leading byte for a 1-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn codepoint_width_1(byte1: u8) -> u32
     recommends
         is_leading_byte_width_1(byte1),
@@ -122,6 +133,7 @@ pub open spec fn codepoint_width_1(byte1: u8) -> u32
 // If byte2 = 0xff then byte2 & 0x3f = 0x3f = 0011 1111
 // so highest possible is 0111 1111 = 0x7f < 0x80
 /// The codepoint encoded by the given 2 bytes, assuming that they are a valid leading and continuation byte, respectively, for 2-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn codepoint_width_2(byte1: u8, byte2: u8) -> u32
     recommends
         is_leading_byte_width_2(byte1),
@@ -131,6 +143,7 @@ pub open spec fn codepoint_width_2(byte1: u8, byte2: u8) -> u32
 }
 
 /// The codepoint encoded by the given 3 bytes, assuming that they are a valid leading and continuation bytes, respectively, for 3-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn codepoint_width_3(byte1: u8, byte2: u8, byte3: u8) -> u32
     recommends
         is_leading_byte_width_3(byte1),
@@ -147,6 +160,7 @@ pub open spec fn codepoint_width_3(byte1: u8, byte2: u8, byte3: u8) -> u32
 // 0xf5 & 0x07 = 0x05
 // 0x05 << 18 = 0001 0100 0000 0000 0000 0000 = 0x140000
 /// The codepoint encoded by the given 4 bytes, assuming that they are a valid leading and continuation bytes, respectively, for 4-byte UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn codepoint_width_4(byte1: u8, byte2: u8, byte3: u8, byte4: u8) -> u32
     recommends
         is_leading_byte_width_4(byte1),
@@ -160,6 +174,7 @@ pub open spec fn codepoint_width_4(byte1: u8, byte2: u8, byte3: u8, byte4: u8) -
 }
 
 /// True when the given byte sequence begins with a well-formed leading byte and an appropriate number of well-formed continuation bytes for a UTF-8 encoding of a single codepoint.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn valid_leading_and_continuation_bytes_first_codepoint(bytes: Seq<u8>) -> bool {
     ||| (bytes.len() >= 1 && is_leading_byte_width_1(bytes[0]))
     ||| (bytes.len() >= 2 && is_leading_byte_width_2(bytes[0]) && is_continuation_byte(bytes[1]))
@@ -170,6 +185,7 @@ pub open spec fn valid_leading_and_continuation_bytes_first_codepoint(bytes: Seq
 }
 
 /// Returns the first codepoint encoded in UTF-8 in the given byte sequence, assuming that the sequence begins with a well-formed leading byte and an appropriate number of well-formed continuation bytes.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn decode_first_codepoint(bytes: Seq<u8>) -> u32
     recommends
         valid_leading_and_continuation_bytes_first_codepoint(bytes),
@@ -186,6 +202,7 @@ pub open spec fn decode_first_codepoint(bytes: Seq<u8>) -> u32
 }
 
 /// The length in bytes of the first codepoint encoded in UTF-8 in the given byte sequence, assuming that the sequence begins with a well-formed leading byte and an appropriate number of well-formed continuation bytes.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn length_of_first_codepoint(bytes: Seq<u8>) -> int
     recommends
         valid_leading_and_continuation_bytes_first_codepoint(bytes),
@@ -203,6 +220,7 @@ pub open spec fn length_of_first_codepoint(bytes: Seq<u8>) -> int
 
 /// True when the given codepoint, when encoded in UTF-8 using `len` number of bytes, would not be an "overlong encoding".
 /// An overlong encoding is one that uses more bytes than needed to encode the given value.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn not_overlong_encoding(codepoint: u32, len: int) -> bool {
     &&& (len == 2 ==> 0x80 <= codepoint)
     &&& (len == 3 ==> 0x800 <= codepoint)
@@ -211,6 +229,7 @@ pub open spec fn not_overlong_encoding(codepoint: u32, len: int) -> bool {
 
 /// True when the given codepoint does not fall into the "surrogate range" of the Unicode standard.
 /// The surrogate range contains values which are technically possible to encode in UTF-8 but are not valid Unicode scalars.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn not_surrogate(codepoint: u32) -> bool {
     !(0xD800 <= codepoint <= 0xDFFF)
 }
@@ -218,6 +237,7 @@ pub open spec fn not_surrogate(codepoint: u32) -> bool {
 /// True when the given byte sequence begins with a well-formed UTF-8 encoding of a single scalar.
 /// To be a well-formed encoding, the bytes must: follow the expected bit pattern for leading and continuation bytes
 /// for a single scalar encoding, not be an "overlong encoding", and not fall in the surrogate range.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn valid_first_scalar(bytes: Seq<u8>) -> bool {
     &&& valid_leading_and_continuation_bytes_first_codepoint(bytes)
     &&& not_overlong_encoding(decode_first_codepoint(bytes), length_of_first_codepoint(bytes))
@@ -233,6 +253,7 @@ pub open spec fn decode_first_scalar(bytes: Seq<u8>) -> u32
 }
 
 /// The length in bytes of first scalar encoded in UTF-8 in the given byte sequence, assuming that the sequence begins with a well-formed encoding of a single scalar.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn length_of_first_scalar(bytes: Seq<u8>) -> int
     recommends
         valid_first_scalar(bytes),
@@ -241,6 +262,7 @@ pub open spec fn length_of_first_scalar(bytes: Seq<u8>) -> int
 }
 
 /// Removes the first scalar encoded in UTF-8 in the given byte sequence and returns the rest of the sequence, assuming that the sequence begins with a well-formed encoding of a single scalar.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn pop_first_scalar(bytes: Seq<u8>) -> Seq<u8>
     recommends
         valid_first_scalar(bytes),
@@ -269,6 +291,7 @@ pub open spec fn take_first_scalar(bytes: Seq<u8>) -> Seq<u8>
 }
 
 /// True when the given bytes form a valid UTF-8 encoding.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn valid_utf8(bytes: Seq<u8>) -> bool
     decreases bytes.len(),
 {
@@ -872,6 +895,7 @@ pub broadcast proof fn partial_valid_utf8_extend_ascii_block(bytes: Seq<u8>, sta
 /* Reasoning about character boundaries */
 
 /// True when the given index into the byte sequence is the first byte of a character's encoding or the end of the sequence, assuming that the sequence is valid UTF-8.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn is_char_boundary(bytes: Seq<u8>, index: int) -> bool
     recommends
         valid_utf8(bytes),

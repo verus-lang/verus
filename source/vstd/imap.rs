@@ -25,6 +25,7 @@ verus_skip_verusfmt! {
 ///  * By manipulating an existing map with [`IMap::insert`] or [`IMap::remove`].
 ///
 /// To prove that two maps are equal, it is usually easiest to use the extensionality operator `=~=`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::reject_recursive_types(K)]
 #[verifier::accept_recursive_types(V)]
@@ -51,12 +52,14 @@ impl<K, V> IMap<K, V> {
     }
 
     /// The domain of the map as a set.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn dom(self) -> ISet<K> {
         ISet::new(|k| (self.mapping)(k) is Some)
     }
 
     /// Gets the value that the given key `key` maps to.
     /// For keys not in the domain, the result is meaningless and arbitrary.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn index(self, key: K) -> V
         recommends
             self.dom().contains(key),
@@ -65,6 +68,7 @@ impl<K, V> IMap<K, V> {
     }
 
     /// `[]` operator, synonymous with `index`
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index(self, key: K) -> V
         recommends
@@ -77,6 +81,7 @@ impl<K, V> IMap<K, V> {
     ///
     /// If the key is already present from the map, then its existing value is overwritten
     /// by the new value.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn insert(self, key: K, value: V) -> IMap<K, V> {
         IMap {
             mapping: |k|
@@ -91,6 +96,7 @@ impl<K, V> IMap<K, V> {
     /// Removes the given key and its associated value from the map.
     ///
     /// If the key is already absent from the map, then the map is left unchanged.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn remove(self, key: K) -> IMap<K, V> {
         IMap {
             mapping: |k|
@@ -110,6 +116,7 @@ impl<K, V> IMap<K, V> {
     /// Create an empty tracked map.
     ///
     /// This allows us to create a map, which we know is empty, that is _tracked_.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_empty() -> (tracked out_v: Self)
         ensures
             out_v == IMap::<K, V>::empty(),
@@ -119,6 +126,7 @@ impl<K, V> IMap<K, V> {
     ///
     /// If the key is already present from the map, then its existing value is overwritten
     /// by the new value.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_insert(tracked &mut self, key: K, tracked value: V)
         ensures
             *final(self) == IMap::insert(*old(self), key, value),
@@ -127,6 +135,7 @@ impl<K, V> IMap<K, V> {
     /// Removes the given key and its associated _tracked_ value from the map.
     ///
     /// The key must exist in the map
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_remove(tracked &mut self, key: K) -> (tracked v: V)
         requires
             old(self).dom().contains(key),
@@ -136,6 +145,7 @@ impl<K, V> IMap<K, V> {
     ;
 
     /// Index into a tracked map, getting a tracked borrow of the value
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow(tracked &self, key: K) -> (tracked v: &V)
         requires
             self.dom().contains(key),
@@ -144,6 +154,7 @@ impl<K, V> IMap<K, V> {
     ;
 
     /// Index into a tracked map, getting a tracked mutable borrow of the value
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_mut(tracked &mut self, key: K) -> (tracked v: &mut V)
         requires
             self.dom().contains(key),
@@ -153,6 +164,7 @@ impl<K, V> IMap<K, V> {
     ;
 
     /// Split a mutable borrow of a map into two.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_mut_split(tracked &mut self, keys: ISet<K>)
         -> (tracked (m1, m2): (&mut Self, &mut Self))
         requires
@@ -167,6 +179,7 @@ impl<K, V> IMap<K, V> {
     ///
     /// For each `(old_key, new_key)` pair in `key_map`, the new map will have `(new_key, old_map[old_key])`.
     /// Note the new map may be smaller than the old map if the `key_map` omits mappings for some of the old keys.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_map_keys<J>(
         tracked old_map: IMap<K, V>,
         key_map: IMap<J, K>,
@@ -187,6 +200,7 @@ impl<K, V> IMap<K, V> {
     /// Extract a set of keys (and their corresponding values) out of the map.
     ///
     /// This allows us to split a map based on a subset of the domain.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_remove_keys(tracked &mut self, keys: ISet<K>) -> (tracked out_map: IMap<
         K,
         V,
@@ -201,6 +215,7 @@ impl<K, V> IMap<K, V> {
     /// Consume a tracked map and merge its entries into this tracked map.
     ///
     /// The new (key, value) pairs take precedence.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_union_prefer_right(tracked &mut self, tracked right: Self)
         ensures
             *final(self) == old(self).union_prefer_right(right),
@@ -216,6 +231,7 @@ pub broadcast axiom fn axiom_imap_index_decreases<K, V>(m: IMap<K, V>, key: K)
         #[trigger](decreases_to!(m => m[key]));
 */
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_imap_index_decreases_finite<K, V>(m: IMap<K, V>, key: K)
     requires
         m.dom().finite(),
@@ -226,6 +242,7 @@ pub broadcast axiom fn axiom_imap_index_decreases_finite<K, V>(m: IMap<K, V>, ke
 
 // REVIEW: this is currently a special case that is hard-wired into the verifier
 // It implements a version of https://github.com/FStarLang/FStar/pull/2954 .
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_imap_index_decreases_infinite<K, V>(m: IMap<K, V>, key: K)
     requires
         m.dom().contains(key),

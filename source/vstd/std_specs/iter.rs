@@ -49,6 +49,7 @@ verus_skip_verusfmt! {
 
 // Built under `verus_verify_core` too: its spec extension `IteratorSpec` is part of vstd's API,
 // used by vstd's specs and its impls for std types, and by rustlib.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(IteratorSpec via IteratorSpecImpl)]
 pub trait ExIterator {
@@ -61,20 +62,24 @@ pub trait ExIterator {
     /// Only finite iterators (i.e., those that eventually return None
     /// and then continue to return None) or infinite iterators that
     /// never return None should use this interface.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn obeys_prophetic_iter_laws(&self) -> bool;
 
     /// Sequence of all potentially returned items
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     spec fn remaining(&self) -> Seq<Self::Item>;
 
     /// For each potential item in `remaining()`, does the item actually
     /// get returned, or does the iterator get "stuck" trying to produce it,
     /// e.g., because a client supplied a closure that diverges?
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     spec fn produces(&self) -> Seq<bool>;
 
     /// Advances the iterator and returns the next value.
     // In rustlib, `next` impls that turn a permission into a reference (`ptr_shr_ref`) need shadow data.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[cfg_attr(verus_verify_core, verifier::shadow_data)]
     fn next(&mut self) -> (ret: Option<Self::Item>)
         ensures
@@ -104,6 +109,7 @@ pub trait ExIterator {
     /// (the user can override this with an explicit decreases clause).
     /// If there's no appropriate metric to decrease, this can return None,
     /// and the user will have to provide an explicit decreases clause.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn decrease(&self) -> Option<nat>;
 
     // If we can make a useful guess as to what the i-th value will be, return it.
@@ -118,6 +124,7 @@ pub trait ExIterator {
     // Hence, we introduce a layer of indirection via an uninterp spec function that
     // describes the postconditions.
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn advance_by(&mut self, n: usize) -> (ret: Result<(), NonZero<usize>>)
         ensures
             iter_state_preserved!(old(self), final(self)),
@@ -135,6 +142,7 @@ pub trait ExIterator {
             },
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn all<F>(&mut self, f: F) -> (r: bool)
         where Self: Sized,
             F: FnMut(Self::Item) -> bool
@@ -170,6 +178,7 @@ pub trait ExIterator {
                 }
             };
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn any<F>(&mut self, f: F) -> (r: bool)
         where Self: Sized,
             F: FnMut(Self::Item) -> bool
@@ -205,6 +214,7 @@ pub trait ExIterator {
                 }
             };
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn collect<B>(self) -> (collection: B)
         where
             B: FromIterator<Self::Item>,
@@ -214,6 +224,7 @@ pub trait ExIterator {
                 FromIteratorSpec::from_iter_ensures(self.remaining(), self.produces(), collection),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn enumerate(self) -> (r: Enumerate<Self>)
         where Self: Sized,
         requires
@@ -226,6 +237,7 @@ pub trait ExIterator {
             enumerate_post(self, r),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn filter<P>(self, predicate: P) -> (r: core::iter::Filter<Self, P>)
         where
             Self: Sized,
@@ -241,6 +253,7 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> filter_post(self, predicate, r),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn find<P>(&mut self, predicate: P) -> (r: Option<Self::Item>)
         where Self: Sized,
             P: FnMut(&Self::Item) -> bool
@@ -278,6 +291,7 @@ pub trait ExIterator {
                 }
             };
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn find_map<B, F>(&mut self, f: F) -> (r: Option<B>)
         where Self: Sized,
             F: FnMut(Self::Item) -> Option<B>
@@ -314,6 +328,7 @@ pub trait ExIterator {
                 }
             };
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn fold<B, F>(self, init: B, f: F) -> (ret: B)
         where Self: Sized, F: FnMut(B, Self::Item) -> B,
         requires
@@ -324,6 +339,7 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> fold_post(self.remaining(), self.produces(), init, f, ret),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn for_each<F>(self, f: F)
         where Self: Sized, F: FnMut(Self::Item),
         requires
@@ -338,6 +354,7 @@ pub trait ExIterator {
             },
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn map<B, F>(self, f: F) -> (r: core::iter::Map<Self, F>)
         where
             Self: Sized,
@@ -350,6 +367,7 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> map_post(self, f, r),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn nth(&mut self, n: usize) -> (ret: Option<Self::Item>)
         ensures
             iter_state_preserved!(old(self), final(self)),
@@ -365,6 +383,7 @@ pub trait ExIterator {
                 }),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn position<P>(&mut self, predicate: P) -> (r: Option<usize>)
         where
             Self: Sized,
@@ -404,12 +423,14 @@ pub trait ExIterator {
                 }
             };
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn rev(self) -> (r: Rev<Self>)
         where Self: Sized,
         ensures
             self.obeys_prophetic_iter_laws() ==> rev_post(self, r),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn size_hint(&self) -> ((lower, upper): (usize, Option<usize>))
         ensures
             self.obeys_prophetic_iter_laws() ==>
@@ -418,12 +439,14 @@ pub trait ExIterator {
             (lower, upper) == (0usize, None),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn skip(self, n: usize) -> (s: Skip<Self>)
         where Self: Sized,
         ensures
             self.obeys_prophetic_iter_laws() ==> skip_post(self, n, s),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn sum<S>(self) -> (sum: S)
         where
             Self: Sized,
@@ -439,12 +462,14 @@ pub trait ExIterator {
             },
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn take(self, n: usize) -> (t: Take<Self>)
         where Self: Sized,
         ensures
             self.obeys_prophetic_iter_laws() ==> take_post(self, n, t),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn try_fold<B, F, R>(&mut self, init: B, f: F) -> (ret: R)
         where Self: Sized, F: FnMut(B, Self::Item) -> R, R: Try<Output = B>,
         requires
@@ -463,6 +488,7 @@ pub trait ExIterator {
             },
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::impls_cannot_extend_spec]
     fn zip<U>(self, other: U) -> (r: Zip<Self, <U as IntoIterator>::IntoIter>)
         where
@@ -472,6 +498,7 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> zip_post(self, other, r),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn count(self) -> (ret: usize)
         where Self: Sized,
         requires
@@ -487,6 +514,7 @@ pub trait ExIterator {
             ret == self.remaining().len(),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn last(self) -> (ret: Option<Self::Item>)
         where Self: Sized,
         requires
@@ -499,6 +527,7 @@ pub trait ExIterator {
     ;
 
     // Gated behind `verus_verify_core` bc this is unstable
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[cfg(verus_verify_core)]
     fn next_chunk<const N: usize>(&mut self) -> (ret: Result<[Self::Item; N], core::array::IntoIter<Self::Item, N>>)
         where Self: Sized,
@@ -524,6 +553,7 @@ pub trait ExIterator {
 
 // Built under `verus_verify_core` too: its spec extension `DoubleEndedIteratorSpec` is part of vstd's API,
 // used by vstd's specs and its impls for std types, and by rustlib.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(DoubleEndedIteratorSpec via DoubleEndedIteratorSpecImpl)]
 pub trait ExDoubleEndedIterator : Iterator {
@@ -539,6 +569,7 @@ pub trait ExDoubleEndedIterator : Iterator {
     // where
     //     I: Iterator + ?Sized,[4:21 AM]
     // ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn next_back(&mut self) -> (ret: Option<<Self as core::iter::Iterator>::Item>)
         ensures
             iter_state_preserved!(old(self), final(self)),
@@ -569,6 +600,7 @@ pub trait ExDoubleEndedIterator : Iterator {
     spec fn peek_back(&self, index: int) -> Option<Self::Item>;
 
     /******* Provided methods (in alphabetical order) *********/
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn advance_back_by(&mut self, n: usize) -> (ret: Result<(), NonZero<usize>>)
         ensures
             iter_state_preserved!(old(self), final(self)),
@@ -588,6 +620,7 @@ pub trait ExDoubleEndedIterator : Iterator {
             },
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn nth_back(&mut self, n: usize) -> (ret: Option<Self::Item>)
         ensures
             iter_state_preserved!(old(self), final(self)),
@@ -606,6 +639,7 @@ pub trait ExDoubleEndedIterator : Iterator {
                 }),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn rfind<P>(&mut self, predicate: P) -> (ret: Option<Self::Item>)
         where Self: Sized, P: FnMut(&Self::Item) -> bool,
         requires
@@ -641,6 +675,7 @@ pub trait ExDoubleEndedIterator : Iterator {
                 }),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn rfold<B, F>(self, init: B, f: F) -> (ret: B)
         where Self: Sized, F: FnMut(B, Self::Item) -> B,
         requires
@@ -654,6 +689,7 @@ pub trait ExDoubleEndedIterator : Iterator {
                 fold_post(<Self as IteratorSpec>::remaining(&self).reverse(), <Self as IteratorSpec>::produces(&self).reverse(), init, f, ret),
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn try_rfold<B, F, R>(&mut self, init: B, f: F) -> (ret: R)
         where Self: Sized, F: FnMut(B, Self::Item) -> R, R: Try<Output = B>,
         requires
@@ -685,6 +721,7 @@ pub trait ExExactSizeIterator: Iterator {
     // i.e., without using `self.remaining().len()`.  This is a hint used by `peek_back`.
     spec fn exact_len(&self) -> usize;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn len(&self) -> (len: usize)
         ensures
             self.obeys_prophetic_iter_laws() ==> len == self.remaining().len() == self.produces().len(),
@@ -703,6 +740,7 @@ pub trait ExIntoIterator {
     type Item;
     type IntoIter: Iterator<Item = Self::Item>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn into_iter(self) -> Self::IntoIter;
 }
 
@@ -712,6 +750,7 @@ pub open spec fn iter_into_iter_spec<I: Iterator>(i: I) -> I {
 
 // Built under `verus_verify_core` too,
 // since rustlib doesn't verify this yet.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::when_used_as_spec(iter_into_iter_spec)]
 pub assume_specification<I: Iterator>[ <I as IntoIterator>::into_iter ](i: I) -> (r: I)
     ensures
@@ -726,9 +765,11 @@ pub trait ExFromIterator<A>: Sized {
     type ExternalTraitSpecificationFor: FromIterator<A>;
 
     // `produces` indicates whether the items at indices in `remaining` are actually computed
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn from_iter_ensures(remaining: Seq<A>, produces: Seq<bool>, s: Self) -> bool;
 
     // from_iter may be nondeterministic, which we represent with an existential
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::impls_cannot_extend_spec]
     fn from_iter<T>(iter: T) -> (s: Self)
        where T: IntoIterator<Item = A>
@@ -751,12 +792,16 @@ pub trait ExFromIterator<A>: Sized {
 pub trait ExSum<A>: Sized {
     type ExternalTraitSpecificationFor: Sum<A>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn sum_requires(remaining: Seq<A>, produces: Seq<bool>) -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn sum_ensures(remaining: Seq<A>, sum: Self) -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn sum_consumes_all() -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::impls_cannot_extend_spec]
     fn sum<I>(iter: I) -> (sum: Self)
         where
@@ -816,15 +861,18 @@ impl <I> IteratorSpecImpl for &mut I
 pub struct ExEnumerate<I>(Enumerate<I>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn enumerate_iter<I>(e: Enumerate<I>) -> I;
 
 // Define Iter::enumerate's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn enumerate_post<I>(i: I, e: Enumerate<I>) -> bool;
 
 // The count starts at 0, and `enumerate`'s precondition bounds the number of items
 // by `usize::MAX`, so the count never overflows and `k as usize` is exact.
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `enumerate_post` and `enumerate_iter` are uninterpreted, so they aren't connected to rustlib's `Enumerate` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn enumerate_postcondition<I: IteratorSpec>(i: I, r: Enumerate<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -846,12 +894,15 @@ impl <I> IteratorSpecImpl for Enumerate<I>
         enumerate_iter(*self).obeys_prophetic_iter_laws()
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn produces(&self) -> Seq<bool>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     #[verifier::prophetic]
@@ -874,22 +925,27 @@ impl <I> IteratorSpecImpl for Enumerate<I>
 pub struct ExFilter<I, F>(Filter<I, F>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn filter_iter<I, F>(r: Filter<I, F>) -> I;
 
 // Ghost accessor for the inner predicate
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn filter_fun<I, F>(r: Filter<I, F>) -> F;
 
 // Ghost accessor for the decisions at every inner position.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub uninterp spec fn filter_keep<I, F>(r: Filter<I, F>) -> Seq<bool>;
 
 // Define Iter::filter's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn filter_post<I, F>(i: I, f: F, r: Filter<I, F>) -> bool;
 
 // See examples/iterators/map_and_filter.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `filter_post` is uninterpreted, so it isn't connected to rustlib's `Filter` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn filter_postcondition<I, F>(i: I, f: F, r: core::iter::Filter<I, F>)
     where
         I: IteratorSpec,
@@ -938,12 +994,15 @@ impl <I, P> IteratorSpecImpl for core::iter::Filter<I, P>
         filter_iter(*self).obeys_prophetic_iter_laws()
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn produces(&self) -> Seq<bool>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     // `filter` cannot make a useful static guess about which element will be returned at a given index,
@@ -957,6 +1016,7 @@ impl <I, P> IteratorSpecImpl for core::iter::Filter<I, P>
  * Definitions for fold and try_fold
  ********************************************************************************/
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn fold_prefix<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, bs: Seq<B>,
@@ -969,6 +1029,7 @@ pub open spec fn fold_prefix<A, B, F: FnMut(B, A) -> B>(
         && f.ensures((bs[j], items[j]), bs[j + 1])
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn fold_requires<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F,
@@ -983,6 +1044,7 @@ pub open spec fn fold_requires<A, B, F: FnMut(B, A) -> B>(
             f.requires((bs.last(), items[bs.len() - 1]))
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn fold_post<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, result: B,
@@ -993,6 +1055,7 @@ pub open spec fn fold_post<A, B, F: FnMut(B, A) -> B>(
         && bs.len() == items.len() + 1 && result == bs.last()
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn try_fold_prefix<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, bs: Seq<B>, results: Seq<R>,
@@ -1007,6 +1070,7 @@ pub open spec fn try_fold_prefix<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
         && results[j].branch_model() == ControlFlow::Continue(bs[j + 1])
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn try_fold_requires<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F,
@@ -1022,6 +1086,7 @@ pub open spec fn try_fold_requires<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R
 }
 
 /// `consumed` counts items up to and including the failing item
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn try_fold_post<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, result: R, consumed: int,
@@ -1061,18 +1126,22 @@ pub open spec fn try_fold_post<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
 pub struct ExMap<I, F>(core::iter::Map<I, F>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn map_iter<I, F>(r: core::iter::Map<I, F>) -> I;
 
 // Ghost accessor for the inner function
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn map_fun<I, F>(r: core::iter::Map<I, F>) -> F;
 
 // Define Iter::map's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn map_post<I, F>(i: I, f: F, r: core::iter::Map<I, F>) -> bool;
 
 // See examples/iterators/map_and_filter.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `map_post` is uninterpreted, so it isn't connected to rustlib's `Map` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn map_postcondition<I, F>(i: I, f: F, r: core::iter::Map<I, F>)
     where
         I: IteratorSpec,
@@ -1100,12 +1169,15 @@ impl <B, I, F> IteratorSpecImpl for core::iter::Map<I, F>
         map_iter(*self).obeys_prophetic_iter_laws()
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<B>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn produces(&self) -> Seq<bool>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     #[verifier::prophetic]
@@ -1146,13 +1218,16 @@ impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::Map<I, F>
 pub struct ExRev<I>(Rev<I>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn rev_iter<I>(r: Rev<I>) -> I;
 
 // Define Iter::rev's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn rev_post<I>(i: I, r: Rev<I>) -> bool;
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `rev_post` is uninterpreted, so it isn't connected to rustlib's `Rev` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn rev_postcondition<I: DoubleEndedIteratorSpec>(i: I, r: Rev<I>)
     requires
         #[trigger] rev_post(i, r),
@@ -1207,16 +1282,20 @@ impl <I> DoubleEndedIteratorSpecImpl for Rev<I>
 pub struct ExSkip<I>(Skip<I>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn skip_iter<I>(s: Skip<I>) -> I;
 
 // Ghost accessor for the initial count of items to skip
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn skip_init_n<I>(s: Skip<I>) -> usize;
 
 // Define Iter::skip's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn skip_post<I>(i: I, n: usize, s: Skip<I>) -> bool;
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `skip_post` is uninterpreted, so it isn't connected to rustlib's `Skip` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn skip_postcondition<I: IteratorSpec>(i: I, n: usize, r: Skip<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -1235,12 +1314,15 @@ impl <I> IteratorSpecImpl for Skip<I>
         skip_iter(*self).obeys_prophetic_iter_laws()
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn produces(&self) -> Seq<bool>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     #[verifier::prophetic]
@@ -1276,18 +1358,22 @@ impl <I> DoubleEndedIteratorSpecImpl for Skip<I>
 pub struct ExTake<I>(Take<I>);
 
 // Ghost accessor for the inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn take_iter<I>(r: Take<I>) -> I;
 
 // Ghost accessor for the count
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn take_count<I>(r: Take<I>) -> usize;
 
 // Define Iter::take's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn take_post<I>(i: I, n: usize, t: Take<I>) -> bool;
 
 // See examples/iterators/take.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `take_post` is uninterpreted, so it isn't connected to rustlib's `Take` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn take_postcondition<I: IteratorSpec>(i: I, n: usize, r: Take<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -1306,12 +1392,15 @@ impl <I> IteratorSpecImpl for Take<I>
         take_iter(*self).obeys_prophetic_iter_laws()
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     uninterp spec fn produces(&self) -> Seq<bool>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     #[verifier::prophetic]
@@ -1345,9 +1434,11 @@ impl <I> DoubleEndedIteratorSpecImpl for Take<I>
 pub struct ExZip<A, B>(Zip<A, B>);
 
 // Ghost accessor for the first inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn zip_iter_fst<A, B>(z: Zip<A, B>) -> A;
 
 // Ghost accessor for the second inner iterator
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn zip_iter_snd<A, B>(z: Zip<A, B>) -> B;
 
 impl<A, B> IteratorSpecImpl for Zip<A, B>
@@ -1387,10 +1478,12 @@ impl<A, B> IteratorSpecImpl for Zip<A, B>
 }
 
 // Define Iter::zip's postcondition
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn zip_post<I, U, Z>(i: I, other: U, r: Z) -> bool;
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `zip_post` is uninterpreted, so it isn't connected to rustlib's `Zip` fields.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn zip_postcondition<I, U>(i: I, other: U, r: Zip<I, <U as IntoIterator>::IntoIter>)
     where
             I: Sized + IteratorSpec,
@@ -1542,12 +1635,14 @@ pub trait ExIterStep: Clone + PartialOrd + Sized {
 
     // REVIEW: it would be nice to be able to use SpecOrd::spec_lt (not yet supported)
     // TODO: We should now be able to use cmp_spec or partial_cmp_spec here.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn spec_is_lt(self, other: Self) -> bool;
 
     spec fn spec_steps_between(self, end: Self) -> Option<usize>;
 
     spec fn spec_steps_between_int(self, end: Self) -> int;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn spec_forward_checked(self, count: usize) -> Option<Self>;
 
     spec fn spec_forward_checked_int(self, count: int) -> Option<Self>;

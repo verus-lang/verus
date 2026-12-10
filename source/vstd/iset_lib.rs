@@ -23,11 +23,13 @@ impl<A> ISet<A> {
     }
 
     /// Is `true` if called by an "empty" set, i.e., a set containing no elements and has length 0
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn is_empty(self) -> (b: bool) {
         self =~= ISet::<A>::empty()
     }
 
     /// Returns the set contains an element `f(x)` for every element `x` in `self`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn map<B>(self, f: spec_fn(A) -> B) -> ISet<B> {
         ISet::new(|a: B| exists|x: A| self.contains(x) && a == f(x))
     }
@@ -144,6 +146,7 @@ impl<A> ISet<A> {
     }
 
     /// An element in an ordered set is called a maximal element, if no other element is greater than it.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn has_maximum(self, leq: spec_fn(A, A) -> bool, max: A) -> bool {
         self.contains(max) && forall|x: A|
             self.contains(x) && #[trigger] leq(max, x) ==> #[trigger] leq(x, max)
@@ -257,6 +260,7 @@ impl<A> ISet<A> {
 
     /// Any totally-ordered set contains a unique maximal (equivalently, greatest) element.
     /// Returns an arbitrary value if r is not a total ordering
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn find_unique_maximal(self, r: spec_fn(A, A) -> bool) -> A
         recommends
             total_ordering(r),
@@ -1485,6 +1489,7 @@ pub broadcast group group_iset_properties {
     lemma_iset_empty_equivalency_len,
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_iset_is_empty<A>(s: ISet<A>)
     requires
         !(#[trigger] s.is_empty()),

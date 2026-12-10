@@ -2343,14 +2343,8 @@ impl Visitor {
                         })
                         .collect();
                     // trust carries to the generated lemma
-                    let trust_attrs: Vec<&Attribute> = attrs
-                        .iter()
-                        .filter(|a| {
-                            let segs: Vec<String> =
-                                a.path().segments.iter().map(|s| s.ident.to_string()).collect();
-                            segs == ["verus", "trusted"] || segs == ["verus", "untrusted"]
-                        })
-                        .collect();
+                    let trust_attrs: Vec<&Attribute> =
+                        attrs.iter().filter(|a| is_trust_attr(a)).collect();
                     let (type_, size_lit, align_lit) = match inner {
                         verus_syn::GlobalInner::SizeOf(size_of) => {
                             (&size_of.type_, &size_of.expr_lit, None)
@@ -6619,6 +6613,24 @@ macro_rules! declare_has_external_code {
 }
 declare_has_external_code!(has_external_code, verus_syn);
 declare_has_external_code!(has_external_code_syn, syn);
+
+/// Whether `attr` is `#[verus::trusted]` / `#[verus::untrusted]`, or one of them under `cfg_attr`.
+/// Items that the macro generates from an item carry its trust attributes too.
+pub(crate) fn is_trust_attr(attr: &Attribute) -> bool {
+    let is_trust_path = |path: &Path| {
+        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        segs == ["verus", "trusted"] || segs == ["verus", "untrusted"]
+    };
+    if is_trust_path(attr.path()) {
+        return true;
+    }
+    if attr.path().is_ident("cfg_attr") {
+        if let Ok(metas) = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) {
+            return metas.iter().skip(1).any(|meta| is_trust_path(meta.path()));
+        }
+    }
+    false
+}
 
 pub(crate) fn is_encoded_const(attrs: &Vec<Attribute>) -> bool {
     attrs.iter().any(|attr| match &attr.meta {

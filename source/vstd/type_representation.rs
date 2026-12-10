@@ -28,6 +28,7 @@ broadcast use {group_layout_axioms, super::seq::group_seq_axioms};
 
 /// The Rust memory model treats memory as a sequence of abstract bytes. Each byte is uninitialized or initialized.
 /// An initialized byte may optionally have a provenance.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub enum AbstractByte {
     Uninit,
     Init(u8, Option<Provenance>),
@@ -102,13 +103,16 @@ impl AbstractByte {
 /// This requirement is on `tracked` values only because this restricts the lemma to values satisfying the type invariant.
 /// (3) Any abstract byte sequence that encodes a value of the type must decode into the same value.
 /// (4) If the encoding does not depend on shadow data, then `encode` and `decode` give the same result for any shadow data.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait TypeRepresentation where Self: MetaSized {
     /// Is encoding allowed for this type?
     /// Because `can_be_encoded` is a precondition for the lemmas on this trait and for transmutes,
     /// this allows the encoding to be conditionally defined, e.g. only for some type arguments.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn can_be_encoded() -> bool;
 
     /// Does this type's abstract byte encoding depend on the value's shadow data?
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn encoding_depends_on_shadow_data() -> bool;
 
     /// Can `value` be encoded to the given bytes, for a type whose encoding does not
@@ -137,6 +141,7 @@ pub trait TypeRepresentation where Self: MetaSized {
 
     /// Can 'value' and associated `shadow_data` be encoded to the given bytes?
     /// Dispatches to the shadow-data-dependent or -independent definition for this type.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     open spec fn encode(
         value: &Self,
         shadow_data: ShadowData<Self>,
@@ -151,6 +156,7 @@ pub trait TypeRepresentation where Self: MetaSized {
 
     /// Can the bytes be decoded to `value` and associated `shadow_data`?
     /// Dispatches to the shadow-data-dependent or -independent definition for this type.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     open spec fn decode(
         bytes: Seq<AbstractByte>,
         value: &Self,
@@ -189,6 +195,7 @@ pub trait TypeRepresentation where Self: MetaSized {
     ;
 
     /// Every value should have at least one encoding. The `Self` argument is tracked to allow type invariants to be invoked.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     proof fn encoding_exists(tracked v: &Self, shadow_data: ShadowData<Self>) -> (b: Seq<
         AbstractByte,
     >)

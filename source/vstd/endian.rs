@@ -16,6 +16,7 @@ verus! {
 broadcast use group_vstd_default;
 
 /// Represents a base with value [`Self::base()`].
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait Base {
     spec fn base() -> nat;
 
@@ -52,6 +53,7 @@ pub trait CompatibleSmallerBaseFor<BIG: BasePow2>: BasePow2 {
 }
 
 /// Represents little-endian or big-endian interpretation.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub enum Endian {
     Little,
     Big,
@@ -59,11 +61,13 @@ pub enum Endian {
 
 /// Abstracts the endianness of the currently executing hardware.
 /// Use this when you want to use the same endianness everywhere, but don't wish to specify which endianness is used.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn endianness() -> Endian;
 
 /// Provides either little-endian or big-endian interpretation of a sequence of numbers with a given base. This interpretation may have any number of leading zeros.
 /// With little-endian, the first digit is the least significant position; the last digit is the most significant position.
 /// With big-endian, the last digit of a sequence is the least significant position; the first digit is the most significant position.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 pub struct EndianNat<B: Base> {
     pub endian: Endian,
@@ -99,6 +103,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// Number of digits in this `EndianNat`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn len(self) -> nat {
         self.digits.len()
     }
@@ -120,6 +125,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// The first digit in this `EndianNat`. Ignores endianness.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn first(self) -> nat
         recommends
             self.digits.len() > 0,
@@ -128,6 +134,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// The last digit in this `EndianNat`. Ignores endianness.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn last(self) -> nat
         recommends
             self.digits.len() > 0,
@@ -136,6 +143,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// The least significant digit in this `EndianNat`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn least(self) -> nat
         recommends
             self.digits.len() > 0,
@@ -234,6 +242,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// Constructs an `EndianNat` by dropping the first digit of the original `EndianNat`. Ignores endianness.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn drop_first(self) -> Self
         recommends
             self.len() > 0,
@@ -242,6 +251,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// Constructs an `EndianNat` by dropping the last digit of the original `EndianNat`. Ignores endianness.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn drop_last(self) -> Self
         recommends
             self.len() > 0,
@@ -250,6 +260,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// Constructs an `EndianNat` by dropping the least significant digit of the original `EndianNat`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn drop_least(self) -> Self
         recommends
             self.len() > 0,
@@ -342,6 +353,7 @@ impl<B: Base> EndianNat<B> {
     }
 
     /// Converts an `EndianNat` to the natural number that it represents, processing the digits from least significant to most significant, hiding the details of endianness.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::opaque]
     pub open spec fn to_nat(self) -> nat
         decreases self.len(),

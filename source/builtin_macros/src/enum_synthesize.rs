@@ -265,15 +265,8 @@ pub(crate) fn visit_item_enum_synthesize(
 
         let (impl_generics, ty_generics, where_clause) = enum_.generics.split_for_impl();
         // inherit the enum's trust
-        let trust_attrs: Vec<_> = enum_
-            .attrs
-            .iter()
-            .filter(|attr| {
-                let segs: Vec<String> =
-                    attr.path().segments.iter().map(|s| s.ident.to_string()).collect();
-                segs == ["verus", "trusted"] || segs == ["verus", "untrusted"]
-            })
-            .collect();
+        let trust_attrs: Vec<_> =
+            enum_.attrs.iter().filter(|attr| crate::syntax::is_trust_attr(attr)).collect();
         Some(Item::Verbatim(quote_spanned! { enum_.span() =>
             #(#trust_attrs)*
             #[#VERUS_INTERNAL(verus_macro)]

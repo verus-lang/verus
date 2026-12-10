@@ -10,6 +10,7 @@ use super::prelude::*;
 use super::seq::*;
 use super::set::*;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg_attr(verus_keep_ghost, verifier::external_body)] /* vattr */
 #[cfg_attr(verus_keep_ghost, verifier::accept_recursive_types(T))]
 pub struct SyncSendIfSyncSend<T> {
@@ -18,6 +19,7 @@ pub struct SyncSendIfSyncSend<T> {
 
 #[cfg_attr(verus_keep_ghost, verifier::verus_macro)]
 impl<T> Clone for SyncSendIfSyncSend<T> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn clone(&self) -> Self {
         SyncSendIfSyncSend { _sync_send: self._sync_send.clone() }
@@ -26,11 +28,13 @@ impl<T> Clone for SyncSendIfSyncSend<T> {
 
 impl<T> Copy for SyncSendIfSyncSend<T> {}
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg_attr(verus_keep_ghost, verifier::external_body)] /* vattr */
 pub struct NoCopy {
     _no_copy: super::prelude::NoCopy,
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted(spec))]
 #[cfg(verus_keep_ghost)]
 #[verifier::proof]
 pub fn assert_safety(b: bool) {
@@ -67,6 +71,7 @@ pub fn assert_add_option(b: bool) {
     ensures(b);
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted(spec))]
 #[cfg(verus_keep_ghost)]
 #[verifier::proof]
 pub fn assert_add_set(b: bool) {
@@ -316,6 +321,7 @@ pub fn assert_general_add_bool(b: bool) {
     ensures(b);
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted(spec))]
 #[cfg(verus_keep_ghost)]
 #[verifier::proof]
 pub fn assert_general_add_map(b: bool) {

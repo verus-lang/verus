@@ -12,22 +12,28 @@ use core::mem::MaybeUninit;
 verus! {
 
 /// Matches the conditions here: <https://doc.rust-lang.org/stable/std/alloc/struct.Layout.html>
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn valid_layout(size: usize, align: usize) -> bool {
     is_pow2(align as int) && size <= isize::MAX as int - (isize::MAX as int % align as int)
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg_attr(not(verus_verify_core), deprecated = "is_sized is now defunct; lemmas that require V to be sized should now use the trait bound `V: Sized` instead of is_sized<V>")]
 pub uninterp spec fn is_sized<V: ?Sized>() -> bool;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn size_of<V>() -> nat;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn align_of<V>() -> nat;
 
 // compiler wants &V instead of V -- complains about V not being Sized
 /// Spec for `size_of_val`: <https://doc.rust-lang.org/std/mem/fn.size_of_val.html>.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_size_of_val<V: ?Sized>(val: &V) -> nat;
 
 /// Spec for `align_of_val`: <https://doc.rust-lang.org/std/mem/fn.align_of_val.html>.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_align_of_val<V: ?Sized>(val: &V) -> nat;
 
 // Naturally, the size of any executable type is going to fit into a `usize`.
@@ -119,6 +125,7 @@ pub assume_specification<V: ?Sized>[ core::mem::align_of_val::<V> ](val: &V) -> 
 /// Note that, unusually for a lemma, this is an `exec`-mode function. (This is necessary to
 /// ensure that the types are really compilable, as ghost code can reason about "virtual" types
 /// that exceed these bounds.) Despite being `exec`-mode, it is a no-op.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[inline(always)]
 pub const exec fn layout_for_type_is_valid<V>()
@@ -143,6 +150,7 @@ pub const exec fn layout_for_type_is_valid<V>()
 /// that exceed these bounds.) Despite being `exec`-mode, it is a no-op.
 /// The value is an `exec` reference for the same reason:
 /// a tracked reference may be to a made-up value that is too large for memory.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[allow(unused_variables)]
 #[verifier::external_body]
 #[inline(always)]
@@ -162,6 +170,7 @@ pub const exec fn layout_for_val_is_valid<V: ?Sized>(val: &V)
 ///
 /// Note that alignment may be platform specific; if you need to use alignment, use
 /// [Verus's global directive](https://verus-lang.github.io/verus/guide/reference-global.html).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_primitives()
     ensures
         #![trigger size_of::<bool>()]
@@ -188,6 +197,7 @@ pub broadcast axiom fn layout_of_primitives()
 ;
 
 /// Size and alignment of the unit tuple ([Reference](https://doc.rust-lang.org/reference/type-layout.html#r-layout.tuple.unit)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_unit_tuple()
     ensures
         #![trigger size_of::<()>()]
@@ -199,6 +209,7 @@ pub broadcast axiom fn layout_of_unit_tuple()
 /// For `Sized` types, the size and alignment of a value are the same as the size and
 /// alignment of the type
 /// ([Reference](https://doc.rust-lang.org/std/mem/fn.align_of_val.html))
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_sized<T>(v: &T)
     ensures
         #![trigger spec_align_of_val::<T>(v)]
@@ -208,6 +219,7 @@ pub broadcast axiom fn layout_of_sized<T>(v: &T)
 ;
 
 /// Pointers and references have the same layout. Mutability of the pointer or reference does not change the layout ([Reference](https://doc.rust-lang.org/reference/type-layout.html#r-layout.pointer.intro)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_references_and_pointers<T: ?Sized>()
     ensures
         #![trigger size_of::<*mut T>()]
@@ -222,6 +234,7 @@ pub broadcast axiom fn layout_of_references_and_pointers<T: ?Sized>()
 
 /// Pointers to sized types have the same size and alignment as `usize`
 /// ([Reference](https://doc.rust-lang.org/reference/type-layout.html#r-layout.pointer.intro)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_references_and_pointers_for_sized_types<T: Sized>()
     ensures
         #![trigger size_of::<*mut T>()]
@@ -232,6 +245,7 @@ pub broadcast axiom fn layout_of_references_and_pointers_for_sized_types<T: Size
 
 /// Pointers to unsized types have at least the size and alignment as pointers to sized types
 /// ([Reference](https://doc.rust-lang.org/reference/type-layout.html#r-layout.pointer.unsized)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_references_and_pointers_for_unsized_types<T: ?Sized>()
     ensures
         #![trigger size_of::<*mut T>()]
@@ -247,6 +261,7 @@ pub broadcast axiom fn layout_of_references_and_pointers_for_unsized_types<T: ?S
 
 /// Slices have the same layout as the underlying type.
 /// ([Reference](https://doc.rust-lang.org/reference/type-layout.html#slice-layout)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_slices<T>(x: &[T])
     ensures
         #![trigger spec_size_of_val::<[T]>(x)]
@@ -269,6 +284,7 @@ pub broadcast axiom fn layout_of_str(x: &str)
 /// `str` has the same layout as `[u8]`, which has the same layout as `u8`.
 /// ([Reference](https://doc.rust-lang.org/reference/type-layout.html#str-layout)).
 // Axiom for verifying core
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_verify_core)]
 pub broadcast axiom fn layout_of_str(x: &str)
     ensures
@@ -283,6 +299,7 @@ pub broadcast axiom fn layout_of_str(x: &str)
 
 /// The size is a multiple of alignment and alignment is always a power of 2
 /// ([reference](https://doc.rust-lang.org/reference/type-layout.html#r-layout.properties.size)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn align_properties<T>()
     ensures
         #![trigger align_of::<T>()]
@@ -410,6 +427,7 @@ pub broadcast group group_align_properties {
 
 /// [`MaybeUninit<T>`](core::mem::MaybeUninit) has the same size and aligment as `T`
 /// ([Reference](https://doc.rust-lang.org/stable/std/mem/union.MaybeUninit.html#layout-1)).
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn layout_of_maybe_uninit<T: Sized>()
     ensures
         #![trigger size_of::<MaybeUninit<T>>()]

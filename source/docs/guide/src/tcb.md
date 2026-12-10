@@ -160,3 +160,58 @@ pub proof fn environment_axiom()
 
 }
 ```
+
+### Verifying `core` (`--is-core`)
+
+With `--is-core`, the crate being verified is `core`,
+and `vstd` and `verus_builtin` are modules of it rather than imported crates.
+`--no-cheating` treats them like the rest of the crate:
+
+ * `verus_builtin` marks itself trusted,
+   and each item of `vstd` that Verus doesn't check
+   (axioms, `external_body` functions, `assume_specification`s, ...)
+   is marked `#[cfg_attr(verus_verify_core, verus::trusted)]`.
+   The rest of `vstd` is verified as usual.
+ * The trusted closure applies to them,
+   so the local items their trusted items reference must be trusted too
+   (for example, `core::mem::swap`, which a trusted `assume_specification` specifies).
+ * Trusting a trait trusts its interface
+   (generics, bounds, supertraits, associated types, and its methods' signatures and Verus specifications),
+   not its default method bodies, which are one implementation that impls may override.
+   So with `--is-core`, a method of a trusted trait that has no trust attribute of its own
+   is treated as `#[verus::trusted(spec)]`:
+   its default body is checked like untrusted code (no assumptions, not part of the trusted closure).
+   A method marked `#[verus::trusted]` is fully trusted.
+   A trusted claim about a particular default body's behavior refers to that method,
+   which must then be marked `#[verus::trusted(spec)]` or `#[verus::trusted]`.
+   (Without `--is-core`, a trusted trait's methods are fully trusted, default bodies included.)
+ * Trusting a struct or enum trusts its fields and variants, not its impls.
+ * An item carrying one of Verus's `verus::*` diagnostic items,
+   which give it built-in meaning,
+   must be marked `#[verus::trusted]`.
+   A trait method without a default body needs only `#[verus::trusted(spec)]`
+   (for example, inherited from a trusted trait),
+   since it has no code that could make assumptions.
+   This holds in every `--no-cheating` run,
+   though normally only an imported `vstd` or `verus_builtin` has such items.
+
+Verus also gives built-in meaning to some of `core`'s own items,
+such as lang items (`Box`, `Clone::clone`, `Try::branch`, ...) and integer constants (`u32::MAX`, ...),
+and uses its own model of them in place of their source.
+With `--is-core`, that source is part of the crate being verified,
+and `--no-cheating` doesn't check it against Verus's model.
+So `--no-cheating` with `--is-core` also trusts that the executable code of these items is upstream's, unchanged,
+which the crate must check by other means (for example, by comparing it with the upstream release).
+Likewise, a specification that Verus uses without checking it against the function's body
+(for example, raw-pointer comparison, whose body Verus reads as a call to the function itself)
+must be marked `#[verus::trusted(spec)]`.
+
+Two gaps remain in what the trusted closure covers with `--is-core`:
+
+ * A trusted axiom can constrain a trait's function (for example, an axiom about `Iterator::next`),
+   but the impls that supply that function for each type are untrusted
+   and aren't part of the closure.
+   An untrusted impl's spec can contradict the axiom.
+ * A trusted specification of an exec function (e.g. a default method marked `#[verus::trusted(spec)]`)
+   is checked against its body only as far as Verus verifies that body;
+   that the body is upstream's code must be checked by other means, as above.

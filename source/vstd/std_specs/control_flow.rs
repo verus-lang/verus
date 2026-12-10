@@ -33,19 +33,23 @@ pub trait ExTry: FromResidual<Self::Residual> {
     type Residual: core::ops::Residual<Self::Output>;
 
     /// Whether `branch` may unwind for this value.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn may_unwind(&self) -> bool;
 
     /// The result of `branch` matches its functional spec
     spec fn branch_model_is_valid() -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn branch_model(self) -> ControlFlow<Self::Residual, Self::Output> where Self: Sized;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn branch(self) -> (ret: ControlFlow<Self::Residual, Self::Output>) where Self: Sized
         ensures
             Self::branch_model_is_valid() ==> ret == Self::branch_model(self),
         no_unwind when !self.may_unwind()
     ;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn from_output(output: Self::Output) -> Self where Self: Sized;
 }
 
@@ -59,12 +63,14 @@ pub trait ExFromResidual<R> {
     /// Whether converting this residual may unwind.
     spec fn may_unwind(residual: &R) -> bool;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn from_residual(residual: R) -> Self where Self: Sized
         no_unwind when !Self::may_unwind(&residual)
     ;
 }
 
 /// We can provide stronger guarantees for types that obey these laws
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn try_laws<R: Try>() -> bool {
     &&& R::branch_model_is_valid()
@@ -169,6 +175,7 @@ pub broadcast proof fn lemma_control_flow_try_laws<B, C>()
 // The `Try` and `FromResidual` specs below are built under `verus_verify_core` too,
 // since rustlib can't verify them yet:
 // the `Try` and `FromResidual` impls are `const impl`s, which `verus!` can't parse.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T, E>[ Result::<T, E>::branch ](result: Result<T, E>) -> (cf: ControlFlow<
     <Result<T, E> as Try>::Residual,
     <Result<T, E> as Try>::Output,
@@ -180,6 +187,7 @@ pub assume_specification<T, E>[ Result::<T, E>::branch ](result: Result<T, E>) -
         },
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T, E>[ Result::<T, E>::from_output ](
     output: <Result<T, E> as Try>::Output,
 ) -> (ret: Result<T, E>)
@@ -187,12 +195,14 @@ pub assume_specification<T, E>[ Result::<T, E>::from_output ](
         ret == Ok(output),
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ Option::<T>::from_output ](output: <Option<T> as Try>::Output) -> (ret:
     Option<T>)
     ensures
         ret == Some(output),
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<B, C>[ ControlFlow::<B, C>::from_output ](
     output: <ControlFlow<B, C> as Try>::Output,
 ) -> (ret: ControlFlow<B, C>)
@@ -200,6 +210,7 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::from_output ](
         ret == ControlFlow::Continue(output),
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<B, C>[ ControlFlow::<B, C>::branch ](cf: ControlFlow<B, C>) -> (ret:
     ControlFlow<<ControlFlow<B, C> as Try>::Residual, <ControlFlow<B, C> as Try>::Output>)
     ensures
@@ -209,6 +220,7 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::branch ](cf: ControlFlow<B,
         },
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ Option::<T>::branch ](option: Option<T>) -> (cf: ControlFlow<
     <Option<T> as Try>::Residual,
     <Option<T> as Try>::Output,
@@ -220,6 +232,7 @@ pub assume_specification<T>[ Option::<T>::branch ](option: Option<T>) -> (cf: Co
         },
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ Option::<T>::from_residual ](option: Option<Infallible>) -> (option2:
     Option<T>)
     ensures
@@ -227,6 +240,7 @@ pub assume_specification<T>[ Option::<T>::from_residual ](option: Option<Infalli
         option2.is_none(),
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<B, C>[ ControlFlow::<B, C>::from_residual ](
     residual: ControlFlow<B, Infallible>,
 ) -> (ret: ControlFlow<B, C>)
@@ -237,15 +251,18 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::from_residual ](
         },
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_from<S, T>(value: T, ret: S) -> bool;
 
 // `spec_from_blanket_identity` and `spec_from_from_spec` are built under `verus_verify_core` too:
 // they're about vstd's uninterpreted `spec_from`, which rustlib can't prove anything about.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn spec_from_blanket_identity<T>(t: T, s: T)
     ensures
         #[trigger] spec_from::<T, T>(t, s) ==> t == s,
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn spec_from_from_spec<S: FromSpec<T>, T>(t: T, s: S)
     ensures
         #[trigger] spec_from::<S, T>(t, s) && <S as FromSpec<T>>::obeys_from_spec()
@@ -254,6 +271,7 @@ pub broadcast axiom fn spec_from_from_spec<S: FromSpec<T>, T>(t: T, s: S)
 
 // Built under `verus_verify_core` too,
 // since rustlib doesn't verify this yet.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T, E, F: From<E>>[ Result::<T, F>::from_residual ](
     result: Result<Infallible, E>,
 ) -> (result2: Result<T, F>)

@@ -52,6 +52,7 @@ impl<K, V, P> Copy for CopyableStorageResource<K, V, P> {
 }
 
 impl<K, V, P> Clone for CopyableStorageResource<K, V, P> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn clone(&self) -> Self {
         *self

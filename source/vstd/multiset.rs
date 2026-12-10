@@ -49,6 +49,7 @@ broadcast use group_set_lemmas;
 // be rewritten as just a wrapper around Map rather than the present pile of trusted axioms.
 // See https://github.com/verus-lang/verus/discussions/1663
 //
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::ext_equal]
 #[verifier::accept_recursive_types(V)]
@@ -58,16 +59,20 @@ pub struct Multiset<V> {
 
 impl<V> Multiset<V> {
     /// Returns the _count_, or _multiplicity_ of a single value within the multiset.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn count(self, value: V) -> nat;
 
     /// The total size of the multiset, i.e., the sum of all multiplicities over all values.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn len(self) -> nat;
 
     /// An empty multiset.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn empty() -> Self;
 
     /// Creates a multiset whose elements are given by the domain of the map `m` and whose
     /// multiplicities are given by the corresponding values of `m[element]`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn from_map(m: Map<V, nat>) -> Self;
 
     pub open spec fn from_set(m: Set<V>) -> Self {
@@ -75,10 +80,12 @@ impl<V> Multiset<V> {
     }
 
     /// A singleton multiset, i.e., a multiset with a single element of multiplicity 1.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn singleton(v: V) -> Self;
 
     /// Takes the union of two multisets. For a given element, its multiplicity in
     /// the resulting multiset is the sum of its multiplicities in the operands.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn add(self, m2: Self) -> Self;
 
     /// Takes the difference of two multisets.
@@ -88,11 +95,13 @@ impl<V> Multiset<V> {
     ///
     /// Note in particular that `self == self.sub(m).add(m)` only holds if
     /// `m` is included in `self`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn sub(self, m2: Self) -> Self;
 
     /// Inserts one instance the value `v` into the multiset.
     ///
     /// This always increases the total size of the multiset by 1.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn insert(self, v: V) -> Self {
         self.add(Self::singleton(v))
     }
@@ -100,6 +109,7 @@ impl<V> Multiset<V> {
     /// Removes one instance of the value `v` from the multiset.
     ///
     /// If `v` was absent from the multiset, then the multiset is unchanged.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn remove(self, v: V) -> Self {
         self.sub(Self::singleton(v))
     }
@@ -121,6 +131,7 @@ impl<V> Multiset<V> {
     /// Returns `true` is the left argument is contained in the right argument,
     /// that is, if for each value `v`, the number of occurences in the left
     /// is at most the number of occurences in the right.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn subset_of(self, m2: Self) -> bool {
         forall|v: V| self.count(v) <= m2.count(v)
     }
@@ -131,6 +142,7 @@ impl<V> Multiset<V> {
     }
 
     // TODO define this in terms of a more general constructor?
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn filter(self, f: impl Fn(V) -> bool) -> Self;
 
     /// Chooses an arbitrary value of the multiset.
@@ -139,11 +151,13 @@ impl<V> Multiset<V> {
     ///
     /// (Note that, although the result is arbitrary, it is still a _deterministic_ function
     /// like any other `spec` function.)
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn choose(self) -> V {
         choose|v: V| self.count(v) > 0
     }
 
     /// Predicate indicating if the multiset contains the given value.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn contains(self, v: V) -> bool {
         self.count(v) > 0
     }
@@ -181,6 +195,7 @@ impl<V> Multiset<V> {
 
     // This module assumes that all well-formed multisets have finite footprint,
     // so this axiom is reasonable.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     axiom fn axiom_dom_finite(self)
         ensures
             #[trigger] ISet::new(|v: V| self.count(v) > 0).finite(),
@@ -208,6 +223,7 @@ impl<V> Multiset<V> {
 
 // Specification of `empty`
 /// The empty multiset maps every element to multiplicity 0
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_empty<V>(v: V)
     ensures
         #[trigger] Multiset::empty().count(v) == 0,
@@ -230,6 +246,7 @@ pub broadcast proof fn lemma_multiset_empty_len<V>(m: Multiset<V>)
 // Specifications of `from_map`
 /// A call to Multiset::new with input map `m` will return a multiset that maps
 /// value `v` to multiplicity `m[v]` if `v` is in the domain of `m`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_contained<V>(m: Map<V, nat>, v: V)
     requires
         m.dom().contains(v),
@@ -241,6 +258,7 @@ pub broadcast axiom fn axiom_multiset_contained<V>(m: Map<V, nat>, v: V)
 
 /// A call to Multiset::new with input map `m` will return a multiset that maps
 /// value `v` to multiplicity 0 if `v` is not in the domain of `m`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_new_not_contained<V>(m: Map<V, nat>, v: V)
     requires
         !m.dom().contains(v),
@@ -286,6 +304,7 @@ pub broadcast proof fn lemma_from_map_dom<V>(mymap: Map<V, nat>)
 // Specification of `singleton`
 /// A call to Multiset::singleton with input value `v` will return a multiset that maps
 /// value `v` to multiplicity 1.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_singleton<V>(v: V)
     ensures
         (#[trigger] Multiset::singleton(v)).count(v) == 1,
@@ -293,6 +312,7 @@ pub broadcast axiom fn axiom_multiset_singleton<V>(v: V)
 
 /// A call to Multiset::singleton with input value `v` will return a multiset that maps
 /// any value other than `v` to 0
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_singleton_different<V>(v: V, w: V)
     ensures
         v != w ==> #[trigger] Multiset::singleton(v).count(w) == 0,
@@ -301,6 +321,7 @@ pub broadcast axiom fn axiom_multiset_singleton_different<V>(v: V, w: V)
 // Specification of `add`
 /// The count of value `v` in the multiset `m1.add(m2)` is equal to the sum of the
 /// counts of `v` in `m1` and `m2` individually.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_add<V>(m1: Multiset<V>, m2: Multiset<V>, v: V)
     ensures
         #[trigger] m1.add(m2).count(v) == m1.count(v) + m2.count(v),
@@ -310,6 +331,7 @@ pub broadcast axiom fn axiom_multiset_add<V>(m1: Multiset<V>, m2: Multiset<V>, v
 /// The count of value `v` in the multiset `m1.sub(m2)` is equal to the difference between the
 /// count of `v` in `m1` and `m2` individually. However, the difference is cut off at 0 and
 /// cannot be negative.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_sub<V>(m1: Multiset<V>, m2: Multiset<V>, v: V)
     ensures
         #[trigger] m1.sub(m2).count(v) == if m1.count(v) >= m2.count(v) {
@@ -321,11 +343,13 @@ pub broadcast axiom fn axiom_multiset_sub<V>(m1: Multiset<V>, m2: Multiset<V>, v
 
 // Extensional equality
 /// Two multisets are equivalent if and only if they have the same count for every value.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_ext_equal<V>(m1: Multiset<V>, m2: Multiset<V>)
     ensures
         #[trigger] (m1 =~= m2) <==> (forall|v: V| m1.count(v) == m2.count(v)),
 ;
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_multiset_ext_equal_deep<V>(m1: Multiset<V>, m2: Multiset<V>)
     ensures
         #[trigger] (m1 =~~= m2) <==> m1 =~= m2,
@@ -333,18 +357,21 @@ pub broadcast axiom fn axiom_multiset_ext_equal_deep<V>(m1: Multiset<V>, m2: Mul
 
 // Specification of `len`
 /// The length of the empty multiset is 0.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_len_empty<V>()
     ensures
         (#[trigger] Multiset::<V>::empty().len()) == 0,
 ;
 
 /// The length of a singleton multiset is 1.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_len_singleton<V>(v: V)
     ensures
         (#[trigger] Multiset::<V>::singleton(v).len()) == 1,
 ;
 
 /// The length of the addition of two multisets is equal to the sum of the lengths of each individual multiset.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_len_add<V>(m1: Multiset<V>, m2: Multiset<V>)
     ensures
         (#[trigger] m1.add(m2).len()) == m1.len() + m2.len(),
@@ -352,6 +379,7 @@ pub broadcast axiom fn axiom_len_add<V>(m1: Multiset<V>, m2: Multiset<V>)
 
 // TODO could probably prove this theorem.
 /// The length of the subtraction of two multisets is equal to the difference between the lengths of each individual multiset.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_len_sub<V>(m1: Multiset<V>, m2: Multiset<V>)
     requires
         m2.subset_of(m1),
@@ -360,6 +388,7 @@ pub broadcast axiom fn axiom_len_sub<V>(m1: Multiset<V>, m2: Multiset<V>)
 ;
 
 /// The count for any given value `v` in a multiset `m` must be less than or equal to the length of `m`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_count_le_len<V>(m: Multiset<V>, v: V)
     ensures
         #[trigger] m.count(v) <= #[trigger] m.len(),
@@ -368,6 +397,7 @@ pub broadcast axiom fn axiom_count_le_len<V>(m: Multiset<V>, v: V)
 // Specification of `filter`
 /// For a given value `v` and boolean predicate `f`, if `f(v)` is true, then the count of `v` in
 /// `m.filter(f)` is the same as the count of `v` in `m`. Otherwise, the count of `v` in `m.filter(f)` is 0.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_filter_count<V>(m: Multiset<V>, f: spec_fn(V) -> bool, v: V)
     ensures
         (#[trigger] m.filter(f).count(v)) == if f(v) {
@@ -380,6 +410,7 @@ pub broadcast axiom fn axiom_filter_count<V>(m: Multiset<V>, f: spec_fn(V) -> bo
 // Specification of `choose`
 /// In a nonempty multiset `m`, the `choose` function will return a value that maps to a multiplicity
 /// greater than 0 in `m`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_choose_count<V>(m: Multiset<V>)
     requires
         #[trigger] m.len() != 0,

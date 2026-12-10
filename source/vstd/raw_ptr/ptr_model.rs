@@ -29,9 +29,11 @@ verus! {
 //
 //////////////////////////////////////
 /// The identifier of the `Allocator` instance used to allocate memory.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub type AllocId = int;
 
 /// The `AllocId` of allocations made by the global allocator.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn global_alloc_id() -> AllocId;
 
 /// An allocation has a start address, length, and alignment.
@@ -40,6 +42,7 @@ pub uninterp spec fn global_alloc_id() -> AllocId;
 /// Similarly, we track an `Allocator` instance identifier to ensure that allocations
 /// are deallocated with the same instance used to allocate them,
 /// as per the `Allocator::deallocate` spec.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub ghost struct AllocationData {
     /// The starting address of the allocation.
     pub start_addr: usize,
@@ -55,42 +58,51 @@ pub ghost struct AllocationData {
 
 /// The tag a pointer carries in an aliasing model such as Stacked Borrows or Tree Borrows.
 /// Reborrowing a reference, or casting it to a raw pointer, can give the result a fresh tag.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub ghost struct Tag {}
 
 /// A pointer's provenance consists of its allocation (the spatial part)
 /// and its tag, if it is not none.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub ghost struct ProvenanceData {}
 
 impl ProvenanceData {
     /// The spatial provenance data which defines its allocation.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn spatial_data(&self) -> AllocationData;
 
     /// The tag of this provenance, which tracks reborrows.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn tag(&self) -> Tag;
 
     /// The starting address of the pointer's allocation.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn start_addr(&self) -> usize {
         self.spatial_data().start_addr
     }
 
     /// The length of the pointer's allocation in bytes.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn alloc_len(&self) -> nat {
         self.spatial_data().alloc_len
     }
 
     /// The alignment of the pointer's allocation. Must be a power of 2 bounded by `isize::MAX + 1`.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn alignment(&self) -> nat {
         self.spatial_data().alignment
     }
 
     /// The originally requested allocation size.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn orig_size(&self) -> nat {
         self.spatial_data().orig_size
     }
 
     /// The ID of the `Allocator` instance used to allocate this memory.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn alloc_id(&self) -> AllocId {
         self.spatial_data().alloc_id
     }
@@ -98,6 +110,7 @@ impl ProvenanceData {
 
 /// Two provenances are equal up to their tags:
 /// either both are `None`, or both are `Some` with the same allocation.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
     match (p, q) {
         (Some(p), Some(q)) => p.spatial_data() == q.spatial_data(),
@@ -127,6 +140,7 @@ pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
 /// More reading for reference:
 /// * [https://doc.rust-lang.org/std/ptr/](https://doc.rust-lang.org/std/ptr/)
 /// * [https://github.com/minirust/minirust/tree/master](https://github.com/minirust/minirust/tree/master)
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub type Provenance = Option<ProvenanceData>;
 
 /// Defines properties of an allocation:
@@ -146,6 +160,7 @@ pub type Provenance = Option<ProvenanceData>;
 /// - The actual size of the allocation is at least as big as the originally requested size
 ///   (from the documentation for the `Allocator` trait).
 /// - If memory was allocated with the `Global` allocator, the actual size is the requested size.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn provenance_properties(p: ProvenanceData)
     ensures
         #![trigger p.spatial_data()]
@@ -176,6 +191,7 @@ pub open spec fn ptr_addr_in_bounds<T: ?Sized>(ptr: *mut T) -> bool {
 /// For `dyn` types (not supported by Verus at the time of writing), this type is also nontrivial.
 ///
 /// See: <https://doc.rust-lang.org/std/ptr/trait.Pointee.html>
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 pub type Metadata<T> = <T as core::ptr::Pointee>::Metadata;
 
@@ -191,6 +207,7 @@ pub type Metadata<T> = FakeMetadata<T>;
 /// `Metadata<T>` is a projection, so a type containing it is invariant in `T`;
 /// a permission stores its pointer metadata as a `CovariantMetadata<T>` instead
 /// so that the permission stays covariant in `T`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct CovariantMetadata<T: ?Sized> {
@@ -199,19 +216,23 @@ pub struct CovariantMetadata<T: ?Sized> {
 
 impl<T: ?Sized> CovariantMetadata<T> {
     /// The metadata this value holds.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn metadata(self) -> Metadata<T>;
 
     /// The value holding the given metadata.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn from_metadata(metadata: Metadata<T>) -> Self;
 }
 
 /// `from_metadata` and `metadata` are inverses.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_covariant_metadata_from_metadata<T: ?Sized>(metadata: Metadata<T>)
     ensures
         (#[trigger] CovariantMetadata::<T>::from_metadata(metadata)).metadata() == metadata,
 ;
 
 /// `from_metadata` and `metadata` are inverses, so values with the same metadata are equal.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_covariant_metadata_eq<T: ?Sized>(m: CovariantMetadata<T>)
     ensures
         CovariantMetadata::<T>::from_metadata(#[trigger] m.metadata()) == m,
@@ -225,6 +246,7 @@ pub broadcast axiom fn axiom_covariant_metadata_eq<T: ?Sized>(m: CovariantMetada
 /// Only permissions at real pointers give facts about memory addresses.
 /// Executable operations that make pointers make real ones,
 /// and operations that derive a pointer from another (casts, offsets) keep the flag.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 pub ghost struct PtrData<T: core::marker::PointeeSized> {
     pub addr: usize,
@@ -237,6 +259,7 @@ pub ghost struct PtrData<T: core::marker::PointeeSized> {
 impl<T: core::marker::PointeeSized> View for *mut T {
     type V = PtrData<T>;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn view(&self) -> Self::V;
 }
 
@@ -254,9 +277,11 @@ impl<T: core::marker::PointeeSized> View for *const T {
 // Inverse functions: Pointers are equivalent to their model
 /////////////////////////////////////////////////////////////
 /// Constructs a pointer from its underlying model.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn ptr_mut_from_data<T: core::marker::PointeeSized>(data: PtrData<T>) -> *mut T;
 
 /// Constructs a tracked pointer from the underlying data. This is safe because the pointer itself does contain store any tracked data.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn tracked_ptr_mut_from_data<T: ?Sized>(data: PtrData<T>) -> (tracked out: *mut T)
     ensures
         out == ptr_mut_from_data::<T>(data),
@@ -265,12 +290,14 @@ pub axiom fn tracked_ptr_mut_from_data<T: ?Sized>(data: PtrData<T>) -> (tracked 
 /// Constructs a pointer from its underlying model.
 /// Since `*mut T` and `*const T` are [semantically the same](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/index.html#pointer-model),
 /// we can define this operation in terms of the operation on `*mut T`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::inline]
 pub open spec fn ptr_from_data<T: core::marker::PointeeSized>(data: PtrData<T>) -> *const T {
     ptr_mut_from_data(data) as *const T
 }
 
 /// The view of a pointer constructed from `data: PtrData` should be exactly that data.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_ptr_mut_from_data<T: ?Sized>(data: PtrData<T>)
     ensures
         (#[trigger] ptr_mut_from_data::<T>(data))@ == data,
@@ -278,10 +305,12 @@ pub broadcast axiom fn axiom_ptr_mut_from_data<T: ?Sized>(data: PtrData<T>)
 
 // Equiv to ptr_mut_from_data, but named differently to avoid trigger issues
 // Only use for ptrs_mut_eq
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub uninterp spec fn view_reverse_for_eq<T: ?Sized>(data: PtrData<T>) -> *mut T;
 
 /// Implies that `a@ == b@ ==> a == b`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn ptrs_mut_eq<T: ?Sized>(a: *mut T)
     ensures
         view_reverse_for_eq::<T>(#[trigger] a@) == a,

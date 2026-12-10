@@ -23,6 +23,7 @@ broadcast use {
 /// Unique identifier for every VerusSync instance.
 /// Every "Token" and "Instance" object has an `InstanceId`. These ID values must agree
 /// to perform any token operation.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub type InstanceId = super::resource::Loc;
 
 /// Interface for VerusSync tokens created for a field marked with the
@@ -38,8 +39,11 @@ pub type InstanceId = super::resource::Loc;
 /// per-instance; the sub-trait, [`UniqueValueToken<V>`](`UniqueValueToken`), provides
 /// an additional lemma to prove uniqueness.
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait ValueToken<Value> : Sized {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn instance_id(&self) -> InstanceId;
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn value(&self) -> Value;
 
     /// All tokens (for the same instance) must agree on the value.
@@ -55,6 +59,7 @@ pub trait ValueToken<Value> : Sized {
 /// Interface for VerusSync tokens created for a field marked with the `variable` or `option` strategies.
 ///
 /// See the super-trait [`ValueToken`] for more information.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait UniqueValueToken<Value> : ValueToken<Value> {
     /// The token for a given instance must be unique; in other words, if we have two
     /// tokens, they must be for distinct instances.
@@ -83,9 +88,13 @@ pub trait UniqueValueToken<Value> : ValueToken<Value> {
 /// Each token represents a _single_ key-value pair.
 /// To work with a collection of `KeyValueToken`s, use [`MapToken`].
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait KeyValueToken<Key, Value> : Sized {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn instance_id(&self) -> InstanceId;
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn key(&self) -> Key;
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn value(&self) -> Value;
 
     /// All tokens, for the same instance and _key_, must agree on the value.
@@ -102,6 +111,7 @@ pub trait KeyValueToken<Key, Value> : Sized {
 /// Interface for VerusSync tokens created for a field marked with the `map` strategy.
 ///
 /// See the super-trait [`KeyValueToken`] for more information.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait UniqueKeyValueToken<Key, Value> : KeyValueToken<Key, Value> {
     /// The token for a given instance and key must be unique; in other words, if we have two
     /// tokens, they must be for distinct instances or keys.
@@ -195,8 +205,11 @@ pub trait MonotonicCountToken : Sized {
 ///
 /// To work with a collection of `ElementToken`s, use [`SetToken`] or [`MultisetToken`].
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait ElementToken<Element> : Sized {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn instance_id(&self) -> InstanceId;
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn element(&self) -> Element;
 
     /// Return an arbitrary token. It's not possible to do anything interesting
@@ -207,6 +220,7 @@ pub trait ElementToken<Element> : Sized {
 /// Interface for VerusSync tokens created for a field marked with the `set` strategy.
 ///
 /// See the super-trait [`ElementToken`] for more information.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait UniqueElementToken<Element> : ElementToken<Element> {
     /// The token for a given instance and element must be unique; in other words, if we have two
     /// tokens, they must be for distinct instances or elements.
@@ -365,6 +379,7 @@ impl<Key, Value, Token> IMapToken<Key, Value, Token>
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::reject_recursive_types(Key)]
 pub tracked struct MapToken<Key, Value, Token>
     where Token: KeyValueToken<Key, Value>
@@ -383,10 +398,12 @@ impl<Key, Value, Token> MapToken<Key, Value, Token>
             && self.m[k].instance_id() == self.inst
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn instance_id(self) -> InstanceId {
         self.inst
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn map(self) -> Map<Key, Value> {
         Map::new(
             self.m.dom(),
@@ -579,6 +596,7 @@ impl<Element, Token> ISetToken<Element, Token>
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::reject_recursive_types(Element)]
 pub tracked struct SetToken<Element, Token>
     where Token: ElementToken<Element>
@@ -596,10 +614,12 @@ impl<Element, Token> SetToken<Element, Token>
             && self.m[k].instance_id() == self.inst
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn instance_id(self) -> InstanceId {
         self.inst
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn set(self) -> Set<Element> {
         self.m.dom()
     }
@@ -684,10 +704,12 @@ pub tracked struct MultisetToken<Element, Token>
     tracked m: IMap<int, Token>,
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 spec fn map_values<K, V>(m: IMap<K, V>) -> Multiset<V> {
     m.dom().fold(Multiset::empty(), |multiset: Multiset<V>, k: K| multiset.insert(m[k]))
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 proof fn map_values_insert_not_in<K, V>(m: IMap<K, V>, k: K, v: V)
     requires
         !m.dom().contains(k)
@@ -697,6 +719,7 @@ proof fn map_values_insert_not_in<K, V>(m: IMap<K, V>, k: K, v: V)
     assume(false);
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 proof fn map_values_remove<K, V>(m: IMap<K, V>, k: K)
     requires
         m.dom().contains(k)
@@ -709,10 +732,12 @@ proof fn map_values_remove<K, V>(m: IMap<K, V>, k: K)
 //proof fn map_values_empty_empty<K, V>()
 //    ensures map_values(IMap::<K, V>::empty()) == Multiset::empty(),
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 spec fn fresh(m: ISet<int>) -> int {
     m.find_unique_maximal(|a: int, b: int| a <= b) + 1
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 proof fn fresh_is_fresh(s: ISet<int>)
     requires s.finite(),
     ensures !s.contains(fresh(s))
@@ -720,6 +745,7 @@ proof fn fresh_is_fresh(s: ISet<int>)
     assume(false);
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 proof fn get_key_for_value<K, V>(m: IMap<K, V>, value: V) -> (k: K)
     requires map_values(m).contains(value),
     ensures m.dom().contains(k), m[k] == value,

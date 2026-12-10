@@ -117,11 +117,13 @@ pub open spec fn ieee_float_cast<From: Copy + IeeeFloatCast<To>, To>(from: From)
 }
 
 // (possibly) non-deterministic Rust cast
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn float_cast_spec<From, To>(from: From, to: To) -> bool;
 
 // Used only for internal Verus translation of "as" operator;
 // this is not meant to be called directly by user code,
 // and it is not actually compiled to executable code
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 #[doc(hidden)]
 #[verifier::external_body]

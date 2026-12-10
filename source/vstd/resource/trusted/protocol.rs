@@ -29,6 +29,7 @@ broadcast use {
 /// For applications, I generally advise using the
 /// [`tokenized_state_machine!` system](https://verus-lang.github.io/verus/state_machines/),
 /// rather than using this interface directly.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(K)]
 #[verifier::accept_recursive_types(P)]
@@ -44,6 +45,7 @@ impl<K, V, P> !Copy for StorageResource<K, V, P> {
 
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(K)]
 #[verifier::accept_recursive_types(P)]
@@ -58,6 +60,7 @@ impl<K, V, P> Copy for CopyableStorageResource<K, V, P> {
 }
 
 impl<K, V, P> Clone for CopyableStorageResource<K, V, P> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn clone(&self) -> Self {
         CopyableStorageResource {
@@ -70,6 +73,7 @@ impl<K, V, P> Clone for CopyableStorageResource<K, V, P> {
 /// See [`StorageResource`] for more information.
 ///
 /// Corresponds to the [`VerusSP`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/proph_protocol.v#L36) class in verus-belt.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait Protocol<K, V>: Sized {
     spec fn op(self, other: Self) -> Self;
 
@@ -96,10 +100,12 @@ pub trait Protocol<K, V>: Sized {
     ;
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn incl<K, V, P: Protocol<K, V>>(a: P, b: P) -> bool {
     exists|c| P::op(a, c) == b
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn guards<K, V, P: Protocol<K, V>>(p: P, b: IMap<K, V>) -> bool {
     forall|q: P, t: IMap<K, V>| #![all_triggers] P::rel(P::op(p, q), t) ==> b.submap_of(t)
@@ -121,6 +127,7 @@ pub open spec fn exchanges<K, V, P: Protocol<K, V>>(
         }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn exchanges_nondeterministic<K, V, P: Protocol<K, V>>(
     p1: P,
@@ -167,6 +174,7 @@ pub open spec fn updates<K, V, P: Protocol<K, V>>(p1: P, p2: P) -> bool {
         P::rel(P::op(p1, q), t1) ==> P::rel(P::op(p2, q), t1)
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn set_op<K, V, P: Protocol<K, V>>(s: ISet<(P, IMap<K, V>)>, t: P) -> ISet<
     (P, IMap<K, V>),
 > {
@@ -174,11 +182,14 @@ pub open spec fn set_op<K, V, P: Protocol<K, V>>(s: ISet<(P, IMap<K, V>)>, t: P)
 }
 
 impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn value(self) -> P;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn loc(self) -> Loc;
 
     /// Proved in verus-belt as [`typed_sp_alloc`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L192).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn alloc(p: P, tracked s: IMap<K, V>) -> (tracked out: Self)
         requires
             P::rel(p, s),
@@ -187,6 +198,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     ;
 
     /// Proved in verus-belt as [`typed_sp_join`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L228).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn join(tracked a: Self, tracked b: Self) -> (tracked out: Self)
         requires
             a.loc() == b.loc(),
@@ -196,6 +208,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     ;
 
     /// Proved in verus-belt as [`typed_sp_split`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L263).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn split(tracked self, a_value: P, b_value: P) -> (tracked out: (Self, Self))
         requires
             self.value() == P::op(a_value, b_value),
@@ -212,6 +225,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     /// meets the invariant.
     ///
     /// Proved in verus-belt as [`typed_sp_validate`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L806).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn validate(tracked self: &Self) -> (out: (P, IMap<K, V>))
         ensures
             ({
@@ -336,6 +350,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     }
 
     /// Proved in verus-belt as [`typed_sp_guard`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L515).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn guard(tracked p: &Self, s_value: IMap<K, V>) -> (tracked s: &IMap<K, V>)
         requires
             guards(p.value(), s_value),
@@ -345,6 +360,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
 
     // Operations with shared references
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn join_shared<'a>(tracked &'a self, tracked other: &'a Self) -> (tracked out:
         &'a Self)
         requires
@@ -356,6 +372,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     ;
 
     /// Proved in verus-belt as [`typed_sp_weaken`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L736).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn weaken<'a>(tracked &'a self, target: P) -> (tracked out: &'a Self)
         requires
             incl(target, self.value()),
@@ -365,6 +382,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     ;
 
     /// Proved in verus-belt as [`typed_sp_validate_with_shr`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L946).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn validate_with_shared(tracked self: &mut Self, tracked x: &Self) -> (res: (
         P,
         IMap<K, V>,
@@ -417,6 +435,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     /// Most general kind of update, potentially depositing and withdrawing
     ///
     /// Proved in verus-belt as [`typed_sp_exchange_with_shr_nondeterministic`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/protocol.v#L1076).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn exchange_nondeterministic_with_shared(
         tracked p: Self,
         tracked x: &Self,
@@ -443,6 +462,7 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
     /// given that the resource is duplicable.
     ///
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn into_copyable(tracked self, p: P) -> (tracked r: CopyableStorageResource<K, V, P>)
         requires
             P::op(P::op(self.value(), self.value()), p) == self.value(),
@@ -457,12 +477,15 @@ impl<K, V, P: Protocol<K, V>> StorageResource<K, V, P> {
 /// Use [`Self::into_resource`] to get the underlying resource.
 impl<K, V, P: Protocol<K, V>> CopyableStorageResource<K, V, P> {
     /// The underlying value of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn value(self) -> P;
 
     /// The location of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn loc(self) -> Loc;
 
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn into_resource(tracked self) -> (tracked r: StorageResource<K, V, P>)
         ensures
             r.loc() == self.loc(),

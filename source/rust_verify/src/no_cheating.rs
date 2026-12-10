@@ -6,7 +6,6 @@
 //! signature and Verus specification for reference closure while leaving its body untrusted.
 
 use crate::attributes::{TrustAttribute, get_trust_attributes};
-use crate::config::Vstd;
 use crate::context::ContextX;
 use crate::util::vir_err_span_str;
 use crate::verus_items::{DirectiveItem, SpecItem, VerusItem};
@@ -46,10 +45,13 @@ struct InheritedPolicy {
     untrusted_locked: bool,
 }
 
+/// `inherits_spec_only`: the item is a trait method under `--is-core`
+/// (see `inherits_spec_only`).
 fn apply_trust_attribute(
     inherited: &mut InheritedPolicy,
     local: Option<TrustAttribute>,
     trusted_spec_allowed: bool,
+    inherits_spec_only: bool,
 ) -> EffectiveTrust {
     let effective = match local {
         Some(TrustAttribute::Untrusted) => {
@@ -64,11 +66,26 @@ fn apply_trust_attribute(
         Some(TrustAttribute::Trusted) if !inherited.untrusted_locked => EffectiveTrust::Trusted,
         Some(TrustAttribute::Trusted | TrustAttribute::TrustedSpec) => EffectiveTrust::Untrusted,
         None if inherited.untrusted_locked => EffectiveTrust::Untrusted,
+        None if inherited.trusted && inherits_spec_only => EffectiveTrust::TrustedSpec,
         None if inherited.trusted => EffectiveTrust::Trusted,
         None => EffectiveTrust::Untrusted,
     };
     inherited.trusted = effective.permits_assumptions();
     effective
+}
+
+/// Under `--is-core`, a method of a trusted trait with no trust attribute of its own
+/// inherits only `TrustedSpec`:
+/// trusting a trait trusts its interface (including its methods' signatures and specs),
+/// not its default bodies, which are one overridable implementation.
+fn inherits_spec_only(tcx: TyCtxt<'_>, is_core: bool, def_id: LocalDefId) -> bool {
+    is_core
+        && tcx.def_kind(def_id) == DefKind::AssocFn
+        && tcx.def_kind(tcx.local_parent(def_id)) == DefKind::Trait
+}
+
+fn is_core(ctxt: &ContextX<'_>) -> bool {
+    ctxt.cmd_line_args.vstd == crate::config::Vstd::IsCore
 }
 
 fn local_trust_attribute(
@@ -95,18 +112,6 @@ fn attrs_for_local_def_id<'tcx>(
     }
 }
 
-/// With `--is-core`, vstd and verus_builtin are modules of core.
-/// They are trusted, like an imported vstd,
-/// but they are not checked for closure under references.
-fn is_vstd_in_core<'tcx>(ctxt: &ContextX<'tcx>, def_id: DefId) -> bool {
-    ctxt.cmd_line_args.vstd == Vstd::IsCore
-        && def_id.is_local()
-        && matches!(
-            ctxt.tcx.def_path(def_id).data.first().and_then(|d| d.data.get_opt_name()),
-            Some(name) if matches!(name.as_str(), "vstd" | "verus_builtin")
-        )
-}
-
 /// Compute the effective trust of an item. The validation pass reports malformed combinations;
 /// this helper is also used while constructing VIR functions.
 pub(crate) fn effective_trust<'tcx>(
@@ -117,9 +122,6 @@ pub(crate) fn effective_trust<'tcx>(
     let Some(mut local_def_id) = def_id.as_local() else {
         return Ok(EffectiveTrust::Untrusted);
     };
-    if is_vstd_in_core(ctxt, def_id) {
-        return Ok(EffectiveTrust::Trusted);
-    }
     let mut chain = Vec::new();
     loop {
         chain.push(local_def_id);
@@ -134,11 +136,17 @@ pub(crate) fn effective_trust<'tcx>(
     }
     chain.reverse();
 
+    let is_core = is_core(ctxt);
     let mut inherited = InheritedPolicy { trusted: false, untrusted_locked: false };
     let mut effective = EffectiveTrust::Untrusted;
     for local_def_id in chain {
         let local = local_trust_attribute(attrs_for_local_def_id(tcx, local_def_id))?;
-        effective = apply_trust_attribute(&mut inherited, local.map(|(attr, _)| attr), true);
+        effective = apply_trust_attribute(
+            &mut inherited,
+            local.map(|(attr, _)| attr),
+            true,
+            inherits_spec_only(tcx, is_core, local_def_id),
+        );
     }
     Ok(effective)
 }
@@ -150,6 +158,7 @@ pub(crate) fn check_trust<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
     let root_owner = tcx.hir_owner_node(rustc_hir::CRATE_OWNER_ID);
     let mut collector = PolicyCollector {
         tcx,
+        is_core: is_core(ctxt),
         inherited: InheritedPolicy { trusted: false, untrusted_locked: false },
         policies: HashMap::new(),
         errors: Vec::new(),
@@ -163,11 +172,58 @@ pub(crate) fn check_trust<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
     let mut scanner = TrustedItemScanner { ctxt, policies: &policies, errors: Vec::new() };
     scanner.visit_mod(root_module, root_owner.span(), rustc_span::def_id::CRATE_MOD_ID);
     errors.append(&mut scanner.errors);
+    errors.append(&mut check_verus_diagnostic_items(ctxt));
     errors
+}
+
+/// Verus gives built-in meaning to items carrying a `verus::*` diagnostic item,
+/// and treats those with a `verus::vstd::*` one as part of vstd.
+/// They normally come from an imported vstd or verus_builtin.
+/// A local one (e.g. in a vstd embedded in core with `--is-core`) must be marked trusted
+/// (`trusted(spec)` suffices for a trait method without a default body).
+fn check_verus_diagnostic_items<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
+    let tcx = ctxt.tcx;
+    let mut items: Vec<(&str, DefId)> = tcx
+        .diagnostic_items(rustc_span::def_id::LOCAL_CRATE)
+        .name_to_id
+        .iter()
+        .map(|(name, def_id)| (name.as_str(), *def_id))
+        .filter(|(name, _)| {
+            name.starts_with("verus::verus_builtin") || name.starts_with("verus::vstd")
+        })
+        .collect();
+    items.sort_by_key(|(name, _)| *name);
+    let mut errors = Vec::new();
+    for (name, def_id) in items {
+        // a malformed trust attribute counts as untrusted here; `check_trust` reports it
+        let trusted = match effective_trust(ctxt, def_id) {
+            Ok(EffectiveTrust::Trusted) => true,
+            // a trait method without a default body has no code that could make assumptions,
+            // so `trusted(spec)` (e.g. inherited from a trusted trait under `--is-core`) is enough
+            Ok(EffectiveTrust::TrustedSpec) => is_bodiless_trait_method(tcx, def_id),
+            _ => false,
+        };
+        if !trusted {
+            errors.push(vir_err_span_str(
+                tcx.def_span(def_id),
+                &format!(
+                    "an item with the diagnostic item `{name}` must be marked `#[verus::trusted]` with `--no-cheating`"
+                ),
+            ));
+        }
+    }
+    errors
+}
+
+fn is_bodiless_trait_method(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.def_kind(def_id) == DefKind::AssocFn
+        && tcx.def_kind(tcx.parent(def_id)) == DefKind::Trait
+        && !tcx.defaultness(def_id).has_value()
 }
 
 struct PolicyCollector<'tcx> {
     tcx: TyCtxt<'tcx>,
+    is_core: bool,
     inherited: InheritedPolicy,
     policies: HashMap<LocalDefId, EffectiveTrust>,
     errors: Vec<VirErr>,
@@ -210,6 +266,7 @@ impl<'tcx> PolicyCollector<'tcx> {
             &mut self.inherited,
             local.map(|(attr, _)| attr),
             trusted_spec_allowed,
+            inherits_spec_only(self.tcx, self.is_core, owner_id.def_id),
         );
         self.policies.insert(owner_id.def_id, effective);
         saved
@@ -389,9 +446,6 @@ impl<'a, 'tcx> RefChecker<'a, 'tcx> {
         ) {
             return true;
         }
-        if is_vstd_in_core(self.ctxt, def_id) {
-            return true;
-        }
         loop {
             if let Some(policy) = self.policies.get(&local) {
                 return policy.in_trusted_closure();
@@ -413,7 +467,10 @@ impl<'a, 'tcx> RefChecker<'a, 'tcx> {
         }
         self.errors.push(vir_err_span_str(
             span,
-            "trusted code may not reference an untrusted item in the same crate; trusted code must be transitively closed",
+            &format!(
+                "trusted code may not reference an untrusted item in the same crate (`{}`); trusted code must be transitively closed",
+                self.ctxt.tcx.def_path_str(def_id)
+            ),
         ));
     }
 

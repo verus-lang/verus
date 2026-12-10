@@ -163,6 +163,7 @@ which are computed purely in exec-mode (as enforced by the `T: Structural` bound
 See [the module level documentation](self) for a detailed comparison with the rationale
 for these trade-offs.
 */
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct Prophecy<T> {
@@ -171,9 +172,11 @@ pub struct Prophecy<T> {
 
 impl<T> Prophecy<T> where T: Structural {
     /// The prophecized value.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn view(self) -> T;
 
     /// Allocate a new prophecy variable.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[inline(always)]
     #[verifier::external_body]
     pub exec fn new() -> (proph_var: Self) {
@@ -182,6 +185,7 @@ impl<T> Prophecy<T> where T: Structural {
 
     /// Resolve the prophecy variable to a concrete value.
     /// This consumes `self`, so it can only be called once.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[inline(always)]
     #[verifier::external_body]
     pub exec fn resolve(self, v: &T)
@@ -205,6 +209,7 @@ for these trade-offs.
 See [`ProphecySeq`] for an example of a library verified using dependent resolutions.
 */
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub tracked struct ProphecyGhost<T> {
@@ -212,11 +217,14 @@ pub tracked struct ProphecyGhost<T> {
 }
 
 impl<T> ProphecyGhost<T> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     pub uninterp spec fn value(&self) -> T;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn new() -> (tracked proph_var: Self);
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn resolve(tracked self, value: T)
         ensures
             self.value() == value,
@@ -233,6 +241,7 @@ impl<T> ProphecyGhost<T> {
         self.resolve_dependent_2(u, &ProphecyGhost::new(), |u: U, v: ()| f(u));
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn resolve_dependent_2<U, V>(
         tracked self,
         tracked u: &ProphecyGhost<U>,

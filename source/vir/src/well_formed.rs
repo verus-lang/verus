@@ -44,7 +44,7 @@ impl<'a> Ctxt<'a> {
             return false;
         };
         // an imported vstd is trusted;
-        // vstd embedded in core (`Vstd::IsCore`) gets `no_cheating_trusted` from rust_verify
+        // vstd embedded in core (`Vstd::IsCore`) is trusted only where it's marked `#[verus::trusted]`
         path.is_vstd_path()
     }
 }

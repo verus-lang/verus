@@ -11,10 +11,12 @@ verus! {
 pub struct ExPin<P>(Pin<P>);
 
 pub trait PinAdditionalSpecFns<'a, T: ?Sized> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn mut_ref(&self) -> MutRef<'a, T>;
 }
 
 impl<'a, T: ?Sized> PinAdditionalSpecFns<'a, T> for Pin<&'a mut T> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn mut_ref(&self) -> MutRef<'a, T>;
 }
 
@@ -34,10 +36,12 @@ pub assume_specification<'a, T: Unpin + ?Sized>[ Pin::<&'a mut T>::get_mut ](
 // capture.
 pub trait PinAdditionalFns<P> {
     /// The wrapped pointer.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn pointer(&self) -> P;
 }
 
 impl<P> PinAdditionalFns<P> for Pin<P> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn pointer(&self) -> P;
 }
 
@@ -87,6 +91,7 @@ pub assume_specification<'a, T: ?Sized>[ Pin::<&'a T>::get_ref ](pin: Pin<&'a T>
 /// For `Pin<&mut T>`, the reference `mut_ref` describes is the wrapped pointer.
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `mut_ref` and `pointer` are uninterpreted, so they aren't connected to rustlib's `Pin` field.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_pin_mut_ref_pointer<'a, T: ?Sized>(pin: Pin<&'a mut T>)
     ensures
         #[trigger] pin.mut_ref() == MutRef::unpack(pin.pointer()),
@@ -94,6 +99,7 @@ pub broadcast axiom fn axiom_pin_mut_ref_pointer<'a, T: ?Sized>(pin: Pin<&'a mut
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `mut_ref` is uninterpreted, so it isn't connected to rustlib's `Pin` field.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_pin_has_resolved<'a, T: ?Sized>(pin: Pin<&'a mut T>)
     ensures
         has_resolved::<Pin<&'a mut T>>(pin) ==> (#[trigger] pin.mut_ref()).future.value()

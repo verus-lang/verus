@@ -25,6 +25,222 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_builtin_marked_trusted ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        // verus_builtin marks itself trusted under `verus_verify_core`
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        fn ok() {}
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_vstd_not_trusted_by_name ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            #[verifier::external_body] fn no_good() // FAILS
+            {}
+        }
+    } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_vstd_marked_trusted ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            #[cfg_attr(verus_verify_core, verus::trusted)]
+            #[verifier::external_body] fn ok()
+            {}
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_verus_diagnostic_item_untrusted ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub mod pervasive {
+                #[rustc_diagnostic_item = "verus::vstd::pervasive::strictly_cloned"]
+                pub fn strictly_cloned<T>(x: T) -> T { x } // FAILS
+            }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "must be marked `#[verus::trusted]` with `--no-cheating`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_verus_diagnostic_item_trusted ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub mod pervasive {
+                #[verus::trusted]
+                #[rustc_diagnostic_item = "verus::vstd::pervasive::strictly_cloned"]
+                pub fn strictly_cloned<T>(x: T) -> T { x }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_verus_diagnostic_item_bodiless_trait_method ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub mod view {
+                // inherits `trusted(spec)` from the trait, which is enough without a default body
+                #[verus::trusted]
+                pub trait Tr {
+                    #[rustc_diagnostic_item = "verus::vstd::view::Tr::m"]
+                    fn m(&self);
+                }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_verus_diagnostic_item_trait_method_default_body ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub mod view {
+                #[verus::trusted]
+                pub trait Tr {
+                    #[rustc_diagnostic_item = "verus::vstd::view::Tr::m"]
+                    fn m(&self) {} // FAILS
+                }
+            }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "must be marked `#[verus::trusted]` with `--no-cheating`")
+}
+
+// Under `--is-core`, a method of a trusted trait inherits only `trusted(spec)`.
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_trusted_trait_default_body_assume ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        #[verus::trusted]
+        pub trait Tr {
+            proof fn p(&self) ensures false { assume(false); }
+        }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "`assume`/`admit` not allowed with `--no-cheating`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_trusted_trait_method_marked_trusted ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        #[verus::trusted]
+        pub trait Tr {
+            #[verus::trusted]
+            proof fn p(&self) ensures false { assume(false); }
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_trusted_trait_default_body_assume_without_is_core ["--no-cheating"] => verus_code! {
+        #[verus::trusted]
+        pub trait Tr {
+            proof fn p(&self) ensures false { assume(false); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_trusted_trait_signature_closure ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub struct S { pub x: u8 }
+
+        #[verus::trusted]
+        pub trait Tr {
+            fn m(&self, s: S) {}
+        }
+        }
+    } => Err(e) => assert_vir_error_msg(e, "trusted code may not reference an untrusted item in the same crate (`S`)")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_trusted_trait_default_body_not_in_closure ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub fn helper() {}
+
+        #[verus::trusted]
+        pub trait Tr {
+            fn m(&self) { helper(); }
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
     #[test] test_no_cheating_external_body_trait ["--no-cheating"] => verus_code! {
         trait A {
             #[verifier::external_body] fn no_good(&self) // FAILS

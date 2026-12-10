@@ -17,6 +17,7 @@ use super::super::prelude::*;
 
 verus! {
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::inline]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_div")]
 pub open spec fn rust_div(a: int, b: int) -> int
@@ -32,6 +33,7 @@ pub open spec fn rust_div(a: int, b: int) -> int
     }
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::inline]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_rem")]
 pub open spec fn rust_rem(a: int, b: int) -> int

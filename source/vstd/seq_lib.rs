@@ -21,12 +21,14 @@ impl<A> Seq<A> {
     /// Applies the function `f` to each element of the sequence, and returns
     /// the resulting sequence.
     /// The `int` parameter of `f` is the index of the element being mapped.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn map<B>(self, f: spec_fn(int, A) -> B) -> Seq<B> {
         Seq::new(self.len(), |i: int| f(i, self[i]))
     }
 
     /// Applies the function `f` to each element of the sequence, and returns
     /// the resulting sequence.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn map_values<B>(self, f: spec_fn(A) -> B) -> Seq<B> {
         Seq::new(self.len(), |i: int| f(self[i]))
     }
@@ -49,6 +51,7 @@ impl<A> Seq<A> {
     }
 
     /// Add a reference (&) to each element of the sequence
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn as_ref(&self) -> Seq<&A> {
         Seq::new(self.len(), |i: int| &self[i])
     }
@@ -73,6 +76,7 @@ impl<A> Seq<A> {
     ///     assert(pre.is_prefix_of(whole));
     /// }
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn is_prefix_of(self, other: Self) -> bool {
         self.len() <= other.len() && self =~= other[..self.len()]
     }
@@ -88,6 +92,7 @@ impl<A> Seq<A> {
     ///     assert(end.is_suffix_of(whole));
     /// }
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn is_suffix_of(self, other: Self) -> bool {
         &&& self.len() <= other.len()
         &&& self =~= other[other.len() - self.len()..other.len()]
@@ -127,6 +132,7 @@ impl<A> Seq<A> {
     ///     assert!(s.all(|x| x % 2 == 0));
     /// }
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn all(self, pred: spec_fn(A) -> bool) -> bool {
         forall|i: int| 0 <= i < self.len() ==> pred(#[trigger] self[i])
     }
@@ -344,6 +350,7 @@ impl<A> Seq<A> {
     ///    assert(big_even_indexed_vals =~= seq![3, 5]);
     /// }
     /// ```
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::opaque]
     pub open spec fn filter_index(self, pred: spec_fn(int) -> bool) -> Self
         decreases self.len(),
@@ -721,6 +728,7 @@ impl<A> Seq<A> {
     /// thereby 1 smaller.
     ///
     /// If the input sequence is empty, the result is meaningless and arbitrary.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn drop_last(self) -> Seq<A>
         recommends
             self.len() >= 1,
@@ -738,6 +746,7 @@ impl<A> Seq<A> {
     {
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn drop_first(self) -> Seq<A>
         recommends
             self.len() >= 1,
@@ -877,6 +886,7 @@ impl<A> Seq<A> {
     }
 
     /// Returns the sequence that is in reverse order to a given sequence.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn reverse(self) -> Seq<A>
         decreases self.len(),
     {
@@ -889,6 +899,7 @@ impl<A> Seq<A> {
 
     /// Zips two sequences of equal length into one sequence that consists of pairs.
     /// If the two sequences are different lengths, returns an empty sequence
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn zip_with<B>(self, other: Seq<B>) -> Seq<(A, B)>
         recommends
             self.len() == other.len(),
@@ -904,6 +915,7 @@ impl<A> Seq<A> {
     }
 
     /// Truncates both sequences to the minimum length, then zips them.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn zip_truncate<B>(self, other: Seq<B>) -> Seq<(A, B)> {
         if self.len() == other.len() {
             // Simplify the triggers involved in the common case
@@ -1451,6 +1463,7 @@ impl<A> Seq<A> {
     /// Update a subrange of a sequence starting at `off` to values `vs`.
     /// Expects that the updated subrange `off` up to `off+vs.len()` fits
     /// in the existing sequence.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn update_subrange_with(self, off: int, vs: Self) -> Self
         recommends
             0 <= off,
@@ -2558,6 +2571,7 @@ impl<A> Seq<A> {
 
 impl<A> Seq<&A> {
     /// Dereference each element of the sequence
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn unref(self) -> Seq<A> {
         Seq::new(self.len(), |i: int| *self[i])
     }

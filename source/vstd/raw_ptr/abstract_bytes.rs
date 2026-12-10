@@ -8,12 +8,15 @@ use super::super::type_representation::*;
 verus! {
 
 /// Can the given value be encoded into the abstract bytes?
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn abstract_bytes_encode<T: ?Sized>(value: &T, bytes: Seq<AbstractByte>) -> bool;
 
 /// Can the given abstract bytes be decoded to the given value?
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn abstract_bytes_decode<T: ?Sized>(bytes: Seq<AbstractByte>, value: &T) -> bool;
 
 /// For any type `T`, the abstract byte encoding must match the size of the type.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn abstract_bytes_encode_decode_len<T: ?Sized>(
     value: &T,
     bytes: Seq<AbstractByte>,
@@ -26,6 +29,7 @@ pub broadcast axiom fn abstract_bytes_encode_decode_len<T: ?Sized>(
 ;
 
 /// The abstract byte encoding can always be decoded back into the same value
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn encode_decode_inverse<T: ?Sized>(tracked value: &T)
     ensures
         forall|bytes| #[trigger]
@@ -35,6 +39,7 @@ pub axiom fn encode_decode_inverse<T: ?Sized>(tracked value: &T)
 /// For types whose `TypeRepresentation` encoding does not depend on shadow data,
 /// the uninterp `abstract_bytes_decode` and `abstract_bytes_encode` match exactly
 /// the concrete encoding on `TypeRepresentation`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn type_representation_implements_encode_decode<T: ?Sized + TypeRepresentation>(
     value: &T,
     bytes: Seq<AbstractByte>,
@@ -53,6 +58,7 @@ pub broadcast axiom fn type_representation_implements_encode_decode<T: ?Sized + 
 
 /// The bytes decode to a slice exactly when there is one `size_of::<T>()`-byte slot per element,
 /// and each slot decodes to its element.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn abstract_bytes_decode_slice<T>(bytes: Seq<AbstractByte>, v: &[T])
     ensures
         #[trigger] abstract_bytes_decode::<[T]>(bytes, v) <==> {

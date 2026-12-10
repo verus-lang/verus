@@ -129,11 +129,13 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U]> for [T; N] where
 }
 
 // Built under `verus_verify_core` too: we aren't verifying this struct in rustlib yet
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct ExArrayIntoIter<T, const N: usize>(core::array::IntoIter<T, N>);
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn array_into_iter_elts<T, const N: usize>(
     iter: core::array::IntoIter<T, N>,
 ) -> Seq<T>;
@@ -154,6 +156,7 @@ impl<T, const N: usize> super::iter::IteratorSpecImpl for core::array::IntoIter<
         true
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn remaining(&self) -> Seq<Self::Item>;
 
     #[verifier::prophetic]
@@ -161,6 +164,7 @@ impl<T, const N: usize> super::iter::IteratorSpecImpl for core::array::IntoIter<
         Seq::new(IteratorSpec::remaining(self).len(), |i: int| true)
     }
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn decrease(&self) -> Option<nat>;
 
     open spec fn peek(&self, index: int) -> Option<Self::Item> {

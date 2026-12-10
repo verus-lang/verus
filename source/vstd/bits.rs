@@ -50,6 +50,7 @@ pub proof fn lemma_unsigned_int_max_is_pow2_minus_1()
 }
 
 /// The number of 1 bits in the binary representation of `n`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn nat_count_ones(n: nat) -> nat
     decreases n,
 {

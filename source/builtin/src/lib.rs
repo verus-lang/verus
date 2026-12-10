@@ -12,6 +12,9 @@
     register_tool(verus),
     register_tool(verifier)
 )]
+// When embedded in core (`--is-core`), verus_builtin is a module of the crate being verified.
+// All of it is trusted.
+#![cfg_attr(verus_verify_core, verus::trusted)]
 
 #[cfg(verus_keep_ghost)]
 use core::future::Future;

@@ -11,6 +11,7 @@ use core::alloc::Allocator;
 
 verus! {
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::opaque]
 pub open spec fn obeys_eq_spec_properties<T: PartialEq>() -> bool {
     &&& forall|x: T, y: T| #[trigger] x.eq_spec(&y) <==> y.eq_spec(&x)
@@ -18,6 +19,7 @@ pub open spec fn obeys_eq_spec_properties<T: PartialEq>() -> bool {
         x.eq_spec(&y) && #[trigger] y.eq_spec(&z) ==> #[trigger] x.eq_spec(&z)
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn obeys_eq<T: PartialEq>() -> bool {
     &&& T::obeys_eq_spec()
     &&& obeys_eq_spec_properties::<T>()

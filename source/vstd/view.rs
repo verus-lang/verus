@@ -10,6 +10,7 @@ verus! {
 pub trait View {
     type V;
 
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn view(&self) -> Self::V;
 }
 

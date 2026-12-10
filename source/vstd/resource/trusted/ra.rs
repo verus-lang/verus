@@ -45,6 +45,7 @@ broadcast use super::super::super::iset::group_iset_lemmas;
 ///
 /// [VerusSync](https://verus-lang.github.io/verus/state_machines/intro.html) provides a higher-level
 /// "swiss army knife" for building useful ghost resources.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(P)]
 pub tracked struct Resource<P: RA> {
@@ -57,6 +58,7 @@ impl<P: RA> !Copy for Resource<P> {
 
 }
 
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(P)]
 pub tracked struct CopyableResource<P: RA> {
@@ -68,6 +70,7 @@ impl<P: RA> Copy for CopyableResource<P> {
 }
 
 impl<P: RA> Clone for CopyableResource<P> {
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn clone(&self) -> Self {
         CopyableResource { p: core::marker::PhantomData }
@@ -89,8 +92,10 @@ impl<P: RA> Clone for CopyableResource<P> {
 /// See [`Resource`] for more information.
 ///
 /// Corresponds to the [`VerusRA`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L19) record in verus-belt.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait RA: Sized {
     /// Whether an element is valid
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     spec fn valid(self) -> bool;
 
@@ -140,6 +145,7 @@ pub trait RA: Sized {
 
 /// The preorder relation.
 /// `incl(a, b)` (or a ≼ b) means that there is some `c` such that `a · c == b`
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn incl<P: RA>(a: P, b: P) -> bool {
     exists|c| P::op(a, c) == b
 }
@@ -161,6 +167,7 @@ pub open spec fn frame_preserving_update<P: RA>(a: P, b: P) -> bool {
 /// Rather than quantifying existentially over the new value, the caller provides a witness
 /// function `f` that maps each valid frame `c` to a new value `f(c)` in `bs` that is still
 /// compatible with `c`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn frame_preserving_update_nondeterministic<P: RA>(
     a: P,
@@ -173,15 +180,18 @@ pub open spec fn frame_preserving_update_nondeterministic<P: RA>(
 }
 
 /// The set of values such that can be created by composing an element of `s` with `t`.
+#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn set_op<P: RA>(s: ISet<P>, t: P) -> ISet<P> {
     ISet::new(|v| exists|q| s.contains(q) && v == P::op(q, t))
 }
 
 impl<P: RA> Resource<P> {
     /// The underlying value of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn value(self) -> P;
 
     /// The location of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn loc(self) -> Loc;
 
     // AXIOMS
@@ -189,6 +199,7 @@ impl<P: RA> Resource<P> {
     // GHOST-ALLOC rule
     ///
     /// Proved in verus-belt as [`typed_ra_alloc`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L435).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn alloc(value: P) -> (tracked out: Self)
         requires
             value.valid(),
@@ -201,6 +212,7 @@ impl<P: RA> Resource<P> {
     // reverse implication in the GHOST-OP rule
     ///
     /// Proved in verus-belt as [`typed_ra_join`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L464).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn join(tracked self, tracked other: Self) -> (tracked out: Self)
         requires
             self.loc() == other.loc(),
@@ -213,6 +225,7 @@ impl<P: RA> Resource<P> {
     // implication in the GHOST-OP rule
     ///
     /// Proved in verus-belt as [`typed_ra_split`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L497).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn split(tracked self, left: P, right: P) -> (tracked out: (Self, Self))
         requires
             self.value() == P::op(left, right),
@@ -226,6 +239,7 @@ impl<P: RA> Resource<P> {
     /// Create a unit at a particular location
     ///
     /// Proved in verus-belt as [`typed_ra_unit`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L533).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn create_unit(loc: Loc) -> (tracked out: Self)
         ensures
             out.value() == P::unit(),
@@ -242,6 +256,7 @@ impl<P: RA> Resource<P> {
     // GHOST-VALID rule
     ///
     /// Proved in verus-belt as [`typed_ra_validate`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L636).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn validate(tracked &self)
         ensures
             self.value().valid(),
@@ -316,6 +331,7 @@ impl<P: RA> Resource<P> {
     /// that they agree, as you can combine this validate, e.g., `x.join_shared(y).validate()`.
     ///
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn join_shared<'a>(tracked &'a self, tracked other: &'a Self) -> (tracked out:
         &'a Self)
         requires
@@ -329,6 +345,7 @@ impl<P: RA> Resource<P> {
     /// Extract a shared reference to a preceding element in the extension order from a shared reference.
     ///
     /// Proved in verus-belt as [`typed_ra_weaken`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L875).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn weaken<'a>(tracked &'a self, target: P) -> (tracked out: &'a Self)
         requires
             incl(target, self.value()),
@@ -341,6 +358,7 @@ impl<P: RA> Resource<P> {
     /// composition is valid.
     ///
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn validate_2(tracked &mut self, tracked other: &Self)
         requires
             old(self).loc() == other.loc(),
@@ -352,6 +370,7 @@ impl<P: RA> Resource<P> {
     /// We can do a similar update to [`update_with_shared`](Self::update_with_shared) for non-deterministic updates
     ///
     /// Proved in verus-belt as [`typed_ra_update_with_shr_non_det`](https://github.com/verus-lang/verus-belt/blob/d01bee9956410c922817ba24259f0f13bfd8849e/src/lambda_verus/typing/ra.v#L1003).
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn update_nondeterministic_with_shared(
         tracked self,
         tracked other: &Self,
@@ -432,6 +451,7 @@ impl<P: RA> Resource<P> {
     /// given that the resource is duplicable.
     ///
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn into_copyable(tracked self, p: P) -> (tracked r: CopyableResource<P>)
         requires
             P::op(P::op(self.value(), self.value()), p) == self.value(),
@@ -446,12 +466,15 @@ impl<P: RA> Resource<P> {
 /// Use [`Self::into_resource`] to get the underlying resource.
 impl<P: RA> CopyableResource<P> {
     /// The underlying value of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn value(self) -> P;
 
     /// The location of the resource
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn loc(self) -> Loc;
 
     /// Not yet proved in verus-belt.
+    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn into_resource(tracked self) -> (tracked r: Resource<P>)
         ensures
             r.loc() == self.loc(),
