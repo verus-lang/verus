@@ -1128,12 +1128,14 @@ pub open spec fn to_big_from_digits<BIG, B>(n: Seq<B>) -> EndianNat<BIG> where
 
 /// Proof that converting exactly one `BIG` digit's worth of `B` digits (`EndianNat::<B>::exp::<BIG>()` of them)
 /// gives a single `BIG` digit equal to the value of the `B` digits.
+///
+/// Note: this spec does not require the digits to be in bounds (`EndianNat::<B>::in_bounds`).
+/// If they are not, the resulting `EndianNat<BIG>` may not be well-formed.
 pub proof fn to_big_from_digits_single<BIG, B>(n: Seq<B>) where
     BIG: BasePow2,
     B: CompatibleSmallerBaseFor<BIG> + Integer,
 
     requires
-        EndianNat::<B>::in_bounds(n.map(|i, d| digit_to_int(d))),
         n.len() == EndianNat::<B>::exp::<BIG>(),
         n.len() > 0,
     ensures
