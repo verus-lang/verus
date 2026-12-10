@@ -663,7 +663,8 @@ fn get_attributes_for_automatic_derive<'tcx>(
         );
     };
 
-    if !crate::automatic_derive::is_automatically_derived(attrs) {
+    // Any item marked #[automatically_derived] (even by hand) inherits the type's attributes
+    if !crate::automatic_derive::has_automatically_derived_attr(attrs) {
         return None;
     }
 
@@ -728,6 +729,18 @@ fn get_attributes_for_automatic_derive<'tcx>(
                         match action {
                             AutomaticDeriveAction::Special(_)
                             | AutomaticDeriveAction::VerifyAsIs => Some(type_eattrs),
+                            AutomaticDeriveAction::Ignore
+                                if !crate::automatic_derive::is_automatically_derived(
+                                    ctxt.tcx,
+                                    item.owner_id.to_def_id(),
+                                    attrs,
+                                ) =>
+                            {
+                                // Only trust (ignore) the output of rustc's built-in derives;
+                                // anything else, e.g. a hand-written #[automatically_derived],
+                                // is verified as-is
+                                Some(type_eattrs)
+                            }
                             AutomaticDeriveAction::Ignore => {
                                 type_eattrs.external = true;
                                 Some(type_eattrs)

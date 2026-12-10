@@ -805,3 +805,49 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3178
+    // A hand-written #[automatically_derived] must not turn off verification of the impl
+    #[test] hand_written_automatically_derived_partial_eq verus_code! {
+        pub struct W { x: u8 }
+
+        #[automatically_derived]
+        impl PartialEq for W {
+            fn eq(&self, other: &Self) -> bool { false }
+        }
+
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for W {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &Self) -> bool { true }
+        }
+
+        fn test() -> (r: bool) ensures r {
+            let a = W { x: 0 };
+            a == a
+        }
+    } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
+}
+
+test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3178
+    // A hand-written #[automatically_derived] must not turn off verification of the impl
+    #[test] hand_written_automatically_derived_default verus_code! {
+        pub struct A { i: u64 }
+        impl A {
+            #[verifier::type_invariant]
+            spec fn wf(self) -> bool { self.i == 1 }
+        }
+
+        #[automatically_derived]
+        impl Default for A {
+            fn default() -> A { A { i: 0 } } // FAILS
+        }
+
+        fn test() -> (r: u64) ensures r == 1 {
+            let a = A::default();
+            proof { use_type_invariant(&a); }
+            a.i
+        }
+    } => Err(err) => assert_vir_error_msg(err, "constructed value may fail to meet its declared type invariant")
+}

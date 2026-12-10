@@ -1,8 +1,9 @@
 use crate::context::{BodyCtxt, Context};
 use crate::verus_items::RustItem;
 use rustc_hir::def_id::DefId;
-use rustc_middle::ty::TyKind;
-use rustc_span::Span;
+use rustc_middle::ty::{TyCtxt, TyKind};
+use rustc_span::hygiene::MacroKind;
+use rustc_span::{ExpnKind, Span};
 use std::sync::Arc;
 use vir::ast::{
     Arm, AutospecUsage, BinaryOp, BodyVisibility, CallTarget, CallTargetAttrs, CallTargetKind,
@@ -45,7 +46,42 @@ pub fn get_action(rust_item: Option<RustItem>) -> AutomaticDeriveAction {
     }
 }
 
-pub fn is_automatically_derived(attrs: &[rustc_hir::Attribute]) -> bool {
+/// Returns true if the item `def_id` (with attributes `attrs`) is marked
+/// `#[automatically_derived]` *and* was actually produced by expanding one of
+/// rustc's built-in derive macros (`#[derive(PartialEq)]`, `#[derive(Clone)]`, etc.).
+/// Items produced by other derive macros (including proc-macro derives) are treated
+/// like hand-written items.
+///
+/// The `#[automatically_derived]` attribute alone is not trustworthy,
+/// since it can be written by hand on any impl.
+/// Instead, we also consult `expn_that_defined`, which rustc's resolver records
+/// when it creates the definition, based on which macro expansion emitted the item
+/// (independently of the spans attached to the item's tokens).
+/// For a hand-written impl (including one written inside `verus!`), this is either
+/// the root expansion or a bang-macro expansion, never a derive.
+/// (Checking the item's span, as `TyCtxt::is_builtin_derived` does, is less robust,
+/// since a macro may emit tokens carrying the user's spans.)
+pub fn is_automatically_derived<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    attrs: &[rustc_hir::Attribute],
+) -> bool {
+    if !has_automatically_derived_attr(attrs) {
+        return false;
+    }
+    let expn_data = tcx.expn_that_defined(def_id).expn_data();
+    matches!(expn_data.kind, ExpnKind::Macro(MacroKind::Derive, _))
+        && expn_data.macro_def_id.is_some_and(|macro_def_id| {
+            rustc_hir::find_attr!(tcx, macro_def_id, RustcBuiltinMacro { .. })
+        })
+}
+
+/// Returns true if the item is marked `#[automatically_derived]`,
+/// regardless of where the attribute came from.
+/// This may be hand-written, so it must only be used for decisions that don't weaken
+/// verification (e.g., inheriting the Verus attributes of the type the item is derived for);
+/// use `is_automatically_derived` for anything that trusts the item.
+pub fn has_automatically_derived_attr(attrs: &[rustc_hir::Attribute]) -> bool {
     for attr in attrs.iter() {
         match attr {
             rustc_hir::Attribute::Unparsed(item) => match &item.path.segments[..] {
