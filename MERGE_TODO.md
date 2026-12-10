@@ -11,25 +11,20 @@ the rest are for later.
 
 ### High priority (before the PRs into `main`)
 
-15. **`--is-core` with `--no-cheating`: trust core's embedded vstd by marker instead of by name**
+15. **`--is-core` with `--no-cheating`: trust core's embedded vstd by name, pinned**
     (plan and PR split: `IS_CORE_NO_CHEATING.md` §4):
     - vstd cfg-outs PR: cfg out, under `verus_verify_core`, every `assume_specification`, external type spec and external trait spec,
       keeping only `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`)
       (with rustlib item 1, which gives rustlib its own specs for whatever rustlib or vstd needs).
-    - no-cheating PR (7c), with rustlib item 26: remove `is_vstd_in_core` (`no_cheating.rs`);
-      require every local item with a `verus::*` diagnostic item to be trusted, under every `--no-cheating` run
-      (`trusted(spec)` suffices for a trait method without a default body);
-      mark each remaining unchecked vstd item `#[cfg_attr(verus_verify_core, verus::trusted)]`,
-      the macros that generate them `#[verus::trusted]`,
-      and `verus_builtin` with one module-level marker.
-      Under `--is-core`, a method of a trusted trait without its own trust attribute is only `trusted(spec)`
-      (trusting a trait trusts its interface, not its default bodies);
-      the `verus!` macro passes `cfg_attr(..., verus::trusted)` on to generated enum helpers and `global` lemmas.
-      Beyond the original plan: vstd modules core doesn't use are cfg'd out under `verus_verify_core`
-      (`atomic`, `atomic_ghost`, `cell`, `invariant`, `rwlock`, `shared`),
-      and the closure error names the target item.
-      Status (2026-12-10): rustlib core and alloc and vstd pass under `--is-core --no-cheating`;
-      left: run the tests, verusfmt, review the marker diff.
+    - no-cheating PR (7c), with rustlib item 26:
+      trust only the top-level `mod vstd` / `mod verus_builtin` in core's crate root;
+      check that their source files are the vstd / builtin Verus was built from (canonical path or vargo hash)
+      and that no `cfg` besides `verus_verify_core` changes them;
+      under `--is-core`, a `verus::*` diagnostic item must be inside those modules
+      (elsewhere under `--no-cheating`, on a trusted item);
+      document the local items the embedded vstd depends on as trusted (list in `IS_CORE_NO_CHEATING.md` §4).
+    - Revert the marker approach (verus d859b2c07, rustlib 930458d4), keeping the parts that still apply.
+    - Decide, after reviewing the list, which of those local items get trust annotations.
     The guide on `verify-rustlib-update-1.100.0` (`docs/guide/src/tcb.md`, "No-cheating mode") has a paragraph
     listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`);
     it fits `pr-is-core-no-cheating`, which changes that list.
@@ -199,11 +194,8 @@ the rest are for later.
     and `eq` / `ne` once vstd's `ptr_specs.rs` specs are cfg'd out.
     Then audit §1's "not yet checked" rows (`PartialEq` / `Eq` / `PartialOrd` / `Ord`, `Vec`, `Debug`, `Hash`, `Default`, `Any`, slice `Sealed`)
     for other specs Verus uses unchecked.
-    Also the trusted closure of the embedded vstd:
-    core traits and types it reaches `#[verus::trusted]` (`Iterator`, `From`, `Fn`, ops traits, adapter types, ...; their methods are only `trusted(spec)`),
-    functions it reaches `#[verus::trusted(spec)]` (`mem::swap`, `mem::forget`, slice `len`, `MaybeUninit::assume_init`,
-    `RangeBounds::start_bound` / `end_bound`, `Into::into`, `TryInto::try_into`).
-    A trusted claim about a specific default method (e.g. vstd's `map_postcondition` about `Iterator::map`) needs that method marked `trusted(spec)`.
+    The local items the embedded vstd depends on are documented as trusted, not marked
+    (list in `IS_CORE_NO_CHEATING.md` §4; verus item 15 decides later which get annotations).
     Goes with the no-cheating PR (7c, verus item 15).
 
 ### Comprehensive review (not part of the version port)
