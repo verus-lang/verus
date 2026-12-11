@@ -461,6 +461,15 @@ impl<K, V> Map<K, V> {
         }
     }
 
+    /// Inserting a key that is already in the map's domain leaves the domain unchanged.
+    pub broadcast proof fn lemma_insert_domain_unchanged(self, k: K, v: V)
+        requires
+            self.contains_key(k),
+        ensures
+            #[trigger] self.insert(k, v).dom() == self.dom(),
+    {
+    }
+
     pub proof fn lemma_injective_values_len(self)
         requires
             self.is_injective(),
@@ -828,6 +837,7 @@ pub broadcast group group_map_extra {
     Map::lemma_filter_keys_insert,
     Map::lemma_insert_contains_value,
     Map::lemma_insert_invariant_contains,
+    Map::lemma_insert_domain_unchanged,
     Map::lemma_prefixed_entries_get,
     Map::lemma_prefixed_entries_contains,
     Map::lemma_prefixed_entries_insert,
