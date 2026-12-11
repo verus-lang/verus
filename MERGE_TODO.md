@@ -23,6 +23,11 @@ the rest are for later.
       under `--is-core`, a `verus::*` diagnostic item must be inside those modules
       (elsewhere under `--no-cheating`, on a trusted item);
       document the local items the embedded vstd depends on as trusted (list in `IS_CORE_NO_CHEATING.md` §4).
+      Status (2026-12-10): implemented (path check, `--cfg` rejection, diagnostic-item rule) and tested,
+      except the diagnostic-item rule outside `--is-core`:
+      the test harness imports vstd whenever the test mentions `vstd::`, and vstd then defines the item too.
+      `core_special_setup.rs`'s `test_is_core` fails since the cfg-outs
+      (it needs `PhantomData`, the `Range` types and `Bound` declared too; rustlib item 19).
     - Decide, after reviewing the list, which of those local items get trust annotations.
     The guide on `verify-rustlib-update-1.100.0` (`docs/guide/src/tcb.md`, "No-cheating mode") has a paragraph
     listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`);
@@ -188,8 +193,10 @@ the rest are for later.
     or give the extension a default of `deref_req() == true` if Verus supports defaults there.
     This blocks item 16 (`Vec::into_iter` reads through a `ManuallyDrop`).
 26. **Mark unchecked specs on items with built-in meaning `#[verus::trusted(spec)]`** (`IS_CORE_NO_CHEATING.md` §4):
-    raw-pointer `lt` / `le` / `gt` / `ge` (`core/src/ptr/const_ptr.rs`, done; `mut_ptr.rs`, left), whose bodies Verus checks as calls to themselves,
-    and `eq` / `ne` once vstd's `ptr_specs.rs` specs are cfg'd out.
+    raw-pointer `lt` / `le` / `gt` / `ge` in `core/src/ptr/const_ptr.rs` (done), whose bodies Verus checks as calls to themselves.
+    (`mut_ptr.rs`'s have no specs, so nothing is assumed;
+    `eq`'s specs for both pointer types are vstd's `assume_specification`s in `ptr_specs.rs`, kept under `verus_verify_core`
+    and trusted with the embedded vstd.)
     Then audit §1's "not yet checked" rows (`PartialEq` / `Eq` / `PartialOrd` / `Ord`, `Vec`, `Debug`, `Hash`, `Default`, `Any`, slice `Sealed`)
     for other specs Verus uses unchecked.
     The local items the embedded vstd depends on are documented as trusted, not marked

@@ -328,9 +328,15 @@ Costs and open points:
   Only the top-level `mod vstd` / `mod verus_builtin` declarations in core's crate root are trusted
   (Rust rejects a second top-level module of either name).
   Verus checks that their source files are the vstd / builtin it was built from
-  (canonical path, or a hash vargo records at build time),
-  and that the crate sets no `cfg` besides `verus_verify_core` that changes them.
-  The snapshot lists the two declarations and the path or hash.
+  (by canonical path, relative to `rust_verify`'s build directory;
+  so a Verus whose source tree has moved or was built elsewhere rejects them),
+  and rejects any `--cfg` (or `@file` of arguments) from the command line,
+  so only the cfgs Verus sets itself apply.
+  This is a precaution: a `--cfg` can only add cfgs,
+  and the ones vstd tests today (`feature = "alloc"` / `"std"`) only break the build inside core;
+  it guards against a possible future `cfg` that changes either the code Verus trusts
+  or the contents of a trusted item.
+  The snapshot lists the two declarations and the path.
 - **Local items the embedded vstd's trusted items reference:** documented as trusted, not walked or marked
   (list below).
   Once the list is reviewed, some may get trust annotations.
@@ -341,7 +347,8 @@ Costs and open points:
   Neither rustlib nor vstd depends on vstd's trusted specs for core items implicitly:
   where either needs one, rustlib has its own (verified, or marked trusted in rustlib), equivalent to vstd's.
 - **Unchecked specs on items with built-in meaning** are marked `#[verus::trusted(spec)]` in rustlib.
-  First case: raw-pointer `lt` / `le` / `gt` / `ge`, and `eq` / `ne` once vstd's `ptr_specs.rs` specs are cfg'd out.
+  First case: `*const T`'s `lt` / `le` / `gt` / `ge`
+  (`eq`'s specs are vstd's `ptr_specs.rs` `assume_specification`s, kept under `verus_verify_core`).
 - **Trait methods inherit only `trusted(spec)` (`--is-core` only; needed only if rustlib marks core traits trusted):**
   trusting a trait trusts its interface (generics, bounds, supertraits, associated types, method signatures and specs),
   not its default bodies, which are one overridable implementation.
@@ -389,9 +396,6 @@ the embedded vstd and `verus_builtin`,
 the local items their trusted items reference,
 the items in the snapshot,
 and the exec check.
-
-Between the cfg-outs and 7c, raw-pointer `eq` / `ne` use rustlib's unchecked specs, as `lt` already does;
-`--is-core` can't be combined with `--no-cheating` until 7c, so nothing claims otherwise in between.
 
 ### Local items the embedded vstd and `verus_builtin` depend on
 
