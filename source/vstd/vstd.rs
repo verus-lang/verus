@@ -34,6 +34,7 @@
 #![cfg_attr(verus_keep_ghost, feature(panic_internals))]
 #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
 #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
+#![cfg_attr(verus_keep_ghost, feature(pattern))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

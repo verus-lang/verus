@@ -490,6 +490,29 @@ pub broadcast proof fn encode_utf8_push(chars: Seq<char>, c: char)
     assert(encode_utf8(seq![c]) =~= encode_scalar(c as u32) + encode_utf8(Seq::<char>::empty()));
 }
 
+/// The bytes between the offsets of chars `i` and `j` encode `chars[i..j]`.
+pub proof fn lemma_encode_utf8_subrange(chars: Seq<char>, i: int, j: int)
+    requires
+        0 <= i <= j <= chars.len(),
+    ensures
+        encode_utf8(chars).subrange(
+            encode_utf8(chars.subrange(0, i)).len() as int,
+            encode_utf8(chars.subrange(0, j)).len() as int,
+        ) == encode_utf8(chars.subrange(i, j)),
+{
+    let (a, b, c) = (
+        chars.subrange(0, i),
+        chars.subrange(i, j),
+        chars.subrange(j, chars.len() as int),
+    );
+    assert(chars =~= (a + b) + c);
+    assert(chars.subrange(0, j) =~= a + b);
+    encode_utf8_concat(a + b, c);
+    encode_utf8_concat(a, b);
+    assert(encode_utf8(chars).subrange(encode_utf8(a).len() as int, encode_utf8(a + b).len() as int)
+        =~= encode_utf8(b));
+}
+
 /// Growing a prefix by at least one `char` strictly increases its encoded
 /// byte length.
 pub proof fn lemma_encode_utf8_len_strictly_monotonic(s: Seq<char>, i: int, j: int)
