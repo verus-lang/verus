@@ -3057,7 +3057,6 @@ pub(crate) fn remove_ignored_trait_bounds_from_predicates<'tcx>(
                 use crate::verus_items::RustItem;
                 let id = tp.trait_ref.def_id;
                 let rust_item = crate::verus_items::get_rust_item(tcx, id);
-                let is_local = id.is_local();
                 let mut is_external_trait_private_bound = false;
                 let is_match = |ignore: &Vec<String>| -> bool {
                     if let Some(segments) =
@@ -3071,17 +3070,7 @@ pub(crate) fn remove_ignored_trait_bounds_from_predicates<'tcx>(
                 if let Some(external_trait_private_bounds) = &mut external_trait_private_bounds {
                     if let Some(i) = external_trait_private_bounds.iter().position(is_match) {
                         // external_trait_private_bound should be for non-public bounds only.
-                        // It's hard to check whether id is really "effectively" non-public,
-                        // because of re-exports, but we can easily do a minimal sanity check to
-                        // see that it's not obviously public:
-                        let mut is_public = true;
-                        let mut ancestor = Some(id);
-                        while let Some(a) = ancestor {
-                            is_public = is_public && tcx.visibility(a).is_public();
-                            ancestor = tcx.opt_parent(a);
-                        }
-
-                        if !is_public && !is_local {
+                        if crate::rust_to_vir_base::is_private_non_local(tcx, id) {
                             external_trait_private_bounds.remove(i);
                             is_external_trait_private_bound = true;
                         }
