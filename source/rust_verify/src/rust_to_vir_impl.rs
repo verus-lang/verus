@@ -1,6 +1,8 @@
+use crate::attributes::is_unverified_stub;
 use crate::automatic_derive::is_automatically_derived;
 use crate::context::Context;
 use crate::external::CrateItems;
+use crate::proof_with_check::def_attrs;
 use crate::rust_to_vir::State;
 use crate::rust_to_vir_base::{mid_ty_const_to_vir, mk_visibility};
 use crate::rust_to_vir_func::{CheckItemFnEither, FunctionOrConstInfo, check_item_fn};
@@ -303,49 +305,28 @@ fn translate_assoc_type<'tcx>(
     Ok(ctxt.spanned_new(impl_item_span, assocx))
 }
 
-/// A trait default method declared with `#[verus_spec(with ...)]` becomes two trait methods:
-/// `_VERUS_VERIFIED_f` (verified, called by `proof_with!` in the verification run) and `f`
-/// (called in the compiled program).
-/// An impl that overrides one of them would make the verified and compiled programs
-/// dispatch to different functions, and the generated twins cannot be used as an
-/// override either (the unverified twin has `requires false`), so reject overriding them.
+/// An override without `with` has no verified counterpart for the body Rust runs.
 fn check_verus_spec_with_overrides<'tcx>(
     ctxt: &Context<'tcx>,
     impl_def_id: DefId,
     trait_def_id: DefId,
 ) -> Result<(), Vec<VirErr>> {
     let tcx = ctxt.tcx;
-    // trait item -> overriding impl item
-    let overridden: HashMap<DefId, DefId> = tcx
-        .associated_items(impl_def_id)
-        .in_definition_order()
-        .filter_map(|a| a.trait_item_def_id().map(|t| (t, a.def_id)))
-        .collect();
-    let trait_items = tcx.associated_items(trait_def_id);
-    for verified in trait_items.in_definition_order() {
-        if !matches!(verified.kind, AssocKind::Fn { .. }) {
+    for item in tcx.associated_items(impl_def_id).in_definition_order() {
+        if !matches!(item.kind, AssocKind::Fn { .. }) {
             continue;
         }
-        let verified_name = verified.name();
-        let Some(name) =
-            verified_name.as_str().strip_prefix(crate::rust_to_vir_expr::VERUS_VERIFIED_PREFIX)
-        else {
-            continue;
-        };
-        let Some(compiled) = trait_items
-            .filter_by_name_unhygienic(rustc_span::Symbol::intern(name))
-            .find(|a| matches!(a.kind, AssocKind::Fn { .. }))
-        else {
-            continue;
-        };
-        if let Some(impl_item) =
-            overridden.get(&verified.def_id).or_else(|| overridden.get(&compiled.def_id))
+        let Some(decl) = item.trait_item_def_id() else { continue };
+        if tcx.parent(decl) == trait_def_id
+            && is_unverified_stub(def_attrs(tcx, decl))
+            && !is_unverified_stub(def_attrs(tcx, item.def_id))
         {
             return err_span_vec(
-                tcx.def_span(*impl_item),
+                tcx.def_span(item.def_id),
                 format!(
-                    "cannot override `{}`: a trait method declared with `#[verus_spec(with ...)]` cannot be overridden",
-                    tcx.def_path_str(compiled.def_id)
+                    "cannot override `{}`: a trait method declared with `#[verus_spec(with ...)]` \
+                     cannot be overridden without repeating the `with` clause",
+                    tcx.def_path_str(decl)
                 ),
             );
         }
@@ -747,8 +728,16 @@ pub(crate) fn translate_impl_item<'tcx>(
     }
     let mk_trait_function_kind = || -> FunctionKind {
         if let Some((trait_path, trait_typ_args)) = trait_path_typ_args.clone() {
-            let ident = impl_item.ident.to_string();
-            let ident = vir::ast::Segment::V(Arc::new(ident), 0);
+            // A trait method declared with `with ..` is renamed in VIR, and its impls
+            // have to be named by the declaration rather than by themselves. No other
+            // method is renamed, so no other method reaches the first arm.
+            let renamed_decl = assoc_item
+                .trait_item_def_id()
+                .filter(|decl| crate::rust_to_vir_path::is_with_fn_renamed(ctxt.tcx, *decl));
+            let ident = match renamed_decl {
+                Some(decl) => ctxt.def_id_to_vir_path(decl).last_segment(),
+                None => vir::ast::Segment::V(Arc::new(impl_item.ident.to_string()), 0),
+            };
             let path = trait_path.push_segment(ident);
             let fun = FunX { path };
             let method = Arc::new(fun);
@@ -769,7 +758,6 @@ pub(crate) fn translate_impl_item<'tcx>(
             match &impl_item.kind {
                 ImplItemKind::Fn(sig, body_id) => {
                     let kind = mk_trait_function_kind();
-
                     check_item_fn(
                         ctxt,
                         state,

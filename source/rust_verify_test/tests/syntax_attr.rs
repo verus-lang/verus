@@ -465,6 +465,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_trait_signature code!{
+        #[verus_verify]
         trait X {
             #[verus_spec(ret =>
                 with
@@ -474,7 +475,33 @@ test_verify_one_file! {
             )]
             fn f(&self, x: u32) -> bool;
         }
-    } => Err(e) => assert_any_vir_error_msg(e, "`with` does not support trait")
+
+        #[verus_verify]
+        struct S;
+
+        #[verus_verify]
+        impl X for S {
+            #[verus_spec(
+                with
+                    Tracked(y): Tracked<&mut u32>,
+                    Ghost(w): Ghost<u32>,
+                    -> z: Ghost<u32>
+            )]
+            fn f(&self, x: u32) -> bool {
+                #[verus_spec(with |= Ghost(w))]
+                true
+            }
+        }
+
+        #[verus_spec]
+        fn call(s: &S, x: u32) {
+            proof_decl!{
+                let tracked mut y = 0u32;
+            }
+            #[verus_spec(with Tracked(&mut y), Ghost(0) => Ghost(z))]
+            let _ = s.f(x);
+        }
+    } => Ok(())
 }
 
 test_verify_one_file! {
@@ -527,7 +554,10 @@ test_verify_one_file! {
             test_mut_tracked(0); // FAILS
         }
     } => Err(e) => {
-        assert!(e.errors[0].rendered.contains("with"));
+        assert_vir_error_msg(
+            e.clone(),
+            "Use `proof_with!(...)` before this call to pass the ghost arguments",
+        );
         assert_one_fails(e)
     }
 }
@@ -733,7 +763,7 @@ test_verify_one_file! {
             proof_with!{Ghost(0u8)}
             f(7)
         }
-    } => Err(err) => assert_vir_error_msg(err, "in the compiled program, `f` here resolves to `call::f`, not to `f` (declared with `#[verus_spec(with ...)]`)")
+    } => Err(err) => assert_vir_error_msg(err, "`f` does not accept extra ghost/tracked arguments: it is not declared with `#[verus_spec(with ..)]`")
 }
 
 test_verify_one_file_with_options! {
@@ -823,7 +853,7 @@ test_verify_one_file! {
 
         #[verus_verify]
         impl Tr for A {
-            // `f` is called by the compiled program, `_VERUS_VERIFIED_f` by the verified one
+            // Overriding `f` without repeating `with` would leave the override unverified
             fn f(&self) -> u8 { 0 }
         }
 
