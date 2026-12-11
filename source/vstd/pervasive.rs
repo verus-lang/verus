@@ -28,7 +28,6 @@ pub proof fn affirm(b: bool)
 }
 
 // An artificial trigger that can be used in case no expression naturally serves as a trigger
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn trigger<A>(a: A) -> bool {
     true
 }
@@ -86,11 +85,9 @@ pub trait ForLoopGhostIteratorNew {
 
 #[cfg(verus_keep_ghost)]
 pub trait FnWithRequiresEnsures<Args, Output>: Sized {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     spec fn requires(self, args: Args) -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::prophetic]
     spec fn ensures(self, args: Args, output: Output) -> bool;
 
@@ -127,7 +124,6 @@ impl<Args: core::marker::Tuple, Output, F: FnOnce<Args, Output = Output>> FnWith
 // That is, Verus treats `f(x, y)` as `exec_nonstatic_call(f, (x, y))`.
 // (Note that this function wouldn't even satisfy the borrow-checker if you tried to
 // use it with a `&F` or `&mut F`, but this doesn't matter since it's only used at VIR.)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 #[doc(hidden)]
 #[verifier::external_body]
@@ -143,7 +139,6 @@ fn exec_nonstatic_call<Args: core::marker::Tuple, Output, F>(f: F, args: Args) -
     unimplemented!();
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 #[doc(hidden)]
 #[verifier::external_body]
@@ -189,18 +184,15 @@ pub closed spec fn spec_affirm(b: bool) -> bool
 }
 
 /// In spec, all types are inhabited
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]  /* vattr */
 #[allow(dead_code)]
 pub uninterp spec fn arbitrary<A>() -> A;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn proof_from_false<A>() -> (tracked a: A)
     requires
         false,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]  /* vattr */
 #[allow(dead_code)]
 pub fn unreached<A>() -> A
@@ -210,14 +202,12 @@ pub fn unreached<A>() -> A
     panic!("unreached_external")
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[allow(unused_variables)]  // when built with cfg(not(feature = "std"))
 #[verifier::external_body]  /* vattr */
 pub fn print_u64(i: u64) {
     println!("{}", i);
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub fn runtime_assert(b: bool)
     requires
@@ -227,7 +217,6 @@ pub fn runtime_assert(b: bool)
 }
 
 } // verus!
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[inline(always)]
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 fn runtime_assert_internal(b: bool) {
@@ -432,7 +421,6 @@ impl<T> VecAdditionalExecFns<T> for alloc::vec::Vec<T> {
 ///
 /// It is usually recommended to use [`cloned`] instead,
 /// which takes the reflexive closure.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[rustc_diagnostic_item = "verus::vstd::pervasive::strictly_cloned"]
 #[verifier::prophetic]
 pub open spec fn strictly_cloned<T: Clone>(a: T, b: T) -> bool {
@@ -445,7 +433,6 @@ pub open spec fn strictly_cloned<T: Clone>(a: T, b: T) -> bool {
 /// By always considering a value to be a clone of itself, regardless of the definition
 /// of `T::clone`, this definition is useful in places where 'clone' calls might be
 /// optimized to copies. This is particularly common in the Rust stdlib.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::prophetic]
 pub open spec fn cloned<T: Clone>(a: T, b: T) -> bool {
     strictly_cloned(a, b) || a == b
@@ -468,12 +455,10 @@ verus! {
 /// While developers may still use panic, verification should ensure that any
 /// panic is provably unreachable.
 /// cfg!(feature = "allow_panic") explicily allows code to panic.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn allow_panic() -> bool {
     cfg!(feature = "allow_panic")
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier(external_body)]
 pub fn __call_panic(out: &[&str]) -> !

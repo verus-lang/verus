@@ -27,7 +27,6 @@ verus! {
 ///
 /// `Set` only holds finite sets, so it can be used in recursive types.
 /// For instance, a type `T` can contain a `Set<T>`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(A)]
@@ -51,7 +50,6 @@ pub struct Set<A> {
 
 impl<A> Set<A> {
     /// Generates an `ISet` with the same elements
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn to_iset(self) -> ISet<A>;
 
     /// Generates a `Set` from the given `ISet`, governed by
@@ -59,14 +57,12 @@ impl<A> Set<A> {
     /// function is known to produce a `Set` with the same elements as
     /// the given `ISet`, provided that `ISet` is finite. If the given
     /// `ISet` is infinite, it produces an arbitrary finite set.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn make_set(s: ISet<A>) -> Set<A>;
 
     /// This axiom says that `make_set` produces a `Set` with the same
     /// elements as the given `ISet`, provided that `ISet` is finite.
     /// (If the given `ISet` is infinite, `make_set` produces an
     /// arbitrary finite set.)
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     broadcast axiom fn axiom_make_set(s: ISet<A>)
         requires
             s.finite(),
@@ -77,7 +73,6 @@ impl<A> Set<A> {
 
     /// This axiom says that the set represented by a `Set` is always
     /// finite.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     broadcast axiom fn axiom_is_finite(self)
         ensures
             #![trigger self.to_iset().finite()]
@@ -99,7 +94,6 @@ impl<A> Set<A> {
     /// Axioms around the empty set are: <br>
     /// * [`lemma_set_empty_len`] <br>
     /// * [`lemma_set_empty`]
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::empty"]
     pub closed spec fn empty() -> Set<A> {
         Self::make_set(ISet::<A>::empty())
@@ -142,14 +136,12 @@ impl<A> Set<A> {
 
     /// The "full" set, i.e., set containing every element of type `A`.
     /// Note that if `A` is infinite, then this produces None.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::full"]
     pub open spec fn full() -> Option<Set<A>> {
         Set::new(|a: A| true)
     }
 
     /// Predicate indicating if the set contains the given element.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::contains"]
     #[verifier::inline]
     pub open spec fn contains(self, a: A) -> bool {
@@ -163,13 +155,11 @@ impl<A> Set<A> {
     }
 
     /// Returns `true` if the first argument is a subset of the second.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::subset_of"]
     pub open spec fn subset_of(self, s2: Set<A>) -> bool {
         forall|a: A| self.contains(a) ==> s2.contains(a)
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_le(self, s2: Set<A>) -> bool {
         self.subset_of(s2)
@@ -177,7 +167,6 @@ impl<A> Set<A> {
 
     /// Returns a new set with the given element inserted.
     /// If that element is already in the set, then an identical set is returned.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::insert"]
     pub closed spec fn insert(self, a: A) -> Set<A> {
         Self::make_set(self.to_iset().insert(a))
@@ -185,27 +174,23 @@ impl<A> Set<A> {
 
     /// Returns a new set with the given element removed.
     /// If that element is already absent from the set, then an identical set is returned.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::set::Set::remove"]
     pub closed spec fn remove(self, a: A) -> Set<A> {
         Self::make_set(self.to_iset().remove(a))
     }
 
     /// Union of two sets.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn union(self, s2: Set<A>) -> Set<A> {
         Self::make_set(self.to_iset().union(s2.to_iset()))
     }
 
     /// `+` operator, synonymous with `union`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_add(self, s2: Set<A>) -> Set<A> {
         self.union(s2)
     }
 
     /// Intersection of two sets.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn intersect(self, s2: Set<A>) -> Set<A> {
         Self::make_set(self.to_iset().intersect(s2.to_iset()))
     }
@@ -217,13 +202,11 @@ impl<A> Set<A> {
     }
 
     /// Set difference, i.e., the set of all elements in the first one but not in the second.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn difference(self, s2: Set<A>) -> Set<A> {
         Self::make_set(self.to_iset().difference(s2.to_iset()))
     }
 
     /// `-` operator, synonymous with `difference`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_sub(self, s2: Set<A>) -> Set<A> {
         self.difference(s2)
@@ -241,7 +224,6 @@ impl<A> Set<A> {
     }
 
     /// Returns `true` if the set is finite.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[cfg_attr(not(verus_verify_core), deprecated(note = "Every Set is always finite, so this is always true."))]
     pub open spec fn finite(self) -> bool {
         true
@@ -254,7 +236,6 @@ impl<A> Set<A> {
     }
 
     /// Cardinality of the set.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn len(self) -> nat {
         self.to_iset().len()
     }
@@ -271,7 +252,6 @@ impl<A> Set<A> {
 
     /// Returns `true` if the sets are disjoint, i.e., if their interesection is
     /// the empty set.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn disjoint(self, s2: Self) -> bool {
         forall|a: A| self.contains(a) ==> !s2.contains(a)
     }
@@ -279,7 +259,6 @@ impl<A> Set<A> {
 
 /// Sets `s1` and `s2` are considered equal if and only if they contain all of the same elements.
 /// This has to be an axiom because `Set` is `external_body`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast proof fn axiom_set_ext_equal<A>(s1: Set<A>, s2: Set<A>)
     ensures
         #[trigger] (s1 =~= s2) <==> (forall|a: A| s1.contains(a) == s2.contains(a)),
@@ -289,7 +268,6 @@ pub broadcast proof fn axiom_set_ext_equal<A>(s1: Set<A>, s2: Set<A>)
 
 /// Sets `s1` and `s2` are considered equal if and only if they contain all of the same elements.
 /// This has to be an axiom because `Set` is `external_body`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast proof fn axiom_set_ext_equal_deep<A>(s1: Set<A>, s2: Set<A>)
     ensures
         #[trigger] (s1 =~~= s2) <==> s1 =~= s2,
@@ -298,7 +276,6 @@ pub broadcast proof fn axiom_set_ext_equal_deep<A>(s1: Set<A>, s2: Set<A>)
 }
 
 /// A member of a `Set` is less than that `Set`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_set_decreases_to_member<A>(s: Set<A>, a: A)
     requires
         #[trigger] s.contains(a),

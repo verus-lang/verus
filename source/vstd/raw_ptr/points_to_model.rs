@@ -20,7 +20,6 @@ broadcast use {
 };
 // A private seal trait to prevent `PTPhys` from being implemented outside of vstd.
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub(crate) trait PTPhysSealed {
 
 }
@@ -30,13 +29,11 @@ pub(crate) trait PTPhysSealed {
 /// Additionally defines pointer-level well-formedness which is required
 /// for proving properties that hold for any `PointsTo` permission,
 /// along with the conditions that preserve well-formedness.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[allow(private_bounds)]
 pub trait PTPhys: Sized + PTPhysSealed {
     type A: ?Sized;
 
     /// The pointer that this permission is associated with.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn ptr(self) -> *mut Self::A;
 
     /// The size, in bytes, of the memory region tracked by a permission
@@ -48,7 +45,6 @@ pub trait PTPhys: Sized + PTPhysSealed {
     /// which are necessary to ensure all of the `PTProperties` requirements.
     /// `PTTypedValue::wf` builds on this to add conditions on the bytes and typed value,
     /// as well as adding pointer conditions specific to a given permission type.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn wf_basic(self) -> bool;
 
     /// Specifies necessary conditions for ensuring that `new` and `old` are permissions
@@ -69,7 +65,6 @@ pub trait PTPhys: Sized + PTPhysSealed {
 
     /// Ensures that the permission actually holds a `PointsToByte` permission
     /// for every byte in its memory range.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     proof fn borrow_byte(tracked &self, addr: int) -> (tracked b: &PointsToByte)
         requires
             self.wf_basic(),
@@ -82,7 +77,6 @@ pub trait PTPhys: Sized + PTPhysSealed {
 }
 
 /// Defines properties which should hold of any `PointsTo` permission.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait PTProperties: PTPhys {
     /// Guarantee that the pointer is non-null.
     ///
@@ -147,7 +141,6 @@ pub trait PTProperties: PTPhys {
 }
 
 /// Permission to access a byte of memory.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub tracked struct PointsToByte {
     no_copy: NoCopy,
@@ -225,17 +218,14 @@ impl PointsToByte {
     /// The pointer to the single byte of memory this permission is for (its `PTPhys::ptr`).
     // An inherent fn, not only the `PTPhys` one,
     // so that `PTPhys::borrow_byte`'s spec can use it without depending on this type's `PTPhys` impl.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn byte_ptr(self) -> *mut u8;
 
     /// The byte that this permission tracks.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn byte(self) -> AbstractByte;
 
     /// A `PointsToByte` is well-formed (its `PTPhys::wf_basic`) if its pointer is real and non-null,
     /// and its byte is within the bounds of its pointer's (non-null) provenance.
     // An inherent fn for the same reason as `byte_ptr`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn byte_wf(self) -> bool {
         let p = self.byte_ptr()@;
         &&& p.is_real
@@ -249,7 +239,6 @@ impl PointsToByte {
     /// is not associated with any other `PointsToByte` permission.
     /// (`self` is an &mut reference to enforce distinctness,
     /// so you cannot pass the same `PointsToByte` as both arguments.)
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn is_disjoint_byte(tracked &mut self, tracked other: &Self)
         requires
             self.wf_basic(),
@@ -286,7 +275,6 @@ impl View for PointsToByte {
 // We expect the associated type `A` from `PTProperties` to be the same as `T`,
 // but `A = T` is bound on the impls
 // so that recursive types like `struct Tree { children: Vec<Tree> }` are allowed.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::accept_recursive_types(T)]
 pub tracked struct SeqPointsTo<T, P: PTProperties> {
     seq_pt: Seq<P>,
@@ -378,13 +366,11 @@ impl<T, P: PTProperties<A = T>> PTPhys for SeqPointsTo<T, P> {
 
 impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
     /// The sequence of permissions that the `SeqPointsTo` contains.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn seq_pt(self) -> Seq<P> {
         self.seq_pt
     }
 
     /// The length of the sequence of `P` permissions.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn len(self) -> nat {
         self.seq_pt().len()
@@ -456,7 +442,6 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
     }
 
     /// A mutably borrowed `Seq<P>` acts as a mutably borrowed `SeqPointsTo<T, P>` with the given pointer.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_seq_mut<'a>(tracked s: &'a mut Seq<P>, ptr: *mut [T]) -> (tracked out:
         &'a mut Self)
         ensures
@@ -479,7 +464,6 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
 /// Permission to access an (untyped) contiguous sequence of bytes in memory.
 /// Internally represented as a sequence of `PointsToByte` permissions,
 /// along with a `*mut [u8]` pointer to the region of bytes.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub type PointsToUntyped = SeqPointsTo<u8, PointsToByte>;
 
 /// The interface for a `PointsToUntyped` permission,
@@ -503,14 +487,12 @@ impl View for PointsToUntyped {
 
 impl PointsToUntyped {
     /// The contiguous sequence of bytes that this permission tracks.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn bytes(self) -> Seq<AbstractByte> {
         self.seq_pt().map(|i: int, pt_byte: PointsToByte| pt_byte.byte())
     }
 
     /// The well-formed-ness properties which must hold of every `SeqPointsTo` (`wf_basic`),
     /// which include that the `*mut [u8]` pointer's metadata matches the number of `PointsToByte` permissions.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn wf(self) -> bool {
         self.wf_basic()
     }
@@ -521,7 +503,6 @@ impl PointsToUntyped {
 // with verifying the standard library.
 // (Also, using our own enum here lets us have more meaningful
 // variant names like Empty/Valid.)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::accept_recursive_types(T)]
 pub tracked enum TypedValue<T: ?Sized> {
     /// Represents uninitialized memory.
@@ -533,21 +514,18 @@ pub tracked enum TypedValue<T: ?Sized> {
 // matches Valid(t) && t@ == ?
 impl<T: ?Sized> TypedValue<T> {
     /// Returns `true` if it is a [`TypedValue::Valid`] value.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn is_valid(&self) -> bool {
         self is Valid
     }
 
     /// Returns `true` if it is a [`TypedValue::Empty`] value.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn is_empty(&self) -> bool {
         self is Empty
     }
 
     /// If valid, a reference to the value; otherwise meaningless.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn value_ref(&self) -> &T
         recommends
             self.is_valid(),
@@ -569,7 +547,6 @@ impl<T: ?Sized> TypedValue<T> {
 impl<T> TypedValue<T> {
     /// If it is a [`TypedValue::Valid`] value, returns the value.
     /// Otherwise, the return value is meaningless.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn value(&self) -> T
         recommends
@@ -594,7 +571,6 @@ impl<T> TypedValue<[T]> {
     /// A sequence of borrows of typed values acts as one borrow of a slice typed value.
     /// If any element is empty, the slice is empty.
     /// The slice length must fit in a `usize`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_elems_ref<'a>(tracked elems: Seq<&'a TypedValue<T>>) -> (tracked out:
         &'a TypedValue<[T]>)
         requires
@@ -614,7 +590,6 @@ impl<T> TypedValue<[T]> {
     /// A sequence of mutable borrows of typed values acts as one mutable borrow of a slice typed value.
     /// If any element is empty, the slice starts empty.
     /// The slice length must fit in a `usize`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn from_elems_mut<'a>(tracked elems: Seq<&'a mut TypedValue<T>>) -> (tracked out:
         &'a mut TypedValue<[T]>)
         requires
@@ -650,7 +625,6 @@ impl<T> TypedValue<[T]> {
 /// for a pointer with view `ptr`:
 /// `pt_untyped` is well-formed and has `ptr`'s address, provenance and `is_real`,
 /// and if `typed_value` is valid, the bytes decode to it.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn pt_parts_wf_common<T: ?Sized>(
     ptr: PtrData<T>,
     pt_untyped: PointsToUntyped,
@@ -667,7 +641,6 @@ pub open spec fn pt_parts_wf_common<T: ?Sized>(
 }
 
 /// `pt_untyped` and `typed_value` are the parts of a well-formed `PointsToUnaligned<T>` for a pointer with view `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn pt_unaligned_parts_wf<T>(
     ptr: PtrData<T>,
     pt_untyped: PointsToUntyped,
@@ -678,7 +651,6 @@ pub open spec fn pt_unaligned_parts_wf<T>(
 }
 
 /// `pt_untyped` and `typed_value` are the parts of a well-formed `PointsTo<T>` for a pointer with view `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn pt_parts_wf<T>(
     ptr: PtrData<T>,
     pt_untyped: PointsToUntyped,
@@ -689,7 +661,6 @@ pub open spec fn pt_parts_wf<T>(
 }
 
 /// `pt_untyped` and `typed_value` are the parts of a well-formed `PointsTo<[T]>` for a pointer with view `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn pt_parts_wf_slice<T>(
     ptr: PtrData<[T]>,
     pt_untyped: PointsToUntyped,

@@ -7,7 +7,6 @@
 //! operation and type.)
 use super::prelude::*;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! wrapping_specs {
     ([$(($uN: ty, $iN: ty, $modname_u:ident, $modname_i:ident, $range:expr, $bits:expr),)*]) => {
         $(
@@ -16,7 +15,6 @@ macro_rules! wrapping_specs {
             pub mod $modname_u {
                 use super::*;
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_add(x: $uN, y: $uN) -> $uN {
                     if x + y > <$uN>::MAX {
                         (x + y - $range) as $uN
@@ -25,7 +23,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_add_signed(x: $uN, y: $iN) -> $uN {
                     if x + y > <$uN>::MAX {
                         (x + y - $range) as $uN
@@ -36,7 +33,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_sub(x: $uN, y: $uN) -> $uN {
                     if x - y < 0 {
                         (x - y + $range) as $uN
@@ -45,7 +41,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_mul(x: $uN, y: $uN) -> $uN {
                     ((x as nat * y as nat) % $range as nat) as $uN
                 }
@@ -84,7 +79,6 @@ macro_rules! wrapping_specs {
             pub mod $modname_i {
                 use super::*;
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_add(x: $iN, y: $iN) -> $iN {
                     if x + y > <$iN>::MAX {
                         (x + y - $range) as $iN
@@ -103,7 +97,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_sub(x: $iN, y: $iN) -> $iN {
                     if x - y > <$iN>::MAX {
                         (x - y - $range) as $iN
@@ -114,7 +107,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn signed_crop(x: int) -> $iN {
                     if (x % ($range as int)) > (<$iN>::MAX as int) {
                         ((x % ($range as int)) - $range) as $iN
@@ -123,7 +115,6 @@ macro_rules! wrapping_specs {
                     }
                 }
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 pub open spec fn wrapping_mul(x: $iN, y: $iN) -> $iN {
                     signed_crop(x * y)
                 }

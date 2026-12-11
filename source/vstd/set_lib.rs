@@ -18,13 +18,11 @@ broadcast use {super::iset::group_iset_lemmas, super::set::group_set_lemmas};
 
 impl<A> Set<A> {
     /// Is `true` if called by an "empty" set, i.e., a set containing no elements and has length 0
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn is_empty(self) -> (b: bool) {
         self =~= Set::<A>::empty()
     }
 
     /// Returns the set contains an element `f(x)` for every element `x` in `self`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn map<B>(self, f: spec_fn(A) -> B) -> Set<B> {
         Set::new_from_iset(self.to_iset().map(f)).unwrap()
     }
@@ -209,7 +207,6 @@ impl<A> Set<A> {
     }
 
     /// An element in an ordered set is called a maximal element, if no other element is greater than it.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn has_maximum(self, leq: spec_fn(A, A) -> bool, max: A) -> bool {
         self.to_iset().has_maximum(leq, max)
     }
@@ -250,7 +247,6 @@ impl<A> Set<A> {
 
     /// Any totally-ordered set contains a unique maximal (equivalently, greatest) element.
     /// Returns an arbitrary value if r is not a total ordering
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn find_unique_maximal(self, r: spec_fn(A, A) -> bool) -> A
         recommends
             total_ordering(r),
@@ -260,7 +256,6 @@ impl<A> Set<A> {
     }
 
     /// Proof of correctness and expected behavior for `Set::find_unique_maximal`.
-    #[cfg_attr(verus_verify_core, verus::trusted(spec))]
     pub proof fn find_unique_maximal_ensures(self, r: spec_fn(A, A) -> bool)
         requires
             self.len() > 0,

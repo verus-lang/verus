@@ -9,7 +9,6 @@ verus! {
 pub trait ExClone: Sized {
     type ExternalTraitSpecificationFor: core::clone::Clone;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn clone(&self) -> Self;
 }
 
@@ -79,7 +78,6 @@ pub fn ex_bool_clone_from(dest: &mut bool, source: &bool)
 // The `Tracked` and `Ghost` specs are built under `verus_verify_core` too:
 // `Tracked` and `Ghost` are `verus_builtin` types, not core items.
 // Cloning a Tracked copies the underlying ghost T
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T: Copy>[ <Tracked<T> as Clone>::clone ](b: &Tracked<T>) -> (res: Tracked<
     T,
 >)
@@ -87,7 +85,6 @@ pub assume_specification<T: Copy>[ <Tracked<T> as Clone>::clone ](b: &Tracked<T>
         res == b,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ <Ghost<T> as Clone>::clone ](b: &Ghost<T>) -> (res: Ghost<T>)
     ensures
         res == b,

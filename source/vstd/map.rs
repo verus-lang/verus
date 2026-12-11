@@ -35,7 +35,6 @@ broadcast use {
 ///
 /// `Map` always has a finite domain, so it can be used in recursive types. For instance,
 /// a type `T` can contain a `Map<T, T>`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(K)]
@@ -54,12 +53,10 @@ pub tracked struct Map<K, V> {
 
 impl<K, V> Map<K, V> {
     /// The domain of the map as a set.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn dom(self) -> Set<K>;
 
     /// Gets the value that the given key `key` maps to.
     /// For keys not in the domain, the result is meaningless and arbitrary.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn index(self, key: K) -> V
         recommends
             self.dom().contains(key),
@@ -67,12 +64,10 @@ impl<K, V> Map<K, V> {
 
     /// Gives a `Map<K, V>` whose domain is given, mapping each key to
     /// the value given by `fv`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn new(s: Set<K>, fv: spec_fn(K) -> V) -> Map<K, V>;
 
     /// This axiom says that `Map<K, V>::new` produces a `Map` whose domain
     /// is given, mapping each key `k` to the value given by `fv(k)`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     broadcast axiom fn axiom_new(s: Set<K>, fv: spec_fn(K) -> V)
         ensures
             #![trigger Self::new(s, fv)]
@@ -86,7 +81,6 @@ impl<K, V> Map<K, V> {
     }
 
     /// `[]` operator, synonymous with `index`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index(self, key: K) -> V
         recommends
@@ -99,7 +93,6 @@ impl<K, V> Map<K, V> {
     ///
     /// If the key is already present from the map, then its existing value is overwritten
     /// by the new value.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn insert(self, key: K, value: V) -> Map<K, V> {
         Map::new(self.dom().insert(key), |k| if k == key { value } else { self[k] })
     }
@@ -107,7 +100,6 @@ impl<K, V> Map<K, V> {
     /// Removes the given key and its associated value from the map.
     ///
     /// If the key is already absent from the map, then the map is left unchanged.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn remove(self, key: K) -> Map<K, V> {
         Map::new(self.dom().remove(key), |k| self[k])
     }
@@ -131,7 +123,6 @@ impl<K, V> Map<K, V> {
     /// Create an empty tracked map.
     ///
     /// This allows us to create a map, which we know is empty, that is _tracked_.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_empty() -> (tracked out_v: Self)
         ensures
             out_v == Map::<K, V>::empty(),
@@ -141,7 +132,6 @@ impl<K, V> Map<K, V> {
     ///
     /// If the key is already present from the map, then its existing value is overwritten
     /// by the new value.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_insert(tracked &mut self, key: K, tracked value: V)
         ensures
             *final(self) == Map::insert(*old(self), key, value),
@@ -150,7 +140,6 @@ impl<K, V> Map<K, V> {
     /// Removes the given key and its associated _tracked_ value from the map.
     ///
     /// The key must exist in the map
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_remove(tracked &mut self, key: K) -> (tracked v: V)
         requires
             old(self).dom().contains(key),
@@ -160,7 +149,6 @@ impl<K, V> Map<K, V> {
     ;
 
     /// Index into a tracked map, getting a tracked borrow of the value
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow(tracked &self, key: K) -> (tracked v: &V)
         requires
             self.dom().contains(key),
@@ -169,7 +157,6 @@ impl<K, V> Map<K, V> {
     ;
 
     /// Index into a tracked map, getting a tracked mutable borrow of the value
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_mut(tracked &mut self, key: K) -> (tracked v: &mut V)
         requires
             self.dom().contains(key),
@@ -179,7 +166,6 @@ impl<K, V> Map<K, V> {
     ;
 
     /// Split a mutable borrow of a map into two.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_mut_split(tracked &mut self, keys: Set<K>)
         -> (tracked (m1, m2): (&mut Self, &mut Self))
         requires
@@ -194,7 +180,6 @@ impl<K, V> Map<K, V> {
     ///
     /// For each `(old_key, new_key)` pair in `key_map`, the new map will have `(new_key, old_map[old_key])`.
     /// Note the new map may be smaller than the old map if the `key_map` omits mappings for some of the old keys.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_map_keys<J>(
         tracked old_map: Map<K, V>,
         key_map: Map<J, K>,
@@ -215,7 +200,6 @@ impl<K, V> Map<K, V> {
     /// Extract a set of keys (and their corresponding values) out of the map.
     ///
     /// This allows us to split a map based on a subset of the domain.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_remove_keys(tracked &mut self, keys: Set<K>) -> (tracked out_map: Map<
         K,
         V,
@@ -230,7 +214,6 @@ impl<K, V> Map<K, V> {
     /// Consume a tracked map and merge its entries into this tracked map.
     ///
     /// The new (key, value) pairs take precedence.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_union_prefer_right(tracked &mut self, tracked right: Self)
         ensures
             *final(self) == old(self).union_prefer_right(right),
@@ -238,14 +221,12 @@ impl<K, V> Map<K, V> {
 }
 
 // Trusted axioms
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_map_index_decreases<K, V>(m: Map<K, V>, key: K)
     requires
         m.dom().contains(key),
     ensures
         #[trigger](decreases_to!(m => m[key]));
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_map_decreases_to_entry<K, V>(m: Map<K, V>, key: K)
     requires
         m.dom().contains(key),
@@ -302,7 +283,6 @@ pub broadcast proof fn lemma_map_insert_same<K, V>(m: Map<K, V>, key: K, value: 
 /// Inserting `value` at `key2` does not change the value mapped to by any other keys in `m`.
 /// This has to be an axiom because normally constructing a new map sets values outside
 /// the domain to arbitrary values.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_map_insert_different<K, V>(m: Map<K, V>, key1: K, key2: K, value: V)
     requires
         key1 != key2,
@@ -323,7 +303,6 @@ pub broadcast proof fn lemma_map_remove_domain<K, V>(m: Map<K, V>, key: K)
 /// any other keys in the map.
 /// This has to be an axiom because normally constructing a new map sets values outside
 /// the domain to arbitrary values.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_map_remove_different<K, V>(m: Map<K, V>, key1: K, key2: K)
     requires
         key1 != key2,
@@ -332,7 +311,6 @@ pub broadcast axiom fn axiom_map_remove_different<K, V>(m: Map<K, V>, key1: K, k
 ;
 
 /// Two maps are equivalent if their domains are equivalent and every key in their domains map to the same value.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_map_ext_equal<K, V>(m1: Map<K, V>, m2: Map<K, V>)
     ensures
         #[trigger] (m1 =~= m2) <==> {

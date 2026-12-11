@@ -7,7 +7,6 @@ use super::prelude::*;
 
 verus! {
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::accept_recursive_types(A)]
 tracked enum SeqInner<A> {
@@ -20,7 +19,6 @@ tracked enum SeqInner<A> {
 // If we translated this to `Seq` we the decrease clauses wouldn't work,
 // because we would have had to re-internalize the tail into a `Seq`
 impl<A> SeqInner<A> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn len(self) -> nat
         decreases self,
     {
@@ -30,7 +28,6 @@ impl<A> SeqInner<A> {
         }
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn index(self, i: int) -> A
         recommends
             0 <= i < self.len(),
@@ -76,7 +73,6 @@ impl<A> SeqInner<A> {
         self[self.len() as int - 1]
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn push(self, a: A) -> SeqInner<A>
         decreases self.len(),
     {
@@ -89,7 +85,6 @@ impl<A> SeqInner<A> {
         }
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn update(self, i: int, a: A) -> SeqInner<A>
         recommends
             0 <= i < self.len(),
@@ -110,7 +105,6 @@ impl<A> SeqInner<A> {
         }
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn subrange(self, start_inclusive: int, end_exclusive: int) -> SeqInner<A>
         recommends
             0 <= start_inclusive <= end_exclusive <= self.len(),
@@ -136,7 +130,6 @@ impl<A> SeqInner<A> {
         }
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn add(self, rhs: SeqInner<A>) -> SeqInner<A>
         decreases self.len(),
     {
@@ -937,7 +930,6 @@ mod seq_inner {
 ///
 /// To prove that two sequences are equal, it is usually easiest to use the
 /// extensional equality operator `=~=`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::accept_recursive_types(A)]
 pub tracked struct Seq<A> {
@@ -946,14 +938,12 @@ pub tracked struct Seq<A> {
 
 impl<A> Seq<A> {
     /// An empty sequence (i.e., a sequence of length 0).
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::empty"]
     pub closed spec fn empty() -> Seq<A> {
         Seq { inner: SeqInner::Nil }
     }
 
     /// Construct a sequence `s` of length `len` where entry `s[i]` is given by `f(i)`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::new"]
     pub closed spec fn new(len: nat, f: spec_fn(int) -> A) -> Seq<A>
         decreases len,
@@ -966,7 +956,6 @@ impl<A> Seq<A> {
     }
 
     /// The length of a sequence.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::len"]
     pub closed spec fn len(self) -> nat {
         self.inner.len()
@@ -976,7 +965,6 @@ impl<A> Seq<A> {
     ///
     /// If `i` is not in the range `[0, self.len())`, then the resulting value
     /// is meaningless and arbitrary.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::index"]
     pub closed spec fn index(self, i: int) -> A
         recommends
@@ -986,7 +974,6 @@ impl<A> Seq<A> {
     }
 
     /// `[]` operator, synonymous with `index`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index(self, i: int) -> A
         recommends
@@ -1002,7 +989,6 @@ impl<A> Seq<A> {
     }
 
     /// `[i..]` operator, synonymous with `skip`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index_range_from<I: Integer>(self, i: I) -> Seq<A>
         recommends
@@ -1012,7 +998,6 @@ impl<A> Seq<A> {
     }
 
     /// `[..j]` operator, synonymous with `take`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index_range_to<J: Integer>(self, j: J) -> Seq<A>
         recommends
@@ -1031,7 +1016,6 @@ impl<A> Seq<A> {
     }
 
     /// `[i..j]` operator, synonymous with `subrange`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_index_range<I: Integer, J: Integer>(self, i: I, j: J) -> Seq<A>
         recommends
@@ -1061,7 +1045,6 @@ impl<A> Seq<A> {
     ///     assert(seq![10int, 11, 12].push(13) =~= seq![10, 11, 12, 13]);
     /// }
     /// ```
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::push"]
     pub closed spec fn push(self, a: A) -> Seq<A> {
         Seq { inner: self.inner.push(a) }
@@ -1079,7 +1062,6 @@ impl<A> Seq<A> {
     ///     assert(t =~= seq![10, 11, -5, 13, 14]);
     /// }
     /// ```
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::update"]
     pub closed spec fn update(self, i: int, a: A) -> Seq<A>
         recommends
@@ -1101,7 +1083,6 @@ impl<A> Seq<A> {
     ///     assert(sub =~= seq![12, 13]);
     /// }
     /// ```
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::subrange"]
     pub closed spec fn subrange(self, start_inclusive: int, end_exclusive: int) -> Seq<A>
         recommends
@@ -1111,14 +1092,12 @@ impl<A> Seq<A> {
     }
 
     /// Returns a sequence containing only the first n elements of the original sequence
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn take(self, n: int) -> Seq<A> {
         self.subrange(0, n)
     }
 
     /// Returns a sequence without the first n elements of the original sequence
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn skip(self, n: int) -> Seq<A> {
         self.subrange(n, self.len() as int)
@@ -1134,21 +1113,18 @@ impl<A> Seq<A> {
     ///             =~= seq![10, 11, 12, 13, 14]);
     /// }
     /// ```
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::add"]
     pub closed spec fn add(self, rhs: Seq<A>) -> Seq<A> {
         Seq { inner: self.inner.add(rhs.inner) }
     }
 
     /// `+` operator, synonymous with `add`
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_add(self, rhs: Seq<A>) -> Seq<A> {
         self.add(rhs)
     }
 
     /// Returns the last element of the sequence.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::seq::Seq::last"]
     pub open spec fn last(self) -> A
         recommends
@@ -1158,7 +1134,6 @@ impl<A> Seq<A> {
     }
 
     /// Returns the first element of the sequence.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "vstd::seq::Seq::first"]
     pub open spec fn first(self) -> A
         recommends
@@ -1222,7 +1197,6 @@ impl<A> Seq<A> {
     }
 
     /// Take a tracked subrange of a sequence.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_subrange(tracked &self, i: int, j: int) -> (tracked ret: &Self)
         requires
             0 <= i <= j <= self.len(),
@@ -1252,7 +1226,6 @@ impl<A> Seq<A> {
     }
 
     /// Split a tracked mutable borrow of a sequence into two at index `mid`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_borrow_mut_split(tracked &mut self, mid: int) -> (tracked (s1, s2): (
         &mut Self,
         &mut Self,
@@ -1266,7 +1239,6 @@ impl<A> Seq<A> {
     ;
 
     /// Combine tracked borrows of two sequences into one borrow of their concatenation.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_add_borrow<'a>(tracked &'a self, tracked other: &'a Self) -> (tracked ret:
         &'a Self)
         ensures
@@ -1277,7 +1249,6 @@ impl<A> Seq<A> {
     /// (the inverse of `tracked_borrow_mut_split`).
     /// If the concatenation keeps its length,
     /// its final value splits back into `self`'s and `other`'s at `self`'s length.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn tracked_add_borrow_mut<'a>(
         tracked &'a mut self,
         tracked other: &'a mut Self,
@@ -1386,7 +1357,6 @@ pub broadcast proof fn lemma_seq_index_decreases<A>(s: Seq<A>, i: int)
 }
 
 // TODO: this should be provable
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn axiom_seq_len_decreases<A>(s1: Seq<A>, s2: Seq<A>)
     requires
         s2.len() < s1.len(),

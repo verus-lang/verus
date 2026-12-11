@@ -10,12 +10,10 @@ pub struct ExError(Error);
 
 // The rest of this file is built under `verus_verify_core` too,
 // since rustlib doesn't verify it yet.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExFormatter<'a>(Formatter<'a>);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExArguments<'a>(Arguments<'a>);
@@ -26,73 +24,61 @@ pub struct ExArguments<'a>(Arguments<'a>);
 // which Verus specially recognizes as a stand-in for core::fmt::rt:
 #[verifier::external]
 mod rt {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verusfmt::skip]
     #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument")]
     pub struct Argument<'a>(&'a ());
 
     impl<'a> Argument<'a> {
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_binary")]
         pub fn new_binary<'b, T: core::fmt::Binary>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_debug")]
         pub fn new_debug<'b, T: core::fmt::Debug>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_debug_noop")]
         pub fn new_debug_noop<'b, T: core::fmt::Debug>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_display")]
         pub fn new_display<'b, T: core::fmt::Display>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_lower_exp")]
         pub fn new_lower_exp<'b, T: core::fmt::LowerExp>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_lower_hex")]
         pub fn new_lower_hex<'b, T: core::fmt::LowerHex>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_octal")]
         pub fn new_octal<'b, T: core::fmt::Octal>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_pointer")]
         pub fn new_pointer<'b, T: core::fmt::Pointer>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_upper_exp")]
         pub fn new_upper_exp<'b, T: core::fmt::UpperExp>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::new_upper_hex")]
         pub fn new_upper_hex<'b, T: core::fmt::UpperHex>(x: &'b T) -> Argument<'b> {
             unimplemented!()
         }
 
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::rt::Argument::from_usize")]
         pub fn from_usize<'b>(x: &'b usize) -> Argument<'b> {
             unimplemented!()
@@ -101,12 +87,10 @@ mod rt {
 
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExArgument<'a>(rt::Argument<'a>);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! def_fmt_trait {
     ($trait:path, $extrait: ident, $spec_trait:ident, $impl_trait:ident, $new:ident) => {
         $crate::vstd::prelude::verus! {
@@ -115,11 +99,9 @@ macro_rules! def_fmt_trait {
             pub trait $extrait: core::marker::PointeeSized {
                 type ExternalTraitSpecificationFor: $trait;
 
-                #[cfg_attr(verus_verify_core, verus::trusted)]
                 fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error>;
             }
 
-            #[cfg_attr(verus_verify_core, verus::trusted)]
             #[doc(hidden)]
             pub assume_specification<'a, 'b, T: $trait>[ rt::Argument::<'a>::$new ](x: &'b T) -> rt::Argument<'b>;
         }
@@ -144,30 +126,25 @@ def_fmt_trait!(core::fmt::UpperExp, ExUpperExp, UpperExpSpec, UpperExpSpecImpl, 
 
 def_fmt_trait!(core::fmt::UpperHex, ExUpperHex, UpperHexSpec, UpperHexSpecImpl, new_upper_hex);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub assume_specification<'a, 'b, T: core::fmt::Debug>[ rt::Argument::<'a>::new_debug_noop ](
     x: &'b T,
 ) -> rt::Argument<'b>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub assume_specification<'a, 'b>[ rt::Argument::<'a>::from_usize ](x: &'b usize) -> rt::Argument<'b>
     requires
         *x <= u16::MAX,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a>[ Arguments::<'a>::from_str ](s: &'static str) -> Arguments<'a>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a>[ Arguments::<'a>::from_str_nonconst ](s: &'static str) -> Arguments<'a>
 ;
 
 // Specially handled stand-in for Arguments::new (because it uses the private Argument type)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::std_specs::fmt::Arguments::new")]
 #[verifier::external]
 #[doc(hidden)]
@@ -178,7 +155,6 @@ pub fn arguments_new<'a, const N: usize, const M: usize>(
     unimplemented!()
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub assume_specification<'a, const N: usize, const M: usize>[ arguments_new ](
     template: &'a [u8; N],
@@ -186,14 +162,12 @@ pub assume_specification<'a, const N: usize, const M: usize>[ arguments_new ](
 ) -> Arguments<'a>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a>[ Formatter::<'a>::write_str ](
     f: &mut Formatter<'a>,
     data: &str,
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field1_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -201,7 +175,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field1_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field1_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -210,7 +183,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field1_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field2_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -219,7 +191,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field2_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field2_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -230,7 +201,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field2_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field3_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -240,7 +210,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field3_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field3_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -253,7 +222,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field3_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field4_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -264,7 +232,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field4_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field4_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -279,7 +246,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field4_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field5_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -291,7 +257,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_field5_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field5_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -308,7 +273,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_field5_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_fields_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,
@@ -316,7 +280,6 @@ pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_tuple_fields_finish ](
 ) -> Result<(), Error>
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'a, 'b>[ Formatter::<'a>::debug_struct_fields_finish ](
     f: &'b mut Formatter<'a>,
     name: &str,

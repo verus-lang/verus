@@ -17,7 +17,6 @@ pub trait ResultAdditionalSpecFns<T, E> {
     #[allow(non_snake_case)]
     spec fn get_Ok_0(&self) -> T;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[allow(non_snake_case)]
     spec fn arrow_Ok_0(&self) -> T;
 
@@ -29,7 +28,6 @@ pub trait ResultAdditionalSpecFns<T, E> {
     #[allow(non_snake_case)]
     spec fn get_Err_0(&self) -> E;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[allow(non_snake_case)]
     spec fn arrow_Err_0(&self) -> E;
 

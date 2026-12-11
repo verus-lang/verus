@@ -7,19 +7,15 @@ verus! {
 
 // Built under `verus_verify_core` too: its spec extension `FromSpec` is part of vstd's API,
 // used by vstd's specs and its impls for std types, and by rustlib.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(FromSpec via FromSpecImpl)]
 pub trait ExFrom<T>: Sized {
     type ExternalTraitSpecificationFor: core::convert::From<T>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn obeys_from_spec() -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn from_spec(v: T) -> Self;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn from(v: T) -> (ret: Self)
         ensures
             Self::obeys_from_spec() ==> ret == Self::from_spec(v),
@@ -47,7 +43,6 @@ pub trait ExInto<T>: Sized {
 
     spec fn into_spec(self) -> T;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn into(self) -> (ret: T)
         ensures
             Self::obeys_into_spec() ==> ret == Self::into_spec(self),
@@ -66,7 +61,6 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
 
 // Built under `verus_verify_core` too:
 // `From` is currently trusted in vstd rather than being verified in rustlib
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U)
     ensures
         call_ensures(U::from, (a,), ret),
@@ -90,7 +84,6 @@ pub trait ExTryFrom<T>: Sized {
 
     spec fn try_from_spec(v: T) -> Result<Self, Self::Error>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn try_from(v: T) -> (ret: Result<Self, Self::Error>)
         ensures
             Self::obeys_try_from_spec() ==> ret == Self::try_from_spec(v),
@@ -110,7 +103,6 @@ pub trait ExTryInto<T>: Sized {
 
     spec fn try_into_spec(self) -> Result<T, Self::Error>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn try_into(self) -> (ret: Result<T, Self::Error>)
         ensures
             Self::obeys_try_into_spec() ==> ret == Self::try_into_spec(self),

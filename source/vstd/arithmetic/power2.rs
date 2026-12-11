@@ -34,7 +34,6 @@ pub open spec fn pow2(e: nat) -> nat {
 }
 
 /// Returns true if the given integer is a power of 2 (defined recursively).
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::opaque]
 pub open spec fn is_pow2(n: int) -> bool
     decreases n,

@@ -159,8 +159,6 @@ fn expand_extension_trait<'tcx>(
     let span = tr.ident.span();
 
     let mut tspec = new_trait_from(tr, tr_spec.clone());
-    // TSpec inherits the trust of the Ex trait
-    tspec.attrs.extend(tr.attrs.iter().filter(|attr| crate::syntax::is_trust_attr(attr)).cloned());
     tspec.supertraits.push(parse_quote_spanned!(span => #t));
     tspec.items = tspec_items;
 

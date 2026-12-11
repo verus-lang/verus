@@ -26,7 +26,6 @@ verus! {
 ///
 /// To prove that two sequences are equal, it is usually easiest to use the extensionality
 /// operator `=~=`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::ext_equal]
 #[verifier::reject_recursive_types(A)]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::iset::ISet")]
@@ -51,7 +50,6 @@ impl<A> ISet<A> {
     /// * [`lemma_iset_empty_finite`]
     /// * [`lemma_iset_empty_len`] <br>
     /// * [`lemma_iset_empty`]
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::empty"]
     pub closed spec fn empty() -> ISet<A> {
         ISet { set: |a| false }
@@ -70,14 +68,12 @@ impl<A> ISet<A> {
     }
 
     /// The "full" set, i.e., set containing every element of type `A`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::full"]
     pub open spec fn full() -> ISet<A> {
         ISet::empty().complement()
     }
 
     /// Predicate indicating if the set contains the given element.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::contains"]
     pub closed spec fn contains(self, a: A) -> bool {
         (self.set)(a)
@@ -90,13 +86,11 @@ impl<A> ISet<A> {
     }
 
     /// Returns `true` if the first argument is a subset of the second.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::subset_of"]
     pub open spec fn subset_of(self, s2: ISet<A>) -> bool {
         forall|a: A| self.contains(a) ==> s2.contains(a)
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn spec_le(self, s2: ISet<A>) -> bool {
         self.subset_of(s2)
@@ -104,7 +98,6 @@ impl<A> ISet<A> {
 
     /// Returns a new set with the given element inserted.
     /// If that element is already in the set, then an identical set is returned.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::insert"]
     pub closed spec fn insert(self, a: A) -> ISet<A> {
         ISet {
@@ -119,7 +112,6 @@ impl<A> ISet<A> {
 
     /// Returns a new set with the given element removed.
     /// If that element is already absent from the set, then an identical set is returned.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[rustc_diagnostic_item = "verus::vstd::iset::ISet::remove"]
     pub closed spec fn remove(self, a: A) -> ISet<A> {
         ISet {
@@ -133,7 +125,6 @@ impl<A> ISet<A> {
     }
 
     /// Union of two sets.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn union(self, s2: ISet<A>) -> ISet<A> {
         ISet { set: |a| (self.set)(a) || (s2.set)(a) }
     }
@@ -145,7 +136,6 @@ impl<A> ISet<A> {
     }
 
     /// Intersection of two sets.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn intersect(self, s2: ISet<A>) -> ISet<A> {
         ISet { set: |a| (self.set)(a) && (s2.set)(a) }
     }
@@ -157,7 +147,6 @@ impl<A> ISet<A> {
     }
 
     /// ISet difference, i.e., the set of all elements in the first one but not in the second.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn difference(self, s2: ISet<A>) -> ISet<A> {
         ISet { set: |a| (self.set)(a) && !(s2.set)(a) }
     }
@@ -169,7 +158,6 @@ impl<A> ISet<A> {
     }
 
     /// ISet complement (within the space of all possible elements in `A`).
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn complement(self) -> ISet<A> {
         ISet { set: |a| !(self.set)(a) }
     }
@@ -180,7 +168,6 @@ impl<A> ISet<A> {
     }
 
     /// Returns `true` if the set is finite.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn finite(self) -> bool {
         exists|f: spec_fn(A) -> nat, ub: nat|
             {
@@ -198,7 +185,6 @@ impl<A> ISet<A> {
     }
 
     /// Cardinality of the set. (Only meaningful if a set is finite.)
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub closed spec fn len(self) -> nat {
         self.fold(0, |acc: nat, a| acc + 1)
     }
@@ -209,19 +195,16 @@ impl<A> ISet<A> {
     ///
     /// (Note that, although the result is arbitrary, it is still a _deterministic_ function
     /// like any other `spec` function.)
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn choose(self) -> A {
         choose|a: A| self.contains(a)
     }
 
     /// Creates a [`Map`] whose domain is the given set.
     /// The values of the map are given by `f`, a function of the keys.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn mk_map<V>(self, f: spec_fn(A) -> V) -> IMap<A, V>;
 
     /// Returns `true` if the sets are disjoint, i.e., if their interesection is
     /// the empty set.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn disjoint(self, s2: Self) -> bool {
         forall|a: A| self.contains(a) ==> !s2.contains(a)
     }
@@ -234,12 +217,10 @@ impl<A> ISet<A> {
 }
 
 // Closures make triggering finicky but using this to trigger explicitly works well.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 spec fn trigger_finite<A>(f: spec_fn(A) -> nat, ub: nat) -> bool {
     true
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 spec fn inj_on<A, B>(f: spec_fn(A) -> B, s: ISet<A>) -> bool {
     forall|a1, a2| #![all_triggers] s.contains(a1) && s.contains(a2) && a1 != a2 ==> f(a1) != f(a2)
 }
@@ -290,14 +271,12 @@ pub mod fold {
         lemma_iset_remove_finite,
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn is_fun_commutative<A, B>(f: spec_fn(B, A) -> B) -> bool {
         forall|a1, a2, b| #[trigger] f(f(b, a2), a1) == f(f(b, a1), a2)
     }
 
     // This predicate is intended to be used like an inductive predicate, with the corresponding
     // introduction, elimination and induction rules proved below.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier(opaque)]
     spec fn fold_graph<A, B>(z: B, f: spec_fn(B, A) -> B, s: ISet<A>, y: B, d: nat) -> bool
         decreases d,
@@ -318,7 +297,6 @@ pub mod fold {
         }
     }
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn trigger_fold_graph<A, B>(yr: B, a: A) -> bool {
         true
     }
@@ -480,7 +458,6 @@ pub mod fold {
         ///
         /// Given a set `s = {x0, x1, x2, ..., xn}`, applying this function `s.fold(init, f)`
         /// returns `f(...f(f(init, x0), x1), ..., xn)`.
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         pub closed spec fn fold<B>(self, z: B, f: spec_fn(B, A) -> B) -> B
             recommends
                 self.finite(),
@@ -793,13 +770,11 @@ pub broadcast proof fn lemma_iset_ext_equal_deep<A>(s1: ISet<A>, s2: ISet<A>)
 {
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn lemma_iset_mk_map_domain<K, V>(s: ISet<K>, f: spec_fn(K) -> V)
     ensures
         #[trigger] s.mk_map(f).dom() == s,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn lemma_iset_mk_map_index<K, V>(s: ISet<K>, f: spec_fn(K) -> V, key: K)
     requires
         s.contains(key),

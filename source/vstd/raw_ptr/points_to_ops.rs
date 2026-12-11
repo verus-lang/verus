@@ -29,17 +29,14 @@ broadcast use {
 /// along with well-formedness conditions and the conditions that preserve them.
 pub trait PTTypedValue: PTPhys {
     /// The (possibly-valid) typed value that this permission tracks.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn typed_value(self) -> TypedValue<Self::A>;
 
     /// The abstract bytes of the memory that this permission tracks.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn bytes(self) -> Seq<AbstractByte>;
 
     /// Well-formedness: the pointer-level conditions (`wf_basic`),
     /// the alignment requirement for this permission type,
     /// and validity constraints (`valid_value`).
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     open spec fn wf(self) -> bool {
         &&& self.wf_basic()
         &&& Self::satisfies_alignment(self.ptr()@.addr)
@@ -49,7 +46,6 @@ pub trait PTTypedValue: PTPhys {
     /// Validity constraints on the typed value:
     /// if it is valid, the bytes decode to it,
     /// and it satisfies `additional_validity_constraints`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     open spec fn valid_value(self) -> bool {
         self.typed_value().is_valid() ==> {
             &&& abstract_bytes_decode(self.bytes(), self.typed_value().value_ref())
@@ -1609,7 +1605,6 @@ impl<T> PointsToUnaligned<T> {
     /// If the permission's associated memory is valid,
     /// returns the value that the pointer points to.
     /// Otherwise, the result is meaningless.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn value(&self) -> T
         recommends
@@ -1649,7 +1644,6 @@ impl<T: ?Sized> View for PointsTo<T> where PointsToUnaligned<T>: PTValueOps<A = 
 
 impl<T: ?Sized> PointsTo<T> {
     /// The (possibly-valid) typed value that this permission tracks.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn typed_value(self) -> TypedValue<T> {
         self.pt_unaligned().typed_value()
     }
@@ -1666,7 +1660,6 @@ impl<T: ?Sized> PointsTo<T> {
     }
 
     /// Returns `true` if the permission's associated memory is valid for the type `T`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn is_valid(&self) -> bool {
         self.typed_value().is_valid()
@@ -2029,7 +2022,6 @@ impl<T: ?Sized> PointsToUnaligned<T> {
     }
 
     /// Returns `true` if the permission's associated memory is valid for the type `T`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::inline]
     pub open spec fn is_valid(&self) -> bool {
         self.typed_value().is_valid()

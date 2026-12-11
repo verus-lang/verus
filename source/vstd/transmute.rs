@@ -10,7 +10,6 @@ verus! {
 broadcast use group_vstd_default;
 
 /// True when all `AbstractByte` encodings of `src` and `src_shadow_data` can be decoded to `dst` and `dst_shadow_data`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn encode_decode<T: ?Sized + TypeRepresentation, U: ?Sized + TypeRepresentation>(
     src: &T,
     src_shadow_data: ShadowData<T>,
@@ -39,9 +38,7 @@ pub open spec fn decode_decode<T: ?Sized + TypeRepresentation, U: ?Sized + TypeR
             ==> <U as TypeRepresentation>::decode(bytes, dst, dst_shadow_data)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub trait TransmuteSpec<Dst: TypeRepresentation> where Self: TypeRepresentation + Sized {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     open spec fn transmute_req(
         src: Self,
         src_shadow_data: ShadowData<Self>,

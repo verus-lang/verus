@@ -6,7 +6,6 @@ use super::prelude::*;
 // which rustlib can't prove.
 verus! {
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types(Options)]
@@ -18,7 +17,6 @@ pub struct ExFnProof<'a, Options, ArgModes, OutMode, Args, Output>(
     FnProof<'a, Options, ArgModes, OutMode, Args, Output>,
 );
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
@@ -41,21 +39,17 @@ pub struct ExFnProofOptions<
 pub trait ExProofFnSpecification<Args, Output> {
     type ExternalTraitSpecificationFor: ProofFnReqEnsDef<Args, Output>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn req(_args: Args) -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn ens(_args: Args, _output: Output) -> bool;
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types(R)]
 pub struct ExFnProofOptionReqEns<R>(RqEn<R>);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
@@ -108,7 +102,6 @@ pub trait ExProofFnReqEns<R>: ProofFnReqEnsAssoc<ReqEns = R> {
     type ExternalTraitSpecificationFor: ProofFnReqEns<R>;
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub broadcast axiom fn axiom_proof_fn_requires<
     F,
@@ -125,7 +118,6 @@ pub broadcast axiom fn axiom_proof_fn_requires<
         #[trigger] f.requires(args) <==> <F as ProofFnReqEnsAssoc>::ReqEns::req(args),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub broadcast axiom fn axiom_proof_fn_ensures<
     F,
@@ -145,7 +137,6 @@ pub broadcast axiom fn axiom_proof_fn_ensures<
         ),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 pub broadcast axiom fn axiom_proof_fn_no_opens_invariants<
     F,
@@ -162,7 +153,6 @@ pub broadcast axiom fn axiom_proof_fn_no_opens_invariants<
 ;
 
 /// Retype a proof_fn, introducing `ReqEns<R>`
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn proof_fn_as_req_ens<
     R: ProofFnReqEnsDef<Args, Output>,
     const USAGE: u8,
@@ -196,7 +186,6 @@ pub axiom fn proof_fn_as_req_ens<
             f.ensures(args, output) ==> #[trigger] R::ens(args, output),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_fn_mut_call_requires<Args: core::marker::Tuple, F: FnMut<Args>>(
     f: &mut F,
     args: Args,
@@ -209,7 +198,6 @@ pub broadcast axiom fn axiom_fn_mut_call_requires<Args: core::marker::Tuple, F: 
 
 // The output contract concerns the callable's current value. The reference may
 // outlive the call and be used to replace the callable, so its future is unconstrained.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_fn_mut_call_ensures<Args: core::marker::Tuple, F: FnMut<Args>>(
     f: &mut F,
     args: Args,
@@ -221,7 +209,6 @@ pub broadcast axiom fn axiom_fn_mut_call_ensures<Args: core::marker::Tuple, F: F
         call_ensures::<Args, F>(mut_ref_current(f), args, output),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_fn_mut_call_opens_invariants<
     Args: core::marker::Tuple,
     F: FnMut<Args>,

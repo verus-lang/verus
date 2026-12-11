@@ -22,7 +22,6 @@ pub trait OptionAdditionalFns<T>: Sized {
     #[allow(non_snake_case)]
     spec fn arrow_Some_0(&self) -> T;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[allow(non_snake_case)]
     spec fn arrow_0(&self) -> T;
 
@@ -128,7 +127,6 @@ impl<T> OptionAdditionalFns<T> for Option<T> {
     /// Similar to `Option::take`
     // Built under `verus_verify_core` too:
     // a ghost-only operation on `Option` that Verus implements as a primitive, not a core item.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::tracked_take_option_primitive]
     axiom fn tracked_take(tracked &mut self) -> (tracked t: T);
 }
@@ -172,7 +170,6 @@ pub assume_specification<T>[ Option::<T>::as_ref ](option: &Option<T>) -> (a: Op
 ;
 
 // unwrap
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::inline]
 pub open spec fn spec_unwrap<T>(option: Option<T>) -> T
     recommends

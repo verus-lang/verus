@@ -13,12 +13,10 @@ verus! {
 pub struct ExManuallyDrop<V: ?Sized>(ManuallyDrop<V>);
 
 pub trait ManuallyDropAdditionalFns<T: ?Sized> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn view_ref(&self) -> &T;
 }
 
 impl<T: ?Sized> ManuallyDropAdditionalFns<T> for ManuallyDrop<T> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn view_ref(&self) -> &T;
 }
 
@@ -32,7 +30,6 @@ impl<T> View for ManuallyDrop<T> {
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // vstd's view of a `ManuallyDrop` is uninterpreted, so it isn't connected to rustlib's field.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ ManuallyDrop::<T>::new ](value: T) -> (res: ManuallyDrop<T>)
     ensures
         res@ == value,
@@ -62,7 +59,6 @@ pub assume_specification<T: ?Sized>[ <ManuallyDrop<T> as Deref>::deref ](
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // vstd's view of a `ManuallyDrop` is uninterpreted, so it isn't connected to rustlib's field.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_manually_drop_has_resolved<T: ?Sized>(m: &ManuallyDrop<T>)
     ensures
         #[trigger] has_resolved_unsized::<ManuallyDrop<T>>(m) ==> has_resolved_unsized::<T>(

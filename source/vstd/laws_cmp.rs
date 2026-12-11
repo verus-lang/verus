@@ -12,7 +12,6 @@ use core::cmp::Ordering;
 
 verus! {
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::opaque]
 pub open spec fn obeys_partial_cmp_spec_properties<T: PartialOrd>() -> bool {
     &&& forall|x: T, y: T| #[trigger]
@@ -33,7 +32,6 @@ pub open spec fn obeys_partial_cmp_spec_properties<T: PartialOrd>() -> bool {
     &&& obeys_eq_spec_properties::<T>()
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::opaque]
 pub open spec fn obeys_cmp_partial_ord<T: PartialOrd>() -> bool {
     &&& T::obeys_eq_spec()
@@ -41,7 +39,6 @@ pub open spec fn obeys_cmp_partial_ord<T: PartialOrd>() -> bool {
     &&& forall|x: T, y: T| x.eq_spec(&y) <==> x.partial_cmp_spec(&y) == Some(Ordering::Equal)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::opaque]
 pub open spec fn obeys_cmp_ord<T: Ord>() -> bool {
     &&& T::obeys_cmp_spec()
@@ -51,7 +48,6 @@ pub open spec fn obeys_cmp_ord<T: Ord>() -> bool {
         x.partial_cmp_spec(&y) == Some(x.cmp_spec(&y))
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn obeys_cmp<T: Ord>() -> bool {
     &&& obeys_eq::<T>()
     &&& obeys_cmp_partial_ord::<T>()

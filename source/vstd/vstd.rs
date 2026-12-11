@@ -40,16 +40,11 @@ extern crate alloc;
 
 pub mod arithmetic;
 pub mod array;
-// Not built under `verus_verify_core`, so their unchecked items aren't trusted in core:
-// atomic, atomic_ghost, cell, invariant, rwlock and shared aren't used by core.
-#[cfg(not(verus_verify_core))]
 pub mod atomic;
-#[cfg(not(verus_verify_core))]
 pub mod atomic_ghost;
 pub mod bits;
 pub mod bytes;
 pub mod calc_macro;
-#[cfg(not(verus_verify_core))]
 pub mod cell;
 pub mod compute;
 pub mod contrib;
@@ -64,7 +59,6 @@ pub mod hash_map;
 pub mod hash_set;
 pub mod imap;
 pub mod imap_lib;
-#[cfg(not(verus_verify_core))]
 pub mod invariant;
 pub mod iset;
 pub mod iset_lib;
@@ -88,13 +82,11 @@ pub mod proph;
 pub mod raw_ptr;
 pub mod relations;
 pub mod resource;
-#[cfg(not(verus_verify_core))]
 pub mod rwlock;
 pub mod seq;
 pub mod seq_lib;
 pub mod set;
 pub mod set_lib;
-#[cfg(not(verus_verify_core))]
 pub mod shared;
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod simple_pptr;

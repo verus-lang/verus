@@ -30,7 +30,6 @@ impl<T: DeepView, const N: usize> DeepView for [T; N] {
 }
 
 pub trait ArrayAdditionalSpecFns<T>: View<V = Seq<T>> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn spec_index(&self, i: int) -> T
         recommends
             0 <= i < self.view().len(),
@@ -61,7 +60,6 @@ pub broadcast proof fn lemma_array_index<T, const N: usize>(a: [T; N], i: int)
 }
 
 impl<T, const N: usize> ArrayAdditionalExecFns<T> for [T; N] {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn set(&mut self, idx: usize, t: T)
         requires
@@ -73,7 +71,6 @@ impl<T, const N: usize> ArrayAdditionalExecFns<T> for [T; N] {
     }
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::array::array_index_get")]
 pub exec fn array_index_get<T, const N: usize>(ar: &[T; N], i: usize) -> (out: &T)
@@ -85,23 +82,19 @@ pub exec fn array_index_get<T, const N: usize>(ar: &[T; N], i: usize) -> (out: &
     &ar[i]
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn array_len_matches_n<T, const N: usize>(ar: &[T; N])
     ensures
         (#[trigger] ar@.len()) == N,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_array_as_slice<T, const N: usize>(ar: &[T; N]) -> (out: &[T]);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_spec_array_as_slice<T, const N: usize>(ar: &[T; N])
     ensures
         (#[trigger] spec_array_as_slice(ar))@ == ar@,
 ;
 
 // Built under `verus_verify_core` too: iterator support currently stays axiomatized in vstd
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<
     'a,
     T,
@@ -116,7 +109,6 @@ pub assume_specification<
 ;
 
 // Referenced by Verus' internal encoding for array -> slice coercion
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_body]
 #[verifier::when_used_as_spec(spec_array_as_slice)]
@@ -137,10 +129,8 @@ pub assume_specification<T, const N: usize>[ <[T; N]>::as_slice ](ar: &[T; N]) -
     no_unwind
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_array_fill_for_copy_type<T: Copy, const N: usize>(t: T) -> (res: [T; N]);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_spec_array_fill_for_copy_type<T: Copy, const N: usize>(t: T)
     ensures
         #![trigger spec_array_fill_for_copy_type::<T, N>(t)]
@@ -151,7 +141,6 @@ pub broadcast axiom fn axiom_spec_array_fill_for_copy_type<T: Copy, const N: usi
 
 // The 'array fill' [t; N] where t is a Copy type
 // (Does not necessarily apply when t is a non-Copy const)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_body]
 #[verifier::when_used_as_spec(spec_array_fill_for_copy_type)]
@@ -163,24 +152,20 @@ pub fn array_fill_for_copy_types<T: Copy, const N: usize>(t: T) -> (res: [T; N])
     [t;N]
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_array_ext_equal<T, const N: usize>(a1: [T; N], a2: [T; N])
     ensures
         #[trigger] (a1 =~= a2) <==> (forall|i: int| 0 <= i < N ==> a1[i] == a2[i]),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::array::spec_array_update")]
 pub uninterp spec fn spec_array_update<T, const N: usize>(array: [T; N], i: int, t: T) -> [T; N];
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_spec_array_update<T, const N: usize>(array: [T; N], i: int, t: T)
     ensures
         0 <= i < N ==> (#[trigger] spec_array_update(array, i, t)@) == array@.update(i, t),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_array_has_resolved<T, const N: usize>(array: [T; N], i: int)
     ensures
         0 <= i < N ==> #[trigger] has_resolved::<[T; N]>(array) ==> has_resolved(
@@ -188,7 +173,6 @@ pub broadcast axiom fn axiom_array_has_resolved<T, const N: usize>(array: [T; N]
         ),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[doc(hidden)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::array::ref_mut_array_unsizing_coercion")]
@@ -203,7 +187,6 @@ pub fn ref_mut_array_unsizing_coercion<T, const N: usize>(r: &mut [T; N]) -> (ou
 }
 
 /// We axiomatize that an array can decrease to its corresponding sequence.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_array_decreases_to_seq<T, const N: usize>(a: &[T; N])
     ensures
         #[trigger] (decreases_to!(a => a@)),

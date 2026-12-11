@@ -23,15 +23,12 @@ pub trait ExPartialEq<Rhs: PointeeSized = Self>: PointeeSized {
     /// For `#[derive(PartialEq)]` impls with no `PartialEqSpecImpl` impl, Verus supplies `false`.
     spec fn obeys_eq_spec() -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn eq_spec(&self, other: &Rhs) -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn eq(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_eq_spec() ==> r == self.eq_spec(other);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn ne(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_eq_spec() ==> r == !self.eq_spec(other),
@@ -46,7 +43,6 @@ pub trait ExEq: PartialEq + PointeeSized {
     type ExternalTraitSpecificationFor: Eq;
 
     // Hidden method that `#[derive(Eq)]` implements
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn assert_fields_are_eq(&self);
 }
 
@@ -65,18 +61,14 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
 
     /// Usually `true` for specific impls.
     /// For `#[derive(PartialOrd)]` impls with no `PartialOrdSpecImpl` impl, Verus supplies `false`.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn obeys_partial_cmp_spec() -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn partial_cmp_spec(&self, other: &Rhs) -> Option<Ordering>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn partial_cmp(&self, other: &Rhs) -> (r: Option<Ordering>)
         ensures
             Self::obeys_partial_cmp_spec() ==> r == self.partial_cmp_spec(other);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn lt(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_partial_cmp_spec() ==>
@@ -89,7 +81,6 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
                 }
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn le(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_partial_cmp_spec() ==>
@@ -108,7 +99,6 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
                 }
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn gt(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_partial_cmp_spec() ==>
@@ -121,7 +111,6 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
                 }
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn ge(&self, other: &Rhs) -> (r: bool)
         ensures
             Self::obeys_partial_cmp_spec() ==>
@@ -152,15 +141,12 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
     /// For `#[derive(Ord)]` impls with no `OrdSpecImpl` impl, Verus supplies `false`.
     spec fn obeys_cmp_spec() -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn cmp_spec(&self, other: &Self) -> Ordering;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn cmp(&self, other: &Self) -> (r: Ordering)
         ensures
             Self::obeys_cmp_spec() ==> r == self.cmp_spec(other);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn max(self, other: Self) -> (r: Self)
         ensures
             ({
@@ -181,7 +167,6 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
                 }
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn min(self, other: Self) -> (r: Self)
         ensures
             ({
@@ -202,7 +187,6 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
                 }
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn clamp(self, min: Self, max: Self) -> (r: Self)
         requires
             // There's an "assert!(min <= max)" in the provided clamp that must succeed, so:
@@ -257,7 +241,6 @@ pub trait PartialEqIs<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized {
 pub trait PartialOrdIs<Rhs: PointeeSized = Self>: PartialOrd<Rhs> + PointeeSized {
     spec fn is_lt(&self, other: &Rhs) -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn is_le(&self, other: &Rhs) -> bool;
 
     spec fn is_gt(&self, other: &Rhs) -> bool;
@@ -477,25 +460,18 @@ pub assume_specification[ <char as PartialOrd<char>>::ge ](x: &char, y: &char) -
 // which can be used to trigger user-supplied axioms.
 */
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn eq_ensures<A>(x: A, y: A, o: bool) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn ne_ensures<A>(x: A, y: A, o: bool) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn partial_cmp_ensures<A>(x: A, y: A, o: Option<Ordering>) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn lt_ensures<A>(x: A, y: A, o: bool) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn le_ensures<A>(x: A, y: A, o: bool) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn gt_ensures<A>(x: A, y: A, o: bool) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn ge_ensures<A>(x: A, y: A, o: bool) -> bool;
 
 // Warning: floating-point eq is not the same as spec ==

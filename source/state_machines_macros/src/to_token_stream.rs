@@ -66,18 +66,9 @@ pub fn output_token_stream(bundle: SMBundle, concurrent: bool) -> parse::Result<
         };
     }
 
-    // Like vstd's other unchecked items,
-    // vstd's state machines are trusted when vstd is embedded in core (`--is-core --no-cheating`).
-    let trust_attr = if crate::vstd_path::IS_VSTD.load(std::sync::atomic::Ordering::Relaxed) {
-        quote! { #[cfg_attr(verus_verify_core, verus::trusted)] }
-    } else {
-        TokenStream::new()
-    };
-
     let final_code = quote! {
         #[cfg_attr(verus_keep_ghost, verifier::deprecated_postcondition_mut_ref_style(true))]
         #[allow(unused_parens)]
-        #trust_attr
         pub mod #sm_name {
             use super::*;
             #use_traits

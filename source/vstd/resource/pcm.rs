@@ -69,7 +69,6 @@ impl<P: PCM> Copy for CopyableResource<P> {
 }
 
 impl<P: PCM> Clone for CopyableResource<P> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn clone(&self) -> Self {
         *self

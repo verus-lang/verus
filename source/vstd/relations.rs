@@ -20,7 +20,6 @@ pub open spec fn associative<T>(r: spec_fn(T, T) -> T) -> bool {
     forall|x: T, y: T, z: T| #[trigger] r(x, r(y, z)) == #[trigger] r(r(x, y), z)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn reflexive<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T| #[trigger] r(x, x)
 }
@@ -29,7 +28,6 @@ pub open spec fn irreflexive<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T| #[trigger] r(x, x) == false
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn antisymmetric<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T, y: T| #[trigger] r(x, y) && #[trigger] r(y, x) ==> x == y
 }
@@ -46,17 +44,14 @@ pub open spec fn connected<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T, y: T| x != y ==> #[trigger] r(x, y) || #[trigger] r(y, x)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn strongly_connected<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T, y: T| #[trigger] r(x, y) || #[trigger] r(y, x)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn transitive<T>(r: spec_fn(T, T) -> bool) -> bool {
     forall|x: T, y: T, z: T| #[trigger] r(x, y) && #[trigger] r(y, z) ==> r(x, z)
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn total_ordering<T>(r: spec_fn(T, T) -> bool) -> bool {
     &&& reflexive(r)
     &&& antisymmetric(r)

@@ -19,7 +19,6 @@ verus! {
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*mut T>>::eq ](
     x: &*mut T,
@@ -35,7 +34,6 @@ pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*m
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*const T as PartialEq<*const T>>::eq ](
     x: &*const T,
@@ -101,7 +99,6 @@ pub assume_specification<
 /////////////////////////////////////////////////////////////////////////////////////
 // (including casts that involve *const ptrs)
 /// Cast a pointer to a thin pointer. Address and provenance are preserved; metadata is now thin.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_ptr_to_thin_ptr<T: ?Sized, U: Sized>(ptr: *mut T) -> *mut U {
     ptr_mut_from_data(
         PtrData::<U> {
@@ -116,7 +113,6 @@ pub open spec fn spec_cast_ptr_to_thin_ptr<T: ?Sized, U: Sized>(ptr: *mut T) -> 
 /// Cast a pointer to a thin pointer. Address and provenance are preserved; metadata is now thin.
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_ptr_to_thin_ptr")]
 #[verifier::when_used_as_spec(spec_cast_ptr_to_thin_ptr)]
@@ -131,7 +127,6 @@ pub fn cast_ptr_to_thin_ptr<T: ?Sized, U: Sized>(ptr: *mut T) -> (result: *mut U
 
 /// Cast a pointer to an array of length `N` to a slice pointer.
 /// Address and provenance are preserved; metadata has length `N`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_array_ptr_to_slice_ptr<T, const N: usize>(ptr: *mut [T; N]) -> *mut [T] {
     ptr_mut_from_data(
         PtrData::<[T]> {
@@ -147,7 +142,6 @@ pub open spec fn spec_cast_array_ptr_to_slice_ptr<T, const N: usize>(ptr: *mut [
 /// Address and provenance are preserved; metadata has length `N`.
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_array_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_array_ptr_to_slice_ptr)]
@@ -163,7 +157,6 @@ pub fn cast_array_ptr_to_slice_ptr<T, const N: usize>(ptr: *mut [T; N]) -> (resu
 /// Cast a slice pointer to another slice pointer.
 /// Length is preserved even if the size of the elements changes.
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_slice_ptr_to_slice_ptr<T, U>(ptr: *mut [T]) -> *mut [U] {
     ptr_mut_from_data(
         PtrData::<[U]> {
@@ -180,7 +173,6 @@ pub open spec fn spec_cast_slice_ptr_to_slice_ptr<T, U>(ptr: *mut [T]) -> *mut [
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_slice_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_slice_ptr_to_slice_ptr)]
@@ -196,7 +188,6 @@ pub fn cast_slice_ptr_to_slice_ptr<T, U>(ptr: *mut [T]) -> (result: *mut [U])
 /// Cast a slice pointer to a `str` pointer.
 /// Length is preserved even if the size of the elements changes.
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_slice_ptr_to_str_ptr<T>(ptr: *mut [T]) -> *mut str {
     ptr_mut_from_data(
         PtrData::<str> {
@@ -213,7 +204,6 @@ pub open spec fn spec_cast_slice_ptr_to_str_ptr<T>(ptr: *mut [T]) -> *mut str {
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_slice_ptr_to_str_ptr")]
 #[verifier::when_used_as_spec(spec_cast_slice_ptr_to_str_ptr)]
@@ -229,7 +219,6 @@ pub fn cast_slice_ptr_to_str_ptr<T>(ptr: *mut [T]) -> (result: *mut str)
 /// Cast a `str` pointer to a slice pointer.
 /// Length is preserved even if the size of the elements changes.
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_str_ptr_to_slice_ptr<T>(ptr: *mut str) -> *mut [T] {
     ptr_mut_from_data(
         PtrData::<[T]> {
@@ -246,7 +235,6 @@ pub open spec fn spec_cast_str_ptr_to_slice_ptr<T>(ptr: *mut str) -> *mut [T] {
 /// <https://doc.rust-lang.org/reference/expressions/operator-expr.html#r-expr.as.pointer.unsized.unchanged>
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_str_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_str_ptr_to_slice_ptr)]
@@ -260,14 +248,12 @@ pub fn cast_str_ptr_to_slice_ptr<T>(ptr: *mut str) -> (result: *mut [T])
 }
 
 /// Cast a pointer to a `usize` by extracting just the address.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_cast_ptr_to_usize<T: Sized>(ptr: *mut T) -> usize {
     ptr@.addr
 }
 
 /// Return the address of a pointer.
 // TODO: remove once Travis's fix is in for diagnostic item conflict
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::spec_ptr_addr")]
 #[verifier::inline]
 pub open spec fn spec_ptr_addr<T: Sized>(ptr: *mut T) -> usize {
@@ -277,7 +263,6 @@ pub open spec fn spec_ptr_addr<T: Sized>(ptr: *mut T) -> usize {
 /// Cast the address of a pointer to a `usize`.
 ///
 /// Don't call this directly; use an `as`-cast instead.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_ptr_to_usize")]
 #[verifier::when_used_as_spec(spec_cast_ptr_to_usize)]
@@ -355,7 +340,6 @@ pub const unsafe fn ptr_write_untyped<T>(
 // Pointer reference and dereference operations
 ////////////////////////////////////////////////
 /// Equivalent to `&*ptr`, given a tracked shared reference `r` with the pointer `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[inline(always)]
 #[verifier::shadow_data]
 #[verifier::external_body]
@@ -374,7 +358,6 @@ pub const fn ptr_shr_ref<'a, T: ?Sized>(ptr: *const T, Tracked(r): Tracked<&'a T
 /// A shared reference at a real pointer gives the parts of a shared permission for its memory,
 /// at its pointer.
 /// (A tracked reference may be to a made-up value that is too large for memory.)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 pub axiom fn ref_to_parts<'a, T>(tracked r: &'a T) -> (tracked (pt_untyped, typed_value): (
     &'a PointsToUntyped,
@@ -391,7 +374,6 @@ pub axiom fn ref_to_parts<'a, T>(tracked r: &'a T) -> (tracked (pt_untyped, type
 /// A shared slice reference at a real pointer gives the parts of a shared permission for its memory,
 /// at its pointer.
 /// (A tracked reference may be to a made-up value that is too large for memory.)
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 pub axiom fn ref_to_parts_slice<'a, T>(tracked r: &'a [T]) -> (tracked (pt_untyped, typed_value): (
     &'a PointsToUntyped,
@@ -406,7 +388,6 @@ pub axiom fn ref_to_parts_slice<'a, T>(tracked r: &'a [T]) -> (tracked (pt_untyp
 ;
 
 /// The valid value of a permission's parts, borrowed as a `&T` at `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 pub axiom fn ref_from_parts<'a, T>(
     ptr: *const T,
@@ -422,7 +403,6 @@ pub axiom fn ref_from_parts<'a, T>(
 ;
 
 /// The valid value of a slice permission's parts, borrowed as a `&[T]` at `ptr`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 pub axiom fn ref_from_parts_slice<'a, T>(
     ptr: *const [T],
@@ -486,12 +466,10 @@ pointer_specs!(ptr_const_specs, ptr_from_data, const);
 // Exposed provenance
 //////////////////////////////////////
 /// Tracked object that indicates a given provenance has been exposed.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub tracked struct IsExposed {}
 
 impl Clone for IsExposed {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     #[verifier::external_body]
     fn clone(&self) -> (s: Self)
         ensures
@@ -507,17 +485,14 @@ impl Copy for IsExposed {
 
 impl IsExposed {
     /// The view of `IsExposed` is simply its provenance.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub open spec fn view(self) -> Provenance {
         self.provenance()
     }
 
     /// Provenance we are exposing.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub uninterp spec fn provenance(self) -> Provenance;
 
     /// It is always possible to expose/construct the null provenance.
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     pub axiom fn null() -> (tracked exp: IsExposed)
         ensures
             exp.provenance() == Provenance::None,
@@ -525,7 +500,6 @@ impl IsExposed {
 }
 
 /// Perform a provenance expose operation.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub fn expose_provenance<T: Sized>(m: *mut T) -> (provenance: Tracked<IsExposed>)
     ensures
@@ -539,7 +513,6 @@ pub fn expose_provenance<T: Sized>(m: *mut T) -> (provenance: Tracked<IsExposed>
 
 /// Construct a pointer with the given provenance from a _usize_ address.
 /// The provenance must have previously been exposed.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub fn with_exposed_provenance<T: Sized>(
     addr: usize,
@@ -559,45 +532,36 @@ pub fn with_exposed_provenance<T: Sized>(
 // Shared and mutable reference specs
 ////////////////////////////////////////
 /// Extracts the pointer from the shadow data of a shared reference.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn shared_ref_ptr<T: core::marker::PointeeSized>(s: ShadowData<&T>) -> *const T;
 
 ////////////////////////////////////////
 // Shadow data of compound values
 ////////////////////////////////////////
 /// The shadow data of `Tracked(x)`, given the shadow data of `x`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn tracked_shadow<T>(s: ShadowData<T>) -> ShadowData<Tracked<T>>;
 
 /// The shadow data of `t@`, given the shadow data of `t`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn untracked_shadow<T>(s: ShadowData<Tracked<T>>) -> ShadowData<T>;
 
 /// The shadow data of `(a, b)`, given the shadow data of `a` and of `b`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn pair_shadow<A, B>(a: ShadowData<A>, b: ShadowData<B>) -> ShadowData<(A, B)>;
 
 /// The shadow data of `p.0`, given the shadow data of `p`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn pair_shadow_0<A, B>(s: ShadowData<(A, B)>) -> ShadowData<A>;
 
 /// The shadow data of `p.1`, given the shadow data of `p`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn pair_shadow_1<A, B>(s: ShadowData<(A, B)>) -> ShadowData<B>;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_untracked_shadow<T>(s: ShadowData<T>)
     ensures
         #[trigger] untracked_shadow(tracked_shadow(s)) == s,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_pair_shadow_0<A, B>(a: ShadowData<A>, b: ShadowData<B>)
     ensures
         #[trigger] pair_shadow_0(pair_shadow(a, b)) == a,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_pair_shadow_1<A, B>(a: ShadowData<A>, b: ShadowData<B>)
     ensures
         #[trigger] pair_shadow_1(pair_shadow(a, b)) == b,
@@ -610,7 +574,6 @@ pub broadcast group group_shadow_data_axioms {
 }
 
 /// Wraps `x` in `Tracked`, keeping its shadow data.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 pub const fn tracked_with_shadow<T>(x: T) -> (t: Tracked<T>)
@@ -623,7 +586,6 @@ pub const fn tracked_with_shadow<T>(x: T) -> (t: Tracked<T>)
 }
 
 /// Unwraps `t`, keeping its shadow data.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 pub proof fn untracked_with_shadow<T>(tracked t: Tracked<T>) -> (tracked x: T)
@@ -635,7 +597,6 @@ pub proof fn untracked_with_shadow<T>(tracked t: Tracked<T>) -> (tracked x: T)
 }
 
 /// Builds the pair `(a, b)`, keeping the shadow data of `a` and `b`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 pub const fn pair_with_shadow<A, B>(a: A, b: B) -> (p: (A, B))
@@ -647,7 +608,6 @@ pub const fn pair_with_shadow<A, B>(a: A, b: B) -> (p: (A, B))
 }
 
 /// Gets `p.0`, keeping its shadow data.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 pub fn pair_0_with_shadow<A, B: Copy>(p: (A, B)) -> (a: A)
@@ -659,7 +619,6 @@ pub fn pair_0_with_shadow<A, B: Copy>(p: (A, B)) -> (a: A)
 }
 
 /// Gets `p.1`, keeping its shadow data.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 pub fn pair_1_with_shadow<A: Copy, B>(p: (A, B)) -> (b: B)
@@ -674,7 +633,6 @@ pub fn pair_1_with_shadow<A: Copy, B>(p: (A, B)) -> (b: B)
 // Mutable reference conversions
 ///////////////////////////////////////
 /// Combine a pointer and a tracked `&mut T` to get an executable `&mut T`
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[inline(always)]
 #[verifier::external_body]
 pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mut T>) -> (v: &mut T)
@@ -691,7 +649,6 @@ pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mu
 }
 
 /// Borrows a `&'a mut T` as a `&'a T` at the same pointer.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 pub axiom fn mut_ref_as_shr_ref<'a, T: ?Sized>(tracked mut_ref: &'a &'a mut T) -> (tracked r: &'a T)
     ensures
@@ -707,7 +664,6 @@ pub axiom fn mut_ref_as_shr_ref<'a, T: ?Sized>(tracked mut_ref: &'a &'a mut T) -
 /// so the final parts are well-formed with bytes that decode to the final value.
 // This is an axiom because the bytes live in separate ghost state from the `TypedValue<T>`,
 // so they can't be updated through a borrow of the value alone.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn mut_ref_from_parts<'a, T>(
     ptr: *mut T,
     tracked pt_untyped: &'a mut PointsToUntyped,
@@ -735,7 +691,6 @@ pub axiom fn mut_ref_from_parts<'a, T>(
 // TODO: merge with `mut_ref_from_parts` into one generic axiom over `T: ?Sized`
 // (with a generic `pt_parts_wf` and the final wf under `additional_validity_constraints`, for `str`)
 // once Verus knows that a `&mut [T]`'s final length equals its current length.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn mut_ref_from_parts_slice<'a, T>(
     ptr: *mut [T],
     tracked pt_untyped: &'a mut PointsToUntyped,
@@ -754,7 +709,6 @@ pub axiom fn mut_ref_from_parts_slice<'a, T>(
 ;
 
 /// Take a `&mut [T]` subrange of a `&mut [T]`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn tracked_mut_ref_slice_subrange<T>(
     tracked mut_ref: &mut [T],
     i: int,
@@ -775,7 +729,6 @@ pub axiom fn tracked_mut_ref_slice_subrange<T>(
 ;
 
 /// Index into a `&mut [T]`, returning a `&mut T`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub axiom fn tracked_mut_ref_slice_idx<T>(
     tracked mut_ref: &mut [T],
     i: int,
@@ -793,7 +746,6 @@ pub axiom fn tracked_mut_ref_slice_idx<T>(
 
 /// Two pointers are equal up to their tags:
 /// they have the same address, metadata, realness, and provenance apart from the tag.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn ptr_mut_eq_up_to_tag<T: ?Sized>(p: *mut T, q: *mut T) -> bool {
     &&& p.addr() == q.addr()
     &&& provenance_eq_up_to_tag(p@.provenance, q@.provenance)
@@ -805,7 +757,6 @@ pub open spec fn ptr_mut_eq_up_to_tag<T: ?Sized>(p: *mut T, q: *mut T) -> bool {
 ///
 /// This takes an `exec` reference, not a tracked one:
 /// a tracked reference may be to a made-up value that is too large for memory.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::shadow_data]
 #[verifier::external_body]
 #[inline(always)]
@@ -822,7 +773,6 @@ pub const fn ref_is_real<T: ?Sized>(r: &T)
 /// This takes a shared borrow of an `exec` mutable reference (not a tracked one),
 /// so that it is about the reference itself rather than a reborrow of it:
 /// an executable reborrow keeps only the address of the pointer.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 #[inline(always)]
 pub const fn mut_ref_is_real<T: ?Sized>(r: &&mut T)
@@ -836,7 +786,6 @@ pub const fn mut_ref_is_real<T: ?Sized>(r: &&mut T)
 /// Two `*const` pointers are equal up to their tags.
 /// Since `*mut T` and `*const T` are [semantically the same](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/index.html#pointer-model),
 /// we can define this operation in terms of the operation on `*mut T`.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::inline]
 pub open spec fn ptr_eq_up_to_tag<T: ?Sized>(p: *const T, q: *const T) -> bool {
     ptr_mut_eq_up_to_tag(p as *mut T, q as *mut T)
@@ -852,7 +801,6 @@ pub open spec fn ptr_eq_up_to_tag<T: ?Sized>(p: *const T, q: *const T) -> bool {
 ///
 /// However, the actual operation still requires a (nondeterministic) retag, so we need one function
 /// that produces both the raw pointer and the permission and ties the fresh pointer values together.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub const fn cast_mut_ref_to_ptr<T>(mut_ref: &mut T) -> ((ptr, perm): (*mut T, Tracked<&mut T>))
     ensures
@@ -867,7 +815,6 @@ pub const fn cast_mut_ref_to_ptr<T>(mut_ref: &mut T) -> ((ptr, perm): (*mut T, T
 
 /// Convert a mutable reference to a slice into a raw pointer and
 /// an accompanying tracked mutable reference at that pointer.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub const fn cast_mut_ref_slice_to_ptr<T>(mut_ref: &mut [T]) -> ((ptr, perm): (
     *mut [T],
@@ -885,7 +832,6 @@ pub const fn cast_mut_ref_slice_to_ptr<T>(mut_ref: &mut [T]) -> ((ptr, perm): (
 
 /// Convert a mutable reference to a `str` into a raw pointer and
 /// an accompanying tracked mutable reference at that pointer.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[verifier::external_body]
 pub const fn cast_mut_ref_str_to_ptr(mut_ref: &mut str) -> ((ptr, perm): (
     *mut str,

@@ -29,7 +29,6 @@ pub use lib::*;
 
 verus! {
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 #[derive(Eq, PartialEq)]
 pub struct Loc(int);
 

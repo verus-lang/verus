@@ -120,46 +120,32 @@ pub trait ExFreeze: PointeeSized {
 pub trait ExHasher {
     type ExternalTraitSpecificationFor: core::hash::Hasher;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn finish(&self) -> u64;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write(&mut self, bytes: &[u8]);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_u8(&mut self, i: u8);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_u16(&mut self, i: u16);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_u32(&mut self, i: u32);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_u64(&mut self, i: u64);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_u128(&mut self, i: u128);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_usize(&mut self, i: usize);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_i8(&mut self, i: i8);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_i16(&mut self, i: i16);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_i32(&mut self, i: i32);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_i64(&mut self, i: i64);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_i128(&mut self, i: i128);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn write_isize(&mut self, i: isize);
 }
 
@@ -171,10 +157,8 @@ pub trait ExHasher {
 pub trait ExHash: PointeeSized {
     type ExternalTraitSpecificationFor: core::hash::Hash;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H);
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn hash_slice<H: core::hash::Hasher>(data: &[Self], state: &mut H) where Self: Sized;
 }
 
@@ -225,7 +209,6 @@ pub trait ExMetaSized {
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `swap`'s body calls `intrinsics::typed_swap_nonoverlapping`, which has no spec.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
     ensures
         *final(a) == *old(b),

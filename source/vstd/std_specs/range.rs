@@ -20,7 +20,6 @@ pub struct ExRange<Idx>(Range<Idx>);
 #[verifier::reject_recursive_types_in_ground_variants(Idx)]
 pub struct ExRangeInclusive<Idx>(RangeInclusive<Idx>);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub struct RangeInclusiveView<Idx> {
     pub start: Idx,
     pub end: Idx,
@@ -28,19 +27,16 @@ pub struct RangeInclusiveView<Idx> {
     pub exhausted: bool,
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_range_inclusive_is_empty<Idx>(r: &RangeInclusive<Idx>) -> bool {
     r@.exhausted || spec_range_inclusive_out_of_order(r)
 }
 
 /// Uninterpreted because `RangeBounds` methods have no
 /// `PartialOrd` bound. Defined by [`axiom_range_inclusive_out_of_order`].
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_range_inclusive_out_of_order<Idx>(r: &RangeInclusive<Idx>) -> bool;
 
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // vstd's view of a `RangeInclusive` is uninterpreted, so it isn't connected to rustlib's fields.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_range_inclusive_out_of_order<Idx: PartialOrd<Idx>>(
     r: &RangeInclusive<Idx>,
 )
@@ -50,28 +46,23 @@ pub broadcast axiom fn axiom_range_inclusive_out_of_order<Idx: PartialOrd<Idx>>(
 ;
 
 // Results std leaves unspecified for empty ranges.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_range_inclusive_unspecified_contains<Idx, U: ?Sized>(
     r: &RangeInclusive<Idx>,
     item: &U,
 ) -> bool;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_range_inclusive_unspecified_bounds<T>(r: &RangeInclusive<T>) -> (
     Bound<&T>,
     Bound<&T>,
 );
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_range_inclusive_unspecified_ref_bounds<'a, T>(
     r: &RangeInclusive<&'a T>,
 ) -> (Bound<&'a T>, Bound<&'a T>);
 
 pub trait ContainsSpec<Idx, U> where Idx: PartialOrd<U>, U: ?Sized + PartialOrd<Idx> {
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn obeys_contains() -> bool;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn contains_spec(&self, i: &U) -> bool;
 }
 
@@ -96,7 +87,6 @@ impl<Idx, U> ContainsSpec<Idx, U> for RangeInclusive<Idx> where
 // Built under `verus_verify_core` too, since rustlib can't prove this yet:
 // `contains_spec` leaves empty ranges to the uninterpreted `spec_range_inclusive_unspecified_contains`,
 // and `RangeInclusive::contains` calls `RangeBounds::contains`, which has no spec.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub broadcast axiom fn axiom_range_inclusive_empty_contains<Idx: Ord>(
     r: &RangeInclusive<Idx>,
     item: &Idx,
@@ -124,17 +114,14 @@ impl<Idx, U> ContainsSpec<Idx, U> for Range<Idx> where
 impl<Idx> View for RangeInclusive<Idx> {
     type V = RangeInclusiveView<Idx>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     uninterp spec fn view(&self) -> Self::V;
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn spec_range_next<A>(a: Range<A>) -> (Range<A>, Option<A>);
 
 /// Whether `A`'s executable stepping, comparison, and cloning obey the model
 /// used by range iterators. The axioms below establish this for primitive
 /// integers only; implementing `StepSpecImpl` alone does not establish it.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub uninterp spec fn obeys_range_step_spec<A>() -> bool;
 
 /// Range::contains method is valid and safe to use only when cmp operations are implemented to satisfy
@@ -143,7 +130,6 @@ pub uninterp spec fn obeys_range_step_spec<A>() -> bool;
 /// If using Range::contains with types that do not satisfy obeys_partial_cmp_spec, no spec is provided.
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // `contains` calls `RangeBounds::contains`, which has no spec.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<Idx: PartialOrd<Idx>, U>[ Range::<Idx>::contains ](
     r: &Range<Idx>,
     i: &U,
@@ -156,7 +142,6 @@ pub assume_specification<Idx: PartialOrd<Idx>, U>[ Range::<Idx>::contains ](
 // since rustlib can't verify them yet:
 // vstd's view of a `RangeInclusive` is uninterpreted, so it isn't connected to rustlib's fields,
 // and `contains` calls `RangeBounds::contains`, which has no spec.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<Idx: PartialOrd<Idx>, U>[ RangeInclusive::<Idx>::contains ](
     r: &RangeInclusive<Idx>,
     i: &U,
@@ -166,7 +151,6 @@ pub assume_specification<Idx: PartialOrd<Idx>, U>[ RangeInclusive::<Idx>::contai
             == r.contains_spec(i),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<Idx: PartialOrd<Idx>>[ RangeInclusive::<Idx>::is_empty ](
     r: &RangeInclusive<Idx>,
 ) -> (res: bool) where Idx: PartialOrd<Idx>
@@ -175,7 +159,6 @@ pub assume_specification<Idx: PartialOrd<Idx>>[ RangeInclusive::<Idx>::is_empty 
             == spec_range_inclusive_is_empty(r),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<Idx>[ RangeInclusive::<Idx>::new ](start: Idx, end: Idx) -> (ret:
     core::ops::RangeInclusive<Idx>)
     ensures
@@ -258,7 +241,6 @@ impl<A: core::iter::Step> super::iter::IteratorSpecImpl for RangeInclusive<A> {
 
 // Built under `verus_verify_core` too,
 // since rustlib doesn't verify this yet.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<A: core::iter::Step>[ <Range<A> as Iterator>::next ](
     range: &mut Range<A>,
 ) -> (r: Option<A>)
@@ -289,7 +271,6 @@ pub struct ExRangeTo<Idx>(RangeTo<Idx>);
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeToInclusive<Idx>(RangeToInclusive<Idx>);
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn bound_as_ref<T>(b: &Bound<T>) -> Bound<&T> {
     match b {
         Bound::Included(start) => Bound::Included(start),
@@ -303,7 +284,6 @@ pub open spec fn bound_as_ref<T>(b: &Bound<T>) -> Bound<&T> {
 // `ExRangeBounds` ensures below.
 // Built under `verus_verify_core` too,
 // since rustlib doesn't verify these yet.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::start_bound ](
     range: &'s Range<T>,
 ) -> (result: Bound<&'s T>)
@@ -311,7 +291,6 @@ pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::start_bound ](
         result == Bound::Included(&range.start),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::end_bound ](
     range: &'s Range<T>,
 ) -> (result: Bound<&'s T>)
@@ -319,7 +298,6 @@ pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::end_bound ](
         result == Bound::Excluded(&range.end),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::start_bound ](
     range: &'s RangeFull,
 ) -> (result: Bound<&'s T>)
@@ -327,7 +305,6 @@ pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::start_bo
         result == Bound::Unbounded,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::end_bound ](
     range: &'s RangeFull,
 ) -> (result: Bound<&'s T>)
@@ -335,7 +312,6 @@ pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::end_boun
         result == Bound::Unbounded,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeFrom<T>,
 ) -> (result: Bound<&'s T>)
@@ -343,7 +319,6 @@ pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::start_bound ]
         result == Bound::Included(&range.start),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeFrom<T>,
 ) -> (result: Bound<&'s T>)
@@ -351,7 +326,6 @@ pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::end_bound ](
         result == Bound::Unbounded,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeTo<T>,
 ) -> (result: Bound<&'s T>)
@@ -359,7 +333,6 @@ pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::start_bound ](
         result == Bound::Unbounded,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeTo<T>,
 ) -> (result: Bound<&'s T>)
@@ -368,7 +341,6 @@ pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::end_bound ](
 ;
 
 // Shared by `start_bound()`/`end_bound()` and their `RangeBoundsSpec` models.
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_range_inclusive_start_bound<T>(r: &RangeInclusive<T>) -> Bound<&T> {
     if spec_range_inclusive_is_empty(r) {
         spec_range_inclusive_unspecified_bounds(r).0
@@ -377,7 +349,6 @@ pub open spec fn spec_range_inclusive_start_bound<T>(r: &RangeInclusive<T>) -> B
     }
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub open spec fn spec_range_inclusive_end_bound<T>(r: &RangeInclusive<T>) -> Bound<&T> {
     if spec_range_inclusive_is_empty(r) {
         spec_range_inclusive_unspecified_bounds(r).1
@@ -386,7 +357,6 @@ pub open spec fn spec_range_inclusive_end_bound<T>(r: &RangeInclusive<T>) -> Bou
     }
 }
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -394,7 +364,6 @@ pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::start_bo
         result == spec_range_inclusive_start_bound(range),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -402,7 +371,6 @@ pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::end_boun
         result == spec_range_inclusive_end_bound(range),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeToInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -410,7 +378,6 @@ pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::start_
         result == Bound::Unbounded,
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeToInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -418,7 +385,6 @@ pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::end_bo
         result == Bound::Included(&range.end),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::start_bound ](
     range: &'s (Bound<T>, Bound<T>),
 ) -> (result: Bound<&'s T>)
@@ -426,7 +392,6 @@ pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::start
         result == bound_as_ref(&range.0),
 ;
 
-#[cfg_attr(verus_verify_core, verus::trusted)]
 pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::end_bound ](
     range: &'s (Bound<T>, Bound<T>),
 ) -> (result: Bound<&'s T>)
@@ -449,19 +414,15 @@ pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::end_b
 pub trait ExRangeBounds<T: ?Sized> {
     type ExternalTraitSpecificationFor: RangeBounds<T>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn spec_start_bound(&self) -> Bound<&T>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     spec fn spec_end_bound(&self) -> Bound<&T>;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn start_bound(&self) -> (r: Bound<&T>)
         ensures
             r == self.spec_start_bound(),
     ;
 
-    #[cfg_attr(verus_verify_core, verus::trusted)]
     fn end_bound(&self) -> (r: Bound<&T>)
         ensures
             r == self.spec_end_bound(),
@@ -635,7 +596,6 @@ pub open spec fn slice_range_valid<R: RangeBoundsSpec<usize>>(range: &R, len: na
 }
 
 } // verus!
-#[cfg_attr(verus_verify_core, verus::trusted)]
 macro_rules! step_specs {
     ($t: ty, $axiom: ident, $step_axiom: ident) => {
         verus! {
@@ -675,7 +635,6 @@ macro_rules! step_specs {
                 }
             }
         }
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         pub broadcast proof fn $step_axiom()
             ensures
                 #[trigger] obeys_range_step_spec::<$t>(),
@@ -685,7 +644,6 @@ macro_rules! step_specs {
 
         // TODO: we might be able to make this generic over A: StepSpec
         // once we settle on a way to connect std traits like Step with spec traits like StepSpec.
-        #[cfg_attr(verus_verify_core, verus::trusted)]
         pub broadcast proof fn $axiom(range: Range<$t>)
             ensures
                 StepSpec::spec_is_lt(range.start, range.end) ==>
