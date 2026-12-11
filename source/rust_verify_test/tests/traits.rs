@@ -1361,6 +1361,78 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_termination_closure_copy verus_code! {
+        use vstd::prelude::*;
+        fn require_copy<T: Copy>(t: T) {
+        }
+        fn require_clone<T: Clone>(t: T) {
+        }
+        fn g() {
+            let y: u64 = 0;
+            let x = move || y;
+            require_copy(x);
+            require_clone(x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_termination_closure_clone_fail verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn f();
+        }
+
+        struct S<A>(A);
+        impl<A: T + Clone> Clone for S<A> {
+            fn clone(&self) -> Self {
+                S(self.0.clone())
+            }
+        }
+
+        fn require_clone<A: Clone>(a: A) {}
+
+        impl T for u8 {
+            fn f() {
+                let s = S(0u8);
+                let c = move || { let t = s; };
+                require_clone(c);
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition, which may result in nontermination")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_closure_clone_spec_fail verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn f();
+        }
+
+        struct S<A>(A);
+        impl<A: T + Clone> Clone for S<A> {
+            fn clone(&self) -> Self {
+                S(self.0.clone())
+            }
+        }
+
+        #[verifier::prophetic]
+        spec fn clone_ens<A: Clone>(a: A) -> bool {
+            forall|r: A| call_ensures(A::clone, (&a,), r) ==> true
+        }
+
+        impl T for u8 {
+            fn f() {
+                let s = S(0u8);
+                let c = move || { let t = s; };
+                // The closure's Clone is only referenced from spec code
+                assert(clone_ens(c));
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition, which may result in nontermination")
+}
+
+test_verify_one_file! {
     #[test] test_termination_assoc_bounds_fail_1 verus_code! {
         trait Z { }
         trait T { type X: Z; }

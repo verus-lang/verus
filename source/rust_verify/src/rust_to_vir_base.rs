@@ -558,9 +558,17 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                 // tuple: Clone and closure: Clone are special cases
                                 // because they require handling (unlike the do-nothings above) but
                                 // they are not user defined like tuple: PartialEq or tuple: Hash.
-                                // TODO: closure: Clone
-                                match trait_args.into_type_list(tcx)[0].kind() {
-                                    TyKind::Tuple(ts) => {
+                                let kind = trait_args.into_type_list(tcx)[0].kind();
+                                match kind {
+                                    TyKind::Tuple(_) | TyKind::Closure(..) => {
+                                        let ts = match kind {
+                                            TyKind::Tuple(ts) => ts,
+                                            TyKind::Closure(_, args) => {
+                                                args.as_closure().upvar_tys()
+                                            }
+                                            _ => unreachable!(),
+                                        };
+
                                         // Turn (t1, ..., tn): Clone
                                         // into t1: Clone, ..., tn: Clone
                                         for ty in ts.iter() {
