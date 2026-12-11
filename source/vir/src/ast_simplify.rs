@@ -635,6 +635,13 @@ fn simplify_one_expr(
                     // last arm is unconditional
                     if_expr = Some(body);
                 }
+                if let Some(pre_check) = &arm.x.pre_check {
+                    // { pre_check; if pattern && guard then body else prev }
+                    let e = if_expr.take().unwrap();
+                    let stmt = Spanned::new(pre_check.span.clone(), StmtX::Expr(pre_check.clone()));
+                    let block = ExprX::Block(Arc::new(vec![stmt]), Some(e.clone()));
+                    if_expr = Some(SpannedTyped::new(&e.span, &e.typ, block));
+                }
             }
             if let Some(if_expr) = if_expr {
                 let if_expr = if temp_decl.len() != 0 {

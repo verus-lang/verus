@@ -3422,7 +3422,7 @@ test_verify_one_file_with_options! {
                     consume(t);
                 }
                 Foo::Bar(t) => {
-                    // the resolution lands in a "MatchIntermediate" block and is forwarded here
+                    // the resolution lands in a "MatchIntermediate" position (this arm's pre_check)
                     assert(has_resolved({b}));
                 }
             }
@@ -4372,8 +4372,7 @@ test_verify_one_file_with_options! {
 
             *refs2.0 = 30;
 
-            // This fails due to incompleteness
-            assert(x == 0); // FAILS
+            assert(x == 0);
             assert(y == 0);
             assert(w == 0);
             assert(z == 0);
@@ -4383,7 +4382,7 @@ test_verify_one_file_with_options! {
             // The point of the test is to make sure this fails:
             assert(false); // FAILS
         }
-    } => Err(err) => assert_fails(err, 2)
+    } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file_with_options! {
