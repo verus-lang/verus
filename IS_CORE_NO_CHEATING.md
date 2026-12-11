@@ -280,7 +280,7 @@ To check:
 
 ### Alternative: mark vstd's unchecked items trusted (tried, not chosen)
 
-Implemented in verus d859b2c07 and rustlib 930458d4, to be reverted;
+Implemented in verus d859b2c07 and rustlib 930458d4, then reverted;
 rejected for the ~400 markers and the closure machinery, for little gain over the hash.
 
 Drop the special treatment of the embedded modules
@@ -355,7 +355,7 @@ Costs and open points:
   rustlib marks the core traits the closure reaches `#[verus::trusted]` (`Iterator`, `From`, `Fn`, ops traits, ...),
   the types their signatures mention `#[verus::trusted]` (fields only, not impls),
   and the functions the closure reaches directly `trusted(spec)` (`mem::swap`, `mem::forget`, slice `len`, ...).
-  Remaining gaps, documented in the guide (`tcb.md`):
+  Remaining gaps:
   - untrusted spec impls supply functions that trusted axioms constrain
     (e.g. an axiom about `Iterator::next`, with each iterator's impl untrusted);
   - exec bodies under a trusted spec rely on rustlib's exec check.
@@ -376,13 +376,14 @@ Two pairs, each a Verus PR with a rustlib PR that lands with it, then the rest:
 |---|---|---|
 | vstd cfg-outs | Verus | cfg out, under `verus_verify_core`, vstd's specs for core items (all but the spec-extension traits and their axioms). Only affects `--is-core` builds. |
 | sync specs | rustlib | with the cfg-outs: rustlib's own specs for the core items rustlib or vstd needs, equivalent to vstd's. |
-| no-cheating (7c) | Verus | allow `--is-core` with `--no-cheating`; trust only the two top-level module declarations, pinned by path or hash and by `cfg`; the diagnostic-item rule; document what's trusted, including the local items below. |
+| no-cheating (7c) | Verus | allow `--is-core` with `--no-cheating`; trust only the two top-level module declarations, pinned by path or hash and by `cfg`; the diagnostic-item rule. |
 | built-in specs | rustlib | with 7c: `trusted(spec)` on pointer comparison and on whatever the audit finds. |
 | exec check | rustlib | the CI check above |
 | snapshot | Verus | `tcb-extraction`, extended for macros (below) |
 | public specs | rustlib | follow-up, not specific to `--is-core`: `trusted(spec)` on every `pub fn` |
 
-7c documents that `--no-cheating` with `--is-core` trusts rustc's semantics,
+The guide doesn't cover `--is-core`.
+With 7c, `--no-cheating` with `--is-core` trusts rustc's semantics,
 Verus's models of upstream items with built-in meaning,
 the embedded vstd and `verus_builtin`,
 the local items their trusted items reference,
