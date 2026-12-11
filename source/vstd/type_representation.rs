@@ -15,6 +15,7 @@ use super::endian::*;
 use super::layout::*;
 use super::math::*;
 use super::prelude::*;
+pub use super::raw_ptr::AbstractByte;
 use super::raw_ptr::{Provenance, PtrData, shared_ref_ptr};
 use super::seq::*;
 use crate::vstd::group_vstd_default;
@@ -22,73 +23,8 @@ use core::marker::MetaSized;
 
 verus! {
 
-// https://github.com/minirust/minirust/blob/master/spec/mem/interface.md#abstract-bytes
 // https://github.com/minirust/minirust/blob/master/spec/lang/representation.md
 broadcast use {group_layout_axioms, super::seq::group_seq_axioms};
-
-/// The Rust memory model treats memory as a sequence of abstract bytes. Each byte is uninitialized or initialized.
-/// An initialized byte may optionally have a provenance.
-pub enum AbstractByte {
-    Uninit,
-    Init(u8, Option<Provenance>),
-}
-
-impl AbstractByte {
-    /// Returns true if all `AbstractByte`s in this sequence are `Init`.
-    pub open spec fn all_init(bytes: Seq<Self>) -> bool {
-        bytes.all(
-            |b|
-                match b {
-                    AbstractByte::Init(_, _) => true,
-                    _ => false,
-                },
-        )
-    }
-
-    /// Returns the Provenance shared by all of the (initialized) bytes in the sequence.
-    /// If some bytes are uninitialized, or if some bytes do not share the same provenance (including having no provenance),
-    /// then `Provenance::None` is returned.
-    pub open spec fn shared_provenance(bytes: Seq<Self>) -> Provenance
-        decreases bytes.len(),
-    {
-        if bytes.len() == 0 {
-            Provenance::None
-        } else if bytes.len() == 1 {
-            bytes.last().provenance_or_null()
-        } else {
-            let last_p = bytes.last().provenance_or_null();
-            if Self::shared_provenance(bytes.drop_last()) == last_p {
-                last_p
-            } else {
-                Provenance::None
-            }
-        }
-    }
-
-    /// The byte value associated with this `AbstractByte`.
-    pub open spec fn byte(self) -> u8
-        recommends
-            self is Init,
-    {
-        self->0
-    }
-
-    /// The optional `Provenance` associated with this `AbstractByte`.
-    pub open spec fn provenance(self) -> Option<Provenance> {
-        match self {
-            AbstractByte::Init(_, p) => p,
-            _ => None,
-        }
-    }
-
-    /// The `Provenance` associated with this `AbstractByte`, if there is one, otherwise `Provenance::None`.
-    pub open spec fn provenance_or_null(self) -> Provenance {
-        match self.provenance() {
-            Some(p) => p,
-            _ => Provenance::None,
-        }
-    }
-}
 
 /// This trait is used to specify how values of a given type are encoded and decoded into a sequence of `AbstractByte`s.
 /// The operations `encode` and `decode` are specified as relations because values may be associated with

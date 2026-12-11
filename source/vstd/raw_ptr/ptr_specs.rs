@@ -4,7 +4,6 @@ use super::super::layout::*;
 use super::super::prelude::*;
 use super::abstract_bytes::*;
 use super::points_to_model::*;
-use super::points_to_ops::*;
 use super::points_to_structs::*;
 use super::ptr_model::*;
 
