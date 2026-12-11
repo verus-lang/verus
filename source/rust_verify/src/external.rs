@@ -148,6 +148,7 @@ pub(crate) fn get_crate_items<'tcx>(ctxt: &ContextX<'tcx>) -> Result<CrateItems,
     let mut visitor = VisitMod {
         items: vec![],
         ctxt: ctxt,
+        in_item_macro_call: None,
         state: default_state,
         module_path: Some(root_module_path),
         errors: vec![],
@@ -192,6 +193,9 @@ struct InsideImpl {
 struct VisitMod<'a, 'tcx> {
     items: Vec<CrateItem>,
     ctxt: &'a ContextX<'tcx>,
+    /// If we're visiting items produced by a macro call that appeared in item position
+    /// inside verus!, the span of the call (see item_macro_call_markers in builtin_macros)
+    in_item_macro_call: Option<Span>,
     errors: Vec<VirErr>,
 
     state: VerifState,
@@ -202,6 +206,41 @@ struct VisitMod<'a, 'tcx> {
 impl<'a, 'tcx> rustc_hir::intravisit::Visitor<'tcx> for VisitMod<'a, 'tcx> {
     // Configure the visitor for nested visits
     type NestedFilter = rustc_middle::hir::nested_filter::All;
+
+    fn visit_mod(
+        &mut self,
+        module: &'tcx rustc_hir::Mod<'tcx>,
+        _span: Span,
+        _id: rustc_span::def_id::LocalModId,
+    ) {
+        // verus! surrounds each macro call in item position with begin and end markers,
+        // so the items produced by the call are the items between the markers.
+        // The contents of any module produced by the call are also produced by the call,
+        // so they inherit in_item_macro_call from the enclosing module.
+        let saved = self.in_item_macro_call;
+        let mut calls: Vec<Span> = Vec::new();
+        for &item_id in module.item_ids {
+            let item = self.ctxt.tcx.hir_item(item_id);
+            let (begin, end) = match item.kind {
+                ItemKind::Const(..) => {
+                    match self.ctxt.get_external_attrs(self.ctxt.tcx.hir_attrs(item.hir_id())) {
+                        Ok(eattrs) => (eattrs.item_macro_call_begin, eattrs.item_macro_call_end),
+                        Err(_) => (false, false),
+                    }
+                }
+                _ => (false, false),
+            };
+            if end {
+                calls.pop();
+            }
+            self.in_item_macro_call = calls.last().copied().or(saved);
+            self.visit_nested_item(item_id);
+            if begin {
+                calls.push(item.span);
+            }
+        }
+        self.in_item_macro_call = saved;
+    }
 
     fn visit_item(&mut self, item: &'tcx Item<'tcx>) {
         self.visit_general(GeneralItem::Item(item), item.hir_id(), item.span);
@@ -294,6 +333,38 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
             }
             VerifState::External => VerifState::External,
         };
+
+        // verus! cannot see the output of macro calls in item position,
+        // so any item they produce lacks the verus_macro attribute.
+        // Error rather than silently ignore such items.
+        if state_for_this_item == VerifState::Default {
+            if let GeneralItem::Item(item) = general_item {
+                // Items that contain no code (and that verus! itself leaves unmarked),
+                // or that are containers whose contents are visited separately
+                let harmless = matches!(
+                    item.kind,
+                    ItemKind::Macro(..)
+                        | ItemKind::Use(..)
+                        | ItemKind::ExternCrate(..)
+                        | ItemKind::TyAlias(..)
+                        | ItemKind::Mod(..)
+                        | ItemKind::ForeignMod { .. }
+                );
+                if !harmless {
+                    if let Some(call_site) = self.in_item_macro_call {
+                        self.errors.push(
+                            crate::util::err_span_bare(
+                                span,
+                                "this item is produced by a macro call inside `verus!`, but Verus would not verify it",
+                            )
+                            .secondary_label(&crate::spans::err_air_span(call_site), "macro call here")
+                            .help("move the macro call outside of `verus!` to make it explicitly unverified, wrap the macro's output in `verus! { ... }`, or place the call inside a module declared in `verus!`"),
+                        );
+                        return;
+                    }
+                }
+            }
+        }
 
         if matches!(general_item, GeneralItem::ImplItem(_)) && self.in_impl.is_none() {
             self.errors.push(vir::messages::internal_error(
