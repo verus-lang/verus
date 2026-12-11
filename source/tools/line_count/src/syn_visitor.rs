@@ -208,32 +208,115 @@ impl<'f> Visitor<'f> {
                     LineContent::FunctionSpec,
                 );
             }
+            if let Some(recommends) = &sig.spec.recommends {
+                self.mark(
+                    recommends,
+                    self.mode_or_trusted(CodeKind::Spec),
+                    LineContent::FunctionSpec,
+                );
+            }
+            if let Some(default_ensures) = &sig.spec.default_ensures {
+                self.mark(
+                    default_ensures,
+                    self.mode_or_trusted(CodeKind::Spec),
+                    LineContent::FunctionSpec,
+                );
+            }
+            if let Some(returns) = &sig.spec.returns {
+                self.mark(returns, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+            }
+            // `opens_invariants ..`
+            if let Some(invariants) = &sig.spec.invariants {
+                self.mark(
+                    invariants,
+                    self.mode_or_trusted(CodeKind::Spec),
+                    LineContent::FunctionSpec,
+                );
+            }
+            // `no_unwind ..`
+            if let Some(unwind) = &sig.spec.unwind {
+                self.mark(unwind, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+            }
+            // `atomically (au) { ... requires ... ensures ... }`: the specification of
+            // an atomic update, i.e. part of the function's contract
+            if let Some(atomic_spec) = &sig.spec.atomic_spec {
+                self.mark(
+                    atomic_spec,
+                    self.mode_or_trusted(CodeKind::Spec),
+                    LineContent::FunctionSpec,
+                );
+            }
         }
-        for p in &sig.inputs {
-            match &p.kind {
-                verus_syn::FnArgKind::Receiver(_) => (),
-                verus_syn::FnArgKind::Typed(pt) => {
-                    if let verus_syn::Type::Path(path) = &*pt.ty {
-                        if let Some(wrapper_code_kind) = (path.path.segments.len() == 1)
-                            .then(|| path.path.segments[0].ident.to_string())
-                            .and_then(|c| match c.as_str() {
-                                "Ghost" => {
-                                    if self.in_body == Some(CodeKind::Spec) {
-                                        Some(self.mode_or_trusted(CodeKind::Spec))
-                                    } else {
-                                        Some(self.mode_or_trusted(CodeKind::Proof))
-                                    }
-                                }
-                                "Tracked" => Some(self.mode_or_trusted(CodeKind::Proof)),
-                                _ => None,
-                            })
-                        {
-                            self.mark_additional_kind(&pt, wrapper_code_kind);
-                        }
-                    }
+        // In a spec function everything is spec, so `Ghost`/`Tracked` add nothing
+        if content_code_kind != CodeKind::Spec {
+            for p in &sig.inputs {
+                match &p.kind {
+                    verus_syn::FnArgKind::Receiver(_) => (),
+                    verus_syn::FnArgKind::Typed(pt) => self.mark_ghost_types(&pt.ty),
                 }
             }
         }
+        // Only exec functions mix ghost and non-ghost return values
+        if content_code_kind == CodeKind::Exec {
+            if let verus_syn::ReturnType::Type(_, _, _, ty) = &sig.output {
+                self.mark_ghost_types(ty);
+            }
+        }
+    }
+
+    /// If `name` is `Ghost` or `Tracked`, the kind of the wrapped value
+    /// (inside a spec function, everything is spec)
+    fn ghost_wrapper_kind(&self, name: &str) -> Option<CodeKind> {
+        match name {
+            "Ghost" | "Tracked" if self.in_body == Some(CodeKind::Spec) => {
+                Some(self.mode_or_trusted(CodeKind::Spec))
+            }
+            "Ghost" | "Tracked" => Some(self.mode_or_trusted(CodeKind::Proof)),
+            _ => None,
+        }
+    }
+
+    fn single_segment(path: &verus_syn::Path) -> Option<String> {
+        (path.segments.len() == 1).then(|| path.segments[0].ident.to_string())
+    }
+
+    /// Mark every `Ghost<..>` / `Tracked<..>` occurring in a parameter or return type,
+    /// including inside tuples and references, e.g. `(Vec<u64>, Tracked<&mut Perm>)`
+    fn mark_ghost_types(&mut self, ty: &verus_syn::Type) {
+        match ty {
+            verus_syn::Type::Path(path) => {
+                if let Some(kind) =
+                    Self::single_segment(&path.path).and_then(|c| self.ghost_wrapper_kind(&c))
+                {
+                    self.mark_additional_kind(ty, kind);
+                }
+            }
+            verus_syn::Type::Tuple(t) => {
+                for elem in &t.elems {
+                    self.mark_ghost_types(elem);
+                }
+            }
+            verus_syn::Type::Reference(r) => self.mark_ghost_types(&r.elem),
+            verus_syn::Type::Paren(p) => self.mark_ghost_types(&p.elem),
+            _ => (),
+        }
+    }
+
+    /// Macros that open an invariant or atomic update, e.g.
+    /// `open_atomic_invariant!(&inv => x => { body })`. Their body is ordinary
+    /// (exec or proof) code that must be visited; the opening itself is ghost.
+    fn is_invariant_opening_macro(name: &str) -> bool {
+        matches!(
+            name,
+            "open_atomic_invariant"
+                | "open_local_invariant"
+                | "open_atomic_invariant_in_proof"
+                | "open_local_invariant_in_proof"
+                | "open_atomic_update"
+                | "open_atomic_update_in_proof"
+                | "try_open_atomic_update"
+                | "try_open_atomic_update_in_proof"
+        )
     }
 }
 
@@ -331,19 +414,8 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
         }
         // Ghost / Tracked ?
         if let verus_syn::Expr::Path(path) = &*i.func {
-            if let Some(wrapper_code_kind) = (path.path.segments.len() == 1)
-                .then(|| path.path.segments[0].ident.to_string())
-                .and_then(|c| match c.as_str() {
-                    "Ghost" => {
-                        if self.in_body == Some(CodeKind::Spec) {
-                            Some(self.mode_or_trusted(CodeKind::Spec))
-                        } else {
-                            Some(self.mode_or_trusted(CodeKind::Proof))
-                        }
-                    }
-                    "Tracked" => Some(self.mode_or_trusted(CodeKind::Proof)),
-                    _ => None,
-                })
+            if let Some(wrapper_code_kind) =
+                Self::single_segment(&path.path).and_then(|c| self.ghost_wrapper_kind(&c))
             {
                 self.mark_with_additional_kind(
                     i,
@@ -357,8 +429,57 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
     }
 
     fn visit_expr_closure(&mut self, i: &'ast verus_syn::ExprClosure) {
-        // TODO
-        verus_syn::visit::visit_expr_closure(self, i);
+        // A closure's `requires` / `ensures` are its contract, classified like a
+        // function's. They are marked here and not visited, so that `visit_expr`
+        // does not re-mark them with the mode of the enclosing body.
+        if let Some(requires) = &i.requires {
+            self.mark(requires, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+        }
+        if let Some(ensures) = &i.ensures {
+            self.mark(ensures, self.mode_or_trusted(CodeKind::Spec), LineContent::FunctionSpec);
+        }
+        // As for function signatures, `Ghost`/`Tracked` parameter and return types
+        // add a ghost kind to their lines (nothing to add inside spec code)
+        if self.in_body.is_some_and(|k| k != CodeKind::Spec) {
+            for arg in &i.inputs {
+                if let verus_syn::Pat::Type(pt) = &arg.pat {
+                    self.mark_ghost_types(&pt.ty);
+                }
+            }
+            if let verus_syn::ReturnType::Type(_, _, _, ty) = &i.output {
+                self.mark_ghost_types(ty);
+            }
+        }
+        for it in &i.attrs {
+            self.visit_attribute(it);
+        }
+        for arg in &i.inputs {
+            self.visit_closure_arg(arg);
+        }
+        self.visit_return_type(&i.output);
+        for it in &i.inner_attrs {
+            self.visit_attribute(it);
+        }
+        self.visit_expr(&i.body);
+    }
+
+    fn visit_atomically_block(&mut self, i: &'ast verus_syn::AtomicallyBlock) {
+        // `f(..) atomically |update| { .. }` (optionally `atomically loop`, with
+        // invariants) is erased entirely: the block is ghost code, so it is proof,
+        // and its invariants are proof directives as for ordinary loops.
+        self.mark(i, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofBlock);
+        if let Some(it) = &i.invariant_except_breaks {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        if let Some(it) = &i.invariants {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        if let Some(it) = &i.ensures {
+            self.mark(it, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofDirective);
+        }
+        self.in_proof_directive += 1;
+        self.visit_block(&i.body);
+        self.in_proof_directive -= 1;
     }
 
     fn visit_expr_loop(&mut self, i: &'ast verus_syn::ExprLoop) {
@@ -580,19 +701,8 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
 
     fn visit_field(&mut self, i: &'ast verus_syn::Field) {
         if let verus_syn::Type::Path(path) = &i.ty {
-            if let Some(wrapper_code_kind) = (path.path.segments.len() == 1)
-                .then(|| path.path.segments[0].ident.to_string())
-                .and_then(|c| match c.as_str() {
-                    "Ghost" => {
-                        if self.in_body == Some(CodeKind::Spec) {
-                            Some(self.mode_or_trusted(CodeKind::Spec))
-                        } else {
-                            Some(self.mode_or_trusted(CodeKind::Proof))
-                        }
-                    }
-                    "Tracked" => Some(self.mode_or_trusted(CodeKind::Proof)),
-                    _ => None,
-                })
+            if let Some(wrapper_code_kind) =
+                Self::single_segment(&path.path).and_then(|c| self.ghost_wrapper_kind(&c))
             {
                 self.mark(i, wrapper_code_kind, LineContent::GhostTracked(wrapper_code_kind));
                 return;
@@ -799,6 +909,78 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
             || outer_last_segment == Some("proof_with".into())
         {
             self.mark(i, self.mode_or_trusted(CodeKind::Proof), LineContent::ProofBlock);
+        } else if outer_last_segment.as_deref().is_some_and(Self::is_invariant_opening_macro) {
+            // The body is the last brace-delimited group; visit it like any other block.
+            // Everything before it (the invariant/atomic update and the binder) is ghost.
+            let body = i.tokens.clone().into_iter().filter_map(|tok| match tok {
+                proc_macro2::TokenTree::Group(g)
+                    if g.delimiter() == proc_macro2::Delimiter::Brace =>
+                {
+                    Some(g)
+                }
+                _ => None,
+            });
+            if let Some(body) = body.last() {
+                let body_start = body.span().start();
+                let block: Option<verus_syn::Block> =
+                    verus_syn::parse2(proc_macro2::TokenTree::Group(body).into()).ok();
+                // Does the head (`open_..!(inv => x => {`) share a line with other code,
+                // e.g. `let r = open_..!(..)` or a body on the same line?
+                let head_shares_line = {
+                    let path_start = i.path.span().start();
+                    let before_path: String = path_start
+                        .line
+                        .checked_sub(1)
+                        .and_then(|l| self.file_stats.lines.get(l))
+                        .map(|l| l.text.chars().take(path_start.column).collect())
+                        .unwrap_or_default();
+                    let body_on_head_line = block
+                        .as_ref()
+                        .and_then(|b| b.stmts.first())
+                        .is_some_and(|s| s.span().start().line == body_start.line);
+                    !before_path.trim().is_empty() || body_on_head_line
+                };
+                if let Some(block) = &block {
+                    self.visit_block(block);
+                }
+                // After visiting the body, so that the opening line ends up as proof
+                // (visit_block marks the whole block, including the line with `{`)
+                if self.in_body.is_some() && self.in_proof_directive == 0 {
+                    let head = i.tokens.clone().into_iter().filter(|tok| {
+                        let start = tok.span().start();
+                        (start.line, start.column) < (body_start.line, body_start.column)
+                    });
+                    let kind = self.mode_or_trusted(CodeKind::Proof);
+                    for tok in head {
+                        if head_shares_line {
+                            self.mark_with_additional_kind(
+                                &tok.span(),
+                                kind,
+                                LineContent::ProofBlock,
+                            );
+                        } else {
+                            self.mark(&tok.span(), kind, LineContent::ProofBlock);
+                        }
+                    }
+                    // Likewise the closing line, if it only closes the macro (e.g. `});`)
+                    let close = match &i.delimiter {
+                        verus_syn::MacroDelimiter::Paren(d) => d.span.close(),
+                        verus_syn::MacroDelimiter::Brace(d) => d.span.close(),
+                        verus_syn::MacroDelimiter::Bracket(d) => d.span.close(),
+                    };
+                    let close_line_only_closes = close
+                        .start()
+                        .line
+                        .checked_sub(1)
+                        .and_then(|l| self.file_stats.lines.get(l))
+                        .is_some_and(|l| {
+                            l.text.trim().chars().all(|c| matches!(c, '}' | ')' | ';' | ','))
+                        });
+                    if close_line_only_closes && close.start().line != body_start.line {
+                        self.mark(&close, kind, LineContent::ProofBlock);
+                    }
+                }
+            }
         } else if outer_last_segment == Some("atomic_with_ghost".into())
             || outer_last_segment == Some("my_atomic_with_ghost".into())
         // for mem allocator
@@ -947,6 +1129,15 @@ impl<'ast, 'f> verus_syn::visit::Visit<'ast> for Visitor<'f> {
     }
 
     fn visit_pat_tuple_struct(&mut self, i: &'ast verus_syn::PatTupleStruct) {
+        // `let Tracked(x) = e;` / `let (v, Tracked(perm)) = f();` bind ghost values in
+        // exec code (in spec and proof code, every binding is already ghost)
+        if self.in_body == Some(CodeKind::Exec) {
+            if let Some(kind) =
+                Self::single_segment(&i.path).and_then(|c| self.ghost_wrapper_kind(&c))
+            {
+                self.mark_additional_kind(i, kind);
+            }
+        }
         verus_syn::visit::visit_pat_tuple_struct(self, i);
     }
 
