@@ -2409,3 +2409,73 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// A closure whose proof code passes a spec variable to a proof function captures it (only pure
+// spec code, like `assert`, is skipped when computing captures), but the variable's binding is
+// erased; the erased body crashed building the closure ("var_local_id failed")
+const GHOST_CAPTURED_BY_PROOF_CODE: &str = verus_code_str! {
+    use vstd::prelude::*;
+    proof fn lem(s: Seq<u8>) ensures s.len() >= 0 {}
+    proof fn lem_map(m: Map<int, int>) ensures true {}
+    fn by_ref(v: &Vec<u8>) -> u64 {
+        let ghost s = v@;
+        let g = |i: usize| -> (r: u64) ensures r == 0 { proof { lem(s); } 0 };
+        g(1)
+    }
+    fn by_move() -> u64 {
+        let ghost m: Map<int, int> = Map::empty();
+        let g = move |i: usize| -> (r: u64) ensures r == 0 { proof { lem_map(m); } 0 };
+        g(1)
+    }
+    fn nested(v: &Vec<u8>) -> u64 {
+        let ghost s = v@;
+        let g = |i: usize| -> (r: u64) ensures r == 0 {
+            let h = |j: usize| -> (r: u64) ensures r == 0 { proof { lem(s); } 0 };
+            h(i)
+        };
+        g(1)
+    }
+    fn field(v: &Vec<u8>) -> u64 {
+        let ghost p = (v@, 3int);
+        let g = |i: usize| -> (r: u64) ensures r == 0 { proof { lem(p.0); } 0 };
+        g(1)
+    }
+    fn in_fold(v: &Vec<u8>) -> u64 {
+        let ghost s = v@;
+        v.iter().fold(0u64, |acc: u64, x: &u8| -> (r: u64) ensures r == acc {
+            proof { lem(s.take(1)); }
+            acc
+        })
+    }
+    // the captured value is known in the closure
+    fn known(v: &Vec<u8>)
+        requires v.len() == 3,
+    {
+        let ghost s = v@;
+        let g = |i: usize| { proof { lem(s); assert(s.len() == 3); } };
+        g(1);
+        let h = |i: usize| { proof { lem(s); assert(s.len() == 4); } }; // FAILS
+        h(1);
+    }
+};
+
+test_verify_one_file_with_options! {
+    #[test] ghost_captured_by_proof_code_edition2021 ["--edition 2021"] => GHOST_CAPTURED_BY_PROOF_CODE.to_string() => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] ghost_captured_by_proof_code_edition2018 ["--edition 2018"] => GHOST_CAPTURED_BY_PROOF_CODE.to_string() => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a tracked variable used by a closure's proof code is still captured and lifetime-checked
+    #[test] tracked_captured_by_proof_code_still_checked verus_code! {
+        tracked struct X { }
+        proof fn consume_x(tracked x: X) { }
+        fn test(Tracked(x): Tracked<X>) {
+            let ghost g = 5int;
+            let clos = move || { proof { consume_x(x); let ghost h = g; } };
+            proof { consume_x(x); }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "use of moved value: `x`")
+}
