@@ -710,8 +710,12 @@ fn check_one_expr(
                 },
             )?;
         }
-        ExprX::AssertAssume { is_assume, expr: inner_expr, .. } => {
-            if ctxt.no_cheating && *is_assume && !ctxt.assumptions_allowed(function) {
+        ExprX::AssertAssume { is_assume, expr: inner_expr, no_cheating_exempt, .. } => {
+            if ctxt.no_cheating
+                && *is_assume
+                && !*no_cheating_exempt
+                && !ctxt.assumptions_allowed(function)
+            {
                 let mut msg =
                     error(&expr.span, "`assume`/`admit` not allowed with `--no-cheating`");
                 if let Some(label) = ast_expr_get_proof_note(inner_expr) {
@@ -1818,7 +1822,8 @@ fn check_function_inner(
     }
 
     if ctxt.no_cheating
-        && (function.x.attrs.is_external_body || function.x.proxy.is_some())
+        && ((function.x.attrs.is_external_body && !function.x.attrs.no_cheating_exempt)
+            || function.x.proxy.is_some())
         && !ctxt.assumptions_allowed(function)
     {
         let msg = error(

@@ -1282,6 +1282,9 @@ fn rewrite_unverified_func(
         Some(syn::token::Semi { spans: [span] }),
     );
     unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { external_body }));
+    // Exempt only the unverified wrapper (which has `requires(false)` inserted below in keep mode)
+    // from `--no-cheating`; the verified `_VERUS_VERIFIED_*` copy remains subject to `--no-cheating`.
+    unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { no_cheating_exempt }));
     if !crate::rustdoc::env_rustdoc() {
         unverified_fun.attrs_mut().push(crate::syntax::mk_rust_attr_syn(
             span,

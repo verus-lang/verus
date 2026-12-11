@@ -514,13 +514,14 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 // don't descend into Headers
                 R::ret(|| expr_new(expr.x.clone()))
             }
-            ExprX::AssertAssume { is_assume, expr, msg } => {
+            ExprX::AssertAssume { is_assume, expr, msg, no_cheating_exempt } => {
                 let expr = self.visit_expr(expr)?;
                 R::ret(|| {
                     expr_new(ExprX::AssertAssume {
                         is_assume: *is_assume,
                         expr: R::get(expr),
                         msg: msg.clone(),
+                        no_cheating_exempt: *no_cheating_exempt,
                     })
                 })
             }

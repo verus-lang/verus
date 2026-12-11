@@ -2323,7 +2323,7 @@ pub(crate) fn expr_to_stm_opt(
         ExprX::Header(_) => {
             return Err(error(&expr.span, "header expression not allowed here"));
         }
-        ExprX::AssertAssume { is_assume: false, expr: e, msg } => {
+        ExprX::AssertAssume { is_assume: false, expr: e, msg, .. } => {
             if state.checking_recommends(ctx) {
                 let (mut stms, exp) = expr_to_stm_or_error(ctx, state, e)?;
                 let stm = Spanned::new(expr.span.clone(), StmX::Assume(exp));
@@ -2363,7 +2363,7 @@ pub(crate) fn expr_to_stm_opt(
                 Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))))
             }
         }
-        ExprX::AssertAssume { is_assume: true, expr: e, msg: _ } => {
+        ExprX::AssertAssume { is_assume: true, expr: e, .. } => {
             // Use expr_to_pure_exp_skip_checks,
             // because the goal of assume is to add an assumption, not to perform checks
             let exp = expr_to_pure_exp_skip_checks(ctx, state, e)?;
