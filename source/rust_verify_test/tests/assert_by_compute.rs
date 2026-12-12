@@ -1364,8 +1364,10 @@ test_verify_one_file! {
             assert(infinite_recursion(42) >= 0) by(compute);
         }
     } => Err(err) => {
-        assert_eq!(err.errors.len(), 1);
-        assert!(err.errors[0].rendered.contains("`assert_by_compute` exceeded maximum recursion depth"));
+        // test_depth_limit has its own bucket, so infinite_recursion's termination is still checked
+        assert_eq!(err.errors.len(), 2);
+        assert!(err.errors.iter().any(|e| e.rendered.contains("`assert_by_compute` exceeded maximum recursion depth")));
+        assert!(err.errors.iter().any(|e| e.rendered.contains("could not prove termination")));
     }
 }
 

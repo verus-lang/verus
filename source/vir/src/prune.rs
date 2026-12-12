@@ -1145,9 +1145,9 @@ pub fn prune_krate_for_module_or_krate(
                             }
                             ExprX::AssertCompute(computed, _) => {
                                 assert_by_compute = true;
-                                // Not just in the function's own bucket: its module's bucket
-                                // also lowers its body to SST, which runs the interpreter
-                                if let Some(module) = &module {
+                                // Only in the function's own bucket (see buckets::needs_own_bucket),
+                                // the only bucket that lowers its body to SST and runs the interpreter
+                                if let (Some(module), Some(_)) = (&module, fun) {
                                     let function_by_name =
                                         function_by_name.get_or_insert_with(|| {
                                             krate.functions.iter().map(|f| (&f.x.name, f)).collect()
