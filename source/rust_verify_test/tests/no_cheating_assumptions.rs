@@ -33,6 +33,29 @@ fn untrusted_by_default() {
     assert_vir_error_msg(err, "`assume`/`admit` not allowed with `--no-cheating`");
 }
 
+// A crate named `vstd` that defines vstd's identifying diagnostic item gets the crate ID of vstd,
+// whose items may use assumptions; with `--no-cheating`, the diagnostic item must be trusted.
+#[test]
+fn fake_vstd_diagnostic_item_untrusted() {
+    let files = vec![entry(
+        "",
+        "#[rustc_diagnostic_item = \"verus::vstd::invariant::open_invariant_end\"]\n\
+         pub fn open_invariant_end() {}\n\
+         verus! { pub proof fn cheat() ensures false { admit(); } }",
+    )];
+    let err = verify_files(
+        "fake_vstd_diagnostic_item_untrusted",
+        files,
+        "test.rs".to_string(),
+        &["--no-cheating", "--crate-name=vstd"],
+    )
+    .expect_err("expected an error");
+    assert_vir_error_msg(
+        err,
+        "with `--no-cheating`, an item with the diagnostic item `verus::vstd::invariant::open_invariant_end` must be marked `#[verus::trusted]`",
+    );
+}
+
 #[test]
 fn trusted_crate_allows_assumptions() {
     let files = vec![entry(
