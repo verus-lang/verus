@@ -575,7 +575,8 @@ pub fn run_verus_with_crate_args(
         ]);
     }
 
-    if !import_vstd {
+    // with `--is-core`, vstd is embedded (or not) by the test itself
+    if !import_vstd && !is_core {
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
     }
 

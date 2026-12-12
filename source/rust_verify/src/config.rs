@@ -913,6 +913,20 @@ pub fn parse_args_with_imports(
                 error(format!("`-V {key}` is not allowed with `--{OPT_NO_CHEATING}`"));
             }
         }
+        // With `--is-core`, vstd and verus_builtin are compiled as modules of the crate,
+        // and `--no-cheating` trusts them as Verus's own source.
+        // Only the cfgs Verus sets itself are allowed, not a `--cfg` (directly or in an `@file` of arguments).
+        // This is a precaution against a possible future cfg
+        // that changes either the code Verus trusts or the contents of a trusted item.
+        if cli.is_core {
+            for arg in rustc_args.iter() {
+                if arg == "--cfg" || arg.starts_with("--cfg=") || arg.starts_with('@') {
+                    error(format!(
+                        "`{arg}` is not allowed with `--is-core` and `--{OPT_NO_CHEATING}`"
+                    ));
+                }
+            }
+        }
     }
 
     if args.compile && args.no_erasure_check {
