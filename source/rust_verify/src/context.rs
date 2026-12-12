@@ -64,6 +64,9 @@ pub struct ContextX<'tcx> {
     pub(crate) crate_name: CrateId,
     pub(crate) name_def_id_map: Rc<RefCell<HashMap<Path, DefId>>>,
     pub(crate) next_read_kind_id: AtomicU64,
+    /// with `--is-core`, whether each top-level `mod vstd` / `mod verus_builtin` loads Verus's own source,
+    /// cached since `no_cheating::is_vstd_in_core` runs per item and reads the file system
+    pub(crate) embedded_verus_modules: RefCell<HashMap<LocalDefId, bool>>,
 }
 
 /// Warnings and notes collected while translating HIR to VIR, waiting to be reported.
@@ -185,6 +188,7 @@ impl<'tcx> ContextX<'tcx> {
             crate_name,
             name_def_id_map: Rc::new(RefCell::new(HashMap::new())),
             next_read_kind_id: AtomicU64::new(0),
+            embedded_verus_modules: RefCell::new(HashMap::new()),
         }
     }
 

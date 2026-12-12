@@ -25,6 +25,37 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_inline_vstd ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub fn f() {}
+        }
+    } => Err(e) => assert_vir_error_msg(e, "`mod vstd` must load the source of this Verus's own `vstd`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_diagnostic_item_outside_vstd ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+        #![feature(rustc_attrs)]
+
+        #[verifier::external]
+        #[path="../../../../builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        #[verifier::external]
+        #[rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_div"]
+        pub fn rust_div(x: i32, y: i32) -> i32 {
+            x / y
+        }
+    } => Err(e) => assert_vir_error_msg(e, "must be in the embedded `vstd` or `verus_builtin`")
+}
+
+test_verify_one_file_with_options! {
     #[test] test_no_cheating_external_body_trait ["--no-cheating"] => verus_code! {
         trait A {
             #[verifier::external_body] fn no_good(&self) // FAILS
