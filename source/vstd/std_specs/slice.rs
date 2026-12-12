@@ -544,8 +544,7 @@ pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>
         IteratorSpec::decrease(&iter) is Some,
 ;
 
-// Built under `verus_verify_core` too,
-// since rustlib doesn't verify this yet.
+#[cfg(not(verus_verify_core))]
 pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_iter] (s: &'a [T]) ->
     (iter: Iter<'a, T>)
     ensures

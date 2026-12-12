@@ -162,8 +162,9 @@ pub trait ExHash: PointeeSized {
 }
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// wrapping `Pointee` in `verus!` breaks the lifetime check,
-// which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`.
+// wrapping `Pointee` in `verus!` breaks Verus's trait-conflict checker,
+// which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`,
+// so items like `Thin` must prove those bounds and can't.
 #[verifier::external_trait_specification]
 pub trait ExPtrPointee: PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Pointee;
