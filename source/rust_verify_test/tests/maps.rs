@@ -208,3 +208,23 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
 }
+
+test_verify_one_file! {
+    #[test] map_extra_insert_domain_unchanged verus_code! {
+        use vstd::prelude::*;
+
+        // `p` is uninterpreted, so the equality has to come from the broadcast lemma
+        // rather than from extensional equality on `==` in `ensures`.
+        uninterp spec fn p(s: Set<int>) -> bool;
+
+        proof fn test(m: Map<int, int>, k: int, v: int)
+            requires
+                m.contains_key(k),
+                p(m.insert(k, v).dom()),
+            ensures
+                p(m.dom()),
+        {
+            broadcast use vstd::map_lib::group_map_extra;
+        }
+    } => Ok(())
+}
