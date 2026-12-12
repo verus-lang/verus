@@ -3440,10 +3440,9 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                 },
                 (_, Some((ctor, ctor_kind))) => {
                     if ctor_kind != CtorKind::Const {
-                        unsupported_err!(
-                            expr.span,
-                            "using a datatype constructor as a function value"
-                        );
+                        let id = ctor.variant_def.ctor_def_id().expect("missing constructor");
+                        let path = bctx.ctxt.def_id_to_vir_path(id);
+                        return mk_expr(ExprX::ExecFnByName(Arc::new(FunX { path })));
                     }
                     Ok(ExprOrPlace::Expr(expr_tuple_datatype_ctor_to_vir(
                         bctx,
