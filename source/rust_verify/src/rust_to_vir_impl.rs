@@ -191,7 +191,7 @@ fn trait_impl_to_vir<'tcx>(
     }
     if assume_external_impl {
         let assumptions_allowed = !ctxt.cmd_line_args.no_cheating
-            || crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions();
+            || crate::no_cheating::effective_trust(ctxt, impl_def_id)?.permits_assumptions();
         if !assumptions_allowed {
             return err_span(
                 span,
