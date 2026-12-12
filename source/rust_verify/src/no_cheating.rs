@@ -411,7 +411,10 @@ impl<'a, 'tcx> RefChecker<'a, 'tcx> {
         }
         self.errors.push(vir_err_span_str(
             span,
-            "trusted code may not reference an untrusted item in the same crate; trusted code must be transitively closed",
+            &format!(
+                "trusted code may not reference an untrusted item in the same crate (`{}`); trusted code must be transitively closed",
+                self.ctxt.tcx.def_path_str(def_id)
+            ),
         ));
     }
 
