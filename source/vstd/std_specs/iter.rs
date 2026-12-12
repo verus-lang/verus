@@ -686,7 +686,8 @@ pub trait ExExactSizeIterator: Iterator {
 /********************************************************************************
  * Definitions for `IntoIterator` and `FromIterator``
  ********************************************************************************/
-// Built under `verus_verify_core` too, since rustlib doesn't verify iterator traits yet.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `IntoIterator` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExIntoIterator {
     type ExternalTraitSpecificationFor: core::iter::IntoIterator;
@@ -701,7 +702,8 @@ pub open spec fn iter_into_iter_spec<I: Iterator>(i: I) -> I {
     i
 }
 
-// Built under `verus_verify_core` too, since rustlib doesn't verify iterator traits yet.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the blanket `IntoIterator` impl for iterators is a `const impl`, which `verus!` can't parse.
 #[verifier::when_used_as_spec(iter_into_iter_spec)]
 pub assume_specification<I: Iterator>[ <I as IntoIterator>::into_iter ](i: I) -> (r: I)
     ensures
