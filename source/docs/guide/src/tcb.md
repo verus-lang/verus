@@ -64,6 +64,11 @@ explicitly allowed:
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
 
+`--no-cheating` also refuses command-line options that skip checks or restrict verification to part of the crate:
+`--verify-root`, `--verify-module`, `--verify-only-module`, `--verify-function`,
+`--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
+`-V allow-inline-air` and `-V ignore-unexpected-smt`.
+
 ### Marking trusted code
 
 Code is untrusted by default. Use `#[verus::trusted]` to permit assumptions in a file, module,
