@@ -94,6 +94,7 @@ pub broadcast axiom fn axiom_spec_array_as_slice<T, const N: usize>(ar: &[T; N])
         (#[trigger] spec_array_as_slice(ar))@ == ar@,
 ;
 
+// Built under `verus_verify_core` too: rustlib currently trusts vstd iterator support
 pub assume_specification<
     'a,
     T,
@@ -120,6 +121,7 @@ pub fn array_as_slice<T, const N: usize>(ar: &[T; N]) -> (out: &[T])
     ar
 }
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, const N: usize>[ <[T; N]>::as_slice ](ar: &[T; N]) -> (out: &[T])
     ensures
         ar@ == out@,

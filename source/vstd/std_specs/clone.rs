@@ -3,6 +3,8 @@ use core::clone::Clone;
 
 verus! {
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Clone` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExClone: Sized {
     type ExternalTraitSpecificationFor: core::clone::Clone;
@@ -15,6 +17,7 @@ pub trait ExClone: Sized {
     ;
 }
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_trait_specification]
 pub trait ExCopy: Clone {
     type ExternalTraitSpecificationFor: core::marker::Copy;
@@ -24,21 +27,26 @@ pub trait ExCopy: Clone {
 // is special-cased internally by Verus:
 // for each `TrivialClone` impl, Verus adds `ensures ret == self`
 // to the corresponding `Clone::clone` implementation.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `TrivialClone` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub unsafe trait ExTrivialClone: Clone {
     type ExternalTraitSpecificationFor: core::clone::TrivialClone;
 }
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification[ <bool as Clone>::clone ](b: &bool) -> (res: bool)
     returns
         b,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification[ <char as Clone>::clone ](c: &char) -> (res: char)
     returns
         c,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 #[allow(suspicious_double_ref_op)]
 pub assume_specification<'b, T: core::marker::PointeeSized, 'a>[ <&'b T as Clone>::clone ](
     b: &'a &'b T,
@@ -47,6 +55,7 @@ pub assume_specification<'b, T: core::marker::PointeeSized, 'a>[ <&'b T as Clone
         res == b,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: Clone, const N: usize>[ <[T; N] as Clone>::clone ](a: &[T; N]) -> (res:
     [T; N])
     ensures
@@ -56,6 +65,7 @@ pub assume_specification<T: Clone, const N: usize>[ <[T; N] as Clone>::clone ](a
 
 // Elements are updated with T::clone_from, or copied when T: TrivialClone,
 // so only the non-strict relation holds.
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: Clone, const N: usize>[ <[T; N] as Clone>::clone_from ](
     dest: &mut [T; N],
     source: &[T; N],

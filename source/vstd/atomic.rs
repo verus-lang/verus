@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicI64, AtomicU64};
 use super::modes::*;
 use super::pervasive::*;
 use super::prelude::*;
+#[cfg(not(verus_verify_core))]
 use super::raw_ptr::PointsTo;
 use super::view::*;
 use super::wrapping::*;
@@ -515,7 +516,10 @@ macro_rules! ptr_atomic_methods {
         // (`PointsTo::is_aligned`). `target_has_atomic_primitive_alignment` is
         // rustc's name for those two being equal at a given width, so define
         // these only where it holds.
-        #[cfg(target_has_atomic_primitive_alignment = $width)]
+        // Not built in rustlib: rustlib's approach is to avoid trusted specs with `PointsTo`
+        // so that we only trust specs with lower-level permissions (e.g., `PointsToUntyped`, `Tracked<&mut T>`)
+        // and we don't need these specs in rustlib yet.
+        #[cfg(all(not(verus_verify_core), target_has_atomic_primitive_alignment = $width))]
         const _: () = assert!(
             core::mem::align_of::<$value_ty>() == core::mem::align_of::<$rust_ty>(),
             concat!(
@@ -528,7 +532,7 @@ macro_rules! ptr_atomic_methods {
             )
         );
 
-        #[cfg(target_has_atomic_primitive_alignment = $width)]
+        #[cfg(all(not(verus_verify_core), target_has_atomic_primitive_alignment = $width))]
         verus!{
     impl $at_ty {
         /// Store a value via a raw pointer using atomic store.
