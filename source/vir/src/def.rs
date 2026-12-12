@@ -205,6 +205,23 @@ pub const DECORATE_GHOST: &str = "GHOST";
 pub const DECORATE_TRACKED: &str = "TRACKED";
 pub const DECORATE_NEVER: &str = "NEVER";
 pub const DECORATE_CONST_PTR: &str = "CONST_PTR";
+pub const DECORATE_AUTO_SEND: &str = "AUTO_SEND";
+pub const DECORATE_AUTO_SYNC: &str = "AUTO_SYNC";
+pub const DECORATE_AUTO_UNPIN: &str = "AUTO_UNPIN";
+pub const DECORATE_AUTO_UNWIND_SAFE: &str = "AUTO_UNWIND_SAFE";
+pub const DECORATE_AUTO_REF_UNWIND_SAFE: &str = "AUTO_REF_UNWIND_SAFE";
+
+/// The decoration of a trait object's auto-trait bound (see `TypDecoration::AutoTrait`)
+pub fn decorate_auto_trait(a: crate::ast::AutoTrait) -> &'static str {
+    use crate::ast::AutoTrait::*;
+    match a {
+        Send => DECORATE_AUTO_SEND,
+        Sync => DECORATE_AUTO_SYNC,
+        Unpin => DECORATE_AUTO_UNPIN,
+        UnwindSafe => DECORATE_AUTO_UNWIND_SAFE,
+        RefUnwindSafe => DECORATE_AUTO_REF_UNWIND_SAFE,
+    }
+}
 pub const TYPE_ID_ARRAY: &str = "ARRAY";
 pub const TYPE_ID_SLICE: &str = "SLICE";
 pub const TYPE_ID_STRSLICE: &str = "STRSLICE";
@@ -438,6 +455,13 @@ pub(crate) fn trait_default_name(default_fun: &Fun) -> Fun {
             segments: Arc::new(segments),
         }),
     })
+}
+
+/// Extracts the unqualified method name from a name produced by
+/// [`trait_inherit_default_name`].
+pub fn trait_inherit_default_method_name(fun: &Fun) -> Option<&str> {
+    let last = fun.path.segments.last()?.name()?;
+    last.split_once(TRAIT_DEFAULT_SEPARATOR).map(|(_, method)| method)
 }
 
 pub fn trait_inherit_default_name(default_fun: &Fun, impl_path: &Path) -> Fun {
@@ -871,7 +895,7 @@ impl NameCtxt {
         internal_path(format!(
             "{}{}{}{}{}",
             MONOTYPE_DECORATE,
-            dec as u32,
+            dec.code(),
             MONOTYPE_APP_BEGIN,
             self.path_to_string(path),
             MONOTYPE_APP_END
@@ -882,7 +906,7 @@ impl NameCtxt {
         internal_path(format!(
             "{}{}{}{}{}",
             MONOTYPE_DECORATE,
-            dec as u32,
+            dec.code(),
             MONOTYPE_APP_BEGIN,
             vec_map(args, |x| self.path_to_string(x)).join(PATHS_SEPARATOR),
             MONOTYPE_APP_END
@@ -1296,6 +1320,21 @@ pub fn fn_fp_postcondition_name(op: UninterpretedFloatBinaryOp) -> Fun {
             crate::fun!(CrateId::Vstd => "std_specs", "cmp"; "ge_ensures")
         }
     }
+}
+
+/// `core::cmp::PartialEq`
+pub fn partial_eq_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "PartialEq")
+}
+
+/// `core::cmp::PartialOrd`
+pub fn partial_ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "PartialOrd")
+}
+
+/// `core::cmp::Ord`
+pub fn ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "Ord")
 }
 
 pub fn clone_spec_fn_name(path: &Path) -> Fun {

@@ -547,6 +547,40 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] sum_works_by_ref verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::u64_sum;
+
+        fn test_sum(v: Vec<u64>) -> (sum: u64)
+            requires
+                u64_sum(v@) <= u64::MAX,
+            ensures
+                sum as int == u64_sum(v@),
+        {
+            assert(v@.as_ref().unref() == v@);
+            v.iter().sum::<u64>()
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] sum_works_i64 verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::i64_sum;
+
+        fn test_sum(v: Vec<i64>) -> (sum: i64)
+            requires
+                forall |i: int| 0 <= i <= v@.len() ==>
+                    i64::MIN <= #[trigger] i64_sum(v@.take(i)) <= i64::MAX,
+            ensures
+                sum as int == i64_sum(v@),
+        {
+            <i64 as core::iter::Sum>::sum(v.into_iter())
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] collect_works verus_code! {
         use vstd::prelude::*;
 
