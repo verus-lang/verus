@@ -40,7 +40,7 @@ test_verify_one_file! {
             type Output;
 
             // No precondition (for test only).
-            fn add(self, rhs: Rhs) -> (ret: Self::Output) where Self: Sized;
+            fn add(self, rhs: Rhs) -> (ret: Self::Output);
         }
 
         pub assume_specification[ <usize as core::ops::Add>::add ](a: usize, b: usize) -> (ret: usize);
@@ -71,7 +71,7 @@ test_verify_one_file! {
             type ExternalTraitSpecificationFor: core::ops::Add<Rhs>;
             type Output;
             // No precondition (for test only).
-            fn add(self, rhs: Rhs) -> (ret: Self::Output) where Self: Sized;
+            fn add(self, rhs: Rhs) -> (ret: Self::Output);
         }
 
         pub assume_specification[ <usize as core::ops::Add>::add ](a: usize, b: usize) -> (ret: usize);
@@ -158,8 +158,8 @@ test_verify_one_file! {
             type ExternalTraitSpecificationFor: core::ops::Add<Rhs>;
             type Output;
 
-            // Required method does not have Sized but we added it here to pass lifetime checker
-            fn add(self, rhs: Rhs) -> (ret: Self::Output) where Self: Sized;
+            // The required method has no `Self: Sized`, so the specification must not add it
+            fn add(self, rhs: Rhs) -> (ret: Self::Output);
         }
 
         // lifetime should not add ?Sized for the imported add function.

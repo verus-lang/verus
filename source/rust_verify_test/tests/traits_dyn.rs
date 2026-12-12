@@ -179,6 +179,307 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_dyn_ext_self_sized_added verus_code! {
+        use vstd::layout::size_of;
+
+        #[verifier::external]
+        trait T {
+            fn f(&self) -> usize;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn b(&self) -> usize;
+            // T::f has no `Self: Sized`, so Rust calls it through `dyn T`, with Self = dyn T
+            fn f(&self) -> (r: usize)
+                where Self: Sized
+                ensures r == self.b(), r == size_of::<Self>();
+        }
+
+        struct A(u8);
+        struct B(u16);
+        global layout A is size == 1, align == 1;
+        global layout B is size == 2, align == 2;
+
+        impl T for A {
+            fn f(&self) -> (r: usize) { 1 }
+        }
+        impl TSpecImpl for A {
+            spec fn b(&self) -> usize { 1 }
+        }
+        impl T for B {
+            fn f(&self) -> (r: usize) { 2 }
+        }
+        impl TSpecImpl for B {
+            spec fn b(&self) -> usize { 2 }
+        }
+
+        fn test() {
+            let a = A(0);
+            let b = B(0);
+            let da: &dyn T = &a;
+            let db: &dyn T = &b;
+            let x = da.f(); // x == 1 == size_of::<dyn T>()
+            let y = db.f(); // y == 2 == size_of::<dyn T>()
+            assert(false);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "has a `Self: Sized` bound that the external trait's method lacks")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_dyn_ext_self_sized_added_by_value ["no-auto-import-verus_builtin"] =>
+    FEATURE_PRELUDE.to_string() + code_str! {
+        #![feature(unsized_fn_params)]
+        use vstd::layout::size_of;
+        use vstd::prelude::*;
+
+        verus! {
+        #[verifier::external]
+        trait T {
+            fn f(self) -> usize;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn b(&self) -> usize;
+            // under unsized_fn_params, Rust calls T::f by value with Self = dyn T
+            fn f(self) -> (r: usize)
+                where Self: Sized
+                ensures r == self.b(), r == size_of::<Self>();
+        }
+
+        struct A(u8);
+        struct B(u16);
+        global layout A is size == 1, align == 1;
+        global layout B is size == 2, align == 2;
+
+        impl T for A {
+            fn f(self) -> (r: usize) { 1 }
+        }
+        impl TSpecImpl for A {
+            spec fn b(&self) -> usize { 1 }
+        }
+        impl T for B {
+            fn f(self) -> (r: usize) { 2 }
+        }
+        impl TSpecImpl for B {
+            spec fn b(&self) -> usize { 2 }
+        }
+
+        fn test() {
+            let da: Box<dyn T> = Box::new(A(0));
+            let db: Box<dyn T> = Box::new(B(0));
+            let x = (*da).f(); // x == 1 == size_of::<dyn T>()
+            let y = (*db).f(); // y == 2 == size_of::<dyn T>()
+            assert(false);
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "has a `Self: Sized` bound that the external trait's method lacks")
+}
+
+test_verify_one_file! {
+    #[test] test_dyn_ext_self_sized_matching verus_code! {
+        use vstd::layout::size_of;
+
+        #[verifier::external]
+        trait T {
+            fn f(&self) -> usize;
+            fn g(&self) -> usize where Self: Sized;
+            fn h(self) -> usize where Self: Sized;
+            fn c(&self) -> usize where Self: Copy;
+        }
+
+        // Rust never calls g, h or c with Self = dyn T, as each requires Self: Sized
+        // (c through Copy's supertraits), so they may state it and use Self in their specifications
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn b(&self) -> usize;
+            fn f(&self) -> (r: usize) ensures r == self.b();
+            fn g(&self) -> (r: usize) where Self: Sized ensures r == size_of::<Self>();
+            fn h(self) -> (r: usize) where Self: Sized ensures r == size_of::<Self>();
+            fn c(&self) -> (r: usize) where Self: Copy + Sized ensures r == size_of::<Self>();
+        }
+
+        #[derive(Clone, Copy)]
+        struct A(u8);
+        global layout A is size == 1, align == 1;
+
+        impl T for A {
+            fn f(&self) -> (r: usize) { 1 }
+            fn g(&self) -> (r: usize) { 1 }
+            fn h(self) -> (r: usize) { 1 }
+            fn c(&self) -> (r: usize) { 1 }
+        }
+        impl TSpecImpl for A {
+            spec fn b(&self) -> usize { 1 }
+        }
+
+        fn test() {
+            let a = A(0);
+            let d: &dyn T = &a;
+            let x = d.f();
+            let (g, c, h) = (a.g(), a.c(), a.h());
+            assert(x == 1 && g == 1 && c == 1 && h == 1);
+        }
+
+        fn test_fails() {
+            let a = A(0);
+            let d: &dyn T = &a;
+            let x = d.f();
+            assert(x == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] test_ext_self_sized_not_dyn_compatible code! {
+        // Not dyn-compatible (min_value has no receiver), so Rust has no `dyn Bounded` type
+        pub trait Bounded {
+            fn min_value() -> Self;
+        }
+
+        verus! {
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(BoundedSpec via BoundedSpecImpl)]
+        pub trait ExBounded {
+            type ExternalTraitSpecificationFor: Bounded;
+
+            spec fn spec_min() -> Self where Self: Sized;
+
+            // The specification needs `Self: Sized` to type-check
+            fn min_value() -> (r: Self)
+                where Self: Sized
+                ensures r == Self::spec_min();
+        }
+
+        impl Bounded for u8 {
+            fn min_value() -> (r: u8) { 0 }
+        }
+
+        impl BoundedSpecImpl for u8 {
+            open spec fn spec_min() -> u8 { 0 }
+        }
+
+        fn test() {
+            let x = <u8 as Bounded>::min_value();
+            assert(x == 0);
+            assert(x == 1); // FAILS
+        }
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_dyn_ext_by_value_unsized_self ["no-auto-import-verus_builtin"] =>
+    FEATURE_PRELUDE.to_string() + code_str! {
+        #![feature(unsized_fn_params)]
+        use vstd::prelude::*;
+
+        verus! {
+        #[verifier::external]
+        trait T {
+            fn f(self) -> u8;
+        }
+
+        // Without `Self: Sized`, the specification is checked for dyn T
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn b(&self) -> u8;
+            fn f(self) -> (r: u8) ensures r == self.b();
+        }
+
+        struct A;
+        struct B;
+
+        impl T for A {
+            fn f(self) -> (r: u8) { 1 }
+        }
+        impl TSpecImpl for A {
+            spec fn b(&self) -> u8 { 1 }
+        }
+        impl T for B {
+            fn f(self) -> (r: u8) { 2 }
+        }
+        impl TSpecImpl for B {
+            spec fn b(&self) -> u8 { 2 }
+        }
+
+        fn test() {
+            let da: Box<dyn T> = Box::new(A);
+            let db: Box<dyn T> = Box::new(B);
+            let x = (*da).f();
+            let y = (*db).f();
+            assert(x == 1 && y == 2);
+        }
+
+        fn test_fails() {
+            let da: Box<dyn T> = Box::new(A);
+            let x = (*da).f();
+            assert(x == 2); // FAILS
+        }
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_dyn_ext_by_value_self_outside_receiver ["no-auto-import-verus_builtin"] =>
+    FEATURE_PRELUDE.to_string() + code_str! {
+        #![feature(unsized_fn_params)]
+        use vstd::prelude::*;
+
+        verus! {
+        #[verifier::external]
+        trait T {
+            fn f(self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn k() -> u8;
+            fn f(self) -> (r: u8) ensures r == Self::k();
+        }
+
+        struct A;
+        struct B;
+
+        impl T for A {
+            fn f(self) -> (r: u8) { 1 }
+        }
+        impl TSpecImpl for A {
+            spec fn k() -> u8 { 1 }
+        }
+        impl T for B {
+            fn f(self) -> (r: u8) { 2 }
+        }
+        impl TSpecImpl for B {
+            spec fn k() -> u8 { 2 }
+        }
+
+        fn test(da: Box<dyn T>, db: Box<dyn T>) {
+            let x = (*da).f();
+            let y = (*db).f();
+            assert(x == y);
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "uses Self outside of the receiver")
+}
+
+test_verify_one_file! {
     #[test] explicit_dyn_coercion_lowered_to_identity verus_code! {
         trait T {
             fn f(&self);
