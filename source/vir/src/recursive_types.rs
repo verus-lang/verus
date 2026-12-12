@@ -68,6 +68,10 @@ fn check_well_founded_typ(
                     &typs[0],
                 )
         }
+        TypX::Primitive(Primitive::ShadowData, typs) => {
+            assert!(typs.len() == 1);
+            check_well_founded_typ(datatypes, datatypes_well_founded, typ_param_accept, &typs[0])
+        }
         TypX::Primitive(
             Primitive::Slice | Primitive::StrSlice | Primitive::Ptr | Primitive::Global,
             _,
@@ -306,7 +310,8 @@ fn check_positive_uses(
             | Primitive::Slice
             | Primitive::StrSlice
             | Primitive::Ptr
-            | Primitive::Global,
+            | Primitive::Global
+            | Primitive::ShadowData,
             ts,
         ) => {
             for t in ts.iter() {
