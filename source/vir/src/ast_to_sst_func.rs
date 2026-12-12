@@ -1086,7 +1086,10 @@ pub fn function_to_sst(
     ctx.fun = None;
 
     let has_body = function.x.body.is_some();
+    // Only the owning bucket checks the body, so other buckets don't lower it
+    // (which would also run the interpreter on any `assert(..) by (compute)` in it)
     let exec_proof_check = match (function.x.mode, has_body, function.x.item_kind) {
+        _ if !verifying_owning_bucket => None,
         (Mode::Exec | Mode::Proof, true, _) | (Mode::Spec, true, ItemKind::Const) => {
             ctx.fun = mk_fun_ctx(&function, false);
             let def = crate::ast_to_sst_func::func_def_to_sst(ctx, diagnostics, function, false)?;
@@ -1110,14 +1113,15 @@ pub fn function_to_sst(
         _ => None,
     };
 
-    let safe_api_check = if crate::safe_api::function_has_obligation(ctx, function) {
-        ctx.fun = mk_fun_ctx(&function, false);
-        let def = crate::ast_to_sst_func::func_def_to_sst(ctx, diagnostics, function, true)?;
-        ctx.fun = None;
-        Some(Arc::new(def))
-    } else {
-        None
-    };
+    let safe_api_check =
+        if verifying_owning_bucket && crate::safe_api::function_has_obligation(ctx, function) {
+            ctx.fun = mk_fun_ctx(&function, false);
+            let def = crate::ast_to_sst_func::func_def_to_sst(ctx, diagnostics, function, true)?;
+            ctx.fun = None;
+            Some(Arc::new(def))
+        } else {
+            None
+        };
 
     let ens_has_return = crate::ast_to_sst::ens_has_return(ctx, function);
 
