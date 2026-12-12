@@ -3,10 +3,13 @@ use core::fmt::{Arguments, Error, Formatter};
 
 verus! {
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExError(Error);
 
+// The rest of this file is built under `verus_verify_core` too,
+// since rustlib doesn't verify it yet.
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExFormatter<'a>(Formatter<'a>);
