@@ -187,3 +187,22 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] seq_extra_concat_associative verus_code! {
+        use vstd::prelude::*;
+
+        // `p` is uninterpreted, so the equality has to come from the broadcast lemma
+        // rather than from extensional equality on `==` in `ensures`.
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        proof fn test(a: Seq<int>, b: Seq<int>, c: Seq<int>)
+            requires
+                p((a + b) + c),
+            ensures
+                p(a + (b + c)),
+        {
+            broadcast use Seq::group_seq_extra;
+        }
+    } => Ok(())
+}
