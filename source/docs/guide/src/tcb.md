@@ -60,7 +60,10 @@ explicitly allowed:
  * [`#[verifier::external_body]`](./calling-unverified-from-verified.md) on functions (including axioms)
  * [`assume_specification`](./reference-assume-specification.md) and `#[verifier::external_fn_specification]`
  * [`#[verifier::assume_termination]`](./reference-attributes.md#verifierassume_termination)
+ * [`#[verifier::assume_external_impl]`](./reference-attributes.md#verifierassume_external_impl)
  * calls enabled by `externals_available_without_declaration`
+ * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
+ * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
 
@@ -69,6 +72,12 @@ explicitly allowed:
 `--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
 `-V allow-inline-air` and `-V ignore-unexpected-smt`.
 With `--is-core`, it also refuses `--cfg` and `@file` arguments to rustc.
+
+Some macros provided with Verus generate assumptions. Since generated code is untrusted by
+default, these macros are rejected under `--no-cheating`. Currently, this applies to
+[`exec_spec_verified!`](./exec_spec.md#assumption-about-derived-hash) invocations that define
+structs or enums, which assume that equal values of the generated exec types hash identically
+(Verus does not reason about derived `Hash` impls).
 
 ### Marking trusted code
 

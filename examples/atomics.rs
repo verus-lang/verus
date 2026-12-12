@@ -96,9 +96,8 @@ pub fn main() {
         returning ret;
         ghost g
     => {
-        assert(imply(ret.is_Ok(), old_val == 20 && new_val == 25));
-        assert(imply(ret.is_Err(), old_val != 20 && new_val == old_val
-            && ret.get_Err_0() == old_val));
+        assert(ret is Ok ==> old_val == 20 && new_val == 25);
+        assert(ret matches Err(e) ==> old_val != 20 && new_val == old_val && e == old_val);
 
         g = if g == 20 { proof_int(25) } else { g };
     });

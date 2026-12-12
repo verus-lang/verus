@@ -800,7 +800,9 @@ test_verify_one_file! {
             proof_with!{Ghost(5u64)}
             h(3)
         }
-    } => Err(err) => assert_vir_error_msg(err, "in the compiled program, this call to `h` has different type arguments than in the verified program")
+        // (ghost code is type-checked after non-ghost code, so the ghost argument
+        // doesn't determine T)
+    } => Err(err) => assert_rust_error_msg(err, "mismatched types")
 }
 
 test_verify_one_file! {
@@ -876,6 +878,128 @@ test_verify_one_file! {
             x
         }
     } => Err(e) => assert_any_vir_error_msg(e, "with ghost inputs/outputs cannot be applied to a non-call expression")
+}
+
+const WITH_INPUT_FNS: &str = code_str! {
+    use vstd::prelude::*;
+
+    verus! {
+    pub fn set(c: &mut u32) -> (g: Ghost<u8>)
+        ensures *final(c) == 5
+    {
+        *c = 5;
+        Ghost(7)
+    }
+
+    pub struct W {
+        pub g: Ghost<u8>,
+    }
+
+    pub struct D {
+        pub w: W,
+    }
+
+    impl core::ops::Deref for D {
+        type Target = W;
+
+        fn deref(&self) -> (r: &W)
+            ensures r == &self.w
+        {
+            &self.w
+        }
+    }
+    }
+
+    #[verus_spec(r => with Ghost(g): Ghost<u8> ensures r == x)]
+    pub fn f(x: u32) -> u32 {
+        x
+    }
+
+    #[verus_verify]
+    impl W {
+        #[verus_spec(r => with Ghost(a): Ghost<u8>, Ghost(b): Ghost<u8> ensures r == x)]
+        pub fn m(&self, x: u32) -> u32 {
+            x
+        }
+    }
+};
+
+const WITH_INPUT_ERROR: &str = "a `with` input or follow must not run exec code";
+
+test_verify_one_file! {
+    #[test] test_with_inputs_that_run_exec_code_rejected WITH_INPUT_FNS.to_string() + code_str! {
+        // The binary never runs `set`, so the postcondition would not hold at run time
+        #[verus_spec(r => ensures r == 5)]
+        pub fn exec_call() -> u32 {
+            let mut c: u32 = 0;
+            proof_with!{set(&mut c)}
+            f(1);
+            c
+        }
+
+        // `Deref::deref` runs for the field access
+        #[verus_spec]
+        pub fn implicit_deref(d: D) {
+            proof_with!{d.g}
+            f(2);
+        }
+
+        #[verus_spec]
+        pub fn explicit_deref_in_second_input(w: W, d: D) {
+            proof_with!{Ghost(7u8), (*d).g}
+            w.m(3);
+        }
+
+        verus! {
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn diverge() -> (g: Ghost<u8>)
+            ensures false
+        {
+            loop {}
+        }
+        }
+
+        // The binary never runs `diverge`, so `false` would hold only in verification
+        #[verus_spec(r => with -> z: Ghost<u8> ensures r == 5)]
+        pub fn exec_follow() -> u32 {
+            proof_with!{|= diverge()}
+            0
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[WITH_INPUT_ERROR; 4])
+}
+
+test_verify_one_file! {
+    #[test] test_with_inputs_without_exec_code_accepted WITH_INPUT_FNS.to_string() + code_str! {
+        #[verus_spec(r => ensures r == 5)]
+        pub fn exec_value_computed_before_the_call() -> u32 {
+            let mut c: u32 = 0;
+            let g = set(&mut c);
+            proof_with!{g}
+            f(1);
+            c
+        }
+
+        verus! {
+        pub struct Witness(pub Tracked<u8>, pub i8);
+
+        proof fn inspect(tracked witnesses: &[Witness; 2]) {}
+        }
+
+        // The borrowed follow lives as long as `observation`, as in any `let` initializer
+        #[verus_spec]
+        pub fn borrowed_follow(x: u8, left: Tracked<u8>, right: Tracked<u8>) {
+            proof_with!{|= &[Witness(left, -1), Witness(right, 1)]}
+            let observation = x;
+            proof!{ inspect(observation.1); }
+        }
+
+        #[verus_verify(external_body)]
+        #[verus_spec]
+        pub fn unverified() -> u32 {
+            proof_with!{Ghost::assume_new()}
+            f(2)
+        }
+    } => Ok(())
 }
 
 test_verify_one_file! {
@@ -1165,6 +1289,57 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_closure_ret_type_not_used_for_exec_inference code! {
+        use vstd::prelude::*;
+
+        // The `r: u8` annotation must not fix the type of `255`,
+        // since the compiled program erases the annotation (where `255` becomes i32).
+        #[verus_spec(r => ensures r == 0)]
+        fn f() -> u64 {
+            let c = #[verus_spec(r: u8 => ensures r == 255u8)]
+            || 255;
+            let v = c();
+            proof!{ assert(!v == 0) by (bit_vector) requires v == 255u8; }
+            (!v) as u64
+        }
+    } => Err(e) => assert_vir_error_msg(e, "should match the actual closure return type (`ensures` clause type: `u8`, closure return type: `i32`)")
+}
+
+test_verify_one_file! {
+    #[test] test_closure_ret_type_annotations_ok code! {
+        use vstd::prelude::*;
+
+        #[verus_spec(r => ensures r == 255)]
+        fn typed_ok() -> u8 {
+            let c = #[verus_spec(r: u8 => ensures r == 255u8)]
+            || 255u8;
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 7)]
+        fn existing_ret() -> u8 {
+            let c = #[verus_spec(r => ensures r == 7u8)]
+            || -> u8 { 7 };
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 7)]
+        fn existing_ret_and_typed() -> u8 {
+            let c = #[verus_spec(r: u8 => ensures r == 7u8)]
+            || -> u8 { 7 };
+            c()
+        }
+
+        #[verus_spec(r => ensures r == 3)]
+        fn with_arg() -> u8 {
+            let c = #[verus_spec(r: u8 => requires x < 100, ensures r == x + 1)]
+            |x: u8| x + 1;
+            c(2)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_const_fn_eval_via_proxy code!{
         use vstd::prelude::*;
         #[verus_spec(ret =>
@@ -1287,12 +1462,13 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_proof_with_callee_in_const_fn_compiled_typing code!{
         use vstd::prelude::*;
-        // The proof block makes `v: u8` in `_VERUS_VERIFIED_f`, but `v: i32` in the compiled `f`
+        // The proof block would make `v: u8` in `_VERUS_VERIFIED_f`, but `v: i32` in the compiled `f`
+        // (this is prevented by type-checking ghost code after non-ghost code)
         #[verus_spec(r => with Ghost(g): Ghost<u8>)]
         pub const fn f() -> usize {
             let v = 0;
             proof!{
-                let x: u8 = v;
+                let x: i32 = v;
                 let _y: u8 = g@; // The executable copy must erase this ghost input reference
             }
             if !v > 0 { 1 } else { 2 }
@@ -1707,6 +1883,35 @@ test_verify_one_file! {
         fn qux(x: u32) -> u32 {
             proof_with!(|= Ghost(x));
             (x + 1)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // Several extra outputs make the function return the tuple `(ret, (y, z))`,
+    // which the tuple a `|=` clause supplies and the tuple pattern a `=>`
+    // clause binds match directly.
+    #[test] test_verus_spec_with_multiple_extra_outputs code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(ret =>
+            with -> y: Ghost<u8>, z: Ghost<u32>
+            ensures ret == 1u64, y@ == 3u8, z@ == 2u32,
+        )]
+        fn test() -> u64 {
+            proof_with!{|= (Ghost(3u8), Ghost(2u32))}
+            1
+        }
+
+        #[verus_spec]
+        fn call_test() {
+            proof_with!{=> (Ghost(y), Ghost(z))}
+            let r = test();
+            proof!{
+                assert(r == 1);
+                assert(y == 3);
+                assert(z == 2);
+            }
         }
     } => Ok(())
 }

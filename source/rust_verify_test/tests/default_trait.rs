@@ -263,3 +263,37 @@ test_verify_one_file! {
     }
   } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] test_default_checks_type_inv verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(Default)]
+        struct X {
+            i: u64,
+            j: u64,
+        }
+
+        #[verifier::type_invariant]
+        spec fn inv(x: X) -> bool {
+            x.i < x.j
+        }
+    } => Err(err) => assert_vir_error_msg(err, "constructed value may fail to meet its declared type invariant")
+}
+
+test_verify_one_file! {
+    #[test] test_default_checks_type_inv2 verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(Default)]
+        struct X {
+            i: u64,
+            j: u64,
+        }
+
+        #[verifier::type_invariant]
+        spec fn inv(x: X) -> bool {
+            x.i <= x.j
+        }
+    } => Ok(())
+}

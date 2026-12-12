@@ -242,7 +242,7 @@ test_verify_one_file_with_options! {
             fn VERUS_SPEC__f(&self, x: bool) -> bool { no_method_body() }
             fn f(&self, x: bool) -> u16;
         }
-    } => Err(err) => assert_vir_error_msg(err, "method specification has a different return from method")
+    } => Err(err) => assert_vir_error_msg(err, "method specification should not have a return type")
 }
 
 test_verify_one_file_with_options! {
@@ -3983,6 +3983,95 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // A call to a trait default method through an impl Verus knows nothing about
+    // (external, no assume_specification) reports a targeted diagnostic instead of
+    // a mangled internal path.
+    #[test] unregistered_external_impl_default_call code! {
+        use vstd::prelude::*;
+
+        verus! {
+        pub trait Tr {
+            fn req(&self) -> u64;
+            fn g(&self) -> u64 { self.req() }
+        }
+
+        pub struct S;
+        } // verus!
+
+        impl Tr for S {
+            fn req(&self) -> u64 { 7 }
+        }
+
+        verus! {
+        fn call_it(s: &S) -> u64 { s.g() }
+
+        fn main() {}
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "cannot use the default implementation of trait method")
+}
+
+// Specialization can replace a `default` item, so the body Verus checks may not
+// be the one that runs.
+test_verify_one_file_with_options! {
+    #[test] default_fn_items_rejected ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> u64;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> u64 { 1 }
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default` items")
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_impl_rejected ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> u64;
+        }
+        pub struct S;
+        default impl T for S {
+            fn f(&self) -> u64 { 1 }
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default impl`")
+}
+
+// Inheriting a closed spec default does not narrow where its body is revealed.
+test_verify_one_file! {
+    #[test] closed_spec_default_keeps_reveal_scope verus_code! {
+        pub trait T {
+            closed spec fn f(&self) -> u64 { 5 }
+        }
+        pub(crate) trait U {
+            closed spec fn g(&self) -> u64 { 7 }
+        }
+        pub struct S;
+        mod m2 {
+            impl super::T for super::S {}
+            impl super::U for super::S {}
+        }
+        proof fn use_at_root(s: S) {
+            assert(s.f() == 5);
+            assert(s.g() == 7);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[ignore] #[test] associated_type_bound_lifetime_regression_955 verus_code! {
         use vstd::prelude::View;
 
@@ -5178,4 +5267,173 @@ test_verify_one_file! {
             }
         };
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] trait_decl_ensures_unsafe_fn verus_code! {
+        trait T {
+            unsafe fn h(&self, x: u8) -> (r: u8)
+                requires x < 100,
+                ensures r == x + 1;
+        }
+
+        struct S;
+
+        impl T for S {
+            unsafe fn h(&self, x: u8) -> (r: u8) {
+                x + 1
+            }
+        }
+
+        fn test<A: T>(a: &A) {
+            let r = unsafe { a.h(5) };
+            assert(r == 6);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] trait_decl_ensures_tracked_return verus_code! {
+        trait T {
+            proof fn p(tracked self) -> (tracked r: Self)
+                ensures r == self;
+        }
+
+        struct S;
+
+        impl T for S {
+            proof fn p(tracked self) -> (tracked r: Self) {
+                self
+            }
+        }
+
+        proof fn test<A: T>(tracked a: A) -> (tracked r: A)
+            ensures r == a
+        {
+            let tracked b = a.p();
+            b
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] trait_decl_ensures_generic_by_value_self verus_code! {
+        trait T {
+            fn g<V>(self, v: V) -> (r: (V, bool))
+                ensures r == (v, true);
+        }
+
+        struct S;
+
+        impl T for S {
+            fn g<V>(self, v: V) -> (r: (V, bool)) {
+                (v, true)
+            }
+        }
+
+        fn test<A: T>(a: A) {
+            let r = a.g(3u8);
+            assert(r.0 == 3 && r.1);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // items inside `const _` are verified like any other item
+    #[test] test_impl_open verus_code! {
+        mod m1 {
+            pub trait T {
+                const C: usize;
+            }
+
+            impl T for u8 {
+                open const C: usize = 3;
+            }
+        }
+
+        mod m2 {
+            fn test() {
+                assert(<u8 as super::m1::T>::C == 3);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] trait_decl_returns_unnamed verus_code! {
+        trait T {
+            fn k(&self, x: u8) -> u8
+                requires x < 10,
+                returns (x + 1) as u8;
+        }
+
+        struct S;
+
+        impl T for S {
+            fn k(&self, x: u8) -> u8 {
+                x + 1
+            }
+        }
+
+        struct R;
+
+        impl T for R {
+            fn k(&self, x: u8) -> u8 {
+                return x; // FAILS
+            }
+        }
+
+        fn test<A: T>(a: &A) {
+            let r = a.k(3);
+            assert(r == 4);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] trait_decl_ensures_supertrait_same_name verus_code! {
+        trait U {
+            fn f(&self) -> bool;
+        }
+
+        trait T: U {
+            fn f(&self) -> (r: u8)
+                ensures r == 7;
+        }
+
+        struct S;
+
+        impl U for S {
+            fn f(&self) -> bool {
+                true
+            }
+        }
+
+        impl T for S {
+            fn f(&self) -> (r: u8) {
+                7
+            }
+        }
+
+        fn test<A: T>(a: &A) {
+            let r = T::f(a);
+            assert(r == 7);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // rustc compares an impl's signature with the trait's only after verification, when it
+    // compiles the program with ghost code erased
+    #[test] trait_impl_param_count_mismatch verus_code! {
+        trait T {
+            fn f(x: u8) -> bool;
+        }
+        struct D {}
+        impl T for D {
+            fn f(x: u8, y: u8) -> (r: bool) {
+                true
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }

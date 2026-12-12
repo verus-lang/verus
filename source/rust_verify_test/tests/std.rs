@@ -24,6 +24,22 @@ test_verify_one_file! {
             assert(*y1 == 5) by {}
         }
 
+        pub struct NotClone { pub n: u64 }
+
+        // Rc and Arc inherit the default clone_from; with clone specified as identity,
+        // the destination ends up equal to the source. One receiver per path:
+        // a direct call for Rc, call_ensures reflection for Arc.
+        fn rc_clone_from(dest: &mut Rc<NotClone>, source: &Rc<NotClone>)
+            ensures *final(dest) == *source,
+        {
+            dest.clone_from(source);
+        }
+
+        proof fn arc_clone_from_contract(dest: &mut Arc<NotClone>, source: &Arc<NotClone>)
+            requires call_ensures(Arc::<NotClone>::clone_from, (dest, source), ()),
+            ensures *final(dest) == *source,
+        {}
+
         // Direct clone calls are still the identity, without unwinding.
         fn clone_no_unwind(x: &Arc<u64>, y: &Rc<u64>) -> (r: (Arc<u64>, Rc<u64>))
             ensures r.0 == x, r.1 == y,
@@ -640,6 +656,7 @@ test_verify_one_file! {
     #[test] clone_for_std_types verus_code! {
         use vstd::*;
         use vstd::prelude::*;
+        use std::collections::VecDeque;
 
         fn test_bool(v: bool) {
             let w = v.clone();
@@ -738,6 +755,23 @@ test_verify_one_file! {
         {
             assert(a1.deep_view() =~~= a2.deep_view()); // TODO: get rid of this?
         }
+
+        fn clone_from_primitives() {
+            let mut n = 1u64;
+            n.clone_from(&7);
+            assert(n == 7);
+        }
+
+        proof fn clone_from_primitive_contract(dest: &mut u64, source: &u64)
+            requires call_ensures(u64::clone_from, (dest, source), ()),
+            ensures *final(dest) == *source,
+        {}
+
+        fn clone_from_deque(dest: &mut VecDeque<u64>, source: &VecDeque<u64>)
+            ensures final(dest)@ == source@,
+        {
+            dest.clone_from(source);
+        }
     } => Err(err) => assert_fails(err, 3)
 }
 
@@ -754,6 +788,117 @@ test_verify_one_file! {
             assert(v[2] == 9);
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] clone_from_defaults verus_code! {
+        use vstd::prelude::*;
+
+        pub struct Value { pub n: u64 }
+        impl Clone for Value {
+            fn clone(&self) -> (result: Self)
+                ensures result.n == self.n,
+            {
+                Value { n: self.n }
+            }
+        }
+
+        fn inherited(dest: &mut Value, source: &Value)
+            ensures final(dest).n == source.n,
+        {
+            Clone::clone_from(dest, source);
+        }
+
+        proof fn inherited_contract(dest: &mut Value, source: &Value)
+            requires call_ensures(Value::clone_from, (dest, source), ()),
+            ensures final(dest).n == source.n,
+        {}
+
+        #[derive(Clone)]
+        pub struct P {
+            pub x: u8,
+        }
+
+        fn derived_clone_from(dest: &mut P, source: &P) {
+            dest.clone_from(source);
+            proof {
+                assert(call_ensures(P::clone, (source,), *dest));
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] generic_clone_from_has_no_clone_equivalence verus_code! {
+        use vstd::prelude::*;
+
+        fn test<T: Clone>(dest: &mut T, source: &T) {
+            dest.clone_from(source);
+            assert(cloned::<T>(*source, *dest)); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] clone_from_overrides verus_code! {
+        use vstd::prelude::*;
+
+        // With a handwritten Clone, Copy does not stop Vec from calling the
+        // clone_from override on reused elements.
+        #[derive(Copy)]
+        pub struct Value { pub n: u64 }
+        impl Clone for Value {
+            fn clone(&self) -> (result: Self)
+                ensures result.n == self.n,
+            {
+                Value { n: self.n }
+            }
+
+            fn clone_from(&mut self, source: &Self)
+                ensures final(self).n == 0,
+            {
+                self.n = 0;
+            }
+        }
+
+        fn local_override() {
+            let source = Value { n: 7 };
+            let mut dest = Value { n: 1 };
+            dest.clone_from(&source);
+            assert(dest.n == 0);
+            assert(dest.n == 7); // FAILS
+        }
+
+        proof fn override_contract(dest: &mut Box<Value>, source: &Box<Value>)
+            requires call_ensures(Box::<Value>::clone_from, (dest, source), ()),
+            ensures (**final(dest)).n == 0,
+        {}
+
+        // The (Some, Some) arm routes through the element's clone_from override.
+        // (option.rs::clone_from_uses_previous_destination covers the positive side.)
+        fn option_override() {
+            let source = Some(Value { n: 7 });
+            let mut dest = Some(Value { n: 1 });
+            dest.clone_from(&source);
+            assert(dest.unwrap().n == 7); // FAILS
+        }
+
+        fn vec_override() {
+            let mut dest = vec![Value { n: 1 }];
+            let source = vec![Value { n: 7 }, Value { n: 8 }];
+            dest.clone_from(&source);
+            assert(dest.len() == 2);
+            assert(dest[0].n == 0 || dest[0] == source[0]);
+            assert(dest[1].n == 8);
+            assert(dest[0].n == 7); // FAILS
+        }
+
+        fn box_override(dest: &mut Box<Value>, source: &Box<Value>) {
+            dest.clone_from(source);
+            assert((**dest).n == 0);
+            assert(cloned::<Value>(**source, **dest)); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 4)
 }
 
 test_verify_one_file! {
@@ -840,6 +985,12 @@ test_verify_one_file! {
             let b = a.clone();
             assert(*b == X { i: 5 } || b == a);
         }
+
+        fn clone_from_box(dest: &mut Box<u64>, source: &Box<u64>)
+            ensures **final(dest) == **source,
+        {
+            dest.clone_from(source);
+        }
     } => Err(err) => assert_fails(err, 3)
 }
 
@@ -868,7 +1019,14 @@ test_verify_one_file! {
             let b = a.clone();
             assert(a == b); // FAILS
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support this built-in instance")
+
+        fn clone_from_tuple(dest: &mut (u64, bool), source: &(u64, bool)) {
+            dest.clone_from(source);
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "compiler-generated `Clone` implementations",
+        "compiler-generated `Clone` implementations",
+    ])
 }
 
 test_verify_one_file_with_options! {
@@ -2931,7 +3089,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] count_ones_values verus_code! {
         use vstd::prelude::*;
-        use vstd::std_specs::bits::nat_count_ones;
+        use vstd::bits::nat_count_ones;
 
         fn test_small_values() {
             assert(1u32.count_ones() == 1);
@@ -3115,6 +3273,201 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+/// The types the drop-check tests drop
+const DROP_TYPES: &str = code_str! {
+    use vstd::prelude::*;
+    use vstd::invariant::*;
+    // a type whose `Drop` impl Verus does not check, so it may unwind
+    struct PanickingDrop;
+    impl Drop for PanickingDrop {
+        fn drop(&mut self) { panic!("unverified Drop panicked"); }
+    }
+    verus! {
+    #[verifier::external_type_specification]
+    struct ExPanickingDrop(PanickingDrop);
+    // a type whose `Drop` impl Verus checks, so it is no_unwind
+    pub struct VerifiedDrop { pub x: u8 }
+    impl Drop for VerifiedDrop {
+        fn drop(&mut self)
+            opens_invariants none
+            no_unwind
+        { }
+    }
+    struct P;
+    impl InvariantPredicate<int, u8> for P { open spec fn inv(k: int, v: u8) -> bool { true } }
+    }
+};
+
+test_verify_one_file! {
+    // (a) a `no_unwind` function drops a value whose `Drop` impl Verus does not check (#2949)
+    #[test] check_drops_no_unwind_unverified DROP_TYPES.to_string() + verus_code_str! {
+        fn f(d: PanickingDrop) no_unwind { }
+    } => Err(err) => assert_vir_error_msg(err, "whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a `no_unwind` function may drop a value whose `Drop` impl Verus checks
+    #[test] check_drops_no_unwind_verified DROP_TYPES.to_string() + verus_code_str! {
+        fn f(v: VerifiedDrop) no_unwind { }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a function that may unwind may drop anything
+    #[test] check_drops_may_unwind DROP_TYPES.to_string() + verus_code_str! {
+        fn f(d: PanickingDrop) { }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a `no_unwind` function that moves the value out does not drop it, and the spec copy that
+    // time-travel prevention makes of an exec variable used in spec code is not dropped either
+    #[test] check_drops_no_unwind_moved_out DROP_TYPES.to_string() + verus_code_str! {
+        fn f(d: PanickingDrop) -> (r: PanickingDrop)
+            ensures r == d,
+            no_unwind
+        {
+            let x = d;
+            assert(x == d);
+            x
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // (b) an unwinding drop in a local invariant block would exit it early
+    #[test] check_drops_local_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            open_local_invariant!(i => inner => {
+                let x = d;
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "whose `Drop` impl is not verified, in an invariant block")
+}
+
+test_verify_one_file! {
+    // a drop that cannot unwind is fine in a local invariant block
+    #[test] check_drops_local_invariant_block_verified DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, v: VerifiedDrop) {
+            open_local_invariant!(i => inner => {
+                let x = v;
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // (c) a drop in an atomic invariant block is a step of its own, even if Verus checks the `Drop` impl (#778)
+    #[test] check_drops_atomic_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, v: VerifiedDrop) {
+            open_atomic_invariant!(i => inner => {
+                let x = v;
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "in an atomic invariant block, but running its `Drop` impl is not one atomic step")
+}
+
+test_verify_one_file! {
+    // a drop after the block has closed is fine
+    #[test] check_drops_after_atomic_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, d: PanickingDrop) {
+            open_atomic_invariant!(i => inner => {
+                let y: u8 = 1;
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // (c) a drop in an atomic function
+    #[test] check_drops_atomic_function DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::atomic]
+        fn f(v: VerifiedDrop)
+            opens_invariants none
+            no_unwind
+        { }
+    } => Err(err) => assert_vir_error_msg(err, "in an atomic function, but running its `Drop` impl is not one atomic step")
+}
+
+test_verify_one_file! {
+    // invariant blocks in closures are checked too
+    #[test] check_drops_closure_atomic_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, v: VerifiedDrop) {
+            let c = move || {
+                open_atomic_invariant!(i => inner => {
+                    let x = v;
+                });
+            };
+        }
+    } => Err(err) => assert_vir_error_msg(err, "in an atomic invariant block, but running its `Drop` impl is not one atomic step")
+}
+
+test_verify_one_file! {
+    // an atomic block inside a local one: the drop after the atomic block closes is in the local block only
+    #[test] check_drops_nested_invariant_blocks DROP_TYPES.to_string() + verus_code_str! {
+        fn f(Tracked(li): Tracked<&LocalInvariant<int, u8, P>>, Tracked(ai): Tracked<&AtomicInvariant<int, u8, P>>, v: VerifiedDrop)
+            requires li.namespace() != ai.namespace(),
+        {
+            open_local_invariant!(li => inner => {
+                open_atomic_invariant!(ai => inner2 => {
+                    let y: u8 = 1;
+                });
+                let x = v;
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a value moved into a trait method resolves to the verified impl, whose own drops are checked
+    #[test] check_drops_trait_method_resolved DROP_TYPES.to_string() + verus_code_str! {
+        trait T { fn take(self, d: VerifiedDrop) no_unwind; }
+        struct S;
+        impl T for S { fn take(self, d: VerifiedDrop) { } }
+        fn f(s: S, v: VerifiedDrop) no_unwind {
+            s.take(v);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the type argument is not checked where Verus does not rely on the callee being no_unwind
+    #[test] check_drops_type_argument_may_unwind_caller DROP_TYPES.to_string() + verus_code_str! {
+        fn consume<T>(x: T) no_unwind { }
+        fn f(d: PanickingDrop) { consume(d); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the drop glue of a `dyn` type is not known: it may run any `Drop` impl
+    #[test] check_drops_dyn verus_code! {
+        use vstd::prelude::*;
+        trait T { }
+        fn f(x: Box<dyn T>) no_unwind { }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `dyn T` in a `no_unwind` function, whose drop glue is not known here")
+}
+
+test_verify_one_file! {
+    // tracked values do not exist in the compiled program, so they are not dropped there
+    #[test] check_drops_tracked_values_not_dropped verus_code! {
+        use vstd::prelude::*;
+        use vstd::invariant::*;
+        struct P;
+        impl<G> InvariantPredicate<int, G> for P { open spec fn inv(k: int, g: G) -> bool { true } }
+        fn f<G>(Tracked(inv): Tracked<&AtomicInvariant<int, G, P>>, Tracked(g): Tracked<G>) no_unwind {
+            open_atomic_invariant!(inv => x => {
+                proof {
+                    let tracked y = x;
+                    x = y;
+                }
+            });
+            proof {
+                let tracked h = g;
+            }
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] slice_sorts verus_code! {
         use vstd::prelude::*;
@@ -3198,4 +3551,334 @@ test_verify_one_file! {
             v.sort(); // FAILS
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] derive_debug_all_formatter_fns verus_code! {
+        use vstd::prelude::*;
+
+        // write_str: unit struct, empty tuple struct, empty braced struct
+        #[derive(Debug)] struct Unit;
+        #[derive(Debug)] struct EmptyTuple();
+        #[derive(Debug)] struct EmptyStruct {}
+
+        // write_str with a match: all-fieldless enum
+        #[derive(Debug)] enum Fieldless { A, B(), C {} }
+
+        // debug_tuple_field{1..5}_finish
+        #[derive(Debug)] struct T1(u8);
+        #[derive(Debug)] struct T2(u8, u16);
+        #[derive(Debug)] struct T3(u8, u16, u32);
+        #[derive(Debug)] struct T4(u8, u16, u32, u64);
+        #[derive(Debug)] struct T5(u8, u16, u32, u64, bool);
+        // debug_tuple_fields_finish
+        #[derive(Debug)] struct T6(u8, u16, u32, u64, bool, char);
+
+        // debug_struct_field{1..5}_finish
+        #[derive(Debug)] struct S1 { a: u8 }
+        #[derive(Debug)] struct S2 { a: u8, b: u16 }
+        #[derive(Debug)] struct S3 { a: u8, b: u16, c: u32 }
+        #[derive(Debug)] struct S4 { a: u8, b: u16, c: u32, d: u64 }
+        #[derive(Debug)] struct S5 { a: u8, b: u16, c: u32, d: u64, e: bool }
+        // debug_struct_fields_finish
+        #[derive(Debug)] struct S6 { a: u8, b: u16, c: u32, d: u64, e: bool, f: char }
+
+        // enum mixing all of the above
+        #[derive(Debug)]
+        enum Mixed {
+            U,
+            T0(),
+            S0 {},
+            T1(u8),
+            T2(u8, i8),
+            T3(u8, i8, u16),
+            T4(u8, i8, u16, i16),
+            T5(u8, i8, u16, i16, u32),
+            T6(u8, i8, u16, i16, u32, i32),
+            S1 { a: u8 },
+            S2 { a: u8, b: i8 },
+            S3 { a: u8, b: i8, c: u16 },
+            S4 { a: u8, b: i8, c: u16, d: i16 },
+            S5 { a: u8, b: i8, c: u16, d: i16, e: u32 },
+            S6 { a: u8, b: i8, c: u16, d: i16, e: u32, f: i32 },
+        }
+
+        // references to Debug types
+        #[derive(Debug)] struct Refs<'a> { a: &'a u8, b: &'a str }
+        #[derive(Debug)] struct Refs6<'a>(&'a u8, &'a u8, &'a u8, &'a u8, &'a u8, &'a &'a str);
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] derive_debug_generic verus_code! {
+        use vstd::prelude::*;
+        use core::fmt::{Debug, Formatter};
+        use vstd::std_specs::fmt::{DebugSpec, DebugSpecImpl};
+
+        #[derive(Debug)]
+        pub struct G<A> { pub a: A, pub b: u8 }
+
+        #[derive(Debug)]
+        pub struct G6<A>(pub A, pub A, pub A, pub A, pub A, pub A);
+
+
+        #[derive(Debug)]
+        pub enum E<A> { None, Some(A) }
+
+        // nested derived types
+        #[derive(Debug)]
+        struct Outer { g: G<u32>, e: E<G<u8>>, g6: G6<u8> }
+
+        fn test(o: &Outer) {
+            let _ = vstd::pervasive::__new_argument(o);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] derive_debug_format verus_code! {
+        use vstd::prelude::*;
+        use core::fmt::Formatter;
+        use vstd::std_specs::fmt::DebugSpecImpl;
+
+        #[derive(Debug)]
+        struct P { x: u8, y: u8 }
+
+        fn test() {
+            let p = P { x: 1, y: 2 };
+            let s = format!("{:?}", p);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] derive_debug_generic_without_spec_ok verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(Debug)] // FAILS
+        struct G<A> { a: A }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialeq_issue3178 verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(PartialEq)]
+        pub struct W { x: u8 }
+
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for W {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &Self) -> bool { false }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialeq_with_user_provided_spec verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for W {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &Self) -> bool { self.x == other.x }
+        }
+
+        fn test() {
+            let w1 = W { x: 0 };
+            let w2 = W { x: 0 };
+            let w3 = W { x: 4 };
+
+            let x = w1 == w2;
+            assert(x);
+
+            let x = w1 == w3;
+            assert(!x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialeq_with_no_user_provided_spec verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        fn test() {
+            let w1 = W { x: 0 };
+            let w2 = W { x: 0 };
+            let w3 = W { x: 4 };
+
+            let x = w1 == w2;
+            assert(x); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialeq_obeys_eq_spec_default_false verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialEqSpec;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        #[derive(PartialEq)]
+        pub struct G<A> { pub a: A }
+
+        proof fn test() {
+            assert(!<W as PartialEqSpec>::obeys_eq_spec());
+            assert(!<G<u8> as PartialEqSpec>::obeys_eq_spec());
+        }
+
+        proof fn test_fail() {
+            assert(<W as PartialEqSpec>::obeys_eq_spec()); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialeq_obeys_eq_spec_user_override verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialEqSpec;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for W {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &Self) -> bool { self.x == other.x }
+        }
+
+        proof fn test() {
+            assert(<W as PartialEqSpec>::obeys_eq_spec());
+        }
+
+        proof fn test_fails() {
+            assert(!<W as PartialEqSpec>::obeys_eq_spec()); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] manual_partialeq_obeys_eq_spec_no_default verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialEqSpec;
+
+        pub struct W { pub x: u8 }
+
+        impl PartialEq for W {
+            #[verifier::external_body]
+            fn eq(&self, other: &Self) -> bool {
+                self.x == other.x
+            }
+        }
+
+        // Not automatically derived, so obeys_eq_spec is uninterpreted
+        proof fn test_false() {
+            assert(!<W as PartialEqSpec>::obeys_eq_spec()); // FAILS
+        }
+
+        proof fn test_true() {
+            assert(<W as PartialEqSpec>::obeys_eq_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialord_obeys_spec_default_false verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialOrdSpec, OrdSpec};
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct W { pub x: u8 }
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct G<A> { pub a: A }
+
+        proof fn test() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<G<u8> as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<W as OrdSpec>::obeys_cmp_spec());
+            assert(!<G<u8> as OrdSpec>::obeys_cmp_spec());
+        }
+
+        proof fn test_fail1() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+
+        proof fn test_fail2() {
+            assert(<W as OrdSpec>::obeys_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_partialord_obeys_spec_user_override verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialOrdSpec;
+
+        #[derive(PartialEq, PartialOrd)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::PartialOrdSpecImpl for W {
+            open spec fn obeys_partial_cmp_spec() -> bool { true }
+            open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                vstd::std_specs::cmp::PartialOrdSpec::partial_cmp_spec(&self.x, &other.x)
+            }
+        }
+
+        proof fn test() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec());
+        }
+
+        proof fn test_fails() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] manual_partialord_obeys_spec_no_default verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialOrdSpec;
+
+        #[derive(PartialEq)]
+        pub struct W { pub x: u8 }
+
+        impl PartialOrd for W {
+            #[verifier::external_body]
+            fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                self.x.partial_cmp(&other.x)
+            }
+        }
+
+        // Not automatically derived, so obeys_partial_cmp_spec is uninterpreted
+        proof fn test_false() {
+            assert(!<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+
+        proof fn test_true() {
+            assert(<W as PartialOrdSpec>::obeys_partial_cmp_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    #[test] autoderive_ord_with_wrong_user_provided_spec verus_code! {
+        use vstd::prelude::*;
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        pub struct W { pub x: u8 }
+
+        impl vstd::std_specs::cmp::OrdSpecImpl for W {
+            open spec fn obeys_cmp_spec() -> bool { true }
+            open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+                core::cmp::Ordering::Equal
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }

@@ -278,8 +278,8 @@ impl<V> DListXor<V> {
                 assert(self.perms@[i]@.pptr == self.ptrs@[i]@);
                 assert(0 < self.ptrs@[i]@);
                 assert(self.ptrs@[i]@ < 0x10000000000000000);
-                assert(self.perms@[i].value.is_Some());
-                assert(self.perms@[i].value.get_Some_0().xored == (
+                assert(self.perms@[i].value is Some);
+                assert(self.perms@[i].value->Some_0.xored == (
                     self.prev_of(i) ^ self.next_of(i)
                 ));*/
                 assert(self.wf_perm((self.ptrs@.len() - 1) as nat));

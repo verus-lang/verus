@@ -38,7 +38,17 @@ URL="https://github.com/Z3Prover/z3/releases/download/z3-$z3_version/$filename.z
 
 echo "Downloading: $URL"
 curl -L -o "$filename.zip" "$URL"
-unzip "$filename.zip"
+# `unzip` is not guaranteed to be present on Windows GitHub runners (it vanished
+# from windows-2022 image 20261207), so fall back to 7-Zip, which the runner
+# images do list as installed software.
+if command -v unzip > /dev/null 2>&1; then
+    unzip "$filename.zip"
+elif command -v 7z > /dev/null 2>&1; then
+    7z x -y "$filename.zip"
+else
+    echo "Neither unzip nor 7z found; please install one of them"
+    exit 1
+fi
 
 # delete the existing z3 because of caching issue on macs
 rm -f z3

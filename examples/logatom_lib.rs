@@ -73,27 +73,27 @@ impl MyPAtomicU64 {
         self.inv@.namespace()
     }
 
-    pub fn new(v: u64, inv_ns: Ghost<int>) -> (out: (MyPAtomicU64, Tracked<MyPermissionU64>))
+    pub fn new(v: u64, inv_ns: Ghost<int>) -> ((patomic, perm): (MyPAtomicU64, Tracked<MyPermissionU64>))
         ensures
-            out.0.wf(),
-            out.0.inv_namespace() == inv_ns@,
-            out.1@.is_for(out.0),
-            out.1@.points_to(v),
+            patomic.wf(),
+            patomic.inv_namespace() == inv_ns@,
+            perm@.is_for(patomic),
+            perm@.points_to(v),
     {
         let (patomic, perm) = PAtomicU64::new(v);
         Self::from_patomic(patomic, perm, inv_ns)
     }
 
     pub fn from_patomic(patomic: PAtomicU64, perm: Tracked<PermissionU64>, Ghost(inv_ns): Ghost<int>)
-        -> (out: (MyPAtomicU64, Tracked<MyPermissionU64>))
+        -> ((my_patomic, my_perm): (MyPAtomicU64, Tracked<MyPermissionU64>))
         requires
             perm@.is_for(patomic),
         ensures
-            out.0.inner == patomic,
-            out.0.wf(),
-            out.0.inv_namespace() == inv_ns,
-            out.1@.is_for(out.0),
-            out.1@.points_to(perm@.value()),
+            my_patomic.inner == patomic,
+            my_patomic.wf(),
+            my_patomic.inv_namespace() == inv_ns,
+            my_perm@.is_for(my_patomic),
+            my_perm@.points_to(perm@.value()),
     {
         let tracked (gva, gv) = GhostVarAuth::new(perm@.value());
         let my_patomic = MyPAtomicU64 {
@@ -113,14 +113,14 @@ impl MyPAtomicU64 {
     }
 
     pub fn into_patomic(self, Tracked(my_perm): Tracked<MyPermissionU64>)
-        -> (out: (PAtomicU64, Tracked<PermissionU64>))
+        -> ((patomic, perm): (PAtomicU64, Tracked<PermissionU64>))
         requires
             my_perm.is_for(self),
             self.wf(),
         ensures
-            out.0 == self.inner,
-            out.1@.is_for(out.0),
-            out.1@.points_to(my_perm.value()),
+            patomic == self.inner,
+            perm@.is_for(patomic),
+            perm@.points_to(my_perm.value()),
     {
         let Self { inner, inv } = self;
         let tracked V { perm, auth } = inv.get().into_inner();
@@ -155,7 +155,7 @@ pub exec fn increment_seq(var: &MyPAtomicU64, Tracked(my_perm): Tracked<&mut MyP
 
     let next = curr.wrapping_add(1);
     open_atomic_invariant!(var.inv.borrow() => v => {
-        let tracked V { perm, auth } = v;
+        let tracked V { mut perm, mut auth } = v;
         var.inner.store(Tracked(&mut perm), next);
         proof {
             auth.update(&mut my_perm.inner, next);
@@ -193,7 +193,7 @@ pub fn increment_perm(var: &MyPAtomicU64, Tracked(my_perm): Tracked<&mut MyPermi
         let res;
 
         open_atomic_invariant!(inv => v => {
-            let tracked V { perm, auth } = v;
+            let tracked V { mut perm, mut auth } = v;
             let ghost prev: u64 = perm@.value;
 
             res = var.inner.compare_exchange_weak(Tracked(&mut perm), curr, next);
@@ -297,7 +297,7 @@ impl logatom::MutOperation for IncrementOp {
 }
 
 pub fn increment<Carrier>(var: &MyPAtomicU64, Tracked(carrier): Tracked<Carrier>)
-        -> (out: (u64, Tracked<Carrier::Completion>))
+        -> ((val, completion): (u64, Tracked<Carrier::Completion>))
     where
         Carrier: logatom::MutLinearizer<IncrementOp>,
     requires
@@ -305,7 +305,7 @@ pub fn increment<Carrier>(var: &MyPAtomicU64, Tracked(carrier): Tracked<Carrier>
         carrier.pre(IncrementOp { id: var.id() }),
         !carrier.namespaces().contains(var.inv_namespace()),
     ensures
-        carrier.post(IncrementOp { id: var.id() }, out.0, out.1@),
+        carrier.post(IncrementOp { id: var.id() }, val, completion@),
     opens_invariants any,
 {
     let tracked inv = var.inv.borrow();
@@ -325,7 +325,7 @@ pub fn increment<Carrier>(var: &MyPAtomicU64, Tracked(carrier): Tracked<Carrier>
         let res;
 
         open_atomic_invariant!(inv => v => {
-            let tracked V { perm, auth } = v;
+            let tracked V { mut perm, auth } = v;
             let ghost prev: u64 = perm@.value;
 
             res = var.inner.compare_exchange_weak(Tracked(&mut perm), curr, next);

@@ -1,4 +1,3 @@
-// rust_verify/tests/example.rs expect-warnings
 #![cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
 #![allow(unused_imports)]
 
@@ -21,13 +20,11 @@ verus! {
 use verus_state_machines_macros::tokenized_state_machine;
 
 // ANCHOR: enum_state
-#[is_variant]
 pub enum ProducerState {
     Idle(nat),  // local copy of tail
     Producing(nat),
 }
 
-#[is_variant]
 pub enum ConsumerState {
     Idle(nat),  // local copy of head
     Consuming(nat),
@@ -212,11 +209,11 @@ tokenized_state_machine!{FifoQueue<T> {
     transition!{
         produce_start() {
             // In order to begin, we have to be in ProducerState::Idle.
-            require(pre.producer.is_Idle());
+            require(pre.producer is Idle);
 
             // We'll be comparing the producer's _local_ copy of the tail
             // with the _shared_ version of the head.
-            let tail = pre.producer.get_Idle_0();
+            let tail = pre.producer->Idle_0;
             let head = pre.head;
 
             assert(0 <= tail && tail < pre.backing_cells.len());
@@ -262,8 +259,8 @@ tokenized_state_machine!{FifoQueue<T> {
         produce_end(perm: cell::PointsTo<T>) {
             // In order to complete the produce step,
             // we have to be in ProducerState::Producing.
-            require(pre.producer.is_Producing());
-            let tail = pre.producer.get_Producing_0();
+            require(pre.producer is Producing);
+            let tail = pre.producer->Producing_0;
 
             assert(0 <= tail && tail < pre.backing_cells.len());
 
@@ -297,11 +294,11 @@ tokenized_state_machine!{FifoQueue<T> {
     transition!{
         consume_start() {
             // In order to begin, we have to be in ConsumerState::Idle.
-            require(pre.consumer.is_Idle());
+            require(pre.consumer is Idle);
 
             // We'll be comparing the consumer's _local_ copy of the head
             // with the _shared_ version of the tail.
-            let head = pre.consumer.get_Idle_0();
+            let head = pre.consumer->Idle_0;
             let tail = pre.tail;
 
             assert(0 <= head && head < pre.backing_cells.len());
@@ -331,8 +328,8 @@ tokenized_state_machine!{FifoQueue<T> {
 
     transition!{
         consume_end(perm: cell::PointsTo<T>) {
-            require(pre.consumer.is_Consuming());
-            let head = pre.consumer.get_Consuming_0();
+            require(pre.consumer is Consuming);
+            let head = pre.consumer->Consuming_0;
 
             assert(0 <= head && head < pre.backing_cells.len());
             let next_head = Self::inc_wrap(head, pre.backing_cells.len());
@@ -358,9 +355,9 @@ tokenized_state_machine!{FifoQueue<T> {
                 post.backing_cells.index(i)
             );
             assert(if post.in_active_range(i) {
-                post.storage.index(i).value.is_Some()
+                post.storage.index(i).value is Some
             } else {
-                post.storage.index(i).value.is_None()
+                post.storage.index(i).value is None
             });*/
         }
     }
@@ -369,7 +366,7 @@ tokenized_state_machine!{FifoQueue<T> {
 
     #[inductive(produce_start)]
     fn produce_start_inductive(pre: Self, post: Self) {
-        let tail = pre.producer.get_Idle_0();
+        let tail = pre.producer->Idle_0;
         assert(!pre.in_active_range(tail));
         match (post.producer, post.consumer) {
             (ProducerState::Producing(tail), ConsumerState::Idle(head)) => {
@@ -403,9 +400,9 @@ tokenized_state_machine!{FifoQueue<T> {
                     post.backing_cells.index(i)
                 );
                 assert(if post.in_active_range(i) {
-                    post.storage.index(i).value.is_Some()
+                    post.storage.index(i).value is Some
                 } else {
-                    post.storage.index(i).value.is_None()
+                    post.storage.index(i).value is None
                 });
             }*/
         }
@@ -420,7 +417,7 @@ tokenized_state_machine!{FifoQueue<T> {
 
     #[inductive(consume_end)]
     fn consume_end_inductive(pre: Self, post: Self, perm: cell::PointsTo<T>) {
-        let head = pre.consumer.get_Consuming_0();
+        let head = pre.consumer->Consuming_0;
         assert(post.storage.dom().contains(head));
         assert(
                 post.storage.index(head).id() ==
@@ -524,12 +521,12 @@ impl<T> Consumer<T> {
 // ANCHOR_END: impl_consumer_struct
 
 // ANCHOR: impl_new_queue
-pub fn new_queue<T>(len: usize) -> (pc: (Producer<T>, Consumer<T>))
+pub fn new_queue<T>(len: usize) -> ((producer, consumer): (Producer<T>, Consumer<T>))
     requires
         len > 0,
     ensures
-        pc.0.wf(),
-        pc.1.wf(),
+        producer.wf(),
+        consumer.wf(),
 {
     // Initialize the vector to store the cells
     let mut backing_cells_vec = Vec::<PCell<T>>::new();

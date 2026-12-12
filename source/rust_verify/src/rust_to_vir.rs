@@ -519,13 +519,25 @@ pub(crate) fn get_root_module_path<'tcx>(ctxt: &ContextX<'tcx>) -> Path {
 /// The code emitted by the Verus macros refers to these crates by absolute paths
 /// (e.g., `::core::cfg!`, `::vstd::prelude`), so an `extern crate` item must not
 /// make these names refer to a different crate.
+/// The exception is `extern crate self as core;` in the actual core crate
+/// (identified by its lang items, see `mk_crate_id`),
+/// where `core` still refers to core.
 const RESERVED_EXTERN_CRATE_NAMES: &[&str] =
     &["core", "vstd", "verus_builtin", "verus_builtin_macros"];
 
-fn check_extern_crate_alias<'tcx>(item: &'tcx Item<'tcx>) -> Result<(), VirErr> {
+fn check_extern_crate_alias<'tcx>(
+    ctxt: &ContextX<'tcx>,
+    item: &'tcx Item<'tcx>,
+) -> Result<(), VirErr> {
     if let ItemKind::ExternCrate(Some(orig_name), ident) = &item.kind {
         let alias = ident.name.as_str();
-        if RESERVED_EXTERN_CRATE_NAMES.contains(&alias) && orig_name.as_str() != alias {
+        let is_core_self = ctxt.crate_name == vir::ast::CrateId::Core
+            && alias == "core"
+            && orig_name.as_str() == "self";
+        if RESERVED_EXTERN_CRATE_NAMES.contains(&alias)
+            && orig_name.as_str() != alias
+            && !is_core_self
+        {
             return err_span(
                 item.span,
                 format!(
@@ -577,7 +589,7 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
 
     let mut typs_sizes_set: HashMap<TypIgnoreImplPaths, u128> = HashMap::new();
     for item in crate::util::iter_crate_free_items(tcx) {
-        if let Err(err) = check_extern_crate_alias(item) {
+        if let Err(err) = check_extern_crate_alias(&ctxtx, item) {
             errors.push(err);
         }
         if let Err(err) =
@@ -802,8 +814,10 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     for info in infos.iter() {
         match &**info {
             FunctionOrConstInfo::Function(info) => {
+                // For a trait method declaration, the body is the VERUS_SPEC__ method's
+                let body_def_id = info.spec_def_id.unwrap_or(info.def_id);
                 let f = def_id_to_fun_name_for_erasure
-                    .insert(info.def_id, Some(info.function.x.name.clone()));
+                    .insert(body_def_id, Some(info.function.x.name.clone()));
                 assert!(f.is_none());
             }
             FunctionOrConstInfo::Const(info) => {

@@ -18,8 +18,10 @@ use rustc_span::Span;
 use rustc_span::def_id::DefId;
 use std::collections::HashMap;
 use std::sync::Arc;
-use vir::ast::{Fun, FunctionKind, GenericBound, Ident, KrateX, TraitX, VirErr, Visibility};
-use vir::ast_util::params_equal_opt;
+use vir::ast::{
+    Fun, FunctionKind, GenericBound, Ident, KrateX, ParamX, TraitX, VirErr, Visibility,
+};
+use vir::ast_util::{params_equal_opt, types_equal, unit_typ};
 use vir::def::VERUS_SPEC;
 use vir::messages::error;
 
@@ -79,10 +81,13 @@ pub(crate) fn make_external_trait_extension_impl_map<'tcx>(
 
     for krate in imported.iter() {
         for t in &krate.traits {
-            if let Some((spec, imp)) = &t.x.external_trait_extension {
+            for (spec, imp) in t.x.external_trait_extension.iter() {
                 let m = &mut external_info.external_trait_extension_impl_map;
                 assert!(!m.contains_key(imp));
                 m.insert(imp.clone(), spec.clone());
+                ctxt.external_trait_extension_spec_to_impl
+                    .borrow_mut()
+                    .insert(spec.clone(), imp.clone());
             }
         }
     }
@@ -105,7 +110,10 @@ pub(crate) fn make_external_trait_extension_impl_map<'tcx>(
                                     .replace_last(vir::ast::Segment::T(Arc::new(imp.clone()), 0));
                                 let m = &mut external_info.external_trait_extension_impl_map;
                                 assert!(!m.contains_key(&imp));
-                                m.insert(imp, spec);
+                                m.insert(imp.clone(), spec.clone());
+                                ctxt.external_trait_extension_spec_to_impl
+                                    .borrow_mut()
+                                    .insert(spec, imp);
                             }
                         }
                         _ => {}
@@ -363,6 +371,22 @@ pub(crate) fn translate_trait<'tcx>(
             );
             if mode == Mode::Spec {
                 if external_trait_extension.is_some() {
+                    // Forbid extension spec functions from sharing a name with an item
+                    // in the value namespace (e.g. a method) of the original trait.
+                    // (Rust would consider such names ambiguous in many contexts,
+                    // and Verus merges the extension trait into the original trait.)
+                    let overlap = ex_assoc_items
+                        .filter_by_name_unhygienic(ident.name)
+                        .any(|a| !matches!(a.kind, rustc_middle::ty::AssocKind::Type { .. }));
+                    if overlap {
+                        let name = tcx.def_path_str(ex_trait_id_for);
+                        return err_span(
+                            *span,
+                            format!(
+                                "spec function `{ident}` in `external_trait_extension` has the same name as a member of trait `{name}`"
+                            ),
+                        );
+                    }
                     // spec functions live in extension trait, not in our trait
                     // (including any default bodies, which are copied to the extension trait)
                     no_erasure_needed.push(owner_id.to_def_id());
@@ -603,9 +627,9 @@ pub(crate) fn translate_trait<'tcx>(
     let external_trait_extension = if let Some((spec, imp)) = external_trait_extension {
         let spec = orig_trait_path.replace_last(vir::ast::Segment::T(Arc::new(spec.clone()), 0));
         let imp = orig_trait_path.replace_last(vir::ast::Segment::T(Arc::new(imp.clone()), 0));
-        Some((spec, imp))
+        vec![(spec, imp)]
     } else {
-        None
+        vec![]
     };
     let traitx = TraitX {
         name: trait_path,
@@ -700,11 +724,10 @@ fn make_trait_decl<'tcx>(
         decreases_len,
     } = spec_method.x.clone();
     let mut methodx = method.x.clone();
-    if methodx.attrs.is_async != attrs.is_async {
-        return Err(error(
-            &spec_method.span,
-            "method specification has different async-ness from method",
-        ));
+    // The syntax macro removes the return type and async-ness from spec_method,
+    // since its specs are about the method's return value
+    if attrs.is_async {
+        return Err(error(&spec_method.span, "method specification should not be async"));
     }
     while typ_bounds.len() > methodx.typ_bounds.len() {
         // The syntax macro may add Sized bounds to spec_method so that Rust accepts the function.
@@ -758,11 +781,8 @@ fn make_trait_decl<'tcx>(
             ));
         }
     }
-    if !params_equal_opt(&methodx.outer_ret, &outer_ret, false, false) {
-        return Err(error(
-            &spec_method.span,
-            "method specification has a different return from method",
-        ));
+    if !types_equal(&outer_ret.x.typ, &unit_typ()) {
+        return Err(error(&spec_method.span, "method specification should not have a return type"));
     }
 
     let has_default_ensures = spec_method_info.pre_header.default_ensures;
@@ -787,7 +807,11 @@ fn make_trait_decl<'tcx>(
 
     methodx.opaqueness = opaqueness;
     methodx.params = params; // this is important; the correct parameter modes are in spec_method
-    methodx.outer_ret = outer_ret;
+    if !methodx.attrs.is_async {
+        // The type and mode come from the method; the name is the one bound in spec_method
+        let name = outer_ret.x.name.clone();
+        methodx.outer_ret = methodx.outer_ret.new_x(ParamX { name, ..methodx.outer_ret.x.clone() });
+    }
     methodx.decreases_len = decreases_len;
     methodx.returns = returns;
     assert!(matches!(spec_method_info.body_id, CheckItemFnEither::BodyId(_)));
@@ -803,19 +827,20 @@ fn make_trait_decl<'tcx>(
         function_for_autospec: None,
         autoderive_aux_function: None,
         pre_header: spec_method_info.pre_header.clone(),
-        def_id: spec_method_info.def_id,
+        def_id: method_info.def_id,
+        spec_def_id: Some(spec_method_info.def_id),
         body_id: spec_method_info.body_id.clone(),
-        sig: spec_method_info.sig.clone(),
+        sig: method_info.sig.clone(),
         vattrs: spec_method_info.vattrs.clone(),
         external_trait_from_to: spec_method_info.external_trait_from_to.clone(),
         migrate_postcondition_vars: spec_method_info.migrate_postcondition_vars.clone(),
         assume_specification_opaque_type_map: spec_method_info
             .assume_specification_opaque_type_map
             .clone(),
-        ret_typ_mode: spec_method_info.ret_typ_mode.clone(),
+        ret_typ_mode: method_info.ret_typ_mode.clone(),
         autoderive_action: None,
         is_external_const: false,
-        has_opaque_types: spec_method_info.has_opaque_types,
+        has_opaque_types: method_info.has_opaque_types,
         external_id: spec_method_info.external_id,
     })
 }

@@ -447,7 +447,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_spec_borrowed(err, "y")
+        // (y is captured, since `let ghost j = y;` isn't pure spec code)
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
 }
 
 test_verify_one_file_with_options! {
@@ -503,7 +504,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {
@@ -540,7 +542,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {
@@ -559,7 +562,8 @@ test_verify_one_file_with_options! {
 
             clos(0);
         }
-    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `y` as immutable because it is also borrowed as mutable")
+        // (y is only used in pure spec code, so it isn't captured, even before edition 2021)
+    } => Err(err) => assert_spec_borrowed(err, "y")
 }
 
 test_verify_one_file_with_options! {
@@ -714,7 +718,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             let ghost z = |t: u64| foo(t, y);
             *y_ref = 20;
@@ -727,7 +731,7 @@ test_verify_one_file_with_options! {
         spec fn foo(t: u64, y: u64) -> bool { true }
 
         fn closure_test() {
-            let mut y = 0;
+            let mut y: u64 = 0;
             let y_ref = &mut y;
             assert forall |t: u64| t > 0 implies foo(t, y) by { }
             *y_ref = 20;
@@ -1963,4 +1967,61 @@ test_verify_one_file! {
             assert(false);
         }
     } => Err(err) => assert_spec_borrowed(err, "g")
+}
+
+// Uses inside `old`, `has_resolved`, and `after_borrow` don't need time-travel checks,
+// so they don't cause shadow uses where the closure is created
+
+test_verify_one_file_with_options! {
+    #[test] closure_old_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn param_ok(mut x: &mut u64)
+            requires *x == 0,
+        {
+            let y = &mut x;
+            let clos = || { assert(*old(x) == 0); };
+            **y = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_has_resolved_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn test() {
+            let mut x = 0u64;
+            let ref mut x_ref = x;
+            let clos = || { assert(has_resolved(x) || !has_resolved(x)); };
+            *x_ref = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_after_borrow_use_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn test() {
+            let mut x = 0u64;
+            let x_ref = &mut x;
+            let clos = || { assert(after_borrow(x) == after_borrow(x)); };
+            *x_ref = 20;
+            clos();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] closure_old_and_non_old_use [] => verus_code! {
+        use vstd::prelude::*;
+        fn param_fail(mut x: &mut u64)
+            requires *x == 0,
+        {
+            let y = &mut x;
+            let clos = || { assert(*old(x) == *x); };
+            **y = 20;
+            clos();
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot borrow `*(Verus spec x)` as immutable because it is also borrowed as mutable")
 }

@@ -127,10 +127,13 @@ impl EmitError for EmitErrorState {
 /// trait hasn't been computed yet.
 pub fn finish_dyn_compatability_checks(
     krate: &Krate,
+    other_crates: &[Krate],
     checks: Vec<DynCompatabilityChecks>,
 ) -> Result<(), Vec<VirErr>> {
+    // Traits may be declared in imported crates (e.g. external_trait_specification in vstd);
+    // local declarations take precedence.
     let mut trait_map = HashMap::new();
-    for traitt in krate.traits.iter() {
+    for traitt in other_crates.iter().flat_map(|k| k.traits.iter()).chain(krate.traits.iter()) {
         trait_map.insert(traitt.x.name.clone(), traitt.clone());
     }
 
@@ -306,6 +309,23 @@ fn check_path_and_get_datatype<'a>(
     }
 }
 
+fn default_method_specification_error(span: &Span, method: &str) -> VirErr {
+    error(
+        span,
+        format!(
+            "cannot use the default implementation of trait method `{method}` \
+            here: Verus has no specification connecting this call to the \
+            trait's default method body"
+        ),
+    )
+    .help(format!(
+        "either declare `{method}` in the trait's `external_trait_specification`, \
+        with `default_ensures` if the default body's contract should be usable, \
+        or implement the trait inside the verus! macro / register the \
+        implementation with `assume_specification`"
+    ))
+}
+
 // Returns:
 // - Ok(Ok(f)) on success
 // - Ok(Err(())) to indicate that an error was reported via "emit",
@@ -350,6 +370,13 @@ fn check_path_and_get_function<'a>(
                     Some(_) => true,
                     _ => false,
                 };
+                if let Some(method) = crate::def::trait_inherit_default_method_name(x) {
+                    emit.emit_boundary_err(
+                        x.path.clone(),
+                        default_method_specification_error(span, method),
+                    );
+                    return Ok(Err(()));
+                }
                 let path_string = path_as_friendly_rust_name(&x.path);
                 let err_str = if locally_defined {
                     format!(
@@ -1142,6 +1169,41 @@ fn check_function_inner(
             .secondary_span(&orig_decl.span));
         }
 
+        // An atomic specification (`atomically`) adds a last parameter, the atomic update, whose
+        // type names a predicate type generated for this function. rustc compares an impl's
+        // signature with the trait's (E0050, E0053) only when it checks the erased program, after
+        // verification (and not at all with --no-lifetime). So nothing here would relate an
+        // impl's atomic specification (its own predicate type) to the trait's, which is all that
+        // callers through the trait establish.
+        if function.x.atomic_update.is_some() {
+            return Err(error(
+                &function.span,
+                "trait method implementation cannot declare an atomic specification (`atomically`)",
+            )
+            .secondary_span(&orig_decl.span));
+        }
+        // modes and later passes assume that the impl's parameters match the declaration's.
+        // Before rustc checks the erased program, they can differ because of an atomic
+        // specification on the declaration (a provided method), or because of an ordinary
+        // mismatch that rustc would report only later.
+        let (n_impl, n_decl) = (function.x.params.len(), orig_decl.x.params.len());
+        if n_impl != n_decl {
+            let decl_atomic = n_decl == n_impl + 1
+                && orig_decl.x.params.last().is_some_and(|p| {
+                    matches!(&*undecorate_typ(&p.x.typ), TypX::Datatype(Dt::Path(path), _, _)
+                        if *path == crate::def::au_type_path())
+                });
+            let msg = if decl_atomic {
+                "trait method implementation cannot override a trait method that has an atomic specification (`atomically`)".to_string()
+            } else {
+                let s = if n_impl == 1 { "" } else { "s" };
+                format!(
+                    "trait method implementation has {n_impl} parameter{s}, but the trait method declaration has {n_decl}"
+                )
+            };
+            return Err(error(&function.span, msg).secondary_span(&orig_decl.span));
+        }
+
         if orig_decl.x.attrs.impls_cannot_extend_spec {
             if function.x.ensure.0.len() + function.x.ensure.1.len() > 0 {
                 return Err(error(
@@ -1390,7 +1452,10 @@ fn check_function_inner(
         emit.emit_deferred_err(msg);
     }
 
-    if function.x.attrs.assume_compatibility_with_trait_spec && ctxt.no_cheating {
+    if function.x.attrs.assume_compatibility_with_trait_spec
+        && ctxt.no_cheating
+        && !ctxt.assumptions_allowed(function)
+    {
         let msg = error(
             &function.span,
             "`#[verifier::assume_compatibility_with_trait_spec]` not allowed with `--no-cheating`",
@@ -2370,5 +2435,29 @@ pub fn check_crate_final(
 
 /// Check the post-merge krate.
 pub fn check_crate_merged(merged_krate: &Krate) -> Result<(), VirErr> {
+    // Inherited method records are created after per-function checking.
+    // Check their availability here for calls.
+    let functions: HashSet<Fun> = merged_krate.functions.iter().map(|f| f.x.name.clone()).collect();
+    let check_default = |fun: &Fun, span: &Span| -> Result<(), VirErr> {
+        if !functions.contains(fun)
+            && let Some(method) = crate::def::trait_inherit_default_method_name(fun)
+        {
+            return Err(default_method_specification_error(span, method));
+        }
+        Ok(())
+    };
+    for function in &merged_krate.functions {
+        crate::ast_visitor::function_visitor_check(function, &mut |expr| -> Result<(), VirErr> {
+            if let ExprX::Call { target: CallTarget::Fun(kind, fun, _, _, attrs), .. } = &expr.x
+                && !(attrs.assume_external_allowed && !functions.contains(fun))
+            {
+                check_default(fun, &expr.span)?;
+                if let CallTargetKind::DynamicResolved { resolved, .. } = kind {
+                    check_default(resolved, &expr.span)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
     crate::recursive_types::check_recursive_types(merged_krate)
 }

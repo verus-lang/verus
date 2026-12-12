@@ -610,13 +610,13 @@ impl<T> Consumer<T> {
 // ANCHOR_END: impl_consumer_struct
 
 // ANCHOR: impl_new_queue
-pub fn new_queue<T>(len: usize) -> (pc: (Producer<T>, Consumer<T>))
+pub fn new_queue<T>(len: usize) -> ((producer, consumer): (Producer<T>, Consumer<T>))
     requires
         len > 0,
     ensures
-        pc.0.wf(),
-        pc.1.wf(),
-        pc.0.proph_seq() == pc.1.proph_seq(),
+        producer.wf(),
+        consumer.wf(),
+        producer.proph_seq() == consumer.proph_seq(),
 {
     // Initialize the vector to store the cells
     let mut backing_cells_vec = Vec::<PCell<T>>::new();
