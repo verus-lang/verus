@@ -331,21 +331,31 @@ Costs and open points:
   (by canonical path, relative to `rust_verify`'s build directory;
   so a Verus whose source tree has moved or was built elsewhere rejects them),
   and rejects any `--cfg` (or `@file` of arguments) from the command line,
-  so only the cfgs Verus sets itself apply.
+  so only the cfgs Verus sets itself and the ones rustc derives from other options apply.
   This is a precaution: a `--cfg` can only add cfgs,
   and the ones vstd tests today (`feature = "alloc"` / `"std"`) only break the build inside core;
   it guards against a possible future `cfg` that changes either the code Verus trusts
   or the contents of a trusted item.
+  rustc still sets cfgs from `--target`, `-C target-feature`, `-C debug-assertions`, `-C panic` and `--test`.
+  Of those, vstd tests only `target_has_atomic` / `target_has_atomic_primitive_alignment` (its atomic specs),
+  which describe the real target.
+  The ban also refuses `--cfg`s meant only for core's own code (none today).
+  If one is needed, narrow the ban to an allowlist of known-safe cfgs
+  (rather than refusing only the names vstd tests, which a new cfg in vstd could slip past).
   The snapshot lists the two declarations and the path.
 - **Local items the embedded vstd's trusted items reference:** documented as trusted, not walked or marked
   (list below).
   Once the list is reviewed, some may get trust annotations.
 - **vstd's specs for core items under `verus_verify_core`:** cfg out every `assume_specification`,
-  external type spec and external trait spec,
-  keeping only `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`),
-  which rustlib uses rather than duplicating.
-  Neither rustlib nor vstd depends on vstd's trusted specs for core items implicitly:
-  where either needs one, rustlib has its own (verified, or marked trusted in rustlib), equivalent to vstd's.
+  external type spec and external trait spec, except:
+  `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`),
+  which rustlib uses rather than duplicating;
+  specs for `verus_builtin` items;
+  and specs that rustlib can't verify yet and that rustlib or vstd needs,
+  which rustlib would only duplicate as trusted specs
+  (each kept with a comment saying why, e.g. `verus!` can't parse a `const trait`).
+  These stay trusted with the embedded vstd.
+  Where rustlib or vstd needs a gated spec, rustlib has its own (verified, or marked trusted in rustlib), equivalent to vstd's.
 - **Unchecked specs on items with built-in meaning** are marked `#[verus::trusted(spec)]` in rustlib.
   First case: `*const T`'s `lt` / `le` / `gt` / `ge`
   (`eq`'s specs are vstd's `ptr_specs.rs` `assume_specification`s, kept under `verus_verify_core`).
@@ -381,7 +391,7 @@ Two pairs, each a Verus PR with a rustlib PR that lands with it, then the rest:
 
 | PR | Repo | Contents |
 |---|---|---|
-| vstd cfg-outs | Verus | cfg out, under `verus_verify_core`, vstd's specs for core items (all but the spec-extension traits and their axioms). Only affects `--is-core` builds. |
+| vstd cfg-outs | Verus | cfg out, under `verus_verify_core`, vstd's specs for core items (all but the spec-extension traits and their axioms and the specs rustlib can't verify yet; see Decisions). Only affects `--is-core` builds. |
 | sync specs | rustlib | with the cfg-outs: rustlib's own specs for the core items rustlib or vstd needs, equivalent to vstd's. |
 | no-cheating (7c) | Verus | allow `--is-core` with `--no-cheating`; trust only the two top-level module declarations, pinned by path or hash and by `cfg`; the diagnostic-item rule. |
 | built-in specs | rustlib | with 7c: `trusted(spec)` on pointer comparison and on whatever the audit finds. |
@@ -468,3 +478,84 @@ plus the invocation that produced it, instead of failing.
   so a trusted item can call an untrusted associated function that way unnoticed.
 - §1's to-checks: every inserted panic is proven unreachable,
   and drop glue never calls code with an unchecked precondition.
+- The embedded modules are pinned by path, not hash:
+  the vstd / builtin files in Verus's source tree can be edited after Verus is built.
+  This trusts whoever controls the Verus installation; §3's hash would catch it.
+
+## 5. Identifying the embedded vstd: the `--is-core` flag, not the crate ID
+
+**Decision:** the embedded `mod vstd` / `mod verus_builtin` are trusted when the run has `--is-core`
+and the module loads the source this Verus was built from (§4).
+Verus doesn't also require the crate to be `CrateId::Core`.
+
+### How 7c trusts them
+
+`no_cheating::effective_trust` decides trust for the embedded modules (`is_vstd_in_core`), so every check that asks it agrees:
+`no_cheating_trusted` on functions (which `well_formed.rs`'s `assumptions_allowed` reads),
+`external_body` on external type specs (`rust_to_vir_adts.rs`; vstd has many, which `--is-core --no-cheating` would otherwise reject),
+`assume_external_impl` and `assume_unsupported_attributes` (which vstd doesn't use).
+`RefChecker` calls the same helper.
+`effective_trust` takes the context rather than `tcx`, since it needs `--is-core` and the source-path cache.
+
+Main's `assumptions_allowed` (#2568) instead trusted functions in any top-level `vstd` / `verus_builtin` module of a `CrateId::Core` crate,
+by name alone, while `RefChecker` keyed on `--is-core`, so the two disagreed for a non-core `--is-core` crate.
+That clause was unreachable on main (#3392 refused both stdlib flags under `--no-cheating`).
+7c removes it.
+
+### Flag vs. crate ID
+
+- `--is-core` is a command-line flag; any crate can be run with it (every harness test crate is `test_crate`, importing the real core).
+- `CrateId::Core` is a property of the crate: named `core` and defining the `sized` lang item.
+- Neither implies the other: a `#![no_core]` crate named `core` can be run with `--is-stdlib-outside-of-core` instead
+  (it is `CrateId::Core` but gets no embedded-vstd trust, since that needs `--is-core`).
+
+Verus uses the crate ID where it matches items by path name, since names can be faked
+(`get_rust_item`'s path-based items, `extern crate self as core`),
+and the flag for how the run is set up
+(local lang items, `--cfg verus_verify_core`, the `verus_builtin` extern, stability, external-item warnings).
+Trusting the crate's own embedded modules is a question about the run, so it uses the flag.
+
+The crate ID wouldn't add safety here.
+What `well_formed.rs` needs to know is whether a module is genuine vstd,
+and the crate ID doesn't answer that (main's clause trusted an edited `mod vstd` inside the real core);
+the source pin does.
+Genuine vstd is trusted wherever it is embedded, as when it is imported.
+Checking the flag also keeps the checks testable in the harness, whose crates can't be `CrateId::Core`.
+
+| Case | Main's clause (crate ID + name) | 7c (flag + pinned source) |
+|---|---|---|
+| real core, `--is-core`, Verus's own vstd | trusted | trusted |
+| real core, `--is-core`, inline or edited `mod vstd` | trusted | rejected |
+| `CrateId::Core` with `--is-stdlib-outside-of-core` | trusted, unchecked | not trusted |
+| non-core crate, `--is-core`, Verus's own vstd | not trusted | trusted (same as importing vstd) |
+
+Cost: `well_formed.rs` relies on `rust_verify` setting `no_cheating_trusted` correctly,
+as it already does for `#[verus::trusted]` items.
+
+### Not adopted: require `CrateId::Core` for `--is-core` under `--no-cheating`
+
+A separate rule, near the lang-item check in `verifier.rs`
+(with `CrateId::Alloc` for `--is-stdlib-outside-of-core`; std has no crate ID, so it couldn't use the flag under `--no-cheating`).
+It would stop a non-core crate from using `--is-core --no-cheating` to define its own lang items,
+e.g. a `#![no_core]` crate `mycore` with `impl u32 { pub const MAX: u32 = 0; }`,
+for which Verus substitutes `4294967295` (§1's `MAX` example).
+Not adopted:
+- It doesn't stop a fake `#![no_core]` crate named `core`, which every option allows;
+  whoever can pass the flag can also name the crate `core`.
+- No harness test crate is `CrateId::Core`,
+  so the negative tests (inline `mod vstd`, diagnostic items, `external_body`) would have no coverage;
+  rustlib's `make core` only exercises the passing path.
+
+### What `--no-cheating` with the stdlib flags still trusts
+
+The flags' relaxations, and how 7c handles each:
+
+| Relaxation | 7c |
+|---|---|
+| vstd / `verus_builtin` embedded as modules | pinned to Verus's own source; `--cfg` and `@file` refused |
+| local `verus::*` diagnostic items | must be in the pinned modules |
+| local lang items, so items with built-in meaning are the crate's source | not checked (§1); for rustlib, the exec check (rustlib item 25, not yet built) and `trusted(spec)` (item 26) |
+| stability override, skipped external-item warnings | no soundness effect |
+
+Other remaining gaps are under §4's "To check" and in `MERGE_TODO.md`
+(the exec check, the §1 audit, the local items the embedded vstd depends on, trait default bodies, the snapshot tool).

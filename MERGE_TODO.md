@@ -13,8 +13,8 @@ the rest are for later.
 
 15. **`--is-core` with `--no-cheating`: trust core's embedded vstd by name, pinned**
     (plan and PR split: `IS_CORE_NO_CHEATING.md` §4):
-    - vstd cfg-outs PR: cfg out, under `verus_verify_core`, every `assume_specification`, external type spec and external trait spec,
-      keeping only `std_specs`' spec-extension traits and the axioms about them (e.g. `group_iter_axioms`)
+    - vstd cfg-outs PR (branch `pr-vstd-cfg-outs`): cfg out, under `verus_verify_core`, vstd's specs for core items,
+      except the spec-extension traits and their axioms and the specs rustlib can't verify yet (rustlib item 1 has the rule)
       (with rustlib item 1, which gives rustlib its own specs for whatever rustlib or vstd needs).
     - no-cheating PR (7c), with rustlib item 26:
       trust only the top-level `mod vstd` / `mod verus_builtin` in core's crate root;
@@ -23,16 +23,16 @@ the rest are for later.
       under `--is-core`, a `verus::*` diagnostic item must be inside those modules
       (elsewhere under `--no-cheating`, on a trusted item);
       document the local items the embedded vstd depends on as trusted (list in `IS_CORE_NO_CHEATING.md` §4).
-      Status (2026-12-10): implemented (path check, `--cfg` rejection, diagnostic-item rule) and tested,
+      Status (2026-12-12): implemented (path check, `--cfg` rejection, diagnostic-item rule) and tested,
+      and brought over to `pr-is-core-no-cheating` as four commits (the last uncommitted; see `diff.md`),
       except the diagnostic-item rule outside `--is-core`:
       the test harness imports vstd whenever the test mentions `vstd::`, and vstd then defines the item too.
-      `core_special_setup.rs`'s `test_is_core` fails since the cfg-outs
-      (it needs `PhantomData`, the `Range` types and `Bound` declared too; rustlib item 19).
+      `core_special_setup.rs`'s `test_is_core` passes on `pr-vstd-cfg-outs`, which declares the gated core items in the test.
     - Decide, after reviewing the list, which of those local items get trust annotations.
     The guide on `verify-rustlib-update-1.100.0` (`docs/guide/src/tcb.md`, "No-cheating mode") has a paragraph
     listing the command-line flags `--no-cheating` refuses (`rust_verify/src/config.rs`);
     it fits `pr-is-core-no-cheating`, which changes that list.
-- **Align vstd's specs with rustlib's**: rustlib side, high-priority items 1, 20 and 21.
+- **Align vstd's specs with rustlib's**: rustlib side, high-priority items 1 and 20.
 
 ### Later
 
@@ -129,69 +129,85 @@ the rest are for later.
 
 ### High priority: align vstd's specs with rustlib's
 
-1. **Cfg out all of vstd's `assume_specification`s in the rustlib build**:
-   get rustlib to the point where every `assume_specification` (and external type/trait spec) that vstd builds under `verus_verify_core`
-   can be gated with `#[cfg(not(verus_verify_core))]`,
-   so that rustlib's own specs (verified, or trusted in rustlib) are the only specs for core items.
-   For each one still built, add the spec in rustlib (verify it, or mark it `#[verus::trusted]`) and gate vstd's.
-   rustlib's spec should be equivalent to vstd's.
-   This is the rustlib PR that goes with the vstd cfg-outs PR (verus item 15).
-   Already gated during the Rust 1.100 update: `std_specs::{nonzero, bits, char, ptr}` (whole modules)
-   and the `core::cmp::{min, max, min_by, max_by, min_by_key, max_by_key}` specs in `std_specs/cmp.rs`.
-   `core_special_setup.rs`'s `test_is_core` stands in for rustlib by declaring what the gating removes
-   (`Option`, `Result`, `Deref` / `DerefMut`, `ZeroablePrimitive`, `NonZero` and its `View`, `Tracked`'s `Deref` impls);
+1. **Gate vstd's specs for core items in the rustlib build**:
+   every `assume_specification`, external type spec and external trait spec that vstd builds under `verus_verify_core`
+   is gated with `#[cfg(not(verus_verify_core))]`, except:
+   - `std_specs`' spec-extension traits and the axioms about them, which rustlib uses rather than duplicating;
+   - specs for `verus_builtin` items (`Tracked`, `Ghost`, `Integer`, `IeeeFloatCast`, `Structural`, the proof-fn traits);
+   - specs that rustlib can't verify yet (or not easily) and that rustlib or vstd needs,
+     which rustlib would only duplicate as trusted specs.
+     Each stays in vstd with a comment saying why rustlib can't verify it yet
+     (e.g. `verus!` can't parse a `const trait` / `const impl`,
+     or vstd's view is uninterpreted and isn't connected to rustlib's fields).
+   Where rustlib or vstd needs a gated spec, rustlib has its own (verified, or `#[verus::trusted]`), equivalent to vstd's.
+   This is the rustlib PR that goes with the vstd cfg-outs PR (verus item 15; vstd branch `pr-vstd-cfg-outs`).
+   `std_specs::{vec, vecdeque, smart_ptrs}` are gated as whole modules
+   (vstd is built only inside rustlib's core, without `feature = "alloc"`, so they were never built there).
+   `core_special_setup.rs`'s `test_is_core` stands in for rustlib by declaring the core items vstd still uses but no longer declares
+   (with rustlib's recursive-type attributes);
    gating more of vstd may require adding more there.
-20. **Fill the gaps left by the vstd specs gated out under `verus_verify_core`** (compared 2026-12-03, rustlib `update-1.100.0`).
-    Nothing in rustlib contradicts vstd, but many gated vstd specs have no rustlib replacement,
-    usually because the function is outside `verus!` in rustlib, so verified code can't call it.
-    - **No rustlib spec:**
-      - Integers: every signed `wrapping_*` / `rotate_*` / `checked_*`;
-        unsigned `wrapping_add_signed`, `wrapping_shl` / `_shr`, `rotate_*`, `checked_add_signed`, `checked_next_multiple_of`,
-        `checked_div` / `_rem` (and `_euclid`), `saturating_*`;
-        `leading` / `trailing_zeros`, `leading` / `trailing_ones`, `reverse_bits`, `group_bits_axioms`, `count_ones`' bound lemmas;
-        `from_le_bytes`.
-      - `char`: every method except `is_ascii_whitespace`, and vstd's `is_ascii_*` / `to_ascii_*` spec fns.
-      - `NonZero`: `new`, `new_unchecked`, `clone`, the cmp / bitor / from spec impls,
-        `nonzero_from_primitive` and its axioms, and `NonZero<char>`.
-      - Pointers: `ptr::null`, `null_mut`, `with_addr`;
-        `ptr_ref`, `ptr_mut_ref` and `mut_ref_to_shr_points_to` for `T` and `[T]` (rustlib has only the `str` versions).
-      - Slices: `first` / `last` (and `_mut`), every `split_*`, `contains`, `starts_with` / `ends_with`, `reverse`, `swap`, `rotate_*`,
-        `copy_from_slice` / `copy_within`, `chunks`, `sort_unstable*`, `get_unchecked(_mut)`, slice `==`, array indexing,
-        and indexing slices and `str` by `RangeFull`, `RangeInclusive`, `RangeToInclusive` (and `str` by `(Bound, Bound)`).
-      - `cmp`: `min`, `min_by`, `max_by`, `min_by_key`, `max_by_key`.
-      - `str`: `is_empty`, `is_ascii` (and its lemmas), `split_at` (only `split_at_checked` is specified), `==`, `DeepView`,
-        and the string-literal axioms (`strslice_*` counts chars; rustlib's view is bytes).
-      - alloc: none of vstd's alloc specs are built in rustlib (core builds vstd without `feature = "alloc"`),
-        and rustlib's alloc has no replacements:
-        `String` (all of it), `str::to_owned`, `to_string`, `VecDeque` indexing, `String`'s `Borrow`, `fmt::format`.
-      - `AllocatorClone` (outside `verus!` in `core/src/alloc/mod.rs`).
-    - **Weaker in rustlib:**
-      `<[T]>::get_mut` and `str`'s `get_mut` don't say the slice is unchanged on `None`;
-      `str`'s `index_mut` doesn't fix the substring's final length;
-      `NonNull::new` / `new_unchecked` also require `nonnull_transmutable`;
-      non-null and non-zero facts come only from `use_type_invariant`, not a broadcast axiom;
-      `Vec` indexing also requires `wf()`; `Deref` (item 21).
-    - **Same meaning, missing attributes:**
-      no `allow_in_spec` / `when_used_as_spec` on `checked_add` / `_sub` / `_mul`, `wrapping_*`, `is_multiple_of`, `count_ones`,
-      `<[T]>::len`, `str::len`, `is_char_boundary`, `size_of` / `align_of`, `NonNull::as_ptr`, `NonZero::get`, `Option::ok_or`;
-      no `opens_invariants none` on almost all of these and on `read_verus` / `write_verus`, and often no `no_unwind`.
-      `wrapping_*` and `count_ones` are opaque without `group_intrinsics_arith_axioms`, which isn't in vstd's default group.
-    - **Different API:** vstd's `allocate` / `deallocate` vs `Allocator for Global`
-      (vstd gives exactly `size` bytes and never fails; rustlib allows size 0 and has a looser `deallocate` precondition).
-    - Also: vstd's `arithmetic::overflow` seems to need only `checked_add` / `checked_mul`, which rustlib specifies,
-      so it may not need its gate.
-21. **`Deref` / `DerefMut` require `deref_req` / `deref_mut_req`** (rustlib `core/src/ops/deref.rs`, trusted):
-    rustlib's trait spec is an `external_trait_extension` (`DerefSpec via DerefSpecImpl`)
-    whose `deref` requires `self.deref_req()` and ensures `self.deref_ens(out)`; vstd's (gated out) has neither.
-    A type without a `DerefSpecImpl` impl gets an uninterpreted `deref_req`, so calls to its `deref` can't be verified,
-    and an `assume_specification` for an impl's `deref` can't drop the trait's requires.
-    Only `Vec` implements `DerefSpecImpl` (`alloc/src/vec/mod.rs:4164`, `deref_req` is `wf()`).
-    So vstd's ungated `<ManuallyDrop<T> as Deref>::deref` spec (`std_specs/manually_drop.rs`) is unusable in rustlib,
-    as are explicit and auto-deref calls through `ManuallyDrop` and other core `Deref` types (`Pin`, `cell::Ref` / `RefMut`, ...).
-    Built-in derefs of `&T`, `&mut T` and `Box` don't go through the trait and aren't affected.
-    Fix: give each such type a `DerefSpecImpl` (e.g. `ManuallyDrop`: `deref_req` true, `deref_ens` `out == self.view_ref()`),
-    or give the extension a default of `deref_req() == true` if Verus supports defaults there.
-    This blocks item 16 (`Vec::into_iter` reads through a `ManuallyDrop`).
+20. **Bring rustlib's specs up to the vstd specs gated out under `verus_verify_core`**
+    (from the comparison of 2026-12-11, `pr-vstd-cfg-outs` against rustlib `sync-specs`).
+    Nothing in rustlib contradicts vstd; these are gaps.
+    New trusted specs go on `sync-specs-verified`; each spec should be equivalent to vstd's.
+    1. **Strengthen weaker specs:**
+       - `<[T]>::get_mut` and `str`'s `get_mut` (`slice/mod.rs`, trait `get_mut` in `slice/index.rs`):
+         ensure the slice is unchanged on `None`.
+       - `index_mut` / `get_mut` by a range, for `[T]` and `str` (`specs/slice_index.rs` `index_mut_result_*`):
+         fix the final subslice's length (and so the final slice's).
+       - `cmp::max` (`cmp.rs`): ensure `call_ensures(T::max, (v1, v2), r)`, as vstd does, instead of restating the trait's ensures.
+       - `size_of_val::<str>`: vstd's `verus_verify_core` `layout_of_str` (`layout.rs`) can state only the alignment,
+         since vstd has no byte view of `str` there;
+         state the size in rustlib, in terms of its byte view (with `size_of_val`'s spec, task 5).
+       - `NonNull::new` / `new_unchecked`: see whether the `nonnull_transmutable` precondition can be dropped.
+       - Non-null and non-zero facts: see whether a broadcast lemma can replace `use_type_invariant` for callers
+         (vstd has `axiom_nonzero_is_not_zero` and a `NonNull` non-null axiom).
+       - `Deref` / `DerefMut`: item 21.
+    2. **Add missing attributes:**
+       - `allow_in_spec` / `when_used_as_spec` on unsigned `checked_add` / `_sub` / `_mul`, `wrapping_*`, `is_multiple_of`,
+         `count_ones`, `<[T]>::len` (`allow_in_spec` only), `str::len`, `is_char_boundary`, `as_bytes`, `size_of` / `align_of`,
+         `NonNull::as_ptr`, `NonZero::get`, `Option::ok_or`, `char::is_ascii_whitespace`.
+       - `opens_invariants none` on the integer methods, `<[T]>::len`, `str::len`, `as_bytes`, `NonNull`'s methods, `NonZero::get`;
+         `no_unwind` on the integer methods, `<[T]>::len`, `str::len`, `as_bytes`, `NonNull::new`.
+    3. **Make broadcast facts available by default:** `wrapping_*` and `count_ones` need `group_intrinsics_arith_axioms`,
+       and slice / `str` indexing needs `group_slice_index_specs`; neither is in vstd's default group.
+       Decide whether rustlib broadcasts them crate-wide or callers keep `broadcast use`.
+    4. **Decide on the API differences** (align, or document the mapping for code moving from vstd):
+       - `SliceIndex`: rustlib's `spec_start` / `spec_end`, `valid_indices`, `index_result`, `index_mut_result`
+         vs vstd's `in_bounds`, `index_postcondition`, `index_mut_postcondition` (same meaning).
+         Renaming vstd's would be a vstd API change, in its own PR.
+       - `<[T]>::get_unchecked(_mut)`: no spec; rustlib has `get_unchecked(_mut)_verus`.
+       - `ZeroablePrimitive`: `zero()` vs vstd's `is_zero()`; rustlib has no `NonZero<char>`.
+       - vstd's `allocate` / `deallocate` vs `Allocator for Global`
+         (vstd gives exactly `size` bytes and never fails; rustlib allows size 0 and has a looser `deallocate` precondition).
+    5. **Add specs for functions outside `verus!`** (verified rustlib code can't call them yet).
+       For each group, first check whether it's blocked (e.g. `verus!` can't parse a `const impl`):
+       - Diverging functions: `panic`, `panic_fmt`, `assert_failed` (`requires false`); `AssertKind`.
+       - Integers: every signed method; unsigned `wrapping_add_signed`, `wrapping_shl` / `_shr`, `rotate_*`,
+         `checked_add_signed`, `checked_next_multiple_of`, `checked_div` / `_rem` (and `_euclid`), `saturating_*`,
+         `leading` / `trailing_zeros` / `_ones`, `reverse_bits`, `from_le_bytes`; `group_bits_axioms` and `count_ones`' bound lemmas.
+       - Primitive trait impls: `Clone`, `PartialEq` / `PartialOrd` / `Ord` and the arithmetic / bit / shift ops
+         for integers, `bool`, `char` and floats; integer `From` / `TryFrom`;
+         the blanket `TryInto::try_into` and `TryFrom` from `Into`.
+       - `char`: every method except `is_ascii_whitespace`.
+       - `NonZero`: `new`, `new_unchecked`, `clone`, the cmp / bitor / from spec impls, `nonzero_from_primitive` and its axioms.
+       - `Option`: `take`, `as_slice`, `as_mut_slice`, `get_or_insert`, `clone` / `clone_from`, `eq` / `partial_cmp` / `cmp`, `Default`;
+         `Result`: `unwrap_unchecked`, `clone` / `clone_from`.
+       - `Clone` for `&T` and `[T; N]`; `Default` for primitives, `&str`, `PhantomData`, tuples.
+       - `cmp`: `min`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, and the `&A` comparison impls.
+       - `core`: `Duration`, `AllocatorClone`, `bool::then`, `hint::must_use`, `size_of_val` / `align_of_val`.
+       - `Pin` methods; `ManuallyDrop::into_inner` / `clone` / `deref` (with item 21); `MaybeUninit::write` / `array_assume_init`.
+       - Slices: `is_empty`, `first` / `last` (and `_mut`), every `split_*`, `contains`, `starts_with` / `ends_with`, `reverse`, `swap`,
+         `rotate_*`, `copy_from_slice` / `copy_within`, `chunks`, `sort_unstable*`, slice `==`;
+         `SliceIndexSpecImpl` for `RangeFull`, `RangeInclusive`, `RangeToInclusive`.
+       - Arrays: indexing, `as_slice`, the array / slice `PartialEq` impls, by-value `into_iter`.
+       - `str`: `is_empty`, `is_ascii`, `split_at`, `==`, `DeepView`, the string-literal axioms (in terms of bytes),
+         indexing by `RangeFull`, `RangeInclusive`, `RangeToInclusive`, `(Bound, Bound)`.
+       - `core::sync::atomic` and `core::task`.
+       - alloc (no vstd alloc spec is built in rustlib): `String`, `str::to_owned`, `to_string`, `VecDeque` indexing,
+         `String`'s `Borrow`, `fmt::format`.
+    Pointers (`ptr::null`, `null_mut`, `with_addr`, `ptr_ref`, `ptr_mut_ref`) stay vstd's until PR 8 brings `raw_ptr/`;
+    compare them then.
 26. **Mark unchecked specs on items with built-in meaning `#[verus::trusted(spec)]`** (`IS_CORE_NO_CHEATING.md` §4):
     raw-pointer `lt` / `le` / `gt` / `ge` in `core/src/ptr/const_ptr.rs` (done), whose bodies Verus checks as calls to themselves.
     (`mut_ptr.rs`'s have no specs, so nothing is assumed;
@@ -278,3 +294,18 @@ the rest are for later.
     against a known hash of the upstream release.
     `--no-cheating` with `--is-core` relies on this for items with built-in meaning.
 27. **`#[verus::trusted(spec)]` on every `pub fn`** (follow-up PR, not specific to `--is-core`).
+28. **Fix the argument order in `tools/verify.sh`** (lines 38 and 44):
+    `--is-core --crate-name --no-cheating core` reads as crate name `--no-cheating`;
+    use `--is-core --crate-name core --no-cheating`.
+21. **`Deref` / `DerefMut` require `deref_req` / `deref_mut_req`** (rustlib `core/src/ops/deref.rs`, trusted; not urgent):
+    rustlib's trait spec is an `external_trait_extension` (`DerefSpec via DerefSpecImpl`)
+    whose `deref` requires `self.deref_req()` and ensures `self.deref_ens(out)`; vstd's (gated out) has neither.
+    A type without a `DerefSpecImpl` impl gets an uninterpreted `deref_req`, so calls to its `deref` can't be verified,
+    and an `assume_specification` for an impl's `deref` can't drop the trait's requires.
+    Only `Vec` implements `DerefSpecImpl` (`alloc/src/vec/mod.rs:4164`, `deref_req` is `wf()`).
+    So vstd's ungated `<ManuallyDrop<T> as Deref>::deref` spec (`std_specs/manually_drop.rs`) is unusable in rustlib,
+    as are explicit and auto-deref calls through `ManuallyDrop` and other core `Deref` types (`Pin`, `cell::Ref` / `RefMut`, ...).
+    Built-in derefs of `&T`, `&mut T` and `Box` don't go through the trait and aren't affected.
+    Fix: give each such type a `DerefSpecImpl` (e.g. `ManuallyDrop`: `deref_req` true, `deref_ens` `out == self.view_ref()`),
+    or give the extension a default of `deref_req() == true` if Verus supports defaults there.
+    This blocks item 16 (`Vec::into_iter` reads through a `ManuallyDrop`).

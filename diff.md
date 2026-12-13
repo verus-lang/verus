@@ -9,8 +9,13 @@ Also merged, outside the series: assume attributes on trusted fns under `--no-ch
 **Opened, not merged:** 3 (shadow data: #2561 is authoritative, `pr-shadow-data` defers to it), 4 (`pr-mut-ref-ptr`), 7c (`pr-is-core-no-cheating`).
 **Still to open:** 2 (cfg-outs), 8, 9.
 
-`pr-is-core-no-cheating` has only its first commit (`config.rs`, allowing `--is-core` with `--no-cheating`);
-the rest of 7c (below) is only on this branch.
+The rest of 7c (below) was brought over to `pr-is-core-no-cheating` on 2026-12-11/12,
+adapted to its older base (no `attributes.rs` / `rust_to_vir_impl.rs` callers of `effective_trust` there yet;
+they need `ctxt` after merging main, and the guide's refused-flags list needs main's `--no-check-drops`).
+It's split into commits: trust in one place (52044af5c), the error message (c7e60d915),
+the vstd / verus_builtin checks (025d4ddb5), and the `--cfg` ban (staged as uncommitted changes, 2026-12-12).
+Built with 0 errors; `no_cheating`, `no_cheating_assumptions` and `core_special_setup` tests pass.
+Design and the flag-vs-crate-ID decision: `IS_CORE_NO_CHEATING.md` §4–5.
 
 At the next merge of main (afca7254c), main brings, besides the merged PRs:
 - #3339 (specialization graph for default-method inheritance):
@@ -257,5 +262,5 @@ Out of this series:
 11. `rustc_nonnull_optimization_guaranteed` (#3675). Merged; the branch's workaround is gone.
 
 verify-rustlib-update-1.100.0 (now merged into verify-rustlib, #3681) and rustlib matched every opened PR's version as of 2026-12-04,
-except 7c, whose branch has only its first commit.
+7c was brought over on 2026-12-11.
 When a PR changes in review, bring the change over the same way.
