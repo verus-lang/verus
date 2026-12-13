@@ -3235,6 +3235,38 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             if self.verifier.args.trace {
                 reporter.report_now(&note_bare("preparing crate for verification").to_any());
             }
+            // (vstd's own source uses the cfg for its macros)
+            if !matches!(
+                self.verifier.args.vstd,
+                crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore
+            ) {
+                let tokens = crate::ghost_body_cfg::rejected_tokens(tcx, &verus_items);
+                let why = "code under `cfg(verus_keep_ghost_body)` is in the program that Verus verifies and not in the one that it compiles, and code under `cfg(not(verus_keep_ghost_body))` is compiled and not verified (Verus's own macros use this cfg for ghost code; the one form allowed is `#[cfg(verus_keep_ghost_body)]` on a named struct field, written outside macros, whose type is `Ghost<_>` or `Tracked<_>` and implements every auto trait)";
+                for span in tokens.iter() {
+                    let span = spans.to_air_span(*span);
+                    if self.verifier.args.no_cheating {
+                        let msg = vir::messages::error(
+                            &span,
+                            format!(
+                                "`verus_keep_ghost_body` not allowed with `--no-cheating`: {why}"
+                            ),
+                        );
+                        reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                    } else {
+                        let msg = vir::messages::warning(
+                            &span,
+                            format!(
+                                "`verus_keep_ghost_body` in the crate's source: {why}, so the verification result may not hold for the compiled code"
+                            ),
+                        );
+                        reporter.report_as(&msg.to_any(), MessageLevel::Warning);
+                    }
+                }
+                if self.verifier.args.no_cheating && !tokens.is_empty() {
+                    self.verifier.encountered_vir_error = true;
+                    return rustc_driver::Compilation::Stop;
+                }
+            }
             if let Err((errs, mut diagnostics, query_err)) = self.verifier.construct_vir_crate(
                 tcx,
                 verus_items.clone(),
