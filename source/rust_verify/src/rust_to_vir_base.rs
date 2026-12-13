@@ -1612,6 +1612,21 @@ pub(crate) fn ty_has_smt_equality<'tcx>(
     ty_pair_has_smt_equality(bctx, span, ty, ty)
 }
 
+/// Is `typ`, under its decorations (references, `Box`, ...), a `Ghost` or `Tracked` value? In
+/// executable code, `==` and `<` on such values are calls of their `PartialEq`/`PartialOrd`
+/// impls, which treat all values as equal (they hold no data at run time): they must not be
+/// lowered to the spec equality or order of what the values hold
+fn exec_ghost_or_tracked(bctx: &BodyCtxt, typ: &Typ) -> bool {
+    let mut t = typ;
+    while let TypX::Decorate(d, _, inner) = &**t {
+        if matches!(d, vir::ast::TypDecoration::Ghost | vir::ast::TypDecoration::Tracked) {
+            return !bctx.in_ghost;
+        }
+        t = inner;
+    }
+    false
+}
+
 pub(crate) fn ty_pair_has_smt_equality<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     span: Span,
@@ -1620,6 +1635,9 @@ pub(crate) fn ty_pair_has_smt_equality<'tcx>(
 ) -> Result<bool, VirErr> {
     let t1 = bctx.mid_ty_to_vir(span, &ty1)?;
     let t2 = bctx.mid_ty_to_vir(span, &ty2)?;
+    if exec_ghost_or_tracked(bctx, &t1) || exec_ghost_or_tracked(bctx, &t2) {
+        return Ok(false);
+    }
     match (&*undecorate_typ(&t1), &*undecorate_typ(&t2)) {
         (TypX::Bool, TypX::Bool) => Ok(true),
         (TypX::Int(_), TypX::Int(_)) => Ok(true),
@@ -1644,6 +1662,9 @@ pub(crate) fn is_smt_arith<'tcx>(
 ) -> Result<bool, VirErr> {
     let (t1, t2) =
         (typ_of_expr_adjusted(bctx, span1, id1)?, typ_of_expr_adjusted(bctx, span2, id2)?);
+    if exec_ghost_or_tracked(bctx, &t1) || exec_ghost_or_tracked(bctx, &t2) {
+        return Ok(false);
+    }
     match (&*undecorate_typ(&t1), &*undecorate_typ(&t2)) {
         (TypX::Bool, TypX::Bool) => Ok(true),
         (TypX::Int(_), TypX::Int(_)) => Ok(true),

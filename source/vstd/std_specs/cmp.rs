@@ -525,6 +525,47 @@ pub assume_specification[ <f64 as PartialOrd<f64>>::ge ](x: &f64, y: &f64) -> (o
         ge_ensures::<f64>(*x, *y, o),
 ;
 
+/* Ghost and Tracked */
+
+// Their impls (`verus_builtin`) treat all values as equal, since the values hold no data at run
+// time; they obey none of the specifications here, and nothing is said about their results.
+macro_rules! no_data_cmp_specs {
+    ($t:ident, [$($bound:tt)*]) => {
+        verus! {
+        impl<A: $($bound)*> PartialEqSpecImpl for $t<A> {
+            open spec fn obeys_eq_spec() -> bool {
+                false
+            }
+
+            uninterp spec fn eq_spec(&self, other: &Self) -> bool;
+        }
+
+        impl<A: $($bound)*> PartialOrdSpecImpl for $t<A> {
+            open spec fn obeys_partial_cmp_spec() -> bool {
+                false
+            }
+
+            uninterp spec fn partial_cmp_spec(&self, other: &Self) -> Option<Ordering>;
+        }
+
+        impl<A: $($bound)*> OrdSpecImpl for $t<A> {
+            open spec fn obeys_cmp_spec() -> bool {
+                false
+            }
+
+            uninterp spec fn cmp_spec(&self, other: &Self) -> Ordering;
+        }
+        } // verus!
+    };
+}
+
+} // verus!
+
+no_data_cmp_specs!(Ghost, [Sized]);
+no_data_cmp_specs!(Tracked, [?Sized]);
+
+verus_skip_verusfmt! {
+
 /* reference types & */
 
 impl<A: PointeeSized, B: PointeeSized> PartialEqSpecImpl<&B> for &A

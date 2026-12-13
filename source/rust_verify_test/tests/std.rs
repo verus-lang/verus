@@ -3882,3 +3882,107 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }
+
+
+// `Ghost` and `Tracked` implement `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` (and `Ghost`
+// `Debug`, `Default`) as an absent field would: std's derives then compile for a struct with a
+// ghost field (before: "`Ghost<int>` doesn't implement `Debug`").
+test_verify_one_file_with_options! {
+    #[test] ghost_tracked_fields_in_derives ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Clone, Copy, Default)]
+        pub struct S {
+            pub x: u8,
+            pub g: Ghost<int>,
+        }
+        #[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct T {
+            pub x: u8,
+            pub t: Tracked<()>,
+        }
+        fn f() -> (bool, bool) {
+            let s1 = S { x: 1, g: Ghost(1int) };
+            let s2 = S { x: 1, g: Ghost(2int) };
+            let d = S::default();
+            let t1 = T { x: 3, t: Tracked(()) };
+            (s1 == s2, t1 == T { x: 3, t: Tracked(()) })
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // The impls give verified code no information: at run time `==` is true and `<` false for
+    // every pair, while the values' spec contents differ; exec `==` and `<` on such values are
+    // not lowered to the contents' spec equality or order, and no specification states the
+    // results (`obeys_*` false)
+    #[test] ghost_tracked_comparisons_give_nothing verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq)]
+        pub struct S {
+            pub x: u8,
+            pub g: Ghost<int>,
+        }
+        fn same<T: PartialEq>(a: &T, b: &T) -> bool {
+            a == b
+        }
+        fn t1() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let b = g1 == g2;
+            assert(!b); // FAILS
+        }
+        fn t2() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let b = &g1 == &g2;
+            assert(!b); // FAILS
+        }
+        fn t3() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let b = g1 < g2;
+            assert(b); // FAILS
+        }
+        fn t4() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let b = same(&g1, &g2);
+            assert(!b); // FAILS
+        }
+        fn t5() {
+            let s1 = S { x: 0, g: Ghost(1int) };
+            let s2 = S { x: 0, g: Ghost(2int) };
+            let b = s1 == s2;
+            assert(!b); // FAILS
+        }
+        fn t6() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let b = Box::new(g1) == Box::new(g2);
+            assert(!b); // FAILS
+        }
+        fn t7() {
+            let g1: Ghost<int> = Ghost(1int);
+            let g2: Ghost<int> = Ghost(2int);
+            let m = core::cmp::max(g1, g2);
+            assert(m@ == 2); // FAILS
+        }
+        fn t8(t1: Tracked<int>, t2: Tracked<int>)
+            requires t1@ != t2@,
+        {
+            let b = t1 == t2;
+            assert(!b); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 8)
+}
+
+test_verify_one_file! {
+    // A default tracked value would be a resource made from nothing
+    #[test] tracked_has_no_default verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        fn f() {
+            let t: Tracked<PointsTo<u8>> = Default::default();
+        }
+    } => Err(err) => assert!(err.errors.iter().any(|e| e.message.contains("Default` is not satisfied")))
+}
