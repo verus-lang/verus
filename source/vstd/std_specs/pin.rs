@@ -4,6 +4,7 @@ use core::pin::Pin;
 
 verus! {
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(P)]
@@ -17,6 +18,7 @@ impl<'a, T: ?Sized> PinAdditionalSpecFns<'a, T> for Pin<&'a mut T> {
     uninterp spec fn mut_ref(&self) -> MutRef<'a, T>;
 }
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<'a, T: Unpin + ?Sized>[ Pin::<&'a mut T>::get_mut ](
     pin: Pin<&'a mut T>,
 ) -> (r: &'a mut T)
@@ -47,6 +49,7 @@ impl<P> View for Pin<P> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<P: core::ops::Deref>[ Pin::<P>::new ](pointer: P) -> (res: Pin<P>) where
     P::Target: Unpin,
 
@@ -60,6 +63,7 @@ pub assume_specification<P: core::ops::Deref>[ Pin::<P>::new ](pointer: P) -> (r
 // the argument must be `&mut x` for a local `x` of the enclosing function, `x` cannot be
 // moved from or mutably borrowed anywhere else in the function, and `x` cannot be captured
 // by a closure.
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<P: core::ops::Deref>[ Pin::<P>::new_unchecked ](pointer: P) -> (res: Pin<
     P,
 >)
@@ -67,23 +71,29 @@ pub assume_specification<P: core::ops::Deref>[ Pin::<P>::new_unchecked ](pointer
         res.pointer() == pointer,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<P: core::ops::Deref>[ Pin::<P>::into_inner ](pin: Pin<P>) -> (res:
     P) where P::Target: Unpin
     ensures
         res == pin.pointer(),
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<'a, T: ?Sized>[ Pin::<&'a T>::get_ref ](pin: Pin<&'a T>) -> (res: &'a T)
     ensures
         res == pin.pointer(),
 ;
 
 /// For `Pin<&mut T>`, the reference `mut_ref` describes is the wrapped pointer.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `mut_ref` and `pointer` are uninterpreted, so they aren't connected to rustlib's `Pin` field.
 pub broadcast axiom fn axiom_pin_mut_ref_pointer<'a, T: ?Sized>(pin: Pin<&'a mut T>)
     ensures
         #[trigger] pin.mut_ref() == MutRef::unpack(pin.pointer()),
 ;
 
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `mut_ref` is uninterpreted, so it isn't connected to rustlib's `Pin` field.
 pub broadcast axiom fn axiom_pin_has_resolved<'a, T: ?Sized>(pin: Pin<&'a mut T>)
     ensures
         has_resolved::<Pin<&'a mut T>>(pin) ==> (#[trigger] pin.mut_ref()).future.value()

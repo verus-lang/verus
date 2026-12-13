@@ -35,6 +35,13 @@
 #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
 #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
 
+// Under `verus_verify_core` (when vstd is built inside rustlib's verified core),
+// vstd leaves out its axiomatized specs for core items, which rustlib verifies itself.
+// It keeps the spec-extension traits (e.g. `FromSpec`) and their axioms,
+// which are part of vstd's API,
+// specs for `verus_builtin` items,
+// and specs that rustlib can't verify yet, each marked with a comment saying why.
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -88,7 +95,7 @@ pub mod seq_lib;
 pub mod set;
 pub mod set_lib;
 pub mod shared;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod simple_pptr;
 pub mod slice;
 pub mod state_machine_internal;
@@ -146,7 +153,11 @@ pub broadcast group group_vstd_default {
     std_specs::bits::group_bits_axioms,
     std_specs::control_flow::group_control_flow_axioms,
     std_specs::manually_drop::group_manually_drop_axioms,
+    // Cfg'd out here due to a cycle in `core` with `NonZero`'s view
+    // Functions that need these axioms in `core` can bring in the group explicitly
+    #[cfg(not(verus_verify_core))]
     std_specs::iter::group_iter_axioms,
+    #[cfg(not(verus_verify_core))]
     std_specs::nonzero::group_nonzero_axioms,
     //
     // std_specs for alloc (with or without std)

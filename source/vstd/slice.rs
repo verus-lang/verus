@@ -80,6 +80,7 @@ pub broadcast axiom fn axiom_spec_len<T>(slice: &[T])
 ;
 
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T>[ <[T]>::len ](slice: &[T]) -> (len: usize)
     returns
         spec_slice_len(slice),
@@ -92,6 +93,7 @@ pub open spec fn spec_slice_is_empty<T>(slice: &[T]) -> bool {
 }
 
 #[verifier::when_used_as_spec(spec_slice_is_empty)]
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::is_empty ](slice: &[T]) -> (b: bool)
     ensures
         b <==> slice@.len() == 0,
@@ -119,6 +121,13 @@ pub exec fn slice_subrange<T, 'a>(slice: &'a [T], i: usize, j: usize) -> (out: &
 {
     &slice[i..j]
 }
+
+} // verus!
+// rustlib's core defines its own SliceIndex specification.
+// The cfg is on the whole `verus!` block,
+// because `external_trait_extension` doesn't copy a trait's `cfg` to the traits it generates.
+#[cfg(not(verus_verify_core))]
+verus! {
 
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(SliceIndexSpec via SliceIndexSpecImpl)]
@@ -173,10 +182,13 @@ pub trait ExSliceIndex<T> where T: ?Sized {
     ;
 }
 
+} // verus!
+verus! {
+
 pub broadcast axiom fn axiom_slice_ext_equal<T>(a1: &[T], a2: &[T])
     ensures
-        #[trigger] (a1 =~= a2) <==> (a1.len() == a2.len() && forall|i: int|
-            0 <= i < a1.len() ==> a1[i] == a2[i]),
+        #[trigger] (a1 =~= a2) <==> (a1@.len() == a2@.len() && forall|i: int|
+            0 <= i < a1@.len() ==> a1[i] == a2[i]),
 ;
 
 #[verifier::external_body]

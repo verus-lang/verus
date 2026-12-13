@@ -132,6 +132,7 @@ pub open spec fn is_ok<T, E>(result: &Result<T, E>) -> bool {
 }
 
 #[verifier::when_used_as_spec(is_ok)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::is_ok ](r: &Result<T, E>) -> (b: bool)
     ensures
         b == is_ok(r),
@@ -145,6 +146,7 @@ pub open spec fn is_err<T, E>(result: &Result<T, E>) -> bool {
 }
 
 #[verifier::when_used_as_spec(is_err)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::is_err ](r: &Result<T, E>) -> (b: bool)
     ensures
         b == is_err(r),
@@ -152,6 +154,7 @@ pub assume_specification<T, E>[ Result::<T, E>::is_err ](r: &Result<T, E>) -> (b
 ;
 
 // as_ref
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::as_ref ](result: &Result<T, E>) -> (r: Result<
     &T,
     &E,
@@ -174,6 +177,7 @@ pub open spec fn spec_unwrap<T, E: core::fmt::Debug>(result: Result<T, E>) -> T
 }
 
 #[verifier::when_used_as_spec(spec_unwrap)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E: core::fmt::Debug>[ Result::<T, E>::unwrap ](
     result: Result<T, E>,
 ) -> (t: T)
@@ -193,6 +197,7 @@ pub open spec fn spec_unwrap_err<T: core::fmt::Debug, E>(result: Result<T, E>) -
 }
 
 #[verifier::when_used_as_spec(spec_unwrap_err)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T: core::fmt::Debug, E>[ Result::<T, E>::unwrap_err ](
     result: Result<T, E>,
 ) -> (e: E)
@@ -203,6 +208,7 @@ pub assume_specification<T: core::fmt::Debug, E>[ Result::<T, E>::unwrap_err ](
 ;
 
 // unwrap_unchecked
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, E>[ Result::<T, E>::unwrap_unchecked ](result: Result<T, E>) -> T
     requires
         result is Ok,
@@ -211,6 +217,7 @@ pub assume_specification<T, E>[ Result::<T, E>::unwrap_unchecked ](result: Resul
 ;
 
 // unwrap_err_unchecked
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::unwrap_err_unchecked ](result: Result<T, E>) -> E
     requires
         result is Err,
@@ -228,6 +235,7 @@ pub open spec fn spec_expect<T, E: core::fmt::Debug>(result: Result<T, E>, msg: 
 }
 
 #[verifier::when_used_as_spec(spec_expect)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E: core::fmt::Debug>[ Result::<T, E>::expect ](
     result: Result<T, E>,
     msg: &str,
@@ -249,6 +257,7 @@ pub open spec fn spec_expect_err<T: core::fmt::Debug, E>(result: Result<T, E>, m
 }
 
 #[verifier::when_used_as_spec(spec_expect_err)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T: core::fmt::Debug, E>[ Result::<T, E>::expect_err ](
     result: Result<T, E>,
     msg: &str,
@@ -260,6 +269,7 @@ pub assume_specification<T: core::fmt::Debug, E>[ Result::<T, E>::expect_err ](
 ;
 
 // map
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, U, F: FnOnce(T) -> U>[ Result::<T, E>::map ](
     result: Result<T, E>,
     op: F,
@@ -276,6 +286,7 @@ pub assume_specification<T, E, U, F: FnOnce(T) -> U>[ Result::<T, E>::map ](
 
 // map_err
 #[verusfmt::skip]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F, O: FnOnce(E) -> F>[Result::<T, E>::map_err](result: Result<T, E>, op: O) -> (mapped_result: Result<T, F>)
     requires
         result.is_err() ==> op.requires((result->Err_0,)),
@@ -287,6 +298,7 @@ pub assume_specification<T, E, F, O: FnOnce(E) -> F>[Result::<T, E>::map_err](re
         result.is_ok() ==> mapped_result == Result::<T, F>::Ok(result->Ok_0);
 
 // map_or
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, U, F: FnOnce(T) -> U>[ Result::<T, E>::map_or ](
     result: Result<T, E>,
     default: U,
@@ -300,6 +312,7 @@ pub assume_specification<T, E, U, F: FnOnce(T) -> U>[ Result::<T, E>::map_or ](
 ;
 
 // map_or_else
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>[ Result::<
     T,
     E,
@@ -313,6 +326,7 @@ pub assume_specification<T, E, U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>[ Result:
 ;
 
 // is_ok_and
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F: FnOnce(T) -> bool>[ Result::<T, E>::is_ok_and ](
     result: Result<T, E>,
     f: F,
@@ -325,6 +339,7 @@ pub assume_specification<T, E, F: FnOnce(T) -> bool>[ Result::<T, E>::is_ok_and 
 ;
 
 // is_err_and
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F: FnOnce(E) -> bool>[ Result::<T, E>::is_err_and ](
     result: Result<T, E>,
     f: F,
@@ -337,6 +352,7 @@ pub assume_specification<T, E, F: FnOnce(E) -> bool>[ Result::<T, E>::is_err_and
 ;
 
 // inspect
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F: FnOnce(&T)>[ Result::<T, E>::inspect ](
     result: Result<T, E>,
     f: F,
@@ -349,6 +365,7 @@ pub assume_specification<T, E, F: FnOnce(&T)>[ Result::<T, E>::inspect ](
 ;
 
 // inspect_err
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F: FnOnce(&E)>[ Result::<T, E>::inspect_err ](
     result: Result<T, E>,
     f: F,
@@ -363,6 +380,7 @@ pub assume_specification<T, E, F: FnOnce(&E)>[ Result::<T, E>::inspect_err ](
 // and
 /// Denotes `next` when `result` is `Ok`, otherwise the `Err` of `result`.
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, U>[ Result::<T, E>::and ](
     result: Result<T, E>,
     next: Result<U, E>,
@@ -375,6 +393,7 @@ pub assume_specification<T, E, U>[ Result::<T, E>::and ](
 ;
 
 // and_then
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, U, F: FnOnce(T) -> Result<U, E>>[ Result::<T, E>::and_then ](
     result: Result<T, E>,
     op: F,
@@ -389,6 +408,7 @@ pub assume_specification<T, E, U, F: FnOnce(T) -> Result<U, E>>[ Result::<T, E>:
 // or
 /// Denotes the `Ok` of `result` when `result` is `Ok`, otherwise `next`.
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F>[ Result::<T, E>::or ](
     result: Result<T, E>,
     next: Result<T, F>,
@@ -401,6 +421,7 @@ pub assume_specification<T, E, F>[ Result::<T, E>::or ](
 ;
 
 // or_else
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F, O: FnOnce(E) -> Result<T, F>>[ Result::<T, E>::or_else ](
     result: Result<T, E>,
     op: O,
@@ -415,6 +436,7 @@ pub assume_specification<T, E, F, O: FnOnce(E) -> Result<T, F>>[ Result::<T, E>:
 // unwrap_or
 /// Denotes the `Ok` payload, or `default` when `result` is `Err`.
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::unwrap_or ](result: Result<T, E>, default: T) -> T
     returns
         match result {
@@ -424,6 +446,7 @@ pub assume_specification<T, E>[ Result::<T, E>::unwrap_or ](result: Result<T, E>
 ;
 
 // unwrap_or_else
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E, F: FnOnce(E) -> T>[ Result::<T, E>::unwrap_or_else ](
     result: Result<T, E>,
     op: F,
@@ -436,6 +459,7 @@ pub assume_specification<T, E, F: FnOnce(E) -> T>[ Result::<T, E>::unwrap_or_els
 ;
 
 // unwrap_or_default
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T: core::default::Default, E>[ Result::<T, E>::unwrap_or_default ](
     result: Result<T, E>,
 ) -> (res: T)
@@ -454,6 +478,7 @@ pub open spec fn ok<T, E>(result: Result<T, E>) -> Option<T> {
 }
 
 #[verifier::when_used_as_spec(ok)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::ok ](result: Result<T, E>) -> (opt: Option<T>)
     ensures
         opt == ok(result),
@@ -470,6 +495,7 @@ pub open spec fn err<T, E>(result: Result<T, E>) -> Option<E> {
 }
 
 #[verifier::when_used_as_spec(err)]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<T, E>::err ](result: Result<T, E>) -> (opt: Option<E>)
     ensures
         opt == err(result),
@@ -477,6 +503,7 @@ pub assume_specification<T, E>[ Result::<T, E>::err ](result: Result<T, E>) -> (
 ;
 
 // clone
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: Clone, E: Clone>[ <Result<T, E> as Clone>::clone ](
     result: &Result<T, E>,
 ) -> (res: Result<T, E>)
@@ -490,6 +517,7 @@ pub assume_specification<T: Clone, E: Clone>[ <Result<T, E> as Clone>::clone ](
 
 // clone_from
 // Matching variants update the payload with clone_from; otherwise the source is cloned.
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: Clone, E: Clone>[ <Result<T, E> as Clone>::clone_from ](
     dest: &mut Result<T, E>,
     source: &Result<T, E>,
@@ -507,6 +535,7 @@ pub assume_specification<T: Clone, E: Clone>[ <Result<T, E> as Clone>::clone_fro
 // transpose
 /// Swaps the `Result` and the inner `Option`; `Ok(None)` becomes `None`.
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<Option<T>, E>::transpose ](
     result: Result<Option<T>, E>,
 ) -> Option<Result<T, E>>
@@ -521,6 +550,7 @@ pub assume_specification<T, E>[ Result::<Option<T>, E>::transpose ](
 // flatten
 /// Denotes the inner `Result` when `result` is `Ok`, otherwise the outer `Err`.
 #[verifier::allow_in_spec]
+#[cfg(not(verus_verify_core))]
 pub assume_specification<T, E>[ Result::<Result<T, E>, E>::flatten ](
     result: Result<Result<T, E>, E>,
 ) -> Result<T, E>

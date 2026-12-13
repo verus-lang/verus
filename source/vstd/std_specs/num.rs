@@ -32,6 +32,7 @@ macro_rules! num_specs {
         mod $mod_u_tmp {
             use super::*;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as Clone>::clone](x: &$uN) -> (res: $uN)
                 ensures res == x;
 
@@ -77,20 +78,28 @@ macro_rules! num_specs {
                 }
             }
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialEq<$uN>>::eq](x: &$uN, y: &$uN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialEq<$uN>>::ne](x: &$uN, y: &$uN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as Ord>::cmp](x: &$uN, y: &$uN) -> Ordering;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialOrd<$uN>>::partial_cmp](x: &$uN, y: &$uN) -> Option<Ordering>;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialOrd<$uN>>::lt](x: &$uN, y: &$uN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialOrd<$uN>>::le](x: &$uN, y: &$uN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialOrd<$uN>>::gt](x: &$uN, y: &$uN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$uN as PartialOrd<$uN>>::ge](x: &$uN, y: &$uN) -> bool;
 
             #[verifier::allow_in_spec]
@@ -310,6 +319,7 @@ macro_rules! num_specs {
         mod $mod_i_tmp {
             use super::*;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as Clone>::clone](x: &$iN) -> (res: $iN)
                 ensures res == x;
 
@@ -355,20 +365,28 @@ macro_rules! num_specs {
                 }
             }
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialEq<$iN>>::eq](x: &$iN, y: &$iN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialEq<$iN>>::ne](x: &$iN, y: &$iN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as Ord>::cmp](x: &$iN, y: &$iN) -> Ordering;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialOrd<$iN>>::partial_cmp](x: &$iN, y: &$iN) -> Option<Ordering>;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialOrd<$iN>>::lt](x: &$iN, y: &$iN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialOrd<$iN>>::le](x: &$iN, y: &$iN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialOrd<$iN>>::gt](x: &$iN, y: &$iN) -> bool;
 
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification[<$iN as PartialOrd<$iN>>::ge](x: &$iN, y: &$iN) -> bool;
 
             #[verifier::allow_in_spec]

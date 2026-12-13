@@ -686,6 +686,8 @@ pub trait ExExactSizeIterator: Iterator {
 /********************************************************************************
  * Definitions for `IntoIterator` and `FromIterator``
  ********************************************************************************/
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `IntoIterator` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExIntoIterator {
     type ExternalTraitSpecificationFor: core::iter::IntoIterator;
@@ -700,6 +702,8 @@ pub open spec fn iter_into_iter_spec<I: Iterator>(i: I) -> I {
     i
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the blanket `IntoIterator` impl for iterators is a `const impl`, which `verus!` can't parse.
 #[verifier::when_used_as_spec(iter_into_iter_spec)]
 pub assume_specification<I: Iterator>[ <I as IntoIterator>::into_iter ](i: I) -> (r: I)
     ensures
@@ -793,6 +797,7 @@ impl <I> IteratorSpecImpl for &mut I
 /********************************************************************************
  * Definitions for `enumerate()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -806,6 +811,8 @@ pub uninterp spec fn enumerate_post<I>(i: I, e: Enumerate<I>) -> bool;
 
 // The count starts at 0, and `enumerate`'s precondition bounds the number of items
 // by `usize::MAX`, so the count never overflows and `k as usize` is exact.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `enumerate_post` and `enumerate_iter` are uninterpreted, so they aren't connected to rustlib's `Enumerate` fields.
 pub broadcast axiom fn enumerate_postcondition<I: IteratorSpec>(i: I, r: Enumerate<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -847,6 +854,7 @@ impl <I> IteratorSpecImpl for Enumerate<I>
 /********************************************************************************
  * Definitions for `filter()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -868,6 +876,8 @@ pub uninterp spec fn filter_post<I, F>(i: I, f: F, r: Filter<I, F>) -> bool;
 
 // See examples/iterators/map_and_filter.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `filter_post` is uninterpreted, so it isn't connected to rustlib's `Filter` fields.
 pub broadcast axiom fn filter_postcondition<I, F>(i: I, f: F, r: core::iter::Filter<I, F>)
     where
         I: IteratorSpec,
@@ -1031,6 +1041,7 @@ pub open spec fn try_fold_post<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
 /********************************************************************************
  * Definitions for `map()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1048,6 +1059,8 @@ pub uninterp spec fn map_post<I, F>(i: I, f: F, r: core::iter::Map<I, F>) -> boo
 
 // See examples/iterators/map_and_filter.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `map_post` is uninterpreted, so it isn't connected to rustlib's `Map` fields.
 pub broadcast axiom fn map_postcondition<I, F>(i: I, f: F, r: core::iter::Map<I, F>)
     where
         I: IteratorSpec,
@@ -1114,6 +1127,7 @@ impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::Map<I, F>
 /********************************************************************************
  * Definitions for `rev()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1125,6 +1139,8 @@ pub uninterp spec fn rev_iter<I>(r: Rev<I>) -> I;
 // Define Iter::rev's postcondition
 pub uninterp spec fn rev_post<I>(i: I, r: Rev<I>) -> bool;
 
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `rev_post` is uninterpreted, so it isn't connected to rustlib's `Rev` fields.
 pub broadcast axiom fn rev_postcondition<I: DoubleEndedIteratorSpec>(i: I, r: Rev<I>)
     requires
         #[trigger] rev_post(i, r),
@@ -1172,6 +1188,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Rev<I>
 /********************************************************************************
  * Definitions for `skip()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1186,6 +1203,8 @@ pub uninterp spec fn skip_init_n<I>(s: Skip<I>) -> usize;
 // Define Iter::skip's postcondition
 pub uninterp spec fn skip_post<I>(i: I, n: usize, s: Skip<I>) -> bool;
 
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `skip_post` is uninterpreted, so it isn't connected to rustlib's `Skip` fields.
 pub broadcast axiom fn skip_postcondition<I: IteratorSpec>(i: I, n: usize, r: Skip<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -1238,6 +1257,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Skip<I>
 /********************************************************************************
  * Definitions for `take()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1254,6 +1274,8 @@ pub uninterp spec fn take_post<I>(i: I, n: usize, t: Take<I>) -> bool;
 
 // See examples/iterators/take.rs for a verified version of this interface.
 // Any changes here should first be verified over there.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `take_post` is uninterpreted, so it isn't connected to rustlib's `Take` fields.
 pub broadcast axiom fn take_postcondition<I: IteratorSpec>(i: I, n: usize, r: Take<I>)
     requires
         i.obeys_prophetic_iter_laws(),
@@ -1303,6 +1325,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Take<I>
 /********************************************************************************
  * Definitions for `zip()`
  ********************************************************************************/
+#[cfg(not(verus_verify_core))]
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(A)]
@@ -1354,6 +1377,8 @@ impl<A, B> IteratorSpecImpl for Zip<A, B>
 // Define Iter::zip's postcondition
 pub uninterp spec fn zip_post<I, U, Z>(i: I, other: U, r: Z) -> bool;
 
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `zip_post` is uninterpreted, so it isn't connected to rustlib's `Zip` fields.
 pub broadcast axiom fn zip_postcondition<I, U>(i: I, other: U, r: Zip<I, <U as IntoIterator>::IntoIter>)
     where
             I: Sized + IteratorSpec,

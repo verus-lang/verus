@@ -1,10 +1,12 @@
 use super::super::prelude::*;
+#[cfg(not(verus_verify_core))]
 use super::super::slice::SliceIndexSpec;
 use super::cmp::OrdSpec;
+#[cfg(not(verus_verify_core))]
 use super::core::IndexSpec;
 use super::iter::IteratorSpec;
 use super::range::{
-    ExRange, RangeBoundsSpec, slice_range_end, slice_range_start, slice_range_valid,
+    RangeBoundsSpec, slice_range_end, slice_range_start, slice_range_valid,
     spec_range_inclusive_is_empty,
 };
 
@@ -15,6 +17,8 @@ use core::ops::{
 use core::slice::{Chunks, Iter, IterMut, SliceIndex};
 
 use verus as verus_skip_verusfmt;
+
+#[cfg(not(verus_verify_core))]
 verus_skip_verusfmt! {
 
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for usize {
@@ -490,8 +494,14 @@ pub assume_specification<T>[ <[T]>::rotate_right ](slice: &mut [T], k: usize)
     no_unwind
 ;
 
+} // verus!
+
+verus_skip_verusfmt! {
+
 // The `iter` method of a `<T>` returns an iterator of type `Iter<'_, T>`,
 // so we specify that type here.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Iter`'s fields are raw pointers, and the iterator model below isn't connected to them.
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -522,6 +532,8 @@ impl <'a, T: 'a> super::iter::IteratorSpecImpl for Iter<'a, T> {
     }
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `iter` builds an `Iter` from raw pointers, which the iterator model isn't connected to.
 pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>)
     ensures
         IteratorSpec::remaining(&iter) == s@.as_ref(),
@@ -532,6 +544,7 @@ pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>
         IteratorSpec::decrease(&iter) is Some,
 ;
 
+#[cfg(not(verus_verify_core))]
 pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_iter] (s: &'a [T]) ->
     (iter: Iter<'a, T>)
     ensures
@@ -544,6 +557,8 @@ pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_ite
 /***********************************************************************************************
  * Definitions for `slice::IterMut` (the iterator behind `<[T]>::iter_mut` and `Vec::iter_mut`)
  ***********************************************************************************************/
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `IterMut`'s fields are raw pointers, and the iterator model below isn't connected to them.
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -570,6 +585,8 @@ impl<'a, T: 'a> super::iter::IteratorSpecImpl for IterMut<'a, T> {
 }
 
 // Also covers `vec.iter_mut(), which reaches this slice fn through `Vec`'s `DerefMut`
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `iter_mut` builds an `IterMut` from raw pointers, which the iterator model isn't connected to.
 pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter: IterMut<'a, T>)
     ensures
         IteratorSpec::remaining(&iter).len() == old(slice)@.len() == final(slice)@.len(),
@@ -586,6 +603,11 @@ pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter:
         IteratorSpec::produces(&iter).all(|p: bool| p),
         IteratorSpec::decrease(&iter) is Some,
 ;
+
+} // verus!
+
+#[cfg(not(verus_verify_core))]
+verus_skip_verusfmt! {
 
 pub assume_specification<T> [ <[T]>::first ](slice: &[T]) -> (res: Option<&T>)
     ensures
