@@ -3882,3 +3882,70 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }
+
+test_verify_one_file! {
+    // `==`, `!=`, `<` and `cmp` on references call the referents' impls (std's impls for `&A`
+    // forward to `A`'s), so they have those impls' `ensures`, as the explicit calls do; before,
+    // `a == b` on `&Id` gave nothing ("postcondition not satisfied")
+    #[test] reference_comparisons_use_the_impls_ensures verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl};
+        use core::cmp::Ordering;
+        pub struct Id {
+            pub v: u32,
+        }
+        // (no laws: the comparisons' results come from the impls' `ensures` alone)
+        impl PartialEqSpecImpl for Id {
+            open spec fn obeys_eq_spec() -> bool { false }
+            open spec fn eq_spec(&self, other: &Id) -> bool { true }
+        }
+        impl PartialOrdSpecImpl for Id {
+            open spec fn obeys_partial_cmp_spec() -> bool { false }
+            open spec fn partial_cmp_spec(&self, other: &Id) -> Option<Ordering> { None }
+        }
+        impl PartialEq for Id {
+            fn eq(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v == other.v),
+            {
+                self.v == other.v
+            }
+        }
+        impl PartialOrd for Id {
+            fn partial_cmp(&self, other: &Id) -> (r: Option<Ordering>)
+                ensures r == Some(if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater }),
+            {
+                if self.v < other.v { Some(Ordering::Less) } else if self.v == other.v { Some(Ordering::Equal) } else { Some(Ordering::Greater) }
+            }
+            fn lt(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v < other.v),
+            {
+                self.v < other.v
+            }
+        }
+        fn same_op(a: &Id, b: &Id) -> (r: bool)
+            ensures r == (a.v == b.v),
+        {
+            a == b
+        }
+        fn same_call(a: &Id, b: &Id) -> (r: bool)
+            ensures r == (a.v == b.v),
+        {
+            a.eq(b)
+        }
+        fn less(a: &Id, b: &Id) -> (r: bool)
+            ensures r == (a.v < b.v),
+        {
+            a < b
+        }
+        fn not_eq(a: &Id, b: &Id) -> (r: bool)
+        {
+            // (`Id` overrides no `ne`: the default `ne` is `!eq`, which nothing here states)
+            a != b
+        }
+        fn wrong(a: &Id, b: &Id) -> (r: bool)
+            ensures r == (a.v != b.v), // FAILS
+        {
+            a == b
+        }
+    } => Err(err) => assert_one_fails(err)
+}

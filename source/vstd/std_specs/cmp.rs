@@ -527,6 +527,11 @@ pub assume_specification[ <f64 as PartialOrd<f64>>::ge ](x: &f64, y: &f64) -> (o
 
 /* reference types & */
 
+// std's impls for `&A` call `A`'s method with the dereferenced arguments (`core::cmp`'s
+// `impls` module: `PartialEq::eq(*self, *other)` and so on), so their results are results of
+// `A`'s method: `call_ensures` gives `A`'s impl's `ensures` to `a == b` on references, as the
+// explicit `a.eq(b)` (which resolves to `A`'s method) has it.
+
 impl<A: PointeeSized, B: PointeeSized> PartialEqSpecImpl<&B> for &A
 where
     A: PartialEq<B>,
@@ -543,17 +548,21 @@ where
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialEq<&B>>::eq ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialEq<B>,
+    ensures
+        call_ensures(<A as PartialEq<B>>::eq, (*a, *b), r),
 ;
 
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialEq<&B>>::ne ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialEq<B>,
+    ensures
+        call_ensures(<A as PartialEq<B>>::ne, (*a, *b), r),
 ;
 
 impl<A: PointeeSized, B: PointeeSized> PartialOrdSpecImpl<&B> for &A
@@ -572,41 +581,51 @@ where
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::partial_cmp ](
     a: &&'a A,
     b: &&B,
-) -> Option<core::cmp::Ordering>
+) -> (r: Option<core::cmp::Ordering>)
 where
     A: PartialOrd<B>,
+    ensures
+        call_ensures(<A as PartialOrd<B>>::partial_cmp, (*a, *b), r),
 ;
 
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::lt ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialOrd<B>,
+    ensures
+        call_ensures(<A as PartialOrd<B>>::lt, (*a, *b), r),
 ;
 
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::le ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialOrd<B>,
+    ensures
+        call_ensures(<A as PartialOrd<B>>::le, (*a, *b), r),
 ;
 
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::gt ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialOrd<B>,
+    ensures
+        call_ensures(<A as PartialOrd<B>>::gt, (*a, *b), r),
 ;
 
 pub assume_specification<'_0, 'a, A: PointeeSized, B: PointeeSized>[ <&'a A as PartialOrd<&B>>::ge ](
     a: &&'a A,
     b: &&B,
-) -> bool
+) -> (r: bool)
 where
     A: PartialOrd<B>,
+    ensures
+        call_ensures(<A as PartialOrd<B>>::ge, (*a, *b), r),
 ;
 
 impl<A: PointeeSized + Ord> OrdSpecImpl for &A {
@@ -622,7 +641,9 @@ impl<A: PointeeSized + Ord> OrdSpecImpl for &A {
 pub assume_specification<'a, A: PointeeSized + Ord>[ <&'a A as Ord>::cmp ](
     a: &&'a A,
     b: &&'a A,
-) -> core::cmp::Ordering
+) -> (r: core::cmp::Ordering)
+    ensures
+        call_ensures(<A as Ord>::cmp, (*a, *b), r),
 ;
 
 } // verus!
