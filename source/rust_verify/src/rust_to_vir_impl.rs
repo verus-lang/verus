@@ -210,6 +210,13 @@ fn trait_impl_to_vir<'tcx>(
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
     let inherited_default_methods =
         find_inherited_default_methods(ctxt, impl_def_id, trait_did, &trait_path);
+    // An impl that Verus does not verify may be relied on with `--no-cheating` when it is
+    // trusted, or when it is the output of a derive macro of the standard library (whose
+    // output is part of what Verus trusts, as for std itself)
+    let no_cheating_trusted = is_external
+        && (crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions()
+            || crate::external::derive_macro_crate(ctxt.tcx, ctxt.tcx.def_span(impl_def_id))
+                .is_some_and(|k| matches!(k.as_str(), "core" | "alloc" | "std")));
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,
@@ -225,6 +232,7 @@ fn trait_impl_to_vir<'tcx>(
         assume_external_impl,
         is_unsafe: is_unsafe,
         auto_derived,
+        no_cheating_trusted,
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))

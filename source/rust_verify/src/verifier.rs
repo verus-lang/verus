@@ -2084,6 +2084,12 @@ impl Verifier {
                 &krate,
                 self.crate_id.as_ref().expect("crate_id"),
             )?;
+            if self.args.no_cheating {
+                vir::traits::check_no_cheating_unverified_impls(
+                    &krate,
+                    self.crate_id.as_ref().expect("crate_id"),
+                )?;
+            }
         }
         let mut warning_ctx = (*self.warning_ctx.clone().expect("warning_ctx")).clone();
         let krate = vir::trait_extensions::eliminate_trait_extensions(&krate, &mut warning_ctx)?;

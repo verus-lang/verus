@@ -177,3 +177,160 @@ test_verify_one_file! {
         struct ExSomeStruct(SomeStruct);
     } => Ok(())
 }
+
+// Verus takes an impl that it does not verify (outside `verus!`, or `#[verifier::external]`) to
+// meet its trait's specification; with `--no-cheating`, relying on that is rejected.
+test_verify_one_file_with_options! {
+    // without the check, this proved `a == b`, and the program printed `a = 0, b = 1`
+    #[test] test_no_cheating_unverified_impl_generic_call ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        verus! {
+        pub trait Tr {
+            spec fn sv() -> u32;
+            fn v() -> (r: u32) ensures r == Self::sv();
+        }
+        fn get<T: Tr>() -> (r: u32) ensures r == T::sv() { T::v() }
+        fn test() {
+            let a = get::<u16>();
+            let b = get::<u16>();
+            assert(a == b);
+        }
+        }
+        static C: AtomicU32 = AtomicU32::new(0);
+        #[verifier::external]
+        impl Tr for u16 {
+            fn sv() -> u32 { 0 }
+            fn v() -> u32 { C.fetch_add(1, Ordering::SeqCst) }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_dyn ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr {
+            spec fn sv(&self) -> u32;
+            fn v(&self) -> (r: u32) ensures r == self.sv();
+        }
+        fn get(d: &dyn Tr) -> (r: u32) ensures r == d.sv() { d.v() }
+        fn test() {
+            let x: u16 = 0;
+            let a = get(&x);
+        }
+        }
+        impl Tr for u16 {
+            fn sv(&self) -> u32 { 0 }
+            fn v(&self) -> u32 { 1 }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // a proof method's specification is assumed even without a call that uses the impl:
+    // the broadcast lemma below is instantiated for `u8` by the solver
+    #[test] test_no_cheating_unverified_impl_proof_method ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr { proof fn lemma() ensures false; }
+        pub open spec fn foo<T>() -> int { 7 }
+        pub broadcast proof fn bl<T: Tr>() ensures #[trigger] foo::<T>() == 0 { T::lemma(); }
+        proof fn test() ensures false {
+            broadcast use bl;
+            assert(foo::<u8>() == 0);
+        }
+        }
+        impl Tr for u8 { fn lemma() {} }
+    } => Err(err) => assert_vir_error_msg(err, "is not verified, but Verus assumes that its proof function")
+}
+
+test_verify_one_file_with_options! {
+    // vstd's `RangeBounds` specification says `start_bound` returns `spec_start_bound()`,
+    // which an unverified impl need not do: without the check, `s == t` was proved
+    #[test] test_no_cheating_unverified_impl_std_trait ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use core::ops::{Bound, RangeBounds};
+        verus! {
+        pub struct R;
+        fn start_deterministic(r: &R) {
+            let s = r.start_bound();
+            let t = r.start_bound();
+            assert(s == t);
+        }
+        }
+        impl RangeBounds<usize> for R {
+            fn start_bound(&self) -> Bound<&usize> { Bound::Unbounded }
+            fn end_bound(&self) -> Bound<&usize> { Bound::Unbounded }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "RangeBounds` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // accepted: a trusted unverified impl, a verified impl, an unverified impl of a trait
+    // without specifications that callers assume, an unverified impl that inherits the
+    // trait's specified (verified) default method, and std's derives
+    #[test] test_no_cheating_unverified_impl_allowed ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        // a trusted impl may only refer to trusted items (here, the trait)
+        #[verus::trusted]
+        pub trait Tr {
+            spec fn sv() -> u32;
+            fn v() -> (r: u32) ensures r == Self::sv();
+        }
+        fn get<T: Tr>() -> (r: u32) ensures r == T::sv() { T::v() }
+        impl Tr for u32 {
+            open spec fn sv() -> u32 { 7 }
+            fn v() -> (r: u32) { 7 }
+        }
+        pub trait Marker { fn m(&self) -> u8; }
+        fn call_m<T: Marker>(t: &T) -> u8 { t.m() }
+        pub trait WithDefault {
+            fn d(&self) -> (r: u8) ensures r == 1 { 1 }
+            fn plain(&self) -> u8;
+        }
+        fn call_d<T: WithDefault>(t: &T) -> (r: u8) ensures r == 1 { t.d() }
+        #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+        pub struct K { pub a: u8 }
+        fn test() {
+            let a = get::<u32>();
+            assert(a == 7);
+            let b = get::<u16>();
+            let c = call_m(&5u8);
+            let d = call_d(&5u8);
+            assert(d == 1);
+            let mut m: std::collections::HashMap<K, u8> = std::collections::HashMap::new();
+            m.insert(K { a: 1 }, 2);
+        }
+        }
+        #[verus::trusted]
+        impl Tr for u16 {
+            fn sv() -> u32 { 0 }
+            fn v() -> u32 { 0 }
+        }
+        impl Marker for u8 { fn m(&self) -> u8 { 3 } }
+        impl WithDefault for u8 { fn plain(&self) -> u8 { 2 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // without `--no-cheating`, an unverified impl is still taken to meet the specification
+    #[test] test_unverified_impl_allowed_without_no_cheating code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr {
+            spec fn sv() -> u32;
+            fn v() -> (r: u32) ensures r == Self::sv();
+        }
+        fn get<T: Tr>() -> (r: u32) ensures r == T::sv() { T::v() }
+        fn test() {
+            let a = get::<u16>();
+        }
+        }
+        impl Tr for u16 {
+            fn sv() -> u32 { 0 }
+            fn v() -> u32 { 0 }
+        }
+    } => Ok(())
+}

@@ -638,6 +638,24 @@ impl<'a> GeneralItem<'a> {
     }
 }
 
+/// The crate defining the derive macro whose expansion produced `span`, if any.
+pub(crate) fn derive_macro_crate<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+    span: Span,
+) -> Option<rustc_span::Symbol> {
+    let mut ctxt = span.ctxt();
+    while !ctxt.is_root() {
+        let data = ctxt.outer_expn_data();
+        if let rustc_span::hygiene::ExpnKind::Macro(rustc_span::hygiene::MacroKind::Derive, _) =
+            data.kind
+        {
+            return data.macro_def_id.map(|d| tcx.crate_name(d.krate));
+        }
+        ctxt = data.call_site.ctxt();
+    }
+    None
+}
+
 /// If the user uses a 'derive' trait on a datatype definition, then the
 /// autoderived trait impl needs to be handled specially. This is because
 /// the autoderived trait impl doesn't 'inherit' all the attributes of the
