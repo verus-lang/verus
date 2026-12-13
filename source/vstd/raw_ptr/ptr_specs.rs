@@ -551,16 +551,19 @@ pub uninterp spec fn pair_shadow_0<A, B>(s: ShadowData<(A, B)>) -> ShadowData<A>
 /// The shadow data of `p.1`, given the shadow data of `p`.
 pub uninterp spec fn pair_shadow_1<A, B>(s: ShadowData<(A, B)>) -> ShadowData<B>;
 
+/// Unwrapping `Tracked(x)` gives back `x`'s shadow data.
 pub broadcast axiom fn axiom_untracked_shadow<T>(s: ShadowData<T>)
     ensures
         #[trigger] untracked_shadow(tracked_shadow(s)) == s,
 ;
 
+/// The first component of `(a, b)` has `a`'s shadow data.
 pub broadcast axiom fn axiom_pair_shadow_0<A, B>(a: ShadowData<A>, b: ShadowData<B>)
     ensures
         #[trigger] pair_shadow_0(pair_shadow(a, b)) == a,
 ;
 
+/// The second component of `(a, b)` has `b`'s shadow data.
 pub broadcast axiom fn axiom_pair_shadow_1<A, B>(a: ShadowData<A>, b: ShadowData<B>)
     ensures
         #[trigger] pair_shadow_1(pair_shadow(a, b)) == b,

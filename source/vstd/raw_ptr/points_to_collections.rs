@@ -2185,8 +2185,8 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
     }
 }
 
-// Not in `group_vstd_default`.
-// While porting, code that needs these lemmas may need an explicit `broadcast use`.
+// Not in `group_vstd_default`:
+// code that needs these lemmas needs an explicit `broadcast use`.
 pub broadcast group group_points_to_collections_lemmas {
     SeqPointsTo::lemma_ptrs_len_same_valid_value,
 }
