@@ -2533,6 +2533,40 @@ impl<A> Seq<A> {
         assert((self + s1)[self.len()..] == s1);
     }
 
+    /// Pushing an element onto a sequence does not change a subrange that ends at or before
+    /// the sequence's original length.
+    pub broadcast proof fn lemma_subrange_push(self, elem: A, i: int, j: int)
+        requires
+            0 <= i <= j <= self.len(),
+        ensures
+            #[trigger] self.push(elem)[i..j] == self[i..j],
+    {
+    }
+
+    /// Mapping a function over the concatenation of two sequences is equivalent to
+    /// concatenating the two mapped sequences.
+    pub broadcast proof fn lemma_map_values_distributes_over_add<B>(
+        a: Self,
+        b: Self,
+        f: spec_fn(A) -> B,
+    )
+        ensures
+            #[trigger] (a + b).map_values(f) == a.map_values(f) + b.map_values(f),
+    {
+    }
+
+    /// Concatenating a sequence with a single-element sequence is equivalent to pushing
+    /// that element onto the sequence.
+    ///
+    /// The broadcast fires only when both `self + seq![elem]` and `self.push(elem)` are present,
+    /// so it never introduces either form on its own.
+    pub broadcast proof fn lemma_add_singleton(self, elem: A)
+        ensures
+            #![trigger self + seq![elem], self.push(elem)]
+            (self + seq![elem]) == self.push(elem),
+    {
+    }
+
     pub broadcast group group_seq_extra {
         Seq::<_>::lemma_seq_skip_skip,
         Seq::<_>::lemma_remove_duplicates_properties,
@@ -2553,6 +2587,9 @@ impl<A> Seq<A> {
         Seq::<_>::lemma_prefix_chain_contains,
         Seq::<_>::lemma_prefix_append_unique,
         Seq::<_>::lemma_all_push,
+        Seq::<_>::lemma_subrange_push,
+        Seq::<_>::lemma_map_values_distributes_over_add,
+        Seq::<_>::lemma_add_singleton,
     }
 }
 
