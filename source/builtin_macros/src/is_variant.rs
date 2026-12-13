@@ -72,12 +72,24 @@ fn attribute_is_variant_internal(
         .map(|v| {
             let variant_ident = v.ast().ident;
             let variant_ident_str = variant_ident.to_string();
+            // a variant or field under `#[cfg(..)]` may not exist: its functions get its
+            // condition (see `enum_synthesize::cfg_condition`)
+            let variant_cond = crate::enum_synthesize::cfg_condition_syn(v.ast().attrs);
+            let variant_cfg = crate::enum_synthesize::cfg_any(std::slice::from_ref(&variant_cond));
             let fun_ident =
                 syn::Ident::new(&format!("is_{}", variant_ident_str), v.ast().ident.span());
             let get_fns = match v.ast().fields {
                 &syn::Fields::Named(syn::FieldsNamed { named: ref fields, .. }) => fields
                     .iter()
                     .map(|f| {
+                        let cfg = match (
+                            variant_cond.clone(),
+                            crate::enum_synthesize::cfg_condition_syn(&f.attrs),
+                        ) {
+                            (Some(a), Some(b)) => quote! { #[cfg(all(#a, #b))] },
+                            (Some(a), None) | (None, Some(a)) => quote! { #[cfg(#a)] },
+                            (None, None) => quote! {},
+                        };
                         let field_ty = &f.ty;
                         let field_ident = f.ident.as_ref().expect("missing field ident");
                         let get_ident = syn::Ident::new(
@@ -87,6 +99,7 @@ fn attribute_is_variant_internal(
                         let field_str = field_ident.to_string();
 
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
+                            #cfg
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
                             #[#VERUS_INTERNAL(spec)]
@@ -99,6 +112,14 @@ fn attribute_is_variant_internal(
                         }
                     })
                     .collect::<proc_macro2::TokenStream>(),
+                // the position of a tuple field depends on which fields before it exist
+                &syn::Fields::Unnamed(syn::FieldsUnnamed { unnamed: ref fields, .. })
+                    if fields
+                        .iter()
+                        .any(|f| crate::enum_synthesize::cfg_condition_syn(&f.attrs).is_some()) =>
+                {
+                    quote! {}
+                }
                 &syn::Fields::Unnamed(syn::FieldsUnnamed { unnamed: ref fields, .. }) => fields
                     .iter()
                     .zip(0..)
@@ -111,6 +132,7 @@ fn attribute_is_variant_internal(
                         );
 
                         quote_spanned_builtin! { verus_builtin, get_ident.span() =>
+                            #variant_cfg
                             #[cfg(verus_keep_ghost)]
                             #[allow(non_snake_case)]
                             #[#VERUS_INTERNAL(spec)]
@@ -128,6 +150,7 @@ fn attribute_is_variant_internal(
 
             quote_spanned_builtin_builtin_macros! { verus_builtin, verus_builtin_macros, variant_ident.span() =>
                 #verus_builtin_macros::verus! {
+                    #variant_cfg
                     #[cfg(verus_keep_ghost)]
                     #[allow(non_snake_case)]
                     #[#VERUS_INTERNAL(spec)]

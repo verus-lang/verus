@@ -2014,3 +2014,92 @@ test_verify_one_file! {
         proof fn g(tracked t: T) -> (r: int) ensures r == t.g { t.g }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a variant under #[cfg(..)] that is disabled has no generated `->` accessors
+    #[test] test_cfg_disabled_variant verus_code! {
+        use vstd::prelude::*;
+        pub enum N { F(u64), U(u64), #[cfg(feature = "never")] S(u32), #[cfg(not(feature = "never"))] T(u8) }
+        fn f(n: N) -> (r: u64) ensures n is F ==> r == n->F_0 {
+            match n {
+                N::F(x) => x,
+                N::U(_) => 1,
+                #[cfg(feature = "never")] N::S(_) => 0,
+                #[cfg(not(feature = "never"))] N::T(_) => 2,
+            }
+        }
+        fn g(n: N) -> (r: u8) requires n is T ensures r == n->T_0 { match n { N::T(x) => x, _ => 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // variants and fields under a false `#[cfg(..)]` name types that do not exist (hyper's
+    // `Kind::H2 { ping: ping::Recorder, .. }` without its features): rustc removes them before
+    // name resolution, and so do the generated `->` accessors
+    #[test] test_cfg_disabled_struct_variant_and_fields verus_code! {
+        use vstd::prelude::*;
+        pub enum Kind {
+            Once(u8),
+            #[cfg(any())]
+            H2 { recv: NoSuchType },
+            Both { #[cfg(any())] gone: NoSuchType, kept: u16 },
+            #[cfg_attr(all(), cfg(any()))]
+            ViaCfgAttr { v: NoSuchType },
+            #[cfg_attr(all(), doc = "not a cfg")]
+            Doc { d: u32 },
+            Tuple(#[cfg(any())] NoSuchType, u64),
+            #[cfg(all())]
+            On { on: u8 },
+        }
+        fn kept(k: Kind) -> (r: u16) requires k is Both ensures r == k->kept {
+            match k { Kind::Both { kept, .. } => kept, _ => 0 }
+        }
+        fn doc(k: Kind) -> (r: u32) requires k is Doc ensures r == k->d {
+            match k { Kind::Doc { d } => d, _ => 0 }
+        }
+        fn on(k: Kind) -> (r: u8) requires k is On ensures r == k->on {
+            match k { Kind::On { on } => on, _ => 0 }
+        }
+        fn wrong(k: Kind) -> (r: u8) requires k is On ensures r == k->on + 1 { // FAILS
+            match k { Kind::On { on } => on, _ => 0 }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a field shared by two variants, one of them disabled: its accessor exists through the
+    // other
+    #[test] test_cfg_disabled_variant_shared_field verus_code! {
+        use vstd::prelude::*;
+        pub enum E {
+            A { x: u8 },
+            #[cfg(any())]
+            B { x: u8 },
+            #[cfg(any())]
+            C { y: NoSuchType },
+            #[cfg(any())]
+            D { y: NoSuchType },
+        }
+        fn get(e: E) -> (r: u8) ensures r == e->x {
+            match e { E::A { x } => x }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the deprecated `#[is_variant]` attribute gives a disabled variant no functions either
+    #[test] test_is_variant_cfg_disabled_variant verus_code! {
+        use vstd::prelude::*;
+        #[is_variant]
+        pub enum K {
+            Once(u8),
+            #[cfg(any())]
+            H2 { recv: NoSuchType },
+            Both { #[cfg(any())] gone: NoSuchType, kept: u16 },
+            Tuple(#[cfg(any())] NoSuchType, u64),
+        }
+        fn f(k: K) -> (r: u16) requires k.is_Both() ensures r == k.get_Both_kept() {
+            match k { K::Both { kept, .. } => kept, _ => 0 }
+        }
+    } => Ok(_err) => { /* ignore deprecation warning */ }
+}
