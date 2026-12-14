@@ -1,6 +1,5 @@
-//! Shadow data of compound values: currently relates the shadow data of `x` and `Tracked(x)`, 
+//! Shadow data of compound values: currently relates the shadow data of `x` and `Tracked(x)`,
 //! as well as the shadow data of tuples and their projections.
-
 use super::prelude::*;
 
 verus! {

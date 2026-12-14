@@ -375,7 +375,7 @@ pub const fn ptr_shr_ref<'a, T: ?Sized>(ptr: *const T, Tracked(r): Tracked<&'a T
     unsafe { &*ptr }
 }
 
-/// Combine a pointer and a tracked `&mut T` to get an executable `&mut T`. Equivalent to `&mut *ptr`. 
+/// Combine a pointer and a tracked `&mut T` to get an executable `&mut T`. Equivalent to `&mut *ptr`.
 #[inline(always)]
 #[verifier::external_body]
 pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mut T>) -> (v: &mut T)
@@ -471,7 +471,7 @@ pub const fn mut_ref_is_real<T: ?Sized>(r: &&mut T)
 ///////////////////////////////////////////////////////
 // Axioms on shared and mutable reference permissions
 ///////////////////////////////////////////////////////
-/// A shared reference permission for a real pointer can be converted to the parts 
+/// A shared reference permission for a real pointer can be converted to the parts
 /// of a well-formed `&PointsTo<T>` permission:
 /// a `&PointsToUntyped` and a `&TypedValue<T>` with a valid value.
 #[verifier::shadow_data]
