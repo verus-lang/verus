@@ -95,3 +95,25 @@ fn test_trusted() {
     | total      |      11 |    0 |     2 |    0 | 0          | 0       | 0      | 13          |
     ");
 }
+
+#[test]
+fn test_ghost_code() {
+    insta::assert_snapshot!(line_count_file("ghost_code.rs"), @r"
+    | file          | Trusted | Spec | Proof | Exec | Proof+Exec | Comment | Layout | unaccounted |
+    |---------------|---------|------|-------|------|------------|---------|--------|-------------|
+    | ghost_code.rs |       0 |   22 |     6 |   15 |          6 |       0 | 0      | 13          |
+    |---------------|---------|------|-------|------|------------|---------|--------|-------------|
+    | total         |       0 |   22 |     6 |   15 |          6 |       0 | 0      | 13          |
+    ");
+}
+
+#[test]
+fn test_closures_and_atomically() {
+    insta::assert_snapshot!(line_count_file("closures.rs"), @r"
+    | file        | Trusted | Spec | Proof | Exec | Proof+Exec | Comment | Layout | unaccounted |
+    |-------------|---------|------|-------|------|------------|---------|--------|-------------|
+    | closures.rs |       0 |   13 |    10 |   15 |          2 |       0 | 0      | 8           |
+    |-------------|---------|------|-------|------|------------|---------|--------|-------------|
+    | total       |       0 |   13 |    10 |   15 |          2 |       0 | 0      | 8           |
+    ");
+}
