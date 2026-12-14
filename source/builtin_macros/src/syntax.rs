@@ -2519,6 +2519,19 @@ impl Visitor {
             semi,
         } = assume_specification.clone();
         let ex_ident = get_ex_ident_mangle_path(&qself, &path);
+        // The proxy function's `unsafe`, `fn`, visibility and braces, and those of the `unsafe`
+        // block that calls the specified function, have the item's location and this macro's
+        // syntax context: rustc's `unsafe_code` lint does not report code from another crate's
+        // macro, so that a crate with `#![forbid(unsafe_code)]` can state an
+        // `assume_specification`. The proxy stays an `unsafe fn`: calling it still needs
+        // `unsafe` (the specified function may be an `unsafe fn`).
+        let macro_span = span.resolved_at(Span::mixed_site());
+        let mut vis = vis;
+        match &mut vis {
+            Visibility::Public(token) => token.span = macro_span,
+            Visibility::Restricted(restricted) => restricted.pub_token.span = macro_span,
+            _ => {}
+        }
 
         let (is_const, paren_token, inputs) = match inputs {
             None => (true, token::Paren { span: into_spans(span) }, Punctuated::new()),
@@ -2529,11 +2542,11 @@ impl Visitor {
             publish: Publish::Default,
             constness: None,
             asyncness: None,
-            unsafety: Some(token::Unsafe { span }),
+            unsafety: Some(token::Unsafe { span: macro_span }),
             abi: None,
             broadcast: None,
             mode: FnMode::Default,
-            fn_token: token::Fn { span },
+            fn_token: token::Fn { span: macro_span },
             ident: ex_ident,
             generics: generics,
             paren_token,
@@ -2574,8 +2587,10 @@ impl Visitor {
             quote! { non_snake_case },
         ));
 
-        let block =
-            Box::new(Block { brace_token: token::Brace { span: into_spans(span) }, stmts: vec![] });
+        let block = Box::new(Block {
+            brace_token: token::Brace { span: into_spans(macro_span) },
+            stmts: vec![],
+        });
         let mut item_fn = ItemFn { attrs, vis, sig, block, semi_token: None };
 
         if self.rustdoc {
@@ -2636,9 +2651,9 @@ impl Visitor {
         // We wrap the function call in an 'unsafe' block, since the user might be applying
         // a specification to an unsafe function.
         let e = if is_const {
-            Expr::Verbatim(quote_spanned!(span => unsafe { #callee }))
+            Expr::Verbatim(quote_spanned!(macro_span => unsafe { #callee }))
         } else {
-            Expr::Verbatim(quote_spanned! { span =>
+            Expr::Verbatim(quote_spanned! { macro_span =>
                 unsafe { #callee(#(#args),*) }
             })
         };
