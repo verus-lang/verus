@@ -15,9 +15,6 @@ mod arith;
 pub use arith::*;
 mod map;
 pub use map::*;
-// TODO(raw-ptr-final): port to `TypedValue` (`MemContents` was removed)
-// mod mem_contents;
-// pub use mem_contents::*;
 mod multiset;
 pub use multiset::*;
 mod option;
@@ -30,6 +27,8 @@ mod set;
 pub use set::*;
 mod string;
 pub use string::*;
+mod typed_value;
+pub use typed_value::*;
 
 verus! {
 
