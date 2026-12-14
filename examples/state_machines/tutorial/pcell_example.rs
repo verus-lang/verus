@@ -28,7 +28,7 @@ fn main() {
 
     // Having written the value, this is reflected in the token:
     assert(perm.id() == pcell.id());
-    assert(perm.mem_contents().is_valid() && perm.mem_contents().value() == 5);
+    assert(perm.mem_contents() == TypedValue::Valid(Tracked(5)));
 
     // We can take the value back out:
     let x = pcell.take(Tracked(&mut perm));

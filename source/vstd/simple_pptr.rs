@@ -68,7 +68,7 @@ verus! {
 ///         // unsafe { *p = 5; }
 ///         p.write(Tracked(&mut points_to), 5);
 ///
-///         assert(points_to.is_init() && points_to.value() == 5);
+///         assert(points_to.mem_contents() == TypedValue::Valid(Tracked(5)));
 ///         assert(points_to.pptr() == p);
 ///
 ///         // let x = unsafe { *p };
@@ -389,8 +389,7 @@ impl<V> PPtr<V> {
     pub fn new(v: V) -> (pt: (PPtr<V>, Tracked<PointsTo<V>>))
         ensures
             pt.1@.pptr() == pt.0,
-            pt.1@.mem_contents().is_valid(),
-            pt.1@.mem_contents().value() == v,
+            pt.1@.mem_contents() == TypedValue::Valid(Tracked(v)),
         opens_invariants none
     {
         let (p, Tracked(mut pt)) = PPtr::<V>::empty();
@@ -457,8 +456,7 @@ impl<V> PPtr<V> {
             old(perm).mem_contents() == TypedValue::Empty::<V>,
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents().is_valid(),
-            final(perm).mem_contents().value() == v,
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(v)),
         opens_invariants none
         no_unwind
     {
@@ -504,8 +502,7 @@ impl<V> PPtr<V> {
             old(perm).is_init(),
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents().is_valid(),
-            final(perm).mem_contents().value() == in_v,
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(in_v)),
             out_v == old(perm).value(),
         opens_invariants none
         no_unwind
@@ -564,8 +561,7 @@ impl<V> PPtr<V> {
             old(perm).pptr() == self,
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents().is_valid(),
-            final(perm).mem_contents().value() == in_v,
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(in_v)),
         opens_invariants none
         no_unwind
     {

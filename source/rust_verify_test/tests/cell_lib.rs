@@ -30,11 +30,11 @@ const CELL_TEST: &str = code_str! {
 
     cell.put(Tracked(&mut token), 5);
     assert(equal(token.view().pcell, cell.id()));
-    assert(token.mem_contents().is_valid() && token.mem_contents().value() == 5);
+    assert(equal(token.mem_contents(), TypedValue::Valid(Tracked(5))));
 
     let x = cell.replace(Tracked(&mut token), 7);
     assert(equal(token.view().pcell, cell.id()));
-    assert(token.mem_contents().is_valid() && token.mem_contents().value() == 7);
+    assert(equal(token.mem_contents(), TypedValue::Valid(Tracked(7))));
     assert(equal(x, 5));
 
     let t = cell.borrow(Tracked(&token));
@@ -67,7 +67,7 @@ const PTR_TEST: &str = code_str! {
 
     ptr_mut_write(ptr, Tracked(&mut token), 5);
     assert(equal(token.ptr(), ptr));
-    assert(token.is_valid() && token.value() == 5);
+    assert(equal(token.typed_value(), TypedValue::Valid(Tracked(5))));
 
     let t = ptr_ref(ptr, Tracked(&token));
     assert(equal(*t, 5));
@@ -244,10 +244,9 @@ test_verify_one_file! {
         global layout u32 is size == 4, align == 4;
         pub fn f() {
             layout_for_type_is_valid::<u32>();
-            let (ptr1, Tracked(mut token1)) = allocate(4, 4);
-            let (ptr2, Tracked(mut token2)) = allocate(4, 4);
-            // The pointer is from a different allocation than the permission.
-            deallocate(ptr2, 4, 4, Tracked(token1)); // FAILS
+            let (ptr1, Tracked(token1)) = allocate(4, 4);
+            // The pointer and permission match, but the size doesn't match the allocation's.
+            deallocate(ptr1, 8, 4, Tracked(token1)); // FAILS
         }
     } => Err(err) => assert_one_fails(err)
 }
@@ -286,14 +285,14 @@ test_verify_one_file! {
         global layout u32 is size == 4, align == 4;
         pub fn f() {
             layout_for_type_is_valid::<u32>();
-            let (ptr1, Tracked(token1)) = allocate(4, 4);
-            let tracked mut token1 = raw_ptr::PointsTo::<u32>::from_untyped(token1, ());
-            let ptr1 = ptr1 as *mut u32;
-            let tracked untyped1 = token1.into_untyped();
-            deallocate(ptr1 as *mut u8, 4, 4, Tracked(untyped1));
-            ptr_mut_write(ptr1, Tracked(&mut token1), 7); // FAILS because lifetime of permission has ended
+            let (ptr_u8, Tracked(pt_untyped)) = allocate(4, 4);
+            let tracked mut pt_u32 = raw_ptr::PointsTo::<u32>::from_untyped(pt_untyped, ());
+            let ptr_u32 = ptr_u8 as *mut u32;
+            let tracked pt_dealloc = pt_u32.into_untyped();
+            deallocate(ptr_u8, 4, 4, Tracked(pt_dealloc));
+            ptr_mut_write(ptr_u32, Tracked(&mut pt_u32), 7); // FAILS because lifetime of permission has ended
         }
-    } => Err(err) => assert_rust_error_msg(err, "borrow of moved value: `token1`")
+    } => Err(err) => assert_rust_error_msg(err, "borrow of moved value: `pt_u32`")
 }
 
 test_verify_one_file! {
