@@ -1,7 +1,7 @@
 use crate::ast::{
     AutospecUsage, CallTarget, CallTargetKind, Constant, CrateId, Dt, ExprX, Fun, Function,
-    FunctionKind, GenericBoundX, ImplPath, IntRange, Path, SpannedTyped, TraitId, Typ, TypX, Typs,
-    UnaryOpr, VarBinder, VirErr,
+    FunctionKind, GenericBoundX, ImplPath, IntRange, Path, Primitive, SpannedTyped, TraitId, Typ,
+    TypX, Typs, UnaryOpr, VarBinder, VirErr,
 };
 use crate::ast_to_sst::PreLocalDecl;
 use crate::ast_to_sst::expr_to_exp_skip_checks;
@@ -101,14 +101,43 @@ fn height_typ(_ctx: &Ctx, exp: &Exp) -> Typ {
     if height_is_int(&exp.typ) { Arc::new(TypX::Int(IntRange::Int)) } else { exp.typ.clone() }
 }
 
+// Types with height axioms (prelude, datatypes, vstd), and abstract types that stand for them.
+// Exhaustive so that each new TypX variant needs a decision.
+fn decreases_typ_supported(typ: &Typ) -> bool {
+    match &**typ {
+        TypX::Int(_) | TypX::Datatype(..) => true,
+        // vstd: a => a@
+        TypX::Primitive(Primitive::Array | Primitive::Slice, _) => true,
+        // Abstract types: facts come from preconditions and trait ensures
+        TypX::TypParam(_)
+        | TypX::Projection { .. }
+        | TypX::PointeeMetadata(_)
+        | TypX::Opaque { .. } => true,
+        // Boxed appears in loop measures, which are checked after poly.rs
+        TypX::Decorate(_, _, t) | TypX::Boxed(t) => decreases_typ_supported(t),
+        // No height axioms relate a dyn value to the value it was made from
+        TypX::Dyn(..) => false,
+        TypX::Bool
+        | TypX::Real
+        | TypX::Float(_)
+        | TypX::SpecFn(..)
+        | TypX::FnDef(..)
+        | TypX::MutRef(_)
+        | TypX::Primitive(Primitive::StrSlice | Primitive::Ptr | Primitive::Global, _)
+        | TypX::AnonymousClosure(..)
+        | TypX::TypeId
+        | TypX::ConstInt(_)
+        | TypX::ConstBool(_)
+        | TypX::Air(_) => false,
+    }
+}
+
 fn exp_for_decrease(_ctx: &Ctx, exp: &Exp) -> Result<Exp, VirErr> {
-    match &*undecorate_typ(&exp.typ) {
-        TypX::Int(_) => Ok(exp.clone()),
-        TypX::Datatype(..) => Ok(exp.clone()),
-        _ => Err(crate::messages::internal_error(
-            &exp.span,
-            format!("unsupported type for decreases {}", typ_to_diagnostic_str(&exp.typ)),
-        )),
+    if decreases_typ_supported(&exp.typ) {
+        Ok(exp.clone())
+    } else {
+        let typ = typ_to_diagnostic_str(&exp.typ);
+        Err(error(&exp.span, format!("`decreases` does not support type {typ}")))
     }
 }
 
@@ -224,8 +253,8 @@ fn check_decrease_call(
         let caller_is_int = height_is_int(&ctxt.caller_decreases_typs[i]);
         let callee_is_int = height_is_int(&decreases_exps[i].typ);
         if caller_is_int != callee_is_int {
-            let caller_kind = if caller_is_int { "int" } else { "datatype" };
-            let callee_kind = if callee_is_int { "int" } else { "datatype" };
+            let caller_kind = if caller_is_int { "an integer" } else { "a non-integer" };
+            let callee_kind = if callee_is_int { "an integer" } else { "a non-integer" };
             return Err(error(
                 span,
                 format!(
@@ -406,6 +435,9 @@ fn check_termination<'a>(
     let decreases_exps = vec_map_result(&function.x.decrease, |e| {
         expr_to_exp_skip_checks(ctx, diagnostics, &params_to_pars(&function.x.params), e)
     })?;
+    for exp in decreases_exps.iter() {
+        exp_for_decrease(ctx, exp)?;
+    }
     let scc_rep = ctx.global.func_call_graph.get_scc_rep(&Node::Fun(function.x.name.clone()));
     let caller_decreases_typs: Vec<Typ> =
         decreases_exps.iter().map(|exp| height_typ(ctx, exp)).collect();
