@@ -31,7 +31,7 @@ pub trait ExFuture {
                 let m = self.mut_ref();
                 &&& m.future.value().obeys_future_laws() == m.current.obeys_future_laws()
                 &&& m.current.obeys_future_laws() ==> match r {
-                    Poll::Ready(v) => v == m.current.view(),
+                    Poll::Ready(v) => v == m.current.view() && future_awaited(&m.current),
                     Poll::Pending => m.future.value().view() == m.current.view(),
                 }
             }),
@@ -62,8 +62,16 @@ pub trait FutureAdditionalSpecFns<T>: Future<Output = T> {
 
 impl<V, T: Future<Output = V>> FutureAdditionalSpecFns<V> for T {
     #[verifier::prophetic]
-    uninterp spec fn awaited(&self) -> bool;
+    open spec fn awaited(&self) -> bool {
+        future_awaited(self)
+    }
 }
+
+/// The definition of `FutureAdditionalSpecFns::awaited`. This has no `Future` bound,
+/// so that it can be used in the specification of `Future::poll` above.
+#[doc(hidden)]
+#[verifier::prophetic]
+pub uninterp spec fn future_awaited<F: ?Sized>(f: &F) -> bool;
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
