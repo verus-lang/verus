@@ -87,6 +87,7 @@ pub mod seq;
 pub mod seq_lib;
 pub mod set;
 pub mod set_lib;
+pub mod shadow_data;
 pub mod shared;
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod simple_pptr;

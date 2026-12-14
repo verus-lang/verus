@@ -42,14 +42,46 @@
 //!
 //! Well-formedness is an explicit `wf()` on each `PointsTo` permission, not a type invariant.
 //! Every well-formed permission is for a real pointer.
-// Trusted files (the pointer model, the permission structs and their axioms):
-// `ptr_model`, `ptr_specs`, `abstract_bytes`, `points_to_model` and `points_to_structs`.
-// Trusted functions are stated over a permission's parts (`PointsToUntyped`, `TypedValue<T>`),
-// related by the trusted spec fns `pt_parts_wf*`.
+// Files (the trusted/verified split is a grouping here, not subdirectories):
 //
-// Verified files: `points_to_ops`, `ptr_verified_specs` and `points_to_collections`.
-// They use the permission structs only through the trusted files' accessors and field primitives,
-// and nothing in the trusted files depends on them.
+// raw_ptr/
+// |-- mod.rs                    re-exports every file below
+// |
+// |-- trusted
+// |   |-- ptr_model.rs          the pointer model, including provenance and a concrete
+// |   |                         allocation model
+// |   |-- abstract_bytes.rs     AbstractByte, uninterp encoding and decoding functions,
+// |   |                         and encoding/decoding axioms
+// |   |-- points_to_model.rs    traits defining pointer permissions; trusted permission structs
+// |   |                         PointsToByte, SeqPointsTo, PointsToUntyped and TypedValue;
+// |   |                         trusted PointsToByte and borrow axioms;
+// |   |                         trusted well-formedness specs for typed pointer permissions
+// |   |-- points_to_structs.rs  PointsToUnaligned and PointsTo, with trusted getters,
+// |   |                         constructors, and destructors
+// |   |-- ptr_specs.rs          trusted pointer specs: comparison, null constructors, casting,
+// |                             untyped reads and writes, conversions between references and
+// |                             pointers, axioms on shared/mut ref permissions, addr, exposed
+// |                             provenance, and allocation/deallocation
+// |
+// |-- verified
+//     |-- points_to_ops.rs      typed permission traits (PTTypedValue, PTValueOps, PTSizedValue);
+//     |                         permission trait impls for PointsTo, PointsToUnaligned and
+//     |                         SeqPointsTo; split/join/subrange of SeqPointsTo and
+//     |                         PointsToUntyped; typed <-> untyped and aligned <-> unaligned
+//     |                         conversions; borrows of the value (borrow_ref, borrow_mut,
+//     |                         borrow_index)
+//     |-- ptr_verified_specs.rs `PointsTo` versions of the trusted permission functions
+//     |                         (ptr_ref, ptr_mut_read, ptr_mut_write, ...)
+//     |                         and shared/mut ref permission lemmas
+//     |-- points_to_collections.rs
+//                               collections of permissions: PointsToRaw and
+//                               SeqPointsTo<T, PointsTo<T>>
+//
+// Nothing in the trusted files depends on the verified ones.
+// Trusted specs of raw pointer operations are stated in terms of PointsToUntyped, TypedValue<T>,
+// shared/mut references and the well-formedness specs in points_to_model (not in terms of PointsTo).
+// The verified files use the permission structs only through the trusted files'
+// getters, constructors and destructors.
 mod abstract_bytes;
 mod points_to_collections;
 mod points_to_model;
