@@ -62,11 +62,18 @@
 //! type (`<*mut T>::is_null`) counts as code that Verus does not verify; vstd claims
 //! `writes_no_tracked_memory` for those that it specifies and that write through none.
 //!
-//! In generic code, a value of the calling function's type parameter that it hands to code that
-//! Verus does not verify (other than std) counts as holding a raw pointer: the type parameter may
-//! be instantiated with one. A call that the caller's callers resolve (a method of a type
-//! parameter's bound, a value of a type parameter `F: Fn(..)`) is checked where they instantiate
-//! the bound, as the impl that it selects (see above).
+//! In generic code, the pass computes a summary for each verified function: the type parameters
+//! whose values its body hands to code that Verus does not verify (other than std), directly or
+//! through the verified functions that it calls (a fixpoint over the crate's uses of verified
+//! functions, after all bodies are checked). A use that instantiates a summarised type parameter
+//! with a type that holds a raw pointer is rejected. The summaries are derived from verified
+//! bodies, so they add no assumption; they are exported with the functions
+//! (`FunctionAttrsX::type_params_handed_to_unverified`), so they hold across crates. A verified
+//! impl method that is reached through a trait bound, where its own type arguments are not
+//! known, is rejected if its summary contains one of its own type parameters. A call that the
+//! caller's callers resolve (a method of a type parameter's bound, a value of a type parameter
+//! `F: Fn(..)`) is checked where they instantiate the bound, as the impl that it selects (see
+//! above).
 //!
 //! The assumption that remains is about pointers that such code makes itself (from a reference,
 //! an address, or memory it reaches) and about code that Verus does not verify and that calls
@@ -87,7 +94,7 @@ use rustc_middle::ty::{
 };
 use rustc_span::Span;
 use rustc_span::def_id::DefId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use vir::ast::{Krate, Mode, Path};
 
 pub(crate) struct HandoverFinding {
@@ -147,13 +154,43 @@ struct FunInfo {
     claims_no_tracked_writes: bool,
 }
 
+/// What the pass records about the type parameters of verified functions while it checks their
+/// bodies, for the summaries (see the module comment)
+#[derive(Default)]
+struct HandFacts {
+    /// the type parameters (by index) whose values each function's body hands to code that Verus
+    /// does not verify (other than std)
+    direct: HashMap<DefId, BTreeSet<u32>>,
+    /// the uses of verified functions with their type arguments
+    uses: Vec<HandUse>,
+}
+
+/// A call (or other use) of a verified function
+struct HandUse {
+    span: Span,
+    /// the function whose body has the use (for a closure, the function that defines it)
+    caller: DefId,
+    callee: DefId,
+    /// for type arguments that hold a raw pointer or mention the caller's type parameters: the
+    /// index, whether it holds one, the type, and the caller's type parameters that it mentions
+    args: Vec<(u32, bool, String, BTreeSet<u32>)>,
+    /// the index from which the callee's type arguments are not known here (the method's own
+    /// ones, for a method of an impl that a bound selects)
+    unknown_from: Option<u32>,
+}
+
 struct Cx<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     verus_items: &'a VerusItems,
     funs: HashMap<Path, FunInfo>,
+    /// the summaries of the functions of other crates, as they exported them
+    imported_hands: HashMap<Path, Vec<u32>>,
     path_of: &'a dyn Fn(DefId) -> Path,
     /// the body being checked (a function, or a closure or async block in one)
     body_id: DefId,
+    /// the span of the site being checked (for the uses that the summaries check later)
+    span: std::cell::Cell<Span>,
+    facts: std::cell::RefCell<HandFacts>,
 }
 
 thread_local! {
@@ -684,16 +721,19 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
-    /// Does `ty` mention a type parameter of the function being checked, where a value of it
-    /// may be (not inside `Ghost`, `Tracked` or `PhantomData`)?
-    fn mentions_params(&self, ty: Ty<'tcx>) -> bool {
+    /// The type parameters (by index) that `ty` mentions where a value of them may be (not inside
+    /// `Ghost`, `Tracked` or `PhantomData`)
+    fn mentioned_params(&self, ty: Ty<'tcx>) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
         let mut walker = ty.walk();
         while let Some(a) = walker.next() {
             let Some(t) = a.as_type() else {
                 continue;
             };
             match t.kind() {
-                TyKind::Param(_) => return true,
+                TyKind::Param(p) => {
+                    out.insert(p.index);
+                }
                 TyKind::Adt(adt, _)
                     if adt.is_phantom_data() || self.is_ghost_wrapper(adt.did()) =>
                 {
@@ -702,19 +742,128 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 _ => {}
             }
         }
-        false
+        out
     }
 
-    /// Values of the types `tys` pass to code that Verus does not verify (`what`): a type
-    /// parameter of the calling function may be instantiated with a type that holds a raw
-    /// pointer
-    fn hand_params(&self, tys: &[Ty<'tcx>], what: &str) -> R {
-        if tys.iter().any(|t| self.mentions_params(*t)) {
-            return err(&format!(
-                "handing a value of a type parameter to {what}, which Verus does not verify (the type parameter may be instantiated with a raw pointer)"
-            ));
+    /// The function whose type parameters the body being checked has (for a closure or async
+    /// block, the function that defines it)
+    fn caller(&self) -> DefId {
+        self.tcx.typeck_root_def_id(self.body_id)
+    }
+
+    /// Values of the types `tys` pass to code that Verus does not verify: the type parameters of
+    /// the calling function that they mention go into its summary
+    fn hand_params(&self, tys: &[Ty<'tcx>]) -> R {
+        let mut ps = BTreeSet::new();
+        for t in tys {
+            ps.extend(self.mentioned_params(*t));
+        }
+        if !ps.is_empty() {
+            self.facts.borrow_mut().direct.entry(self.caller()).or_default().extend(ps);
         }
         Ok(())
+    }
+
+    /// A use of the verified function `callee` with the generic arguments `cargs` (from index
+    /// `unknown_from` on, not known here): checked against its summary when the summaries are
+    /// computed (`finish_summaries`), and adding to the caller's summary the caller's type
+    /// parameters that it passes as one of the callee's handed type parameters
+    fn record_use(
+        &self,
+        callee: DefId,
+        cargs: GenericArgsRef<'tcx>,
+        unknown_from: Option<u32>,
+    ) -> R {
+        let mut args = vec![];
+        for (j, a) in cargs.iter().enumerate() {
+            if unknown_from.is_some_and(|k| j as u32 >= k) {
+                break;
+            }
+            if let Some(t) = a.as_type() {
+                let raw = self.holds(t, Unknown::ExceptParams, &mut HashSet::new());
+                let ps = self.mentioned_params(t);
+                if raw || !ps.is_empty() {
+                    args.push((j as u32, raw, t.to_string(), ps));
+                }
+            }
+        }
+        if args.is_empty() && unknown_from.is_none() {
+            return Ok(());
+        }
+        let span = self.span.get();
+        self.facts.borrow_mut().uses.push(HandUse {
+            span,
+            caller: self.caller(),
+            callee,
+            args,
+            unknown_from,
+        });
+        Ok(())
+    }
+
+    /// The summary of the verified function `callee`: of this crate, from `local`; of another
+    /// crate, as it exported it
+    fn callee_hands(&self, local: &HashMap<DefId, BTreeSet<u32>>, callee: DefId) -> BTreeSet<u32> {
+        if callee.is_local() {
+            local.get(&callee).cloned().unwrap_or_default()
+        } else {
+            self.imported_hands
+                .get(&(self.path_of)(callee))
+                .map(|v| v.iter().copied().collect())
+                .unwrap_or_default()
+        }
+    }
+
+    /// After all bodies are checked: compute this crate's summaries, check the recorded uses
+    /// against them, and return the summaries (by function) with the findings
+    fn finish_summaries(&self, out: &mut Vec<HandoverFinding>) -> HashMap<DefId, BTreeSet<u32>> {
+        let tcx = self.tcx;
+        let facts = self.facts.borrow();
+        let mut hands = facts.direct.clone();
+        loop {
+            let mut changed = false;
+            for u in facts.uses.iter() {
+                let ch = self.callee_hands(&hands, u.callee);
+                for (j, _, _, ps) in u.args.iter() {
+                    if ch.contains(j) && !ps.is_empty() {
+                        let e = hands.entry(u.caller).or_default();
+                        for p in ps.iter() {
+                            changed |= e.insert(*p);
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for u in facts.uses.iter() {
+            let ch = self.callee_hands(&hands, u.callee);
+            let name = tcx.def_path_str(u.callee);
+            let generics = tcx.generics_of(u.callee);
+            let mut msg = None;
+            for (j, raw, ty, _) in u.args.iter() {
+                if ch.contains(j) && *raw {
+                    let param = generics.param_at(*j as usize, tcx).name;
+                    msg = Some(format!(
+                        "Verus does not support this use of `{name}` with `{ty}` for its type parameter `{param}`, which holds a raw pointer: `{name}` hands values of `{param}` to code that Verus does not verify (directly or through the functions that it calls), which could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`), and Verus would keep assuming the old contents"
+                    ));
+                    break;
+                }
+            }
+            if msg.is_none()
+                && let Some(k) = u.unknown_from
+                && ch.iter().any(|j| *j >= k)
+            {
+                msg = Some(format!(
+                    "Verus does not support this use of `{name}` here: it hands values of its own type parameters to code that Verus does not verify, and it is reached through a bound, where Verus does not see its type arguments"
+                ));
+            }
+            if let Some(msg) = msg {
+                out.push(HandoverFinding { span: u.span, msg });
+            }
+        }
+        hands
     }
 
     /// The function that a call of `f` with `args` runs, with its generic arguments: `f`, or for
@@ -774,7 +923,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 _ => vec![call_args],
             };
             let unknown_fn = || -> R {
-                self.hand_params(&elems, "a function value")?;
+                self.hand_params(&elems)?;
                 if elems.iter().any(|t| self.hands(*t, Unknown::ExceptParams)) {
                     return err(
                         "handing a raw pointer to a function value here: Verus does not know which function it is, and it may be one that Verus does not verify",
@@ -823,7 +972,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         match self.resolved_callee(f, args) {
             Some((g, gargs)) => {
                 match self.handed_to(g) {
-                    HandedTo::Verified | HandedTo::Trusted => {}
+                    // (a verified callee may hand values of its type parameters to such code: its
+                    // summary is checked against the call's type arguments)
+                    HandedTo::Verified => self.record_use(g, gargs, None)?,
+                    HandedTo::Trusted => {}
                     HandedTo::Std if std_impl_for_raw_ptr(tcx, g) => {}
                     // (a std function's result that borrows from a `dyn` value, which code that
                     // Verus does not verify may have made: `downcast_mut::<*mut u8>()` on its
@@ -877,7 +1029,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         if self.lends(result_ty, true, &mut HashSet::new()) {
                             tys.push(result_ty);
                         }
-                        self.hand_params(&tys, &format!("`{name}`"))?;
+                        self.hand_params(&tys)?;
                     }
                 }
                 self.check_instantiation(g, gargs)
@@ -907,7 +1059,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     if self.lends(at_call.output(), true, &mut HashSet::new()) {
                         tys.push(at_call.output());
                     }
-                    self.hand_params(&tys, &format!("the impl of `{name}` here"))?;
+                    self.hand_params(&tys)?;
                 }
                 if at_call.inputs().iter().any(|t| self.hands(*t, Unknown::ExceptParams)) {
                     return err(&format!(
@@ -1111,8 +1263,22 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             return fail("code that Verus did not examine".to_string());
                         };
                         let m = leaf.item.def_id;
-                        if matches!(self.handed_to(m), HandedTo::Verified | HandedTo::Trusted) {
-                            continue;
+                        match self.handed_to(m) {
+                            HandedTo::Verified => {
+                                // (its summary, with the impl's or the trait's arguments; its own
+                                // type arguments are chosen by the calls through the bound, which
+                                // Verus does not see here)
+                                let parent_args = if leaf.item.container_id(tcx) == trait_ref.def_id
+                                {
+                                    trait_ref.args
+                                } else {
+                                    data.args
+                                };
+                                self.record_use(m, parent_args, Some(parent_args.len() as u32))?;
+                                continue;
+                            }
+                            HandedTo::Trusted => continue,
+                            _ => {}
                         }
                         if leaf.item.container_id(tcx) == trait_ref.def_id
                             && is_std_or_builtin(tcx, trait_ref.def_id)
@@ -1170,7 +1336,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return match self_ty.kind() {
                         TyKind::Closure(d, _) if self.handed_to(*d) == HandedTo::Verified => Ok(()),
                         TyKind::FnDef(d, fargs) => match self.handed_to(*d) {
-                            HandedTo::Verified | HandedTo::Trusted => Ok(()),
+                            HandedTo::Verified => self.record_use(*d, fargs.skip_binder(), None),
+                            HandedTo::Trusted => Ok(()),
                             _ => {
                                 let sig = tcx
                                     .fn_sig(*d)
@@ -1291,6 +1458,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if !self.holds(ty, Unknown::ExceptParams, &mut HashSet::new()) {
                 continue;
             }
+            self.span.set(hidden.span);
             let mut r = self.check_drop_glue(ty);
             if r.is_ok() {
                 for clause in tcx.item_bounds(def_id).instantiate_identity().skip_norm_wip().iter()
@@ -1326,6 +1494,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         };
         for (_, data) in body.basic_blocks.iter_enumerated() {
             for stmt in data.statements.iter() {
+                self.span.set(stmt.source_info.span);
                 if let StatementKind::Assign(assign) = &stmt.kind
                     && let Rvalue::Cast(
                         CastKind::PointerCoercion(PointerCoercion::Unsize, _),
@@ -1338,6 +1507,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             }
             let term = data.terminator();
             let span = term.source_info.span;
+            self.span.set(span);
             match &term.kind {
                 TerminatorKind::Call { func, args, destination, .. } => {
                     let arg_tys: Vec<Ty<'tcx>> =
@@ -1392,14 +1562,24 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     }
 }
 
+/// The hand-over check of the crate's verified bodies: the findings, and the summaries of the
+/// crate's functions (by path, for the functions that hand values of some type parameter), to be
+/// exported with them
 pub(crate) fn check_handover<'tcx>(
     tcx: TyCtxt<'tcx>,
     krate: &Krate,
     verus_items: &VerusItems,
     def_id_to_vir_path: impl Fn(DefId) -> Path,
-) -> Vec<HandoverFinding> {
+) -> (Vec<HandoverFinding>, HashMap<Path, Vec<u32>>) {
     let mut funs = HashMap::new();
+    let mut imported_hands = HashMap::new();
     for f in krate.functions.iter() {
+        if !f.x.attrs.type_params_handed_to_unverified.is_empty() {
+            imported_hands.insert(
+                f.x.name.path.clone(),
+                (*f.x.attrs.type_params_handed_to_unverified).clone(),
+            );
+        }
         funs.insert(
             f.x.name.path.clone(),
             FunInfo {
@@ -1414,8 +1594,11 @@ pub(crate) fn check_handover<'tcx>(
         tcx,
         verus_items,
         funs,
+        imported_hands,
         path_of: &def_id_to_vir_path,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
+        span: std::cell::Cell::new(rustc_span::DUMMY_SP),
+        facts: Default::default(),
     };
     let mut findings = vec![];
     for local in tcx.hir_body_owners() {
@@ -1462,5 +1645,12 @@ pub(crate) fn check_handover<'tcx>(
         let body = body.borrow();
         cx.check_body(&body, &mut findings);
     }
-    findings
+    let hands = cx.finish_summaries(&mut findings);
+    let mut export = HashMap::new();
+    for (did, ps) in hands.iter() {
+        if did.is_local() && !ps.is_empty() {
+            export.insert(def_id_to_vir_path(*did), ps.iter().copied().collect());
+        }
+    }
+    (findings, export)
 }

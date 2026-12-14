@@ -91,8 +91,13 @@ signature. Verus checks this wherever such a value passes to code that it does n
  * references to places that such code returns (`-> &'static mut *mut u8`: verified code could
    store a raw pointer there), and statics whose type holds a raw pointer.
 
-In generic code, a value of a type parameter counts as holding a raw pointer where it passes to
-such code (other than std's), since the type parameter may be instantiated with one.
+In generic code, Verus computes for each verified function which of its type parameters it
+hands to such code (other than std's), directly or through the verified functions that it calls,
+also across crates, and rejects a call that instantiates one of them with a type that holds a raw
+pointer: for `fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is fine and
+`g(p)` with `p: *mut u8` is rejected. A verified impl method that hands values of its own type
+parameters to such code is rejected where a trait bound runs it for a type that holds a raw
+pointer, since Verus does not see the method's type arguments there.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
 its own type parameters (it writes through no raw pointer that it gets through them, also from

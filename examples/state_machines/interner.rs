@@ -148,7 +148,6 @@ struct Interned<T> {
     id: usize,
 }
 
-#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 fn compute_eq<T>(a: &T, b: &T) -> (res: bool)
     ensures

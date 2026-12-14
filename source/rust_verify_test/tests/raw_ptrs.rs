@@ -696,24 +696,68 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // in generic code, a value of a type parameter that passes to code that Verus does not verify
-    // counts as holding a raw pointer, unless that code claims `writes_no_tracked_memory`; generic
-    // code that keeps such values among verified code and std is fine
-    #[test] raw_ptr_handover_type_parameter verus_code! {
+    // a verified generic function that hands values of its type parameter to unverified code
+    // (directly or through another verified function, or a closure) may not be instantiated with
+    // a type that holds a raw pointer; other instantiations, and generic code that only keeps the
+    // values among verified code and std, are fine (the hand-over summaries)
+    #[test] raw_ptr_handover_summaries verus_code! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: T) {}
-        #[verifier::writes_no_tracked_memory]
-        #[verifier::external_body]
-        fn log_claimed<T>(t: T) {}
-        fn g<T>(t: T) { log(t); } // FAILS
-        fn g_claimed<T>(t: T) { log_claimed(t); }
+        fn g<T>(t: T) { log(t); }
+        fn h<T>(t: T) { g(t); }
+        fn c<T>(t: T) { let f = move || log(t); f(); }
         fn id<T>(t: T) -> T { let v = vec![t]; v.into_iter().next().unwrap() }
         fn ok(p: *mut u8) {
-            g_claimed(p);
+            g(5u8);
+            h(true);
+            c(1u16);
             let q = id(p);
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a value of a type parameter to `log`")
+        fn bad1(p: *mut u8) { g(p); } // FAILS
+        fn bad2(p: *mut u8) { h(p); } // FAILS
+        fn bad3(p: *mut u8) { h((1u8, Some(p))); } // FAILS
+        fn bad4(p: *mut u8) { c(p); } // FAILS
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 4, "{:?}", err.errors);
+        for e in err.errors.iter() {
+            assert!(e.message.contains("which holds a raw pointer: `"), "{}", e.message);
+        }
+    }
+}
+
+test_verify_one_file! {
+    // a verified impl method that hands values of its own type parameter to unverified code, run
+    // through a bound for a type that holds a raw pointer: the method's type arguments are not
+    // known there
+    #[test] raw_ptr_handover_summaries_through_bound verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<T>(t: T) {}
+        pub struct Holder { pub p: *mut u8 }
+        pub trait Put { fn put<U>(&self, u: U); }
+        impl Put for Holder { fn put<U>(&self, u: U) { log(u); } }
+        fn via<T: Put>(t: &T) { t.put(1u8); }
+        fn bad(h: &Holder) { via(h); } // FAILS
+    } => Err(err) => assert_vir_error_msg(err, "it is reached through a bound, where Verus does not see its type arguments")
+}
+
+test_verify_crates! {
+    // the summaries cross crates
+    #[test] raw_ptr_handover_summaries_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            #[verifier::external_body]
+            fn log<T>(t: T) {}
+            pub fn g<T>(t: T) { log(t); }
+            pub fn id<T>(t: T) -> T { t }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn ok(p: *mut u8) { a::g(1u8); let q = a::id(p); }
+            fn bad(p: *mut u8) { a::g(p); } // FAILS
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support this use of `a::g` with `*mut u8` for its type parameter `T`")
 }
 
 test_verify_one_file! {
