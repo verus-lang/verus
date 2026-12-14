@@ -36,9 +36,9 @@ verus! {
 /// The `perm: PointsTo<V>` object tracks two pieces of data:
 ///  * [`perm.pptr()`](PointsTo::pptr) is the pointer that the permission is associated to.
 ///  * [`perm.mem_contents()`](PointsTo::mem_contents) is the memory contents, which is one of either:
-///     * [`MemContents::Uninit`] if the memory pointed-to by
+///     * [`TypedValue::Empty`] if the memory pointed-to by
 ///       by the pointer is uninitialized.
-///     * [`MemContents::Init(v)`](raw_ptr::MemContents::Init) if the memory points-to the
+///     * [`TypedValue::Valid(v)`](raw_ptr::TypedValue::Valid) if the memory points-to the
 ///       the value `v`.
 ///
 /// Your access to the `PointsTo` object determines what operations you can safely perform
@@ -62,13 +62,13 @@ verus! {
 ///         // p: PPtr<u64>, points_to: PointsTo<u64>
 ///         let (p, Tracked(mut points_to)) = PPtr::<u64>::empty();
 ///
-///         assert(points_to.mem_contents() == MemContents::Uninit);
+///         assert(points_to.mem_contents() == TypedValue::Empty);
 ///         assert(points_to.pptr() == p);
 ///
 ///         // unsafe { *p = 5; }
 ///         p.write(Tracked(&mut points_to), 5);
 ///
-///         assert(points_to.mem_contents() == MemContents::Init(5));
+///         assert(points_to.mem_contents() == TypedValue::Valid(Tracked(5)));
 ///         assert(points_to.pptr() == p);
 ///
 ///         // let x = unsafe { *p };
@@ -243,24 +243,24 @@ impl<V> PointsTo<V> {
         &&& self.points_to.ptr().addr() != 0
     }
 
-    pub closed spec fn mem_contents(&self) -> MemContents<V> {
-        self.points_to.opt_value()
+    pub closed spec fn mem_contents(&self) -> TypedValue<V> {
+        self.points_to.typed_value()
     }
 
     #[doc(hidden)]
     #[verifier::inline]
-    pub open spec fn opt_value(&self) -> MemContents<V> {
+    pub open spec fn opt_value(&self) -> TypedValue<V> {
         self.mem_contents()
     }
 
     #[verifier::inline]
     pub open spec fn is_init(&self) -> bool {
-        self.mem_contents().is_init()
+        self.mem_contents().is_valid()
     }
 
     #[verifier::inline]
     pub open spec fn is_uninit(&self) -> bool {
-        self.mem_contents().is_uninit()
+        self.mem_contents().is_empty()
     }
 
     #[verifier::inline]
@@ -280,7 +280,7 @@ impl<V> PointsTo<V> {
     }
 
     /// "Forgets" about the value stored behind the pointer.
-    /// Updates the `PointsTo` value to [`MemContents::Uninit`].
+    /// Updates the `PointsTo` value to [`TypedValue::Empty`].
     /// Note that this is a `proof` function, i.e., it is operationally a no-op in executable code.
     pub proof fn leak_contents(tracked &mut self)
         ensures
@@ -397,7 +397,7 @@ impl<V> PPtr<V> {
     pub fn new(v: V) -> (pt: (PPtr<V>, Tracked<PointsTo<V>>))
         ensures
             pt.1@.pptr() == pt.0,
-            pt.1@.mem_contents() == MemContents::Init(v),
+            pt.1@.mem_contents() == TypedValue::Valid(Tracked(v)),
         opens_invariants none
     {
         let (p, Tracked(mut pt)) = PPtr::<V>::empty();
@@ -457,15 +457,15 @@ impl<V> PPtr<V> {
     /// Requires the memory to be uninitialized, and leaves it initialized.
     ///
     /// In the ghost perspective, this updates `perm.mem_contents()`
-    /// from `MemContents::Uninit` to `MemContents::Init(v)`.
+    /// from `TypedValue::Empty` to `TypedValue::Valid(v)`.
     #[inline(always)]
     pub fn put(self, Tracked(perm): Tracked<&mut PointsTo<V>>, v: V)
         requires
             old(perm).pptr() == self,
-            old(perm).mem_contents() == MemContents::Uninit::<V>,
+            old(perm).mem_contents() == TypedValue::Empty::<V>,
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents() == MemContents::Init(v),
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(v)),
         opens_invariants none
         no_unwind
     {
@@ -490,7 +490,7 @@ impl<V> PPtr<V> {
             old(perm).is_init(),
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents() == MemContents::Uninit::<V>,
+            final(perm).mem_contents() == TypedValue::Empty::<V>,
             v == old(perm).value(),
         opens_invariants none
         no_unwind
@@ -511,7 +511,7 @@ impl<V> PPtr<V> {
             old(perm).is_init(),
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents() == MemContents::Init(in_v),
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(in_v)),
             out_v == old(perm).value(),
         opens_invariants none
         no_unwind
@@ -570,7 +570,7 @@ impl<V> PPtr<V> {
             old(perm).pptr() == self,
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).mem_contents() == MemContents::Init(in_v),
+            final(perm).mem_contents() == TypedValue::Valid(Tracked(in_v)),
         opens_invariants none
         no_unwind
     {
@@ -595,6 +595,6 @@ impl<V> PPtr<V> {
     }
 }
 
-pub use raw_ptr::MemContents;
+pub use raw_ptr::TypedValue;
 
 } // verus!
