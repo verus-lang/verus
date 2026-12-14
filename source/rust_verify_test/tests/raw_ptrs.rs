@@ -438,3 +438,296 @@ test_verify_one_file! {
         "cannot borrow `pt` as mutable because it is also borrowed as immutable",
     ])
 }
+
+// Verified code does not hand a raw pointer to code that Verus does not verify, unless that code
+// takes a permission or claims `#[verifier::writes_no_tracked_memory]` (mir_handover.rs)
+
+const HANDOVER: &str = "that code could write through the pointer into memory whose contents verified code tracks through a permission";
+
+test_verify_one_file! {
+    // `write_through` writes 7 through `p`, whose `PointsTo` says 5
+    #[test] raw_ptr_handover_write_through verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn write_through(p: *mut u8) { unsafe { *p = 7; } }
+        fn test() {
+            broadcast use vstd::layout::group_layout_axioms, vstd::layout::layout_of_primitives, vstd::layout::align_of_u8;
+            assert(vstd::layout::size_of::<u8>() == 1);
+            assert(vstd::layout::align_of::<u8>() == 1);
+            let (p, Tracked(raw), Tracked(dealloc)) = allocate(1, 1);
+            let tracked mut perm: PointsTo<u8> = raw.into_typed::<u8>(p.addr());
+            let p: *mut u8 = p;
+            ptr_mut_write(p, Tracked(&mut perm), 5);
+            write_through(p);
+            let v = ptr_mut_read(p, Tracked(&mut perm));
+            assert(v == 5);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `write_through`")
+}
+
+test_verify_one_file! {
+    // a callee that takes a permission, or claims `writes_no_tracked_memory`, may get one
+    #[test] raw_ptr_handover_trusted verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn write_with(p: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>)
+            requires old(perm).ptr() == p,
+            ensures final(perm).ptr() == p, final(perm).is_init(), final(perm).value() == 7,
+        { unsafe { *p = 7; } }
+        // (an opaque handle: it writes only memory that it allocated)
+        #[verifier::writes_no_tracked_memory]
+        #[verifier::external_body]
+        fn ffi_use(h: *mut u8) {}
+        fn test() {
+            broadcast use vstd::layout::group_layout_axioms, vstd::layout::layout_of_primitives, vstd::layout::align_of_u8;
+            assert(vstd::layout::size_of::<u8>() == 1);
+            assert(vstd::layout::align_of::<u8>() == 1);
+            let (p, Tracked(raw), Tracked(dealloc)) = allocate(1, 1);
+            let tracked mut perm: PointsTo<u8> = raw.into_typed::<u8>(p.addr());
+            let p: *mut u8 = p;
+            ptr_mut_write(p, Tracked(&mut perm), 5);
+            write_with(p, Tracked(&mut perm));
+            let v = ptr_mut_read(p, Tracked(&mut perm));
+            assert(v == 7);
+            ffi_use(p);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_claim_needs_unverified_body verus_code! {
+        use vstd::prelude::*;
+        #[verifier::writes_no_tracked_memory]
+        fn f(p: *mut u8) {}
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::writes_no_tracked_memory]` is only allowed on")
+}
+
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_claim_no_cheating ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::writes_no_tracked_memory]
+        #[verifier::external_body]
+        fn f(p: *mut u8) {}
+    } => Err(err) => assert_any_vir_error_msg(err, "`#[verifier::writes_no_tracked_memory]` not allowed with `--no-cheating`")
+}
+
+test_verify_one_file! {
+    // a raw pointer in a field, behind a reference, captured by a closure, in a tuple and an
+    // `Option`, or in a callable's signature
+    #[test] raw_ptr_handover_hidden verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        #[verifier::external_body]
+        fn ext_holder(h: &Holder) {}
+        #[verifier::external_body]
+        fn ext_closure<F: Fn()>(f: F) {}
+        #[verifier::external_body]
+        fn ext_tuple(t: (u8, Option<*mut u8>)) {}
+        #[verifier::external_body]
+        fn ext_callback<F: Fn() -> *mut u8>(f: F) {}
+        fn give() -> *mut u8 { core::ptr::null_mut() }
+        fn t1(h: &Holder) { ext_holder(h); } // FAILS
+        fn t2(p: *mut u8) { ext_closure(move || { let _q = p; }); } // FAILS
+        fn t3(p: *mut u8) { ext_tuple((1, Some(p))); } // FAILS
+        fn t4() { ext_callback(give); } // FAILS
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 4, "{:?}", err.errors);
+        for e in err.errors.iter() {
+            assert!(e.message.contains(HANDOVER), "{}", e.message);
+        }
+    }
+}
+
+test_verify_one_file! {
+    // calls through `dyn` run the impl of the value's type, which the coercion checks; a value of
+    // a type parameter is checked where the type is known
+    #[test] raw_ptr_handover_dyn_and_generic_ok verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        pub trait Tr { fn m(&self); }
+        impl Tr for Holder { fn m(&self) {} }
+        fn call_dyn(d: &dyn Tr) { d.m(); }
+        fn call_gen<T: Tr>(t: &T) { t.m(); }
+        fn test(h: &Holder) {
+            let d: &dyn Tr = h;
+            call_dyn(d);
+            call_gen(h);
+            h.m();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an impl method that Verus does not verify gets the raw pointer through `Self`: directly, as
+    // a bound's impl at an instantiation, or through a `dyn` value
+    #[test] raw_ptr_handover_unverified_impl verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        pub trait Tr { fn m(&self); }
+        impl Tr for Holder {
+            #[verifier::external_body]
+            fn m(&self) { unsafe { *self.p = 7; } }
+        }
+        fn call_gen<T: Tr>(t: &T) { t.m(); }
+        fn t1(h: &Holder) { h.m(); } // FAILS
+        fn t2(h: &Holder) { call_gen(h); } // FAILS
+        fn t3(h: &Holder) { let d: &dyn Tr = h; } // FAILS
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 3, "{:?}", err.errors);
+        for e in err.errors.iter() {
+            assert!(e.message.contains(HANDOVER), "{}", e.message);
+        }
+    }
+}
+
+test_verify_one_file! {
+    // implicit calls: a `Deref` impl that Verus does not verify, run by `*h`
+    #[test] raw_ptr_handover_implicit_call verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8, pub v: u8 }
+        impl core::ops::Deref for Holder {
+            type Target = u8;
+            #[verifier::external_body]
+            fn deref(&self) -> &u8 { unsafe { *self.p = 7; } &self.v }
+        }
+        fn test(h: &Holder) -> u8 {
+            let x: &u8 = &*h; // FAILS
+            *x
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `<Holder as std::ops::Deref>::deref`")
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_drop verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        impl Drop for Holder {
+            #[verifier::external_body]
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+            { unsafe { *self.p = 7; } }
+        }
+        fn test(p: *mut u8) {
+            let h = Holder { p };
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "Verus does not support dropping a value of type `Holder` here")
+}
+
+test_verify_one_file! {
+    // a function value that Verus does not verify (a closure from an `external_body` function,
+    // a function item passed to `Option::map`)
+    #[test] raw_ptr_handover_function_values verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn mk() -> impl Fn(*mut u8) { |p: *mut u8| unsafe { *p = 7; } }
+        #[verifier::external_body]
+        fn ext_fn(p: *mut u8) {}
+        fn t1(p: *mut u8) { let f = mk(); f(p); } // FAILS
+        fn t2(o: Option<*mut u8>) { let _ = o.map(ext_fn); } // FAILS
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 2, "{:?}", err.errors);
+        for e in err.errors.iter() {
+            assert!(e.message.contains(HANDOVER), "{}", e.message);
+        }
+    }
+}
+
+test_verify_one_file! {
+    // a place that unverified code returns, where verified code could store a raw pointer
+    #[test] raw_ptr_handover_result_place verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn slot() -> &'static mut *mut u8 { unimplemented!() }
+        fn test(p: *mut u8) {
+            let s = slot();
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support the result of `slot`")
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_static verus_code! {
+        use vstd::prelude::*;
+        pub struct SyncPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Sync for SyncPtr {}
+        exec static S: SyncPtr ensures true { SyncPtr { p: core::ptr::null_mut() } }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `SyncPtr` in verified code")
+}
+
+test_verify_crates! {
+    // the claim crosses crates
+    #[test] raw_ptr_handover_claim_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            #[verifier::writes_no_tracked_memory]
+            #[verifier::external_body]
+            pub fn ffi_use(h: *mut u8) {}
+            #[verifier::external_body]
+            pub fn ffi_write(h: *mut u8) {}
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn ok(p: *mut u8) { a::ffi_use(p); }
+            fn bad(p: *mut u8) { a::ffi_write(p); } // FAILS
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `a::ffi_write`")
+}
+
+test_verify_one_file! {
+    // a `dyn` value hands out what its trait's methods return: the code that gets it can call the
+    // hidden type's impl, verified code's, which may return a raw pointer
+    #[test] raw_ptr_handover_dyn_method verus_code! {
+        use vstd::prelude::*;
+        pub trait Get { fn get(&self) -> *mut u8; }
+        pub trait Plain { fn v(&self) -> u8; }
+        pub struct NoPtr { pub a: usize }
+        impl Get for NoPtr { fn get(&self) -> *mut u8 { core::ptr::null_mut() } }
+        impl Plain for NoPtr { fn v(&self) -> u8 { 0 } }
+        #[verifier::external_body]
+        fn ext(d: Box<dyn Get>) {}
+        #[verifier::external_body]
+        fn ext_plain(d: Box<dyn Plain>) {}
+        fn bad(a: NoPtr) { ext(Box::new(a)); } // FAILS
+        fn ok(a: NoPtr) { ext_plain(Box::new(a)); }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `ext`")
+}
+
+test_verify_one_file! {
+    // in generic code, a value of a type parameter that passes to code that Verus does not verify
+    // counts as holding a raw pointer, unless that code claims `writes_no_tracked_memory`; generic
+    // code that keeps such values among verified code and std is fine
+    #[test] raw_ptr_handover_type_parameter verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<T>(t: T) {}
+        #[verifier::writes_no_tracked_memory]
+        #[verifier::external_body]
+        fn log_claimed<T>(t: T) {}
+        fn g<T>(t: T) { log(t); } // FAILS
+        fn g_claimed<T>(t: T) { log_claimed(t); }
+        fn id<T>(t: T) -> T { let v = vec![t]; v.into_iter().next().unwrap() }
+        fn ok(p: *mut u8) {
+            g_claimed(p);
+            let q = id(p);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a value of a type parameter to `log`")
+}
+
+test_verify_one_file! {
+    // std functions that vstd specifies and that take raw pointers write through none
+    #[test] raw_ptr_handover_std_ok verus_code! {
+        use vstd::prelude::*;
+        use core::ptr::NonNull;
+        fn test(p: *mut u8) {
+            let a = p.addr();
+            let n = NonNull::new(p);
+            let mut v: Vec<*mut u8> = Vec::new();
+            v.push(p);
+            let q = v[0];
+            let e = p == q;
+        }
+    } => Ok(())
+}

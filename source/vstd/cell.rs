@@ -174,6 +174,7 @@ impl<V> PCell<V> {
     }
 
     #[inline(always)]
+    #[verifier::writes_no_tracked_memory]
     #[verifier::external_body]
     pub const fn new(v: V) -> (pt: (PCell<V>, Tracked<PointsTo<V>>))
         ensures

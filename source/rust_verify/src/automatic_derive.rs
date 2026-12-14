@@ -515,6 +515,7 @@ fn mk_spec_function_stub(
                 create_open_invariant_credit: false,
                 has_trivial_clone: false,
                 is_pin_new_unchecked: false,
+                writes_no_tracked_memory: false,
                 assume_compatibility_with_trait_spec: false,
             }),
         },

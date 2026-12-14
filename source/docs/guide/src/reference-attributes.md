@@ -30,6 +30,7 @@
  - [`assume_external_impl`](#verifierassume_external_impl)
  - [`assume_compatibility_with_trait_spec`](#verifierassume_compatibility_with_trait_spec)
  - [`assume_unsupported_attributes`](#verifierassume_unsupported_attributes)
+ - [`writes_no_tracked_memory`](#verifierwrites_no_tracked_memory)
 
 ## `#![all_triggers]`
 
@@ -369,3 +370,29 @@ Verus normally rejects these attributes, since it cannot check that they are use
 with this attribute, it assumes that they are.
 Because it introduces an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the item is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::writes_no_tracked_memory]`
+
+Applies to an `exec` function whose body Verus does not verify: an `external_body` function or
+impl method, or an `assume_specification`. It claims that through the raw pointers that verified
+code hands the function (in its arguments, or in values it gets from them, now or later), the
+function writes no memory whose contents verified code tracks through a permission (such as a
+`vstd::raw_ptr::PointsTo`), except through a permission that it takes, and that it hands such
+pointers to no other code that Verus does not verify. Without the claim (or a permission
+argument), Verus rejects handing a raw pointer to the function; see
+[here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify).
+
+For example, a function that takes an opaque handle from a C library and writes only memory that
+the library allocated:
+
+```rust
+#[verifier::writes_no_tracked_memory]
+#[verifier::external_body]
+fn ffi_close(handle: *mut Handle) {
+    unsafe { lib_close(handle) }
+}
+```
+
+Because the claim is an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly)
+[annotated as trusted](./tcb.md).

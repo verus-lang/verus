@@ -154,6 +154,7 @@ macro_rules! atomic_common_methods {
         pub uninterp spec fn id(&self) -> int;
 
         #[inline(always)]
+        #[verifier::writes_no_tracked_memory] /* vattr */
         #[verifier::external_body] /* vattr */
         pub const fn new(i: $value_ty) -> (res: ($at_ident, Tracked<$p_ident>))
             ensures

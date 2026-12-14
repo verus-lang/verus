@@ -137,6 +137,7 @@ impl<T: ?Sized> PCell<T> {
 
     /// Construct a new `PCell` with a fresh [`id`](Self::id).
     #[inline(always)]
+    #[verifier::writes_no_tracked_memory]
     #[verifier::external_body]
     pub const fn new(v: T) -> (pt: (PCell<T>, Tracked<PointsTo<T>>))
         where T: Sized

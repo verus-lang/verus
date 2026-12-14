@@ -46,6 +46,68 @@ For example:
 unsafe impl Send for X { }
 ```
 
+## Raw pointers and code that Verus does not verify
+
+Verus tracks the contents of memory behind raw pointers through permissions, such as
+`vstd::raw_ptr::PointsTo` and the permissions of `PCell` and `PAtomicU64`. A function whose
+body Verus does not verify (an `external_body` function or impl method, a function specified with
+`assume_specification`, a trait impl or `Drop` impl outside `verus!`) could write through a raw
+pointer that verified code hands it, and Verus would keep assuming the old contents. Verus cannot
+tell where a raw pointer points, so it rejects handing a raw pointer to such a function, unless
+the function
+
+ * takes a permission (a `Tracked` argument that holds a permission, such as
+   `Tracked<&mut PointsTo<T>>`): Verus then assumes that it writes memory that a permission
+   tracks only through the permissions that it takes; or
+ * is marked [`#[verifier::writes_no_tracked_memory]`](./reference-attributes.md#verifierwrites_no_tracked_memory),
+   a trusted claim that through the raw pointers it is handed it writes no memory that a
+   permission tracks, and that it hands them to no other such code.
+
+For example, the call here is rejected:
+
+```rust
+#[verifier::external_body]
+fn write_through(p: *mut u8) {
+    unsafe { *p = 7; }
+}
+
+fn test(p: *mut u8) {
+    write_through(p); // error: handing a raw pointer to `write_through`
+}
+```
+
+A value hands a raw pointer if its type holds one (in a field, a type argument, a tuple, an
+array, behind a reference, as a `NonNull` or `AtomicPtr`; a closure by its captures; a future by
+its `Output`; a `dyn` value by its traits' type arguments and associated types and by the
+signatures of the methods that can be called on it), or if it can be called with one in its
+signature. Verus checks this wherever such a value passes to code that it does not verify:
+
+ * the arguments of a call, also of a trait method, an operator, an implicit call such as
+   `Deref::deref`, or a closure or function value;
+ * the `Drop` impl that a drop runs;
+ * the impls that a call's trait bounds select for a type that holds a raw pointer, the impls
+   behind a `dyn` value (where the value is made) and behind an opaque type (`-> impl Trait`,
+   where it is defined);
+ * references to places that such code returns (`-> &'static mut *mut u8`: verified code could
+   store a raw pointer there), and statics whose type holds a raw pointer.
+
+In generic code, a value of a type parameter counts as holding a raw pointer where it passes to
+such code (other than std's), since the type parameter may be instantiated with one.
+
+Functions of std count by their declared parameter types. Verus assumes that std is parametric in
+its own type parameters (it writes through no raw pointer that it gets through them, also from
+the methods of their bounds, and it hands such values only back to verified code); that std's
+impls of `PartialEq`, `PartialOrd`, `Ord`, `Hash`, `Clone`, `Debug` and `fmt::Pointer` for raw
+pointer types, and std's `Drop` impls, write through no raw pointer; and that a reference that a
+std function returns points into memory that its arguments reach. vstd marks its specifications
+of std functions that take raw pointers and write through none (`<*mut T>::addr`, `NonNull::new`,
+...) with `#[verifier::writes_no_tracked_memory]`.
+
+This leaves an assumption about code that Verus does not verify: through raw pointers that it
+makes itself (from a reference, an address, or memory that it reaches), and, when it calls
+verified code, through raw pointers that the verified code returns to it, it writes no memory
+that a permission tracks.
+
 ## No-cheating mode
 
 By default, Verus lets you introduce unverified assumptions through the mechanisms above.
@@ -64,6 +126,7 @@ explicitly allowed:
  * calls enabled by `externals_available_without_declaration`
  * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
  * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
+ * [`#[verifier::writes_no_tracked_memory]`](./reference-attributes.md#verifierwrites_no_tracked_memory)
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
 
