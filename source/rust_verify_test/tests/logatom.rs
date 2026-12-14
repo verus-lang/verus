@@ -108,6 +108,7 @@ test_verify_one_file! {
         impl<T> Wrapper<T> {
             fn atomic_method(&self)
                 atomically (atomic_update) {
+                    type PredType,
                     (old: Token) -> (new: Commit<Token>),
                     ensures new@ == old,
                 },
@@ -117,6 +118,9 @@ test_verify_one_file! {
                 });
             }
         }
+
+        #[verifier::reject_recursive_types(T)]
+        struct CheckPred<T>(PredType<T>);
     } => Ok(())
 }
 
@@ -130,6 +134,7 @@ test_verify_one_file! {
 
         fn atomic_ref<'a>(_value: &'a u8)
             atomically (atomic_update) {
+                type PredType,
                 (old: Token) -> (new: Commit<Token>),
                 ensures new@ == old,
             },
@@ -138,7 +143,125 @@ test_verify_one_file! {
                 Tracked(Commit(token))
             });
         }
+
+        struct CheckPred(PredType);
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_many_lifetimes
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+
+        struct Foo<'a>(&'a u32);
+
+        trait Bar<'a> {}
+
+        fn function<'a, 'b, 'c>(
+            _x1: &'a u8,
+            _x2: Foo<'b>,
+            _x3: &dyn Bar<'c>,
+        )
+            atomically (atomic_update) {
+                type PredType,
+                (old: Token) -> (new: Commit<Token>),
+                ensures new@ == old,
+            },
+        {
+            try_open_atomic_update!(atomic_update, token => {
+                Tracked(Commit(token))
+            });
+        }
+
+        struct CheckPred(PredType);
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_impl_trait_error
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+
+        trait Trait {}
+
+        fn function(_x: impl Trait)
+            atomically (atomic_update) {
+                (old: Token) -> (new: Commit<Token>),
+                ensures new@ == old,
+            },
+        {
+            try_open_atomic_update!(atomic_update, token => {
+                Tracked(Commit(token))
+            });
+        }
+    } => Err(err) => assert!(err.errors[0].message.contains(
+        "impl-trait in argument position is not supported for logically \
+        atomic functions; please use generics and trait bounds instead"
+    ))
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_lifetime_in_type_param
+    verus_code! {
+        use vstd::atomic::*;
+        use vstd::prelude::*;
+
+        trait Trait<'a> {}
+
+        fn function<'a, 'b, T: 'a>()
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_lifetime_in_trait_bound
+    verus_code! {
+        use vstd::atomic::*;
+        use vstd::prelude::*;
+
+        trait Trait<'a> {
+            type Assoc;
+        }
+
+        fn function<'a, T: Trait<'a>>(_x: T, _y: T::Assoc)
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_ref_in_macro
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        macro_rules! my_type {
+            () => { &'a () };
+        }
+
+        fn function<'a>(x: my_type!())
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Err(err) => assert!(err.errors[0].message.contains("failed to remove lifetimes from type"))
 }
 
 test_verify_one_file! {
@@ -1027,4 +1150,162 @@ test_verify_one_file! {
             function(au);
         }
     } => Err(err) => assert_any_vir_error_msg(err, "invalid call to logically atomic function")
+}
+
+// An atomic specification adds a parameter, the atomic update, that rustc compares with the trait
+// method's parameters only after verification: trait method implementations cannot declare one,
+// nor override a provided method that has one.
+
+test_verify_one_file! {
+    #[test] atomic_trait_impl_adds_spec verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        trait T {
+            fn f(x: u8) -> bool;
+        }
+
+        struct D {}
+
+        impl T for D {
+            fn f(x: u8) -> (r: bool)
+                atomically (atomic_update) {}
+            {
+                true
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare an atomic specification")
+}
+
+test_verify_one_file! {
+    #[test] atomic_trait_impl_adds_spec_method TOKEN_LIB.to_owned() + verus_code_str! {
+        trait T {
+            fn f(&self) -> bool;
+        }
+
+        struct D {}
+
+        impl T for D {
+            // a caller through `T` passes no atomic update, so this body would get a Token from
+            // nowhere
+            fn f(&self) -> (r: bool)
+                atomically (au) {
+                    (old: Token) -> (new: Commit<Token>),
+                }
+            {
+                try_open_atomic_update!(au, token => {
+                    proof { token.consume(); }
+                    Tracked(Commit(Token::invalid()))
+                });
+                true
+            }
+        }
+
+        fn call_through_trait<X: T>(x: &X) -> bool {
+            x.f()
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare an atomic specification")
+}
+
+test_verify_one_file! {
+    #[test] atomic_trait_impl_adds_spec_vstd_trait verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        struct D {}
+
+        impl Clone for D {
+            fn clone(&self) -> (r: Self)
+                atomically (au) {}
+            {
+                assume(false);
+                D {}
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare an atomic specification")
+}
+
+// A trait method can have an atomic specification if it has a default body; an impl that does not
+// override it gets that body and specification.
+const ATOMIC_DEFAULT_METHOD: &'static str = verus_code_str! {
+    use vstd::prelude::*;
+    use vstd::atomic::*;
+
+    pub trait T {
+        fn f() -> (r: u8)
+            atomically (au) {
+                type TPred,
+                (old: u8) -> (new: Commit<u8>),
+                ensures new@ == old,
+            },
+            ensures r == 0,
+        {
+            try_open_atomic_update!(au, x => { Tracked(Commit(x)) });
+            0
+        }
+    }
+
+    pub struct D {}
+
+    fn generic_call<X: T>() -> (r: u8)
+        ensures r == 0,
+    {
+        let tracked v: u8 = 2u8;
+        let r = X::f() atomically |update| {
+            let tracked _c = update(v);
+        };
+        r
+    }
+};
+
+test_verify_one_file! {
+    #[test] atomic_trait_default_inherited ATOMIC_DEFAULT_METHOD.to_owned() + verus_code_str! {
+        impl T for D {}
+
+        fn test() {
+            let r = generic_call::<D>();
+            assert(r == 0);
+            let tracked v: u8 = 3u8;
+            let r2 = <D as T>::f() atomically |update| {
+                let tracked _c = update(v);
+            };
+            assert(r2 == 0);
+            assert(r2 == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] atomic_trait_default_override_with_spec ATOMIC_DEFAULT_METHOD.to_owned() + verus_code_str! {
+        impl T for D {
+            // a stronger atomic precondition than the trait's, which is all that callers through
+            // `T` establish; with it, this body would prove the trait's `ensures r == 0` and
+            // return 1
+            fn f() -> (r: u8)
+                atomically (au) {
+                    type DPred,
+                    (old: u8) -> (new: Commit<u8>),
+                    requires false,
+                },
+            {
+                try_open_atomic_update!(au, x => { Tracked(Commit(x)) });
+                1
+            }
+        }
+
+        fn test() {
+            let r = generic_call::<D>();
+            assert(r == 0);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare an atomic specification")
+}
+
+test_verify_one_file! {
+    #[test] atomic_trait_default_override_without_spec ATOMIC_DEFAULT_METHOD.to_owned() + verus_code_str! {
+        impl T for D {
+            fn f() -> (r: u8) {
+                0
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot override a trait method that has an atomic specification")
 }
