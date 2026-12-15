@@ -324,7 +324,7 @@ impl<'a, T> SliceIterMut<'a, T> {
     ) -> (out: Option<&'a mut T>)
         requires SliceIterMut::slice_iter_mut_wf(SliceIterMut { slice: *slice, proph: *proph, index: *index })
         ensures SliceIterMut::slice_iter_mut_wf(SliceIterMut { slice: *final(slice), proph: *final(proph), index: *final(index) }),
-            old(*old(slice)).len() == 0 ==> old(*final(slice)).len() == 0 && out.is_none(),
+            old(*old(slice)).len() == 0 ==> old(*final(slice)).len() == 0 && out is None,
             old(*old(slice)).len() > 0 ==> old(*final(slice)).len() + 1 == old(*old(slice)).len(),
             old(*old(slice)).len() > 0 ==>
                 Self::remaining_inner(&SliceIterMut { slice: *final(slice), proph: *final(proph), index: *final(index) }) =~=
@@ -378,7 +378,7 @@ impl<'a, T> SliceIterMut<'a, T> {
     ) -> (out: Option<&'a mut T>)
         requires SliceIterMut::slice_iter_mut_wf(SliceIterMut { slice: *slice, proph: *proph, index: *index })
         ensures SliceIterMut::slice_iter_mut_wf(SliceIterMut { slice: *final(slice), proph: *final(proph), index: *final(index) }),
-            old(*old(slice)).len() == 0 ==> old(*final(slice)).len() == 0 && out.is_none(),
+            old(*old(slice)).len() == 0 ==> old(*final(slice)).len() == 0 && out is None,
             old(*old(slice)).len() > 0 ==> old(*final(slice)).len() + 1 == old(*old(slice)).len(),
             old(*old(slice)).len() > 0 ==>
                 Self::remaining_inner(&SliceIterMut { slice: *final(slice), proph: *final(proph), index: *final(index) }) =~=
