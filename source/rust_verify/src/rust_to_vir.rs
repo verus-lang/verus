@@ -687,6 +687,24 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
                             }
                         }
 
+                        // Make rustc check that the impl's associated types conform to the
+                        // trait (`compare_impl_item`) before we normalize projections to them
+                        if let ItemKind::Impl(impll) = &item.kind {
+                            if impll.of_trait.is_some() {
+                                let failed = impll.items.iter().any(|ii| {
+                                    let def_id = ii.owner_id.def_id;
+                                    matches!(tcx.def_kind(def_id), DefKind::AssocTy)
+                                        && tcx.compare_impl_item(def_id).is_err()
+                                });
+                                if failed {
+                                    rust_error = Some(crate::query::QueryError {
+                                        _i_just_emitted_an_error: (),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+
                         if let Err(errs) = check_item(
                             &ctxt,
                             &mut state,
