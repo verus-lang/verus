@@ -47,8 +47,6 @@ verus_skip_verusfmt! {
  * The main Iterator specification
  ********************************************************************************/
 
-// Built under `verus_verify_core` too: its spec extension `IteratorSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(IteratorSpec via IteratorSpecImpl)]
 pub trait ExIterator {
@@ -522,8 +520,6 @@ pub trait ExIterator {
     ;
 }
 
-// Built under `verus_verify_core` too: its spec extension `DoubleEndedIteratorSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(DoubleEndedIteratorSpec via DoubleEndedIteratorSpecImpl)]
 pub trait ExDoubleEndedIterator : Iterator {
@@ -674,8 +670,6 @@ pub trait ExDoubleEndedIterator : Iterator {
 
 }
 
-// Built under `verus_verify_core` too: its spec extension `ExactSizeIteratorSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(ExactSizeIteratorSpec via ExactSizeIteratorSpecImpl)]
 pub trait ExExactSizeIterator: Iterator {
@@ -694,8 +688,8 @@ pub trait ExExactSizeIterator: Iterator {
 /********************************************************************************
  * Definitions for `IntoIterator` and `FromIterator``
  ********************************************************************************/
-// Built under `verus_verify_core` too,
-// since rustlib doesn't verify this yet.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `IntoIterator` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExIntoIterator {
     type ExternalTraitSpecificationFor: core::iter::IntoIterator;
@@ -710,16 +704,14 @@ pub open spec fn iter_into_iter_spec<I: Iterator>(i: I) -> I {
     i
 }
 
-// Built under `verus_verify_core` too,
-// since rustlib doesn't verify this yet.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the blanket `IntoIterator` impl for iterators is a `const impl`, which `verus!` can't parse.
 #[verifier::when_used_as_spec(iter_into_iter_spec)]
 pub assume_specification<I: Iterator>[ <I as IntoIterator>::into_iter ](i: I) -> (r: I)
     ensures
         r == i,
 ;
 
-// Built under `verus_verify_core` too: its spec extension `FromIteratorSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(FromIteratorSpec via FromIteratorSpecImpl)]
 pub trait ExFromIterator<A>: Sized {
@@ -744,8 +736,6 @@ pub trait ExFromIterator<A>: Sized {
  * Definitions for `Sum`
  ********************************************************************************/
 
-// Built under `verus_verify_core` too: its spec extension `SumSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(SumSpec via SumSpecImpl)]
 pub trait ExSum<A>: Sized {
@@ -1533,8 +1523,6 @@ pub open spec fn trigger_peek_implications<T>(x: T) -> bool { true }
 /********************************************************************************
  * Definitions for the Step trait
  ********************************************************************************/
-// Built under `verus_verify_core` too: its spec extension `StepSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(StepSpec via StepSpecImpl)]
 pub trait ExIterStep: Clone + PartialOrd + Sized {

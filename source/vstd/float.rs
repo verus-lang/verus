@@ -104,7 +104,6 @@ pub assume_specification[ <f64 as Clone>::clone ](f: &f64) -> (res: f64)
         res == f,
 ;
 
-// Built under `verus_verify_core` too: `IeeeFloatCast` is a `verus_builtin` trait
 #[verifier::external_trait_specification]
 pub trait ExIeeeFloatCast<To> {
     type ExternalTraitSpecificationFor: IeeeFloatCast<To>;

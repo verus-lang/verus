@@ -41,13 +41,13 @@ pub mod slice;
 #[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub mod task;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod vec;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod vecdeque;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod smart_ptrs;
 
 #[cfg(not(verus_verify_core))]

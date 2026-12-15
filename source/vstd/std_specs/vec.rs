@@ -2,9 +2,7 @@ use super::super::prelude::*;
 use super::iter::{FromIteratorSpecImpl, IteratorSpec};
 use verus_builtin::*;
 
-#[cfg(not(verus_verify_core))]
 use super::super::slice::SliceIndexSpec;
-#[cfg(not(verus_verify_core))]
 use super::core::IndexSpec;
 use alloc::collections::TryReserveError;
 use alloc::vec::{IntoIter, Vec};
@@ -185,14 +183,12 @@ pub assume_specification<T: core::clone::Clone, A: Allocator>[ Vec::<T, A>::exte
             },
 ;
 
-#[cfg(not(verus_verify_core))]
 impl<T: Sized, I: SliceIndex<[T]>, A: Allocator> super::core::IndexSpecImpl<I> for Vec<T, A> {
     open spec fn index_req(&self, index: &I) -> bool {
         forall|s: &[T]| #[trigger] s@ == self@ ==> index.in_bounds(s)
     }
 }
 
-#[cfg(not(verus_verify_core))]
 pub assume_specification<T, I: SliceIndex<[T]>, A: Allocator>[Vec::<T, A>::index](
     vec: &Vec<T, A>,
     i: I,

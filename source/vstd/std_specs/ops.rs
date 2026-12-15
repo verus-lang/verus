@@ -17,9 +17,6 @@
 ///   them directly.
 use super::super::prelude::*;
 
-// The external trait specifications these macros generate are built under `verus_verify_core` too:
-// their spec extensions (`AddSpec`, `NegSpec`, ...) are part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 macro_rules! def_un_ops_spec {
     ($trait:path, $extrait: ident, $spec_trait:ident, $impl_trait:ident, $fun:ident, $obeys:ident, $req:ident, $spec:ident) => {
         $crate::vstd::prelude::verus! {

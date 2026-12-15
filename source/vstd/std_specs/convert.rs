@@ -5,8 +5,6 @@ use core::convert::{From, Into, TryFrom, TryInto};
 
 verus! {
 
-// Built under `verus_verify_core` too: its spec extension `FromSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(FromSpec via FromSpecImpl)]
 pub trait ExFrom<T>: Sized {
@@ -32,8 +30,6 @@ impl<T> FromSpecImpl<T> for T {
     }
 }
 
-// Built under `verus_verify_core` too: its spec extension `IntoSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(IntoSpec via IntoSpecImpl)]
 pub trait ExInto<T>: Sized {
@@ -59,8 +55,8 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
     }
 }
 
-// Built under `verus_verify_core` too:
-// `From` is currently trusted in vstd rather than being verified in rustlib
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the blanket `Into` impl is a `const impl`, which `verus!` can't parse.
 pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U)
     ensures
         call_ensures(U::from, (a,), ret),
@@ -71,8 +67,6 @@ pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U
 #[verifier::external_body]
 pub struct ExTryFromIntError(core::num::TryFromIntError);
 
-// Built under `verus_verify_core` too: its spec extension `TryFromSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(TryFromSpec via TryFromSpecImpl)]
 pub trait ExTryFrom<T>: Sized {
@@ -90,8 +84,6 @@ pub trait ExTryFrom<T>: Sized {
     ;
 }
 
-// Built under `verus_verify_core` too: its spec extension `TryIntoSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(TryIntoSpec via TryIntoSpecImpl)]
 pub trait ExTryInto<T>: Sized {

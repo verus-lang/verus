@@ -18,8 +18,6 @@ use core::slice::{Chunks, Iter, IterMut, SliceIndex};
 
 use verus as verus_skip_verusfmt;
 
-// SliceIndex and Index specs, and specs for `[T]` methods verified in rustlib.
-// rustlib's core defines and verifies these itself.
 #[cfg(not(verus_verify_core))]
 verus_skip_verusfmt! {
 
@@ -423,21 +421,10 @@ pub assume_specification<T, I, const N: usize>[ <[T; N]>::index_mut ](array: &mu
         },
 ;
 
-} // verus!
-
-verus_skip_verusfmt! {
-
-#[cfg(not(verus_verify_core))]
 pub assume_specification[ core::hint::unreachable_unchecked ]() -> !
     requires
         false,
 ;
-
-} // verus!
-
-// Specs for `[T]` methods, which rustlib's core defines itself.
-#[cfg(not(verus_verify_core))]
-verus_skip_verusfmt! {
 
 // slice == slice
 pub assume_specification<T: PartialEq<U>, U>[ <[T] as PartialEq<[U]>>::eq ](
@@ -617,7 +604,11 @@ pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter:
         IteratorSpec::decrease(&iter) is Some,
 ;
 
+} // verus!
+
 #[cfg(not(verus_verify_core))]
+verus_skip_verusfmt! {
+
 pub assume_specification<T> [ <[T]>::first ](slice: &[T]) -> (res: Option<&T>)
     ensures
         slice.len() == 0 ==> res.is_none(),
@@ -625,7 +616,6 @@ pub assume_specification<T> [ <[T]>::first ](slice: &[T]) -> (res: Option<&T>)
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
 pub assume_specification<T> [ <[T]>::last ](slice: &[T]) -> (res: Option<&T>)
     ensures
         slice.len() == 0 ==> res.is_none(),
@@ -633,7 +623,6 @@ pub assume_specification<T> [ <[T]>::last ](slice: &[T]) -> (res: Option<&T>)
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
 #[doc(hidden)]
 pub assume_specification<T> [ <[T]>::first_mut ](slice: &mut [T]) -> (res: Option<&mut T>)
     ensures
@@ -643,7 +632,6 @@ pub assume_specification<T> [ <[T]>::first_mut ](slice: &mut [T]) -> (res: Optio
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
 #[doc(hidden)]
 pub assume_specification<T> [ <[T]>::last_mut ](slice: &mut [T]) -> (res: Option<&mut T>)
     ensures
@@ -653,7 +641,6 @@ pub assume_specification<T> [ <[T]>::last_mut ](slice: &mut [T]) -> (res: Option
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
 pub assume_specification<T> [ <[T]>::split_at ](slice: &[T], mid: usize) -> (ret: (&[T], &[T]))
     requires
         0 <= mid <= slice.len(),
@@ -663,7 +650,6 @@ pub assume_specification<T> [ <[T]>::split_at ](slice: &[T], mid: usize) -> (ret
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
 #[doc(hidden)]
 pub assume_specification<T> [ <[T]>::split_at_mut ](slice: &mut [T], mid: usize) -> (ret: (&mut [T], &mut [T]))
     requires
@@ -674,12 +660,6 @@ pub assume_specification<T> [ <[T]>::split_at_mut ](slice: &mut [T], mid: usize)
         final(slice)@ == final(ret.0)@ + final(ret.1)@,
     no_unwind
 ;
-
-} // verus!
-
-// Specs for `[T]` methods, which rustlib's core defines itself.
-#[cfg(not(verus_verify_core))]
-verus_skip_verusfmt! {
 
 // The non-panicking (`Option`-returning) form of `split_at`: `Some((a, b))` split at `mid`
 // when `mid <= len`, else `None`.

@@ -128,7 +128,7 @@ impl<T, U, const N: usize> super::cmp::PartialEqSpecImpl<[U]> for [T; N] where
     }
 }
 
-// Built under `verus_verify_core` too: we aren't verifying this struct in rustlib yet
+// Built under `verus_verify_core` too: we aren't verifying iterator structs in rustlib yet
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]

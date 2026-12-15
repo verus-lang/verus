@@ -21,8 +21,6 @@ pub trait ExResidual<O>: Sized {
 }
 
 /// The result of `?` need not have a canonical representation.
-// Built under `verus_verify_core` too: its spec extension `TrySpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(TrySpec via TrySpecImpl)]
 pub trait ExTry: FromResidual<Self::Residual> {
@@ -49,8 +47,6 @@ pub trait ExTry: FromResidual<Self::Residual> {
     fn from_output(output: Self::Output) -> Self where Self: Sized;
 }
 
-// Built under `verus_verify_core` too: its spec extension `FromResidualSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(FromResidualSpec via FromResidualSpecImpl)]
 pub trait ExFromResidual<R> {
@@ -239,8 +235,6 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::from_residual ](
 
 pub uninterp spec fn spec_from<S, T>(value: T, ret: S) -> bool;
 
-// `spec_from_blanket_identity` and `spec_from_from_spec` are built under `verus_verify_core` too:
-// they're about vstd's uninterpreted `spec_from`, which rustlib can't prove anything about.
 pub broadcast axiom fn spec_from_blanket_identity<T>(t: T, s: T)
     ensures
         #[trigger] spec_from::<T, T>(t, s) ==> t == s,
@@ -252,8 +246,8 @@ pub broadcast axiom fn spec_from_from_spec<S: FromSpec<T>, T>(t: T, s: S)
             ==> <S as FromSpec<T>>::from_spec(t) == s,
 ;
 
-// Built under `verus_verify_core` too,
-// since rustlib doesn't verify this yet.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the `FromResidual` impl is a `const impl`, which `verus!` can't parse.
 pub assume_specification<T, E, F: From<E>>[ Result::<T, F>::from_residual ](
     result: Result<Infallible, E>,
 ) -> (result2: Result<T, F>)

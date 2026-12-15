@@ -48,6 +48,9 @@ pub trait ExDerefMut: core::ops::Deref + PointeeSized {
 }
 }
 
+// rustlib's core defines `Index` and `IndexMut` itself, with its own `IndexSpec`.
+// The cfg is on the whole `verus!` block,
+// because `external_trait_extension` doesn't copy a trait's `cfg` to the traits it generates.
 #[cfg(not(verus_verify_core))]
 verus_skip_verusfmt! {
 
@@ -80,8 +83,6 @@ pub trait ExIndexMut<Idx>: core::ops::Index<Idx> where Idx: ?Sized {
 }
 
 verus_skip_verusfmt! {
-// `ExInteger` and `ExSpecOrd` are built under `verus_verify_core` too:
-// `Integer` and `SpecOrd` are `verus_builtin` traits, not core items.
 #[verifier::external_trait_specification]
 pub trait ExInteger: Copy {
     type ExternalTraitSpecificationFor: Integer;
@@ -114,8 +115,7 @@ pub trait ExFreeze: PointeeSized {
 // Declaring the methods means an impl of `Hasher` cannot add a `requires` clause, which
 // std's callers (such as the `Hash` impls) would not satisfy. The unstable `write_str` and
 // `write_length_prefix` are not declared.
-// Built under `verus_verify_core` too, since rustlib doesn't verify this yet:
-// wrapping `Hasher` in `verus!` would bring in its default method bodies (e.g. `write_u8`).
+// Built under `verus_verify_core` too, since verifying this would be more involved
 #[verifier::external_trait_specification]
 pub trait ExHasher {
     type ExternalTraitSpecificationFor: core::hash::Hasher;
@@ -151,8 +151,7 @@ pub trait ExHasher {
 
 // Declaring the methods means an impl of `Hash` cannot add a `requires` clause, which
 // std's callers (such as `HashMap::insert`) would not satisfy.
-// Built under `verus_verify_core` too, since rustlib doesn't verify this yet:
-// wrapping `Hash` in `verus!` would bring in its default `hash_slice` body.
+// Built under `verus_verify_core` too, since verifying this would be more involved
 #[verifier::external_trait_specification]
 pub trait ExHash: PointeeSized {
     type ExternalTraitSpecificationFor: core::hash::Hash;
@@ -163,8 +162,9 @@ pub trait ExHash: PointeeSized {
 }
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// wrapping `Pointee` in `verus!` breaks the lifetime check,
-// which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`.
+// wrapping `Pointee` in `verus!` breaks Verus's trait-conflict checker,
+// which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`,
+// so items like `Thin` must prove those bounds and can't.
 #[verifier::external_trait_specification]
 pub trait ExPtrPointee: PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Pointee;
@@ -186,7 +186,6 @@ pub trait ExBorrow<Borrowed> where Borrowed: ?Sized {
     type ExternalTraitSpecificationFor: core::borrow::Borrow<Borrowed>;
 }
 
-// Built under `verus_verify_core` too: `Structural` is a `verus_builtin` trait, not a core item.
 #[verifier::external_trait_specification]
 pub trait ExStructural {
     type ExternalTraitSpecificationFor: Structural;
@@ -208,7 +207,8 @@ pub trait ExMetaSized {
 }
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `swap`'s body calls `intrinsics::typed_swap_nonoverlapping`, which has no spec.
+// `swap`'s body calls `intrinsics::typed_swap_nonoverlapping` on raw pointers,
+// and specifying that needs permissions for the two `&mut`s, which rustlib can't get yet.
 pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
     ensures
         *final(a) == *old(b),
@@ -284,7 +284,7 @@ pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
 ;
 
 #[cfg(not(verus_verify_core))] // not verified in rustlib yet
-pub assume_specification [core::panicking::panic](s: &'static str) -> !
+pub assume_specification [core::panicking::panic] (s: &'static str) -> !
     requires
         false,
 ;

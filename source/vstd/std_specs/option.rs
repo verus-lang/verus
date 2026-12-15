@@ -125,8 +125,6 @@ impl<T> OptionAdditionalFns<T> for Option<T> {
     }
 
     /// Similar to `Option::take`
-    // Built under `verus_verify_core` too:
-    // a ghost-only operation on `Option` that Verus implements as a primitive, not a core item.
     #[verifier::tracked_take_option_primitive]
     axiom fn tracked_take(tracked &mut self) -> (tracked t: T);
 }

@@ -12,8 +12,6 @@ use core::marker::PointeeSized;
 use verus as verus_skip_verusfmt;
 verus_skip_verusfmt! {
 
-// Built under `verus_verify_core` too: its spec extension `PartialEqSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(PartialEqSpec via PartialEqSpecImpl)]
 pub trait ExPartialEq<Rhs: PointeeSized = Self>: PointeeSized {
@@ -52,8 +50,6 @@ pub trait ExEq: PartialEq + PointeeSized {
 #[verifier::accept_recursive_types(T)]
 pub struct ExAssertParamIsEq<T: Eq + PointeeSized>(core::cmp::AssertParamIsEq<T>);
 
-// Built under `verus_verify_core` too: its spec extension `PartialOrdSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(PartialOrdSpec via PartialOrdSpecImpl)]
 pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized {
@@ -130,8 +126,6 @@ pub trait ExPartialOrd<Rhs: PointeeSized = Self>: PartialEq<Rhs> + PointeeSized 
     ;
 }
 
-// Built under `verus_verify_core` too: its spec extension `OrdSpec` is part of vstd's API,
-// used by vstd's specs and its impls for std types, and by rustlib.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(OrdSpec via OrdSpecImpl)]
 pub trait ExOrd: Eq + PartialOrd + PointeeSized {
