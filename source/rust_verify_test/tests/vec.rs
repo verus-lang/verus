@@ -142,6 +142,11 @@ test_verify_one_file! {
             v.reserve(n);
             let z: Vec<()> = Vec::with_capacity(usize::MAX);
         }
+        fn ok_zst(v: &mut Vec<()>)
+            requires old(v)@.len() == 0,
+        {
+            v.reserve(usize::MAX);
+        }
         fn make(n: usize) -> Vec<u8> {
             Vec::with_capacity(n) // FAILS
         }
@@ -153,5 +158,11 @@ test_verify_one_file! {
         {
             v.reserve(n); // FAILS
         }
-    } => Err(err) => assert_fails(err, 3)
+        // zero-sized elements: only the bound on the new length applies
+        fn grow_zst(v: &mut Vec<()>)
+            requires old(v)@.len() > 0,
+        {
+            v.reserve(usize::MAX); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 4)
 }
