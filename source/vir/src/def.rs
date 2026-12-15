@@ -457,6 +457,13 @@ pub(crate) fn trait_default_name(default_fun: &Fun) -> Fun {
     })
 }
 
+/// Extracts the unqualified method name from a name produced by
+/// [`trait_inherit_default_name`].
+pub fn trait_inherit_default_method_name(fun: &Fun) -> Option<&str> {
+    let last = fun.path.segments.last()?.name()?;
+    last.split_once(TRAIT_DEFAULT_SEPARATOR).map(|(_, method)| method)
+}
+
 pub fn trait_inherit_default_name(default_fun: &Fun, impl_path: &Path) -> Fun {
     let path = (**impl_path).clone();
     let mut segments = (*path.segments).clone();
@@ -1313,6 +1320,21 @@ pub fn fn_fp_postcondition_name(op: UninterpretedFloatBinaryOp) -> Fun {
             crate::fun!(CrateId::Vstd => "std_specs", "cmp"; "ge_ensures")
         }
     }
+}
+
+/// `core::cmp::PartialEq`
+pub fn partial_eq_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "PartialEq")
+}
+
+/// `core::cmp::PartialOrd`
+pub fn partial_ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "PartialOrd")
+}
+
+/// `core::cmp::Ord`
+pub fn ord_trait_path() -> Path {
+    crate::path!(CrateId::Core => "cmp", "Ord")
 }
 
 pub fn clone_spec_fn_name(path: &Path) -> Fun {

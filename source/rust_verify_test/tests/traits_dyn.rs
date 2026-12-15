@@ -1192,3 +1192,163 @@ test_verify_one_file! {
         fn test(x: &(dyn Send + Sync)) {}
     } => Err(err) => assert_vir_error_msg(err, "dyn without a principal trait")
 }
+
+test_verify_one_file! {
+    // A dyn-compatible trait needs `Self: Sized` on a spec fn without a receiver.
+    // dyn T cannot call such a function, and no dyn value remembers which implementation
+    // it came from, so dyn T must not relate the function to any implementation
+    // (relating it to all of them would equate their values, here 0 == 1)
+    #[test] dyn_spec_fn_without_receiver verus_code! {
+        trait T {
+            spec fn tag() -> int where Self: Sized;
+            spec fn get(&self) -> int;
+        }
+
+        impl T for u8 {
+            spec fn tag() -> int { 0 }
+            spec fn get(&self) -> int { 10 }
+        }
+
+        impl T for u16 {
+            spec fn tag() -> int { 1 }
+            spec fn get(&self) -> int { 11 }
+        }
+
+        fn test(u: u8) {
+            let d: &dyn T = &u;
+            assert(d.get() == 10);
+        }
+
+        proof fn tags_differ()
+            ensures
+                false, // FAILS
+        {
+            assert(<u8 as T>::tag() == 0);
+            assert(<u16 as T>::tag() == 1);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // As above, with an inherited default body and a generic trait
+    #[test] dyn_spec_fn_without_receiver_default verus_code! {
+        trait T<A> {
+            spec fn tag() -> int where Self: Sized { 0 }
+            fn f(&self);
+        }
+
+        impl T<u8> for u8 {
+            fn f(&self) {}
+        }
+
+        impl T<u8> for u16 {
+            spec fn tag() -> int { 1 }
+            fn f(&self) {}
+        }
+
+        fn test(d: &dyn T<u8>) {
+            d.f();
+        }
+
+        proof fn tags_differ()
+            ensures
+                false, // FAILS
+        {
+            assert(<u8 as T<u8>>::tag() == 0);
+            assert(<u16 as T<u8>>::tag() == 1);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // A spec fn of an external_trait_extension needs no `Self: Sized`, so it can be called
+    // on dyn T even without a receiver; it then relates to no implementation either
+    #[test] dyn_spec_fn_without_receiver_ext verus_code! {
+        #[verifier::external]
+        trait T {
+            fn f(&self) -> u8;
+        }
+
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn tag() -> int;
+            spec fn b(&self) -> u8;
+            fn f(&self) -> (r: u8) ensures r <= self.b();
+        }
+
+        impl T for u8 {
+            fn f(&self) -> (r: u8) { *self / 2 }
+        }
+
+        impl TSpecImpl for u8 {
+            spec fn tag() -> int { 0 }
+            spec fn b(&self) -> u8 { *self }
+        }
+
+        impl T for u16 {
+            fn f(&self) -> (r: u8) { 0 }
+        }
+
+        impl TSpecImpl for u16 {
+            spec fn tag() -> int { 1 }
+            spec fn b(&self) -> u8 { 0 }
+        }
+
+        fn test() {
+            let u: u8 = 7;
+            let d: &dyn T = &u;
+            assert(d.b() == 7);
+            let r = d.f();
+            assert(r <= 7);
+        }
+
+        proof fn tags_differ()
+            ensures
+                false, // FAILS
+        {
+            assert(<u8 as TSpec>::tag() == 0);
+            assert(<u16 as TSpec>::tag() == 1);
+        }
+
+        proof fn dyn_tag()
+            ensures
+                <dyn T as TSpec>::tag() == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // Spec fns with a receiver still dispatch through dyn,
+    // also when they call a spec fn without a receiver
+    #[test] dyn_spec_fn_without_receiver_dispatch verus_code! {
+        trait T {
+            spec fn tag() -> int where Self: Sized { 2 }
+            spec fn get(&self) -> int;
+        }
+
+        impl T for u8 {
+            spec fn tag() -> int { 0 }
+            spec fn get(&self) -> int { Self::tag() + 10 }
+        }
+
+        impl T for u16 {
+            spec fn get(&self) -> int { Self::tag() + 10 }
+        }
+
+        proof fn tags() {
+            assert(<u8 as T>::tag() == 0);
+            assert(<u16 as T>::tag() == 2);
+        }
+
+        fn test(u: u8, v: u16) {
+            let d: &dyn T = &u;
+            assert(d.get() == 10);
+            let e: &dyn T = &v;
+            assert(e.get() == 12);
+        }
+    } => Ok(())
+}

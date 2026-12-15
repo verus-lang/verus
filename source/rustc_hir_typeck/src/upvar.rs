@@ -127,7 +127,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             fake_reads: Default::default(),
         };
 
-        let _ = euv::ExprUseVisitor::new(&closure_fcx, &mut delegate).consume_body(body);
+        let _ = euv::ExprUseVisitor::new(&closure_fcx, &mut delegate)
+            .verus_pure_spec_mode(self.verus_capture_pure_spec_mode()) // verus: skip pure spec code
+            .consume_body(body);
 
         for capture in explicit_captures {
             let place = closure_fcx.place_for_root_variable(closure_def_id, capture.var_hir_id);
@@ -287,7 +289,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // First collect the captures implied by the operations in the closure
         // body. This records how each place is actually used: borrowed, modified,
         // moved, and so on.
-        let _ = euv::ExprUseVisitor::new(&closure_fcx, &mut delegate).consume_body(body);
+        let _ = euv::ExprUseVisitor::new(&closure_fcx, &mut delegate)
+            .verus_pure_spec_mode(self.verus_capture_pure_spec_mode()) // verus: skip pure spec code
+            .consume_body(body);
 
         // Save the captures that must be upgraded to by-value after inferring
         // the closure kind from the operations in the body.
@@ -427,8 +431,13 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if !enable_precise_capture(span) {
             let mut capture_information: InferredCaptureInformation<'tcx> = Default::default();
 
+            // verus: don't capture variables that are only used in pure spec code
+            let verus_vars = self.verus_vars_used_outside_pure_spec(body);
             if let Some(upvars) = self.tcx.upvars_mentioned(closure_def_id) {
                 for var_hir_id in upvars.keys() {
+                    if verus_vars.as_ref().is_some_and(|vars| !vars.contains(var_hir_id)) {
+                        continue; // verus
+                    }
                     let place = closure_fcx.place_for_root_variable(closure_def_id, *var_hir_id);
 
                     debug!("seed place {:?}", place);
@@ -644,6 +653,67 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         for deferred_call_resolution in deferred_call_resolutions {
             deferred_call_resolution.resolve(&FnCtxt::new(self, self.param_env, closure_def_id));
         }
+
+        // verus: compute the places used by the closure's pure spec code (see verus.rs)
+        self.verus_compute_spec_captures(closure_def_id, &closure_fcx, body, capture_clause, span);
+    }
+
+    /// verus: compute the "spec captures" of a closure: the places used by its pure spec code
+    /// (which is skipped when computing its captures), minimized in the same way as captures.
+    /// (See verus.rs.)
+    fn verus_compute_spec_captures(
+        &self,
+        closure_def_id: LocalDefId,
+        closure_fcx: &FnCtxt<'_, 'tcx>,
+        body: &'tcx hir::Body<'tcx>,
+        capture_clause: hir::CaptureBy,
+        span: Span,
+    ) {
+        let Some((mode, depth)) = self.verus_spec_capture_pure_spec_mode() else {
+            return;
+        };
+        let mut delegate = crate::verus::PureSpecOnlyDelegate {
+            inner: InferBorrowKind {
+                fcx: closure_fcx,
+                closure_def_id,
+                capture_information: Default::default(),
+                fake_reads: Default::default(),
+            },
+            depth,
+        };
+        let _ = euv::ExprUseVisitor::new(closure_fcx, &mut delegate)
+            .verus_pure_spec_mode(Some(mode))
+            .consume_body(body);
+        let mut capture_information = delegate.inner.capture_information;
+        let closure_hir_id = self.tcx.local_def_id_to_hir_id(closure_def_id);
+        for place in self.verus_nested_closure_spec_places(closure_def_id, body) {
+            capture_information.push((
+                place,
+                ty::CaptureInfo {
+                    capture_kind_expr_id: Some(closure_hir_id),
+                    path_expr_id: Some(closure_hir_id),
+                    capture_kind: UpvarCapture::ByRef(ty::BorrowKind::Immutable),
+                },
+            ));
+        }
+        let spec_min_captures = if capture_information.is_empty() {
+            Default::default()
+        } else {
+            let (capture_information, _, _) =
+                self.process_collected_capture_information(capture_clause, &capture_information);
+            // Reuse `compute_min_captures`, without disturbing the actual captures
+            let captures =
+                self.typeck_results.borrow_mut().closure_min_captures.remove(&closure_def_id);
+            self.compute_min_captures(closure_def_id, capture_information, span);
+            let mut typeck_results = self.typeck_results.borrow_mut();
+            let spec_min_captures =
+                typeck_results.closure_min_captures.remove(&closure_def_id).unwrap_or_default();
+            if let Some(captures) = captures {
+                typeck_results.closure_min_captures.insert(closure_def_id, captures);
+            }
+            spec_min_captures
+        };
+        self.verus_set_closure_spec_captures(closure_def_id, &spec_min_captures);
     }
 
     /// Determines whether the body of the coroutine uses its upvars in a way that
@@ -683,7 +753,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             fake_reads: Default::default(),
         };
 
-        let _ = euv::ExprUseVisitor::new(&coroutine_fcx, &mut delegate).consume_expr(body);
+        let _ = euv::ExprUseVisitor::new(&coroutine_fcx, &mut delegate)
+            .verus_pure_spec_mode(self.verus_capture_pure_spec_mode()) // verus: skip pure spec code
+            .consume_expr(body);
 
         let (_, kind, _) = self.process_collected_capture_information(
             hir::CaptureBy::Ref,

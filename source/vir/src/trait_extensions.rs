@@ -383,6 +383,7 @@ pub fn eliminate_trait_extensions(
                     decl,
                     name,
                     None,
+                    None,
                     Some(&t.x.name),
                     warning_ctx,
                 ));

@@ -368,7 +368,7 @@ test_verify_one_file! {
 
         fn test_proof() {
             let ghost x = proph();
-            let y = Ghost(x);
+            let y: Ghost<bool> = Ghost(x);
         }
     } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }
@@ -381,7 +381,7 @@ test_verify_one_file! {
         fn test_proof() {
             #[verifier::prophetic]
             let ghost x = false;
-            let y = Ghost(x);
+            let y: Ghost<bool> = Ghost(x);
         }
     } => Err(err) => assert_vir_error_msg(err, "prophetic value not allowed for `Ghost` wrapper")
 }
