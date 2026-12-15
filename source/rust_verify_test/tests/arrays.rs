@@ -619,3 +619,14 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a method of `[u8]` that takes `&mut self`, called on a `Box<[u8; N]>`: the auto-reborrow of
+    // the boxed array, then the `&mut` array-to-slice coercion
+    #[test] box_array_mut_slice_method verus_code! {
+        use vstd::prelude::*;
+        pub trait Zero { fn zero(&mut self); }
+        impl Zero for [u8] { fn zero(&mut self) {} }
+        fn test(b: &mut Box<[u8; 4]>) { b.zero(); }
+    } => Ok(())
+}

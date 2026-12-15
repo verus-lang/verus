@@ -571,7 +571,6 @@ pub(crate) fn expr_to_vir_inner<'tcx>(
     }
 
     let adjustments = bctx.types.expr_adjustments(expr);
-
     expr_to_vir_with_adjustments(bctx, expr, adjustments, adjustments.len())
 }
 
@@ -2159,7 +2158,7 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
 
             let ref_inner = if mutbl {
                 let inner_place = inner.to_place(bctx, expr.span, inner_ty)?;
-                borrow_mut_vir(bctx, expr.span, &inner_place, AllowTwoPhase::No)
+                borrow_mut_vir(bctx, expr.span, &inner_place, AllowTwoPhase::No, inner_ty)?
             } else {
                 inner.immut_bor(bctx, expr.span, inner_ty)?
             };
@@ -2228,9 +2227,16 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 }
             }
 
+            let inner_ty = get_inner_ty();
             let place = expr_to_vir_with_adjustments(bctx, expr, adjustments, adjustment_idx - 1)?
-                .to_place(bctx, expr.span, get_inner_ty())?;
-            Ok(ExprOrPlace::Expr(borrow_mut_vir(bctx, expr.span, &place, *allow_two_phase_borrow)))
+                .to_place(bctx, expr.span, inner_ty)?;
+            Ok(ExprOrPlace::Expr(borrow_mut_vir(
+                bctx,
+                expr.span,
+                &place,
+                *allow_two_phase_borrow,
+                inner_ty,
+            )?))
         }
         Adjust::GenericReborrow(_) => {
             unsupported_err!(expr.span, "User-defined Reborrow implementations")
@@ -3059,8 +3065,15 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             Ok(ExprOrPlace::Expr(new_expr))
         }
         ExprKind::AddrOf(BorrowKind::Ref, Mutability::Mut, e) => {
+            let inner_ty = bctx.types.expr_ty_adjusted(e);
             let place = expr_to_vir_place(bctx, e)?;
-            Ok(ExprOrPlace::Expr(borrow_mut_vir(bctx, expr.span, &place, AllowTwoPhase::No)))
+            Ok(ExprOrPlace::Expr(borrow_mut_vir(
+                bctx,
+                expr.span,
+                &place,
+                AllowTwoPhase::No,
+                inner_ty,
+            )?))
         }
         ExprKind::AddrOf(BorrowKind::Raw, _, _) => {
             unsupported_err!(expr.span, format!("raw borrows"))
@@ -5254,12 +5267,13 @@ pub(crate) fn deref_mut(bctx: &BodyCtxt, span: Span, place: &Place) -> Result<Pl
     Ok(bctx.spanned_typed_new(span, &t, PlaceX::DerefMut(place.clone())))
 }
 
-pub(crate) fn borrow_mut_vir(
-    bctx: &BodyCtxt,
+pub(crate) fn borrow_mut_vir<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
     span: Span,
     place: &Place,
     allow_two_phase: AllowTwoPhase,
-) -> vir::ast::Expr {
+    inner_ty: Ty<'tcx>,
+) -> Result<vir::ast::Expr, VirErr> {
     let place = simplify_place_by_cancelling(place);
 
     // In general, `&mut *x` does NOT cancel itself out;
@@ -5269,7 +5283,7 @@ pub(crate) fn borrow_mut_vir(
     match &place.x {
         PlaceX::DerefMut(inner_place) => match &inner_place.x {
             PlaceX::Temporary(temp) => {
-                return temp.clone();
+                return Ok(temp.clone());
             }
             _ => {}
         },
@@ -5286,8 +5300,9 @@ pub(crate) fn borrow_mut_vir(
         }
         AllowTwoPhase::No => ExprX::BorrowMut(place.clone()),
     };
-    let typ = Arc::new(TypX::MutRef(place.typ.clone()));
-    bctx.spanned_typed_new(span, &typ, x)
+    let inner_typ = bctx.mid_ty_to_vir(span, &inner_ty)?;
+    let typ = Arc::new(TypX::MutRef(inner_typ));
+    Ok(bctx.spanned_typed_new(span, &typ, x))
 }
 
 fn ctor_tail_get_taken_fields<'tcx>(
