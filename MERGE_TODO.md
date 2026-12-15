@@ -69,7 +69,13 @@ the rest are for later.
     for exec `f`, check that a spec function using `call_ensures` on `f` doesn't now form one, or limit the edge to proof fns).
     Add the reproducer below to `rust_verify_test/tests/traits.rs`.
     Once fixed, remove the workaround asserts in vstd's `impl_type_representation_for_scalar_range_repr` (`type_representation.rs`)
-    and rustlib's `valid_scalar_range_repr` (`core/src/num/niche_types.rs`); see `MERGE_DECISIONS.md` follow-up 5.
+    and rustlib's `valid_scalar_range_repr` (`core/src/num/niche_types.rs`).
+    They restate the postconditions in `encoding_exists`, `encoding_invertible`, `encoding_size`
+    and `encoding_independent_of_shadow_data`,
+    because the queries can come before the definitions of the impl's own spec functions,
+    including the inherited default ones (`encode` / `decode`).
+    They were added during the Rust 1.100 merge,
+    when the new `advance_by` → `NonZero<usize>` path changed the order and `NonZeroUsizeInner` failed.
     Reproducer (fails: `postcondition not satisfied`; it verifies without `uses_s`):
     ```rust
     pub trait T {

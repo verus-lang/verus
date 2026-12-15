@@ -188,9 +188,8 @@ Delete before merge:
 - `raw_ptr_popl.rs`
 
 Branch-only docs:
-`diff.md`, `MERGE_TODO.md`, `MERGE_DECISIONS.md`, `ITER_NO_UNWIND.md`, `IS_CORE_NO_CHEATING.md`, `UPSTREAM_REPORTS.md`,
-`CFG_OUTS_LOG.md`, `CFG_OUTS_SUMMARY.md`, `NATIVE_RAW_PTRS_COMPAT.md`, `NO_CHEATING_LOG.md`,
-`PRUNE_EXTENSION_PANIC.md`, `RUSTC_ATTRS_SOUNDNESS.md`.
+`diff.md`, `MERGE_TODO.md`, `ITER_NO_UNWIND.md`, `IS_CORE_NO_CHEATING.md`, `UPSTREAM_REPORTS.md`,
+`CFG_OUTS_SUMMARY.md`, `NATIVE_RAW_PTRS_COMPAT.md`, `PRUNE_EXTENSION_PANIC.md`.
 
 # PR series into main
 

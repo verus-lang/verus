@@ -2,7 +2,6 @@
 
 verus `verify-rustlib-cfg-outs` (through `54a35e929`), rustlib `sync-specs` (through `b2977fdb`); committed.
 Builds (session 5): `make core` 0 errors, `make alloc` 0 errors (both after verusfmt).
-Handoff log with history: `CFG_OUTS_LOG.md` (repo root).
 
 Rule (user direction, 2026-12-08): except for intrinsics, a spec that rustlib would only duplicate
 (a trusted `Ex*` external spec or `assume_specification`) and that rustlib or vstd needs
