@@ -1417,7 +1417,7 @@ fn is_small_exp(exp: &Exp) -> bool {
         ExpX::Var(..) | ExpX::VarAt(..) => true,
         ExpX::Old(..) => true,
         ExpX::Unary(
-            UnaryOp::Not | UnaryOp::Clip { .. } | UnaryOp::MustBeFinalized | UnaryOp::ShadowAddrOf,
+            UnaryOp::Not | UnaryOp::Clip { .. } | UnaryOp::MustBeFinalized | UnaryOp::ShadowHavoc,
             e,
         ) => is_small_exp_or_loc(e),
         ExpX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), _) => panic!("unexpected box"),
@@ -3914,12 +3914,12 @@ pub(crate) fn expr_to_stm_opt(
                 ExprX::ReadPlace(
                     _,
                     UnfinalizedReadKind {
-                        preliminary_kind: ReadKind::ImmutBor { is_expr_addr_of: true },
+                        preliminary_kind: ReadKind::ImmutBor { shadow_havoc: true },
                         ..
                     },
                 ) => {
                     let typ = e.typ.clone();
-                    SpannedTyped::new(&expr.span, &typ, ExpX::Unary(UnaryOp::ShadowAddrOf, e))
+                    SpannedTyped::new(&expr.span, &typ, ExpX::Unary(UnaryOp::ShadowHavoc, e))
                 }
                 _ => e,
             };
@@ -4746,7 +4746,7 @@ fn stmt_to_stm(
             if els.is_some() {
                 panic!("let-else should be simplified in ast_simpllify {:?}.", stmt)
             }
-            let (name, typ) = match &pattern.x {
+            let (name, typ, shadow_havoc) = match &pattern.x {
                 PatternX::Var(PatternBinding {
                     name,
                     user_mut: _,
@@ -4754,8 +4754,20 @@ fn stmt_to_stm(
                     typ,
                     copy: _,
                     move_exec_to_proof_okay: _,
-                }) => (name, typ),
+                    shadow_havoc,
+                }) => (name, typ, shadow_havoc),
                 _ => panic!("internal error: Decl should have been simplified by ast_simplify"),
+            };
+            let maybe_insert_shadow_havoc = |e: Exp| -> Exp {
+                if *shadow_havoc {
+                    SpannedTyped::new(
+                        &stmt.span,
+                        &e.typ,
+                        ExpX::Unary(UnaryOp::ShadowHavoc, e.clone()),
+                    )
+                } else {
+                    e
+                }
             };
 
             let rename = state.rename_var_maybe_exp(&name);
@@ -4786,7 +4798,11 @@ fn stmt_to_stm(
                         // Special case: convert to a Call
                         // It can't be pure in this case, so don't return a Bnd.
                         let dest = Dest {
-                            dest: var_loc_exp(&pattern.span, &typ, decl.ident.clone()),
+                            dest: maybe_insert_shadow_havoc(var_loc_exp(
+                                &pattern.span,
+                                &typ,
+                                decl.ident.clone(),
+                            )),
                             is_init: true,
                         };
                         stms.push(stm_call(
@@ -4824,7 +4840,7 @@ fn stmt_to_stm(
                 Some(init) => {
                     let (stms, exp) = place_to_exp_for_read(ctx, state, init)?;
                     let exp = match exp {
-                        Maybe::Some(exp) => exp,
+                        Maybe::Some(exp) => maybe_insert_shadow_havoc(exp),
                         Maybe::Never => {
                             return Ok((stms, Maybe::Never, None));
                         }

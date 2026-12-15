@@ -627,7 +627,7 @@ fn visit_exp(ctx: &Ctx, state: &mut State, exp: &Exp) -> Exp {
                 }
                 UnaryOp::MutRefFinal(_) => panic!("internal error: MustBeFinalized in SST"),
                 UnaryOp::ShadowData => mk_exp(ExpX::Unary(*op, e1)),
-                UnaryOp::ShadowAddrOf => panic!("internal error: ShadowAddrOf in SST"),
+                UnaryOp::ShadowHavoc => panic!("internal error: ShadowHavoc in SST"),
             }
         }
         ExpX::UnaryOpr(op, e1) => {

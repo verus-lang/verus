@@ -539,9 +539,9 @@ pub enum UnaryOp {
     Length(ArrayKind),
     /// shadow_data(x) operator to get shadow data of a variable (e.g. pointer for x if x: &t)
     ShadowData,
-    /// Marker for an immutable borrow in SST,
+    /// Marker for an operation that invalidates shadow data (e.g. an immutable borrow) in SST,
     /// used only temporarily for ShadowData processing and then erased before later SST stages
-    ShadowAddrOf,
+    ShadowHavoc,
 }
 
 /// Which builtin source name does this come from
@@ -965,6 +965,8 @@ pub struct PatternBinding {
     /// This is used by resolution analysis; it is meaningless post-simplification.
     pub copy: bool,
     pub move_exec_to_proof_okay: MoveExecToProofOkay,
+    /// If true, insert ShadowHavoc operation
+    pub shadow_havoc: bool,
 }
 
 /// Patterns for match expressions
@@ -1415,7 +1417,7 @@ pub enum ReadKind {
     /// A copy. (Not a move.)
     Copy,
     /// Take a shared borrow (&). (Not a move.)
-    ImmutBor { is_expr_addr_of: bool },
+    ImmutBor { shadow_havoc: bool },
     /// For an expression that goes unused, e.g., in the statement `foo(x, y);` the return
     /// value of `foo` goes unused. Even though this is technically a move, we can ignore
     /// it for the purposes of resolution analysis.
