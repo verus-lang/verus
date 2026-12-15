@@ -1,8 +1,11 @@
 use super::super::prelude::*;
+#[cfg(not(verus_verify_core))]
 use core::marker::PointeeSized;
 
 verus! {
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `Default` is a `const trait`, which `verus!` can't parse.
 #[verifier::external_trait_specification]
 pub trait ExDefault: Sized {
     type ExternalTraitSpecificationFor: core::default::Default;
@@ -14,6 +17,7 @@ pub trait ExDefault: Sized {
 macro_rules! assume_default_value {
     ($t:ty, $default_value:expr) => {
         verus! {
+            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
             pub assume_specification [ <$t as core::default::Default>::default ]() -> (r: $t)
                 ensures
                     r == $default_value,
@@ -43,16 +47,19 @@ assume_default_value!(usize, 0usize);
 // manually implementation for Option<T>, &str, PhantomData<T>, (U, T), (V, U, T)
 verus! {
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <Option<T> as core::default::Default>::default ]() -> (r: Option<T>)
     ensures
         r == Option::<T>::None,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<'a>[ <&'a str as core::default::Default>::default ]() -> (r: &'a str)
     ensures
         r == "",
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PointeeSized>[ <core::marker::PhantomData<
     T,
 > as core::default::Default>::default ]() -> (r: core::marker::PhantomData<T>)
@@ -60,6 +67,7 @@ pub assume_specification<T: PointeeSized>[ <core::marker::PhantomData<
         r == core::marker::PhantomData::<T>,
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<U: core::default::Default, T: core::default::Default>[ <(
     U,
     T,
@@ -69,6 +77,7 @@ pub assume_specification<U: core::default::Default, T: core::default::Default>[ 
         call_ensures(T::default, (), r.1),
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<
     V: core::default::Default,
     U: core::default::Default,

@@ -55,11 +55,14 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
     }
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the blanket `Into` impl is a `const impl`, which `verus!` can't parse.
 pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U)
     ensures
         call_ensures(U::from, (a,), ret),
 ;
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExTryFromIntError(core::num::TryFromIntError);
@@ -108,6 +111,7 @@ impl<T, U: TryFrom<T>> TryIntoSpecImpl<U> for T {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, U: TryFrom<T>>[ <T as TryInto<U>>::try_into ](a: T) -> (ret: Result<
     U,
     U::Error,
@@ -116,6 +120,7 @@ pub assume_specification<T, U: TryFrom<T>>[ <T as TryInto<U>>::try_into ](a: T) 
         call_ensures(U::try_from, (a,), ret),
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, U: Into<T>>[ <T as TryFrom<U>>::try_from ](a: U) -> (ret: Result<T, !>)
     ensures
         ret.is_ok(),
@@ -127,6 +132,7 @@ macro_rules! impl_from_spec {
     ($from: ty => [$($to: ty)*]) => {
         verus!{
         $(
+        #[cfg(not(verus_verify_core))] // not verified in rustlib yet
         pub assume_specification[ <$to as core::convert::From<$from>>::from ](a: $from) -> (ret: $to);
 
         impl FromSpecImpl<$from> for $to {
@@ -156,6 +162,7 @@ macro_rules! impl_int_try_from_spec {
     ($from:ty => [$($to:ty)*]) => {
         verus!{
         $(
+        #[cfg(not(verus_verify_core))] // not verified in rustlib yet
         pub assume_specification[ <$to as TryFrom<$from>>::try_from ](a: $from) -> (ret: Result<$to, <$to as TryFrom<$from>>::Error>);
 
         impl TryFromSpecImpl<$from> for $to {

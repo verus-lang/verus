@@ -5,6 +5,9 @@ use core::mem::MaybeUninit;
 use verus as verus_skip_verusfmt;
 verus_skip_verusfmt! {
 
+// `ExMaybeUninit` and the `new`, `uninit` and `assume_init(_ref/_mut)` specs below
+// are built under `verus_verify_core` too, since rustlib can't verify them yet:
+// `MaybeUninit` is a union, and `mem_contents` is uninterpreted, so it isn't connected to the union's fields.
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
@@ -27,9 +30,7 @@ impl<T> MaybeUninitAdditionalSpecFns<T> for MaybeUninit<T> {
 }
 
 pub assume_specification<T>[ MaybeUninit::<T>::new ](val: T) -> (res: MaybeUninit<T>)
-    ensures
-        res.mem_contents().is_valid(),
-        res.mem_contents().value() == val,
+    ensures res.mem_contents() == TypedValue::Valid(Tracked(val)),
     opens_invariants none
     no_unwind;
 
@@ -58,6 +59,7 @@ pub assume_specification<T>[ MaybeUninit::<T>::assume_init_mut ](m: &mut MaybeUn
     opens_invariants none
     no_unwind;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<T>[ MaybeUninit::<T>::write ](m: &mut MaybeUninit<T>, val: T) -> (ret: &mut T)
     ensures *ret == val,
         final(m).mem_contents().is_valid(),
@@ -65,6 +67,7 @@ pub assume_specification<T>[ MaybeUninit::<T>::write ](m: &mut MaybeUninit<T>, v
     opens_invariants none
     no_unwind;
 
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification<T, const N: usize>[ MaybeUninit::<T>::array_assume_init ](
     array: [MaybeUninit<T>; N],
 ) -> (ret: [T; N])

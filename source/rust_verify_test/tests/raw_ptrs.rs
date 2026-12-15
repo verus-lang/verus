@@ -423,9 +423,10 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] ptr_ref2_lifetime verus_code! {
+    #[test] ptr_ref_lifetime verus_code! {
         use vstd::prelude::*;
         use vstd::raw_ptr::*;
+        use vstd::shadow_data::*;
 
         fn derive_false(p: *mut u32, Tracked(pt): Tracked<PointsTo<u32>>)
             requires
@@ -433,11 +434,18 @@ test_verify_one_file! {
                 pt.is_valid(),
                 pt.wf(),
         {
+            broadcast use group_shadow_data_axioms;
+
             let tracked mut pt = pt;
             let alias: &'static u32 = ptr_ref(p, Tracked(&pt));
-            let v = *alias;
-            ptr_mut_write(p, Tracked(&mut pt), v + 1);
-            assert(*alias == v);
+            // Cast `alias` back to a `(*mut u32, Tracked<&u32>)` and extract the permission
+            let alias_ref: Tracked<&u32> = pair_1_with_shadow(cast_ref_to_ptr(alias));
+            proof {
+                let tracked r: &u32 = untracked_with_shadow(alias_ref);
+                // Convert the `tracked &u32` permission to a second `&PointsTo<u32>` permission
+                let tracked alias_pt: &'static PointsTo<u32> = shr_ref_points_to(r);
+                pt.is_disjoint(alias_pt);
+            }
             assert(false);
         }
     } => Err(err) => assert_rust_error_msgs(err, &[

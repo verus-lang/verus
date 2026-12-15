@@ -1980,19 +1980,19 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_proof_with_struct code!{
         use vstd::prelude::*;
-        use vstd::raw_ptr::PointsToUntyped;
+        use vstd::raw_ptr::PointsToRaw;
 
         #[verus_verify]
         pub struct STest {
             pub u: u32,
             #[cfg(verus_keep_ghost_body)]
-            pub p: Tracked<PointsToUntyped>,
+            pub p: Tracked<PointsToRaw>,
         }
 
         // Test with trailing comma in struct literal
         #[verus_spec(result =>
             with
-                Tracked(p): Tracked<PointsToUntyped>,
+                Tracked(p): Tracked<PointsToRaw>,
             ensures
                 result.u == u,
         )]
@@ -2007,7 +2007,7 @@ test_verify_one_file! {
         // Test without trailing comma in struct literal
         #[verus_spec(result =>
             with
-                Tracked(p): Tracked<PointsToUntyped>,
+                Tracked(p): Tracked<PointsToRaw>,
             ensures
                 result.u == u,
         )]
@@ -2020,7 +2020,7 @@ test_verify_one_file! {
         // Test with let binding
         #[verus_spec(result =>
             with
-                Tracked(p): Tracked<PointsToUntyped>,
+                Tracked(p): Tracked<PointsToRaw>,
             ensures
                 result.u == u,
         )]

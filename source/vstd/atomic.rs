@@ -516,6 +516,9 @@ macro_rules! ptr_atomic_methods {
         // (`PointsTo::is_aligned`). `target_has_atomic_primitive_alignment` is
         // rustc's name for those two being equal at a given width, so define
         // these only where it holds.
+        // Not built in rustlib: rustlib's approach is to avoid trusted specs with `PointsTo`
+        // so that we only trust specs with lower-level permissions (e.g., `PointsToUntyped`, `Tracked<&mut T>`)
+        // and we don't need these specs in rustlib yet.
         #[cfg(all(not(verus_verify_core), target_has_atomic_primitive_alignment = $width))]
         const _: () = assert!(
             core::mem::align_of::<$value_ty>() == core::mem::align_of::<$rust_ty>(),

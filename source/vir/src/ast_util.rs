@@ -1599,6 +1599,7 @@ impl PatternX {
                 typ: typ.clone(),
                 copy: false,
                 move_exec_to_proof_okay: MoveExecToProofOkay::Yes,
+                shadow_havoc: false,
             }),
         )
     }

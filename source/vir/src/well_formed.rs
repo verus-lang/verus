@@ -37,14 +37,14 @@ struct Ctxt<'a> {
 
 impl<'a> Ctxt<'a> {
     fn assumptions_allowed(&self, function: &Function) -> bool {
+        // `no_cheating_trusted` includes trusting vstd and verus_builtin embedded via `Vstd::IsCore`
         if function.x.attrs.no_cheating_trusted {
             return true;
         }
         let Some(path) = &function.x.owning_module else {
             return false;
         };
-        // an imported vstd is trusted;
-        // vstd embedded in core (`Vstd::IsCore`) gets `no_cheating_trusted` from rust_verify
+        // trust vstd items when vstd is its own crate
         path.is_vstd_path()
     }
 }

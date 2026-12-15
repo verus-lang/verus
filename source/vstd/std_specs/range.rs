@@ -9,10 +9,12 @@ use core::ops::{
 
 verus! {
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types_in_ground_variants(Idx)]
 pub struct ExRange<Idx>(Range<Idx>);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types_in_ground_variants(Idx)]
@@ -33,6 +35,8 @@ pub open spec fn spec_range_inclusive_is_empty<Idx>(r: &RangeInclusive<Idx>) -> 
 /// `PartialOrd` bound. Defined by [`axiom_range_inclusive_out_of_order`].
 pub uninterp spec fn spec_range_inclusive_out_of_order<Idx>(r: &RangeInclusive<Idx>) -> bool;
 
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// vstd's view of a `RangeInclusive` is uninterpreted, so it isn't connected to rustlib's fields.
 pub broadcast axiom fn axiom_range_inclusive_out_of_order<Idx: PartialOrd<Idx>>(
     r: &RangeInclusive<Idx>,
 )
@@ -80,6 +84,8 @@ impl<Idx, U> ContainsSpec<Idx, U> for RangeInclusive<Idx> where
 }
 
 /// An empty range contains nothing when `Idx` is totally ordered.
+// Built under `verus_verify_core` too, since rustlib can't prove this yet:
+// `contains_spec` leaves empty ranges to the uninterpreted `spec_range_inclusive_unspecified_contains`.
 pub broadcast axiom fn axiom_range_inclusive_empty_contains<Idx: Ord>(
     r: &RangeInclusive<Idx>,
     item: &Idx,
@@ -121,6 +127,9 @@ pub uninterp spec fn obeys_range_step_spec<A>() -> bool;
 /// obeys_partial_cmp_spec. Specifically, the comparison must be deterministic, and `lt` (less than)
 /// and `le` (less than or equal to) must define total orders.
 /// If using Range::contains with types that do not satisfy obeys_partial_cmp_spec, no spec is provided.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `contains` has `[const]` trait bounds and calls `RangeBounds::contains`,
+// and `RangeBounds` is a `const trait`, which `verus!` can't parse.
 pub assume_specification<Idx: PartialOrd<Idx>, U>[ Range::<Idx>::contains ](
     r: &Range<Idx>,
     i: &U,
@@ -129,6 +138,9 @@ pub assume_specification<Idx: PartialOrd<Idx>, U>[ Range::<Idx>::contains ](
         <Range::<Idx> as ContainsSpec<Idx, U>>::obeys_contains() ==> ret == r.contains_spec(i),
 ;
 
+// The `RangeInclusive` specs below are built under `verus_verify_core` too,
+// since rustlib can't verify them yet:
+// vstd's view of a `RangeInclusive` is uninterpreted, so it isn't connected to rustlib's fields.
 pub assume_specification<Idx: PartialOrd<Idx>, U>[ RangeInclusive::<Idx>::contains ](
     r: &RangeInclusive<Idx>,
     i: &U,
@@ -226,6 +238,8 @@ impl<A: core::iter::Step> super::iter::IteratorSpecImpl for RangeInclusive<A> {
     }
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// the impl is a `const impl`, which `verus!` can't parse.
 pub assume_specification<A: core::iter::Step>[ <Range<A> as Iterator>::next ](
     range: &mut Range<A>,
 ) -> (r: Option<A>)
@@ -233,20 +247,25 @@ pub assume_specification<A: core::iter::Step>[ <Range<A> as Iterator>::next ](
         obeys_range_step_spec::<A>() ==> (*final(range), r) == spec_range_next(*old(range)),
 ;
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 pub struct ExBound<T>(Bound<T>);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 pub struct ExRangeFull(RangeFull);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeFrom<Idx>(RangeFrom<Idx>);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeTo<Idx>(RangeTo<Idx>);
 
+#[cfg(not(verus_verify_core))]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeToInclusive<Idx>(RangeToInclusive<Idx>);
@@ -262,6 +281,8 @@ pub open spec fn bound_as_ref<T>(b: &Bound<T>) -> Bound<&T> {
 // Per-type specifications for `RangeBounds::start_bound`/`end_bound`. Each spec
 // agrees with the corresponding `RangeBoundsSpecImpl`, and so with the
 // `ExRangeBounds` ensures below.
+// Built under `verus_verify_core` too, since rustlib can't verify these yet:
+// the `RangeBounds` impls are `const impl`s, which `verus!` can't parse.
 pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::start_bound ](
     range: &'s Range<T>,
 ) -> (result: Bound<&'s T>)

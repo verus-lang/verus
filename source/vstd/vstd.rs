@@ -35,6 +35,13 @@
 #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
 #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
 
+// Under `verus_verify_core` (when vstd is built inside rustlib's verified core),
+// vstd leaves out its axiomatized specs for core items, which rustlib verifies itself.
+// It keeps the spec-extension traits (e.g. `FromSpec`) and their axioms,
+// which are part of vstd's API,
+// specs for `verus_builtin` items,
+// and specs that rustlib can't verify yet, each marked with a comment saying why.
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -87,6 +94,7 @@ pub mod seq;
 pub mod seq_lib;
 pub mod set;
 pub mod set_lib;
+pub mod shadow_data;
 pub mod shared;
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod simple_pptr;

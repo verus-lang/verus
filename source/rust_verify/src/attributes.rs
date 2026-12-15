@@ -1814,13 +1814,10 @@ pub(crate) fn forbid_unsafe_attributes<'tcx>(
     let allow =
         parse_attrs_opt(attrs, None).iter().any(|a| matches!(a, Attr::AssumeUnsupportedAttributes));
 
-    // a malformed trust attribute counts as untrusted here; `no_cheating::check_trust` reports it
     if allow
         && ctxt.cmd_line_args.no_cheating
-        && !matches!(
-            crate::no_cheating::effective_trust(ctxt, owner_id.to_def_id()),
-            Ok(trust) if trust.permits_assumptions()
-        )
+        && let Ok(trust) = crate::no_cheating::effective_trust(ctxt, owner_id.to_def_id())
+        && !trust.permits_assumptions()
     {
         let span = tcx.hir_span(owner_id.into());
         errors.push(err_span_bare(

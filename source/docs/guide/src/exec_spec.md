@@ -148,7 +148,7 @@ The operations with such preconditions are:
   - arithmetic: `+`, `-` and `*` must not overflow, and `/` and `%` need a nonzero divisor
   - `Seq`: indexing, `first`, `last`, `update`, `subrange`, `take`, `skip`, `drop_first`, `drop_last` (indices must be in bounds)
   - `Map`: indexing (the key must be in the domain)
-  - `Option`: `unwrap` and `->Some_0` (the value must be `Some`); similarly, `->` on `Result`, `MemContents` and user-defined enums, and `MemContents::value` (the value must have the corresponding variant)
+  - `Option`: `unwrap` and `->Some_0` (the value must be `Some`); similarly, `->` on `Result`, `TypedValue` and user-defined enums, and `TypedValue::value` (the value must have the corresponding variant)
   - `Multiset`: `add` (every resulting count must fit in a `usize`) and `len` (the length must fit in a `usize`)
 
 ## The `exec_spec_unverified!` macro

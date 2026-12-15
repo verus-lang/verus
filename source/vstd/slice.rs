@@ -93,6 +93,7 @@ pub open spec fn spec_slice_is_empty<T>(slice: &[T]) -> bool {
 }
 
 #[verifier::when_used_as_spec(spec_slice_is_empty)]
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::is_empty ](slice: &[T]) -> (b: bool)
     ensures
         b <==> slice@.len() == 0,

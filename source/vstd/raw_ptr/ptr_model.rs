@@ -119,7 +119,7 @@ pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
 /// Likewise, our model here defines `Provenance` as an `Option<ProvenanceData>`,
 /// which is `Some` if there is an actual allocation, and `None` otherwise.
 /// If it is `Some`, it has all of the elements defined in `ProvenanceData`,
-/// and the properties in `provenace_properties` will hold.
+/// and the properties in `provenance_properties` will hold.
 ///
 /// This is axiomatized at the Verus level and proven to be upheld by trusted specs and axioms
 /// (e.g., they are guaranteed by the allocate spec and upheld by various transformations).
@@ -256,7 +256,7 @@ impl<T: core::marker::PointeeSized> View for *const T {
 /// Constructs a pointer from its underlying model.
 pub uninterp spec fn ptr_mut_from_data<T: core::marker::PointeeSized>(data: PtrData<T>) -> *mut T;
 
-/// Constructs a tracked pointer from the underlying data. This is safe because the pointer itself does contain store any tracked data.
+/// Constructs a tracked pointer from the underlying data. This is safe because the pointer itself does not store any tracked data.
 pub axiom fn tracked_ptr_mut_from_data<T: ?Sized>(data: PtrData<T>) -> (tracked out: *mut T)
     ensures
         out == ptr_mut_from_data::<T>(data),

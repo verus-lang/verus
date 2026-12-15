@@ -2,9 +2,9 @@
 
 use super::super::layout::*;
 use super::super::prelude::*;
+use super::super::shadow_data::*;
 use super::abstract_bytes::*;
 use super::points_to_model::*;
-use super::points_to_ops::*;
 use super::points_to_structs::*;
 use super::ptr_model::*;
 
@@ -17,6 +17,8 @@ verus! {
 ///
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*mut T>>::eq ](
     x: &*mut T,
@@ -30,6 +32,8 @@ pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*m
 ///
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*const T as PartialEq<*const T>>::eq ](
     x: &*const T,
@@ -38,6 +42,23 @@ pub assume_specification<T: core::marker::PointeeSized>[ <*const T as PartialEq<
     ensures
         res <==> (x@.addr == y@.addr) && (x@.metadata == y@.metadata),
 ;
+
+/// Two pointers are equal up to their tags:
+/// they have the same address, metadata, realness, and provenance apart from the tag.
+pub open spec fn ptr_mut_eq_up_to_tag<T: ?Sized>(p: *mut T, q: *mut T) -> bool {
+    &&& p@.addr == q@.addr
+    &&& provenance_eq_up_to_tag(p@.provenance, q@.provenance)
+    &&& p@.metadata == q@.metadata
+    &&& p@.is_real == q@.is_real
+}
+
+/// Two `*const` pointers are equal up to their tags.
+/// Since `*mut T` and `*const T` are [semantically the same](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/index.html#pointer-model),
+/// we can define this operation in terms of the operation on `*mut T`.
+#[verifier::inline]
+pub open spec fn ptr_eq_up_to_tag<T: ?Sized>(p: *const T, q: *const T) -> bool {
+    ptr_mut_eq_up_to_tag(p as *mut T, q as *mut T)
+}
 
 //////////////////////////////////////
 // Specifications for null pointers
@@ -333,8 +354,11 @@ pub const unsafe fn ptr_write_untyped<T>(
 }
 
 ////////////////////////////////////////////////
-// Pointer reference and dereference operations
+// Converting between references and pointers
 ////////////////////////////////////////////////
+/// Extracts the pointer from the shadow data of a shared reference.
+pub uninterp spec fn shared_ref_ptr<T: core::marker::PointeeSized>(s: ShadowData<&T>) -> *const T;
+
 /// Equivalent to `&*ptr`, given a tracked shared reference `r` with the pointer `ptr`.
 #[inline(always)]
 #[verifier::shadow_data]
@@ -351,9 +375,102 @@ pub const fn ptr_shr_ref<'a, T: ?Sized>(ptr: *const T, Tracked(r): Tracked<&'a T
     unsafe { &*ptr }
 }
 
-/// A shared reference at a real pointer gives the parts of a shared permission for its memory,
-/// at its pointer.
-/// (A tracked reference may be to a made-up value that is too large for memory.)
+/// Combine a pointer and a tracked `&mut T` to get an executable `&mut T`. Equivalent to `&mut *ptr`.
+#[inline(always)]
+#[verifier::external_body]
+pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mut T>) -> (v: &mut T)
+    requires
+        mut_ref_ptr(perm) == ptr,
+    ensures
+        &*v == &*old(perm),
+        &*final(v) == &*final(perm),
+        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(v)),
+    opens_invariants none
+    no_unwind
+{
+    unsafe { &mut *ptr }
+}
+
+/// Convert a shared reference into a raw pointer and
+/// an accompanying tracked shared reference at that pointer.
+/// Equivalent to `r as *const T`, returning an additional shared reference permission.
+// The specs are identical to rustlib's `cast_ref_to_ptr` (`core/src/ptr/mod.rs`),
+// which rustlib verifies and uses in place of this function.
+#[cfg(not(verus_verify_core))]
+#[verifier::shadow_data]
+#[verifier::external_body]
+pub const fn cast_ref_to_ptr<'a, T: ?Sized>(r: &'a T) -> (res: (*const T, Tracked<&'a T>))
+    ensures
+        res.0 == shared_ref_ptr(shadow_data(r)),
+        res.0@.is_real,
+        shared_ref_ptr(untracked_shadow(pair_shadow_1(shadow_data(res)))) == res.0,
+        res.1@ == r,
+{
+    (r as *const T, Tracked::assume_new())
+}
+
+/// Convert a mutable reference into a raw pointer and
+/// an accompanying tracked mutable reference at that pointer.
+/// Equivalent to `r as *mut T`, returning an additional mut reference permission.
+///
+/// Conceptually, turning a mut ref into a ptr is just splitting it into exec and tracked components.
+/// Ideally, we wouldn't need a dedicated function for doing both of these things; we would just
+/// model the exec operation turning a mut ref into a pointer, and then getting the tracked mut ref
+/// by mode coercion.
+///
+/// However, the actual operation still requires a (nondeterministic) retag, so we need one function
+/// that produces both the raw pointer and the permission and ties the fresh pointer values together.
+#[verifier::external_body]
+pub const fn cast_mut_ref_to_ptr<T: ?Sized>(mut_ref: &mut T) -> ((ptr, perm): (
+    *mut T,
+    Tracked<&mut T>,
+))
+    ensures
+        ptr@.is_real,
+        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(mut_ref)),
+        mut_ref_ptr(perm@) == ptr,
+        &**perm == &*old(mut_ref),
+        &*final(perm@) == &*final(mut_ref),
+{
+    (mut_ref as *mut T, Tracked::assume_new())
+}
+
+/// An executable shared reference is at a real pointer.
+///
+/// This takes an `exec` reference, not a tracked one:
+/// a tracked reference may be to a made-up value that is too large for memory.
+#[verifier::shadow_data]
+#[verifier::external_body]
+#[inline(always)]
+pub const fn ref_is_real<T: ?Sized>(r: &T)
+    ensures
+        shared_ref_ptr(shadow_data(r))@.is_real,
+    opens_invariants none
+    no_unwind
+{
+}
+
+/// An executable mutable reference is at a real pointer.
+///
+/// This takes a shared borrow of an `exec` mutable reference (not a tracked one),
+/// so that it is about the reference itself rather than a reborrow of it:
+/// an executable reborrow keeps only the address of the pointer.
+#[verifier::external_body]
+#[inline(always)]
+pub const fn mut_ref_is_real<T: ?Sized>(r: &&mut T)
+    ensures
+        mut_ref_ptr(*r)@.is_real,
+    opens_invariants none
+    no_unwind
+{
+}
+
+///////////////////////////////////////////////////////
+// Axioms on shared and mutable reference permissions
+///////////////////////////////////////////////////////
+/// A shared reference permission for a real pointer can be converted to the parts
+/// of a well-formed `&PointsTo<T>` permission:
+/// a `&PointsToUntyped` and a `&TypedValue<T>` with a valid value.
 #[verifier::shadow_data]
 pub axiom fn ref_to_parts<'a, T>(tracked r: &'a T) -> (tracked (pt_untyped, typed_value): (
     &'a PointsToUntyped,
@@ -367,9 +484,9 @@ pub axiom fn ref_to_parts<'a, T>(tracked r: &'a T) -> (tracked (pt_untyped, type
         typed_value.value_ref() == r,
 ;
 
-/// A shared slice reference at a real pointer gives the parts of a shared permission for its memory,
-/// at its pointer.
-/// (A tracked reference may be to a made-up value that is too large for memory.)
+/// A shared slice reference permission for a real pointer can be converted to the parts
+/// of a well-formed `&PointsTo<[T]>` permission:
+/// a `&PointsToUntyped` and a `&TypedValue<[T]>` with valid elements.
 #[verifier::shadow_data]
 pub axiom fn ref_to_parts_slice<'a, T>(tracked r: &'a [T]) -> (tracked (pt_untyped, typed_value): (
     &'a PointsToUntyped,
@@ -383,7 +500,9 @@ pub axiom fn ref_to_parts_slice<'a, T>(tracked r: &'a [T]) -> (tracked (pt_untyp
         typed_value.value_ref() == r,
 ;
 
-/// The valid value of a permission's parts, borrowed as a `&T` at `ptr`.
+/// The parts of a well-formed `&PointsTo<T>` permission at `ptr`
+/// (a `&PointsToUntyped` and a `&TypedValue<T>` with a valid value)
+/// can be converted to a shared reference permission for `ptr`.
 #[verifier::shadow_data]
 pub axiom fn ref_from_parts<'a, T>(
     ptr: *const T,
@@ -398,7 +517,9 @@ pub axiom fn ref_from_parts<'a, T>(
         shared_ref_ptr(shadow_data(r)) == ptr,
 ;
 
-/// The valid value of a slice permission's parts, borrowed as a `&[T]` at `ptr`.
+/// The parts of a well-formed `&PointsTo<[T]>` permission at `ptr`
+/// (a `&PointsToUntyped` and a `&TypedValue<[T]>` with valid elements)
+/// can be converted to a shared slice reference permission for `ptr`.
 #[verifier::shadow_data]
 pub axiom fn ref_from_parts_slice<'a, T>(
     ptr: *const [T],
@@ -411,6 +532,103 @@ pub axiom fn ref_from_parts_slice<'a, T>(
     ensures
         r == typed_value.value_ref(),
         shared_ref_ptr(shadow_data(r)) == ptr,
+;
+
+/// Borrows a `&'a mut T` permission as a `&'a T` permission at the same pointer.
+#[verifier::shadow_data]
+pub axiom fn mut_ref_as_shr_ref<'a, T: ?Sized>(tracked mut_ref: &'a &'a mut T) -> (tracked r: &'a T)
+    ensures
+        r == &*old(*mut_ref),
+        &*final(*mut_ref) == &*old(*mut_ref),
+        shared_ref_ptr(shadow_data(r)) == mut_ref_ptr(*mut_ref),
+;
+
+/// This takes a mutable borrow of the `T` at `ptr`
+/// from mutable borrows of the parts of a `PointsTo<T>` (`pt_untyped` and `typed_value`).
+///
+/// Writing through the reference updates both the value and the underlying bytes,
+/// so the final parts are well-formed with bytes that decode to the final value.
+// This is an axiom because the bytes live in separate ghost state from the `TypedValue<T>`,
+// so they can't be updated through a borrow of the value alone.
+pub axiom fn mut_ref_from_parts<'a, T>(
+    ptr: *mut T,
+    tracked pt_untyped: &'a mut PointsToUntyped,
+    tracked typed_value: &'a mut TypedValue<T>,
+) -> (tracked val: &'a mut T)
+    requires
+        pt_parts_wf(ptr@, *old(pt_untyped), *old(typed_value)),
+        old(typed_value).is_valid(),
+    ensures
+        &*val == old(typed_value).value_ref(),
+        mut_ref_ptr(val) == ptr,
+        final(pt_untyped).ptr() == old(pt_untyped).ptr(),
+        final(typed_value).is_valid(),
+        final(typed_value).value_ref() == &*final(val),
+        pt_parts_wf(ptr@, *final(pt_untyped), *final(typed_value)),
+;
+
+/// This takes a mutable borrow of the `[T]` at `ptr`
+/// from mutable borrows of the parts of a `PointsTo<[T]>` (`pt_untyped` and `typed_value`).
+///
+/// Writing through the reference updates both the elements and the underlying bytes,
+/// so the final parts are well-formed with bytes that decode to the final elements.
+// This is an axiom because the bytes live in separate ghost state from the `TypedValue<[T]>`,
+// so they can't be updated through a borrow of the value alone.
+// TODO: merge with `mut_ref_from_parts` into one generic axiom over `T: ?Sized`
+// (with a generic `pt_parts_wf` and the final wf under `additional_validity_constraints`, for `str`)
+// once Verus knows that a `&mut [T]`'s final length equals its current length
+// (see the `mut_ref_to_slice_len_comparison` test in `mut_refs_slices_arrays.rs`).
+pub axiom fn mut_ref_from_parts_slice<'a, T>(
+    ptr: *mut [T],
+    tracked pt_untyped: &'a mut PointsToUntyped,
+    tracked typed_value: &'a mut TypedValue<[T]>,
+) -> (tracked val: &'a mut [T])
+    requires
+        pt_parts_wf_slice(ptr@, *old(pt_untyped), *old(typed_value)),
+        old(typed_value).is_valid(),
+    ensures
+        &*val == old(typed_value).value_ref(),
+        mut_ref_ptr(val) == ptr,
+        final(pt_untyped).ptr() == old(pt_untyped).ptr(),
+        final(typed_value).is_valid(),
+        final(typed_value).value_ref() == &*final(val),
+        pt_parts_wf_slice(ptr@, *final(pt_untyped), *final(typed_value)),
+;
+
+/// Take a `&mut [T]` subrange of a `&mut [T]`.
+pub axiom fn tracked_mut_ref_slice_subrange<T>(
+    tracked mut_ref: &mut [T],
+    i: int,
+    j: int,
+) -> (tracked sub_mut_ref: &mut [T])
+    requires
+        0 <= i <= j <= mut_ref@.len(),
+    ensures
+        mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
+        mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
+        mut_ref_ptr(sub_mut_ref)@.metadata == j - i,
+        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        sub_mut_ref@.len() == final(sub_mut_ref)@.len() == j - i,
+        sub_mut_ref@ == (*old(mut_ref))@.subrange(i, j),
+        (*final(mut_ref))@ == (*old(mut_ref))@.subrange(0, i) + (*final(sub_mut_ref))@ + (*old(
+            mut_ref,
+        ))@.subrange(j, old(mut_ref)@.len() as int),
+;
+
+/// Index into a `&mut [T]`, returning a `&mut T`.
+pub axiom fn tracked_mut_ref_slice_idx<T>(
+    tracked mut_ref: &mut [T],
+    i: int,
+) -> (tracked sub_mut_ref: &mut T)
+    requires
+        0 <= i < mut_ref@.len(),
+    ensures
+        mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
+        mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
+        mut_ref_ptr(sub_mut_ref)@.metadata == (),
+        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        *sub_mut_ref == (*old(mut_ref))@[i],
+        (*final(mut_ref))@ == (*old(mut_ref))@.update(i, *final(sub_mut_ref)),
 ;
 
 //////////////////////////////////////////////////////
@@ -430,6 +648,7 @@ macro_rules! pointer_specs {
 
             #[verifier::when_used_as_spec(spec_addr)]
             #[cfg(verus_keep_ghost)]
+            #[cfg(not(verus_verify_core))]
             pub assume_specification<T: ::core::marker::PointeeSized>[<*$mu T>::addr](p: *$mu T) -> (addr: usize)
                 ensures addr == spec_addr(p)
                 opens_invariants none
@@ -521,325 +740,6 @@ pub fn with_exposed_provenance<T: Sized>(
     no_unwind
 {
     addr as *mut T
-}
-
-////////////////////////////////////////
-// Shared and mutable reference specs
-////////////////////////////////////////
-/// Extracts the pointer from the shadow data of a shared reference.
-pub uninterp spec fn shared_ref_ptr<T: core::marker::PointeeSized>(s: ShadowData<&T>) -> *const T;
-
-////////////////////////////////////////
-// Shadow data of compound values
-////////////////////////////////////////
-/// The shadow data of `Tracked(x)`, given the shadow data of `x`.
-pub uninterp spec fn tracked_shadow<T>(s: ShadowData<T>) -> ShadowData<Tracked<T>>;
-
-/// The shadow data of `t@`, given the shadow data of `t`.
-pub uninterp spec fn untracked_shadow<T>(s: ShadowData<Tracked<T>>) -> ShadowData<T>;
-
-/// The shadow data of `(a, b)`, given the shadow data of `a` and of `b`.
-pub uninterp spec fn pair_shadow<A, B>(a: ShadowData<A>, b: ShadowData<B>) -> ShadowData<(A, B)>;
-
-/// The shadow data of `p.0`, given the shadow data of `p`.
-pub uninterp spec fn pair_shadow_0<A, B>(s: ShadowData<(A, B)>) -> ShadowData<A>;
-
-/// The shadow data of `p.1`, given the shadow data of `p`.
-pub uninterp spec fn pair_shadow_1<A, B>(s: ShadowData<(A, B)>) -> ShadowData<B>;
-
-pub broadcast axiom fn axiom_untracked_shadow<T>(s: ShadowData<T>)
-    ensures
-        #[trigger] untracked_shadow(tracked_shadow(s)) == s,
-;
-
-pub broadcast axiom fn axiom_pair_shadow_0<A, B>(a: ShadowData<A>, b: ShadowData<B>)
-    ensures
-        #[trigger] pair_shadow_0(pair_shadow(a, b)) == a,
-;
-
-pub broadcast axiom fn axiom_pair_shadow_1<A, B>(a: ShadowData<A>, b: ShadowData<B>)
-    ensures
-        #[trigger] pair_shadow_1(pair_shadow(a, b)) == b,
-;
-
-pub broadcast group group_shadow_data_axioms {
-    axiom_untracked_shadow,
-    axiom_pair_shadow_0,
-    axiom_pair_shadow_1,
-}
-
-/// Wraps `x` in `Tracked`, keeping its shadow data.
-#[verifier::shadow_data]
-#[verifier::external_body]
-pub const fn tracked_with_shadow<T>(x: T) -> (t: Tracked<T>)
-    ensures
-        t@ == x,
-        shadow_data(t) == tracked_shadow(shadow_data(x)),
-{
-    core::mem::forget(x);
-    Tracked::assume_new()
-}
-
-/// Unwraps `t`, keeping its shadow data.
-#[verifier::shadow_data]
-#[verifier::external_body]
-pub proof fn untracked_with_shadow<T>(tracked t: Tracked<T>) -> (tracked x: T)
-    ensures
-        x == t@,
-        shadow_data(x) == untracked_shadow(shadow_data(t)),
-{
-    t.get()
-}
-
-/// Builds the pair `(a, b)`, keeping the shadow data of `a` and `b`.
-#[verifier::shadow_data]
-#[verifier::external_body]
-pub const fn pair_with_shadow<A, B>(a: A, b: B) -> (p: (A, B))
-    ensures
-        p == (a, b),
-        shadow_data(p) == pair_shadow(shadow_data(a), shadow_data(b)),
-{
-    (a, b)
-}
-
-/// Gets `p.0`, keeping its shadow data.
-#[verifier::shadow_data]
-#[verifier::external_body]
-pub fn pair_0_with_shadow<A, B: Copy>(p: (A, B)) -> (a: A)
-    ensures
-        a == p.0,
-        shadow_data(a) == pair_shadow_0(shadow_data(p)),
-{
-    p.0
-}
-
-/// Gets `p.1`, keeping its shadow data.
-#[verifier::shadow_data]
-#[verifier::external_body]
-pub fn pair_1_with_shadow<A: Copy, B>(p: (A, B)) -> (b: B)
-    ensures
-        b == p.1,
-        shadow_data(b) == pair_shadow_1(shadow_data(p)),
-{
-    p.1
-}
-
-////////////////////////////////////////
-// Mutable reference conversions
-///////////////////////////////////////
-/// Combine a pointer and a tracked `&mut T` to get an executable `&mut T`
-#[inline(always)]
-#[verifier::external_body]
-pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mut T>) -> (v: &mut T)
-    requires
-        mut_ref_ptr(perm) == ptr,
-    ensures
-        &*v == &*old(perm),
-        &*final(v) == &*final(perm),
-        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(v)),
-    opens_invariants none
-    no_unwind
-{
-    unsafe { &mut *ptr }
-}
-
-/// Borrows a `&'a mut T` as a `&'a T` at the same pointer.
-#[verifier::shadow_data]
-pub axiom fn mut_ref_as_shr_ref<'a, T: ?Sized>(tracked mut_ref: &'a &'a mut T) -> (tracked r: &'a T)
-    ensures
-        r == &*old(*mut_ref),
-        &*final(*mut_ref) == &*old(*mut_ref),
-        shared_ref_ptr(shadow_data(r)) == mut_ref_ptr(*mut_ref),
-;
-
-/// This takes a mutable borrow of the `T` at `ptr`
-/// from mutable borrows of the parts of a `PointsTo<T>` (`pt_untyped` and `typed_value`).
-///
-/// Writing through the reference updates both the value and the underlying bytes,
-/// so the final parts are well-formed with bytes that decode to the final value.
-// This is an axiom because the bytes live in separate ghost state from the `TypedValue<T>`,
-// so they can't be updated through a borrow of the value alone.
-pub axiom fn mut_ref_from_parts<'a, T>(
-    ptr: *mut T,
-    tracked pt_untyped: &'a mut PointsToUntyped,
-    tracked typed_value: &'a mut TypedValue<T>,
-) -> (tracked val: &'a mut T)
-    requires
-        pt_parts_wf(ptr@, *old(pt_untyped), *old(typed_value)),
-        old(typed_value).is_valid(),
-    ensures
-        &*val == old(typed_value).value_ref(),
-        mut_ref_ptr(val) == ptr,
-        final(pt_untyped).ptr() == old(pt_untyped).ptr(),
-        final(typed_value).is_valid(),
-        final(typed_value).value_ref() == &*final(val),
-        pt_parts_wf(ptr@, *final(pt_untyped), *final(typed_value)),
-;
-
-/// This takes a mutable borrow of the `[T]` at `ptr`
-/// from mutable borrows of the parts of a `PointsTo<[T]>` (`pt_untyped` and `typed_value`).
-///
-/// Writing through the reference updates both the elements and the underlying bytes,
-/// so the final parts are well-formed with bytes that decode to the final elements.
-// This is an axiom because the bytes live in separate ghost state from the `TypedValue<[T]>`,
-// so they can't be updated through a borrow of the value alone.
-// TODO: merge with `mut_ref_from_parts` into one generic axiom over `T: ?Sized`
-// (with a generic `pt_parts_wf` and the final wf under `additional_validity_constraints`, for `str`)
-// once Verus knows that a `&mut [T]`'s final length equals its current length.
-pub axiom fn mut_ref_from_parts_slice<'a, T>(
-    ptr: *mut [T],
-    tracked pt_untyped: &'a mut PointsToUntyped,
-    tracked typed_value: &'a mut TypedValue<[T]>,
-) -> (tracked val: &'a mut [T])
-    requires
-        pt_parts_wf_slice(ptr@, *old(pt_untyped), *old(typed_value)),
-        old(typed_value).is_valid(),
-    ensures
-        &*val == old(typed_value).value_ref(),
-        mut_ref_ptr(val) == ptr,
-        final(pt_untyped).ptr() == old(pt_untyped).ptr(),
-        final(typed_value).is_valid(),
-        final(typed_value).value_ref() == &*final(val),
-        pt_parts_wf_slice(ptr@, *final(pt_untyped), *final(typed_value)),
-;
-
-/// Take a `&mut [T]` subrange of a `&mut [T]`.
-pub axiom fn tracked_mut_ref_slice_subrange<T>(
-    tracked mut_ref: &mut [T],
-    i: int,
-    j: int,
-) -> (tracked sub_mut_ref: &mut [T])
-    requires
-        0 <= i <= j <= mut_ref@.len(),
-    ensures
-        mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
-        mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
-        mut_ref_ptr(sub_mut_ref)@.metadata == j - i,
-        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
-        sub_mut_ref@.len() == final(sub_mut_ref)@.len() == j - i,
-        sub_mut_ref@ == (*old(mut_ref))@.subrange(i, j),
-        (*final(mut_ref))@ == (*old(mut_ref))@.subrange(0, i) + (*final(sub_mut_ref))@ + (*old(
-            mut_ref,
-        ))@.subrange(j, old(mut_ref)@.len() as int),
-;
-
-/// Index into a `&mut [T]`, returning a `&mut T`.
-pub axiom fn tracked_mut_ref_slice_idx<T>(
-    tracked mut_ref: &mut [T],
-    i: int,
-) -> (tracked sub_mut_ref: &mut T)
-    requires
-        0 <= i < mut_ref@.len(),
-    ensures
-        mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
-        mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
-        mut_ref_ptr(sub_mut_ref)@.metadata == (),
-        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
-        *sub_mut_ref == (*old(mut_ref))@[i],
-        (*final(mut_ref))@ == (*old(mut_ref))@.update(i, *final(sub_mut_ref)),
-;
-
-/// Two pointers are equal up to their tags:
-/// they have the same address, metadata, realness, and provenance apart from the tag.
-pub open spec fn ptr_mut_eq_up_to_tag<T: ?Sized>(p: *mut T, q: *mut T) -> bool {
-    &&& p.addr() == q.addr()
-    &&& provenance_eq_up_to_tag(p@.provenance, q@.provenance)
-    &&& p@.metadata == q@.metadata
-    &&& p@.is_real == q@.is_real
-}
-
-/// An executable shared reference is at a real pointer.
-///
-/// This takes an `exec` reference, not a tracked one:
-/// a tracked reference may be to a made-up value that is too large for memory.
-#[verifier::shadow_data]
-#[verifier::external_body]
-#[inline(always)]
-pub const fn ref_is_real<T: ?Sized>(r: &T)
-    ensures
-        shared_ref_ptr(shadow_data(r))@.is_real,
-    opens_invariants none
-    no_unwind
-{
-}
-
-/// An executable mutable reference is at a real pointer.
-///
-/// This takes a shared borrow of an `exec` mutable reference (not a tracked one),
-/// so that it is about the reference itself rather than a reborrow of it:
-/// an executable reborrow keeps only the address of the pointer.
-#[verifier::external_body]
-#[inline(always)]
-pub const fn mut_ref_is_real<T: ?Sized>(r: &&mut T)
-    ensures
-        mut_ref_ptr(*r)@.is_real,
-    opens_invariants none
-    no_unwind
-{
-}
-
-/// Two `*const` pointers are equal up to their tags.
-/// Since `*mut T` and `*const T` are [semantically the same](https://verus-lang.github.io/verus/verusdoc/vstd/raw_ptr/index.html#pointer-model),
-/// we can define this operation in terms of the operation on `*mut T`.
-#[verifier::inline]
-pub open spec fn ptr_eq_up_to_tag<T: ?Sized>(p: *const T, q: *const T) -> bool {
-    ptr_mut_eq_up_to_tag(p as *mut T, q as *mut T)
-}
-
-/// Convert a mutable reference into a raw pointer and
-/// an accompanying tracked mutable reference at that pointer.
-///
-/// Conceptually, turning a mut ref into a ptr is just splitting it into exec and tracked components.
-/// Ideally, we wouldn't need a dedicated function for doing both of these things; we would just
-/// model the exec operation turning a mut ref into a pointer, and then getting the tracked mut ref
-/// by mode coercion.
-///
-/// However, the actual operation still requires a (nondeterministic) retag, so we need one function
-/// that produces both the raw pointer and the permission and ties the fresh pointer values together.
-#[verifier::external_body]
-pub const fn cast_mut_ref_to_ptr<T>(mut_ref: &mut T) -> ((ptr, perm): (*mut T, Tracked<&mut T>))
-    ensures
-        ptr@.is_real,
-        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(mut_ref)),
-        mut_ref_ptr(perm@) == ptr,
-        &**perm == &*old(mut_ref),
-        &*final(perm@) == &*final(mut_ref),
-{
-    (mut_ref as *mut T, Tracked::assume_new())
-}
-
-/// Convert a mutable reference to a slice into a raw pointer and
-/// an accompanying tracked mutable reference at that pointer.
-#[verifier::external_body]
-pub const fn cast_mut_ref_slice_to_ptr<T>(mut_ref: &mut [T]) -> ((ptr, perm): (
-    *mut [T],
-    Tracked<&mut [T]>,
-))
-    ensures
-        ptr@.is_real,
-        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(mut_ref)),
-        mut_ref_ptr(perm@) == ptr,
-        &**perm == &*old(mut_ref),
-        &*final(perm@) == &*final(mut_ref),
-{
-    (mut_ref as *mut [T], Tracked::assume_new())
-}
-
-/// Convert a mutable reference to a `str` into a raw pointer and
-/// an accompanying tracked mutable reference at that pointer.
-#[verifier::external_body]
-pub const fn cast_mut_ref_str_to_ptr(mut_ref: &mut str) -> ((ptr, perm): (
-    *mut str,
-    Tracked<&mut str>,
-))
-    ensures
-        ptr@.is_real,
-        ptr_mut_eq_up_to_tag(ptr, mut_ref_ptr(mut_ref)),
-        mut_ref_ptr(perm@) == ptr,
-        &**perm == &*old(mut_ref),
-        &*final(perm@) == &*final(mut_ref),
-{
-    (mut_ref as *mut str, Tracked::assume_new())
 }
 
 ////////////////////////////////////////

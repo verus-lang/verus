@@ -1,4 +1,4 @@
-//! The `PointsTo` versions of the trusted permission functions in `ptr_specs` and `shared_reference`,
+//! The `PointsTo` versions of the trusted permission functions in `ptr_specs`,
 //! verified from their versions over the permission's parts
 //! and the shared-reference functions (`ptr_shr_ref`, `ref_from_parts`,
 //! `ref_to_parts`, `mut_ref_as_shr_ref`).
