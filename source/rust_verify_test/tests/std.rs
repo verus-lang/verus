@@ -3883,7 +3883,6 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }
 
-
 // `Ghost` and `Tracked` implement `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` (and `Ghost`
 // `Debug`, `Default`) as an absent field would: std's derives then compile for a struct with a
 // ghost field (before: "`Ghost<int>` doesn't implement `Debug`").
