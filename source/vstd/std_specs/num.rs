@@ -149,6 +149,35 @@ macro_rules! num_specs {
                 opens_invariants none
                 no_unwind;
 
+            // `unchecked_add`, `unchecked_sub` and `unchecked_mul` are undefined behaviour when the
+            // exact result is outside the type's range
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_add](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    x + y <= <$uN>::MAX,
+                ensures
+                    res == x + y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_sub](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    y <= x,
+                ensures
+                    res == x - y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_mul](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    x * y <= <$uN>::MAX,
+                ensures
+                    res == x * y,
+                opens_invariants none
+                no_unwind;
+
             #[verifier::allow_in_spec]
             #[cfg(not(verus_verify_core))]
             pub assume_specification[<$uN>::checked_add](x: $uN, y: $uN) -> Option<$uN>
@@ -424,6 +453,35 @@ macro_rules! num_specs {
             #[cfg(not(verus_verify_core))]
             pub assume_specification[<$iN>::rotate_right](x: $iN, n: u32) -> $iN
                 returns $mod_i::rotate_right(x, n)
+                opens_invariants none
+                no_unwind;
+
+            // `unchecked_add`, `unchecked_sub` and `unchecked_mul` are undefined behaviour when the
+            // exact result is outside the type's range
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_add](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x + y <= <$iN>::MAX,
+                ensures
+                    res == x + y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_sub](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x - y <= <$iN>::MAX,
+                ensures
+                    res == x - y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_mul](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x * y <= <$iN>::MAX,
+                ensures
+                    res == x * y,
                 opens_invariants none
                 no_unwind;
 
