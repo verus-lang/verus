@@ -399,7 +399,7 @@ pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mu
 #[cfg(not(verus_verify_core))]
 #[verifier::shadow_data]
 #[verifier::external_body]
-pub const fn cast_ref_to_ptr<'a, T: core::marker::PointeeSized>(r: &'a T) -> (res: (
+pub const fn cast_ref_to_ptr<'a, T: ?Sized>(r: &'a T) -> (res: (
     *const T,
     Tracked<&'a T>,
 ))
