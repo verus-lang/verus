@@ -337,33 +337,31 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
         // verus! cannot see the output of macro calls in item position,
         // so any item they produce lacks the verus_macro attribute.
         // Error rather than silently ignore such items.
-        if state_for_this_item == VerifState::Default {
-            if let GeneralItem::Item(item) = general_item {
-                // Items that contain no code (and that verus! itself leaves unmarked),
-                // or that are containers whose contents are visited separately
-                let harmless = matches!(
-                    item.kind,
-                    ItemKind::Macro(..)
-                        | ItemKind::Use(..)
-                        | ItemKind::ExternCrate(..)
-                        | ItemKind::TyAlias(..)
-                        | ItemKind::Mod(..)
-                        | ItemKind::ForeignMod { .. }
-                );
-                if !harmless {
-                    if let Some(call_site) = self.in_item_macro_call {
-                        self.errors.push(
-                            crate::util::err_span_bare(
-                                span,
-                                "this item is produced by a macro call inside `verus!`, but Verus would not verify it",
-                            )
-                            .secondary_label(&crate::spans::err_air_span(call_site), "macro call here")
-                            .help("move the macro call outside of `verus!` to make it explicitly unverified, wrap the macro's output in `verus! { ... }`, or place the call inside a module declared in `verus!`"),
-                        );
-                        return;
-                    }
-                }
-            }
+        if state_for_this_item == VerifState::Default
+            && let GeneralItem::Item(item) = general_item
+            // Items that contain no code (and that verus! itself leaves unmarked),
+            // or that are containers whose contents are visited separately
+            && !matches!(
+                item.kind,
+                ItemKind::Macro(..)
+                    | ItemKind::Use(..)
+                    | ItemKind::ExternCrate(..)
+                    | ItemKind::TyAlias(..)
+                    | ItemKind::Mod(..)
+                    | ItemKind::ForeignMod { .. }
+            )
+            && let Some(call_site) = self.in_item_macro_call
+        {
+            self.errors.push(
+                crate::util::err_span_bare(
+                    span,
+                    "this item is produced by a macro call inside `verus!`, but Verus would not verify it",
+                )
+                .secondary_label(&crate::spans::err_air_span(call_site), "macro call here")
+                .help("to leave it unverified, move the macro call outside of `verus!`")
+                .help("to make it verified, wrap the macro's output in `verus! { ... }`, or place the call inside a module declared in `verus!`"),
+            );
+            return;
         }
 
         if matches!(general_item, GeneralItem::ImplItem(_)) && self.in_impl.is_none() {
