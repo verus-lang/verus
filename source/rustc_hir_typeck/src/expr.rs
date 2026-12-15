@@ -28,7 +28,9 @@ use rustc_infer::traits::query::NoSolution;
 use rustc_middle::ty::adjustment::{Adjust, Adjustment, AllowTwoPhase};
 use rustc_middle::ty::consts::ConstExt;
 use rustc_middle::ty::error::{ExpectedFound, TypeError};
-use rustc_middle::ty::{self, AdtKind, ConstKind, GenericArgsRef, Ty, TypeVisitableExt, Unnormalized};
+use rustc_middle::ty::{
+    self, AdtKind, ConstKind, GenericArgsRef, Ty, TypeVisitableExt, Unnormalized,
+};
 use rustc_session::diagnostics::feature_err;
 use rustc_span::edit_distance::find_best_match_for_name;
 use rustc_span::hygiene::DesugaringKind;
@@ -222,6 +224,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         expected: Expectation<'tcx>,
         call_expr_and_args: Option<(&'tcx hir::Expr<'tcx>, &'tcx [hir::Expr<'tcx>])>,
     ) -> Ty<'tcx> {
+        // verus: ghost code is type-checked later (see verus.rs).
+        // (The expression's type is recorded when it is type-checked.)
+        if let Some(ty) = self.verus_try_defer_ghost_expr(expr) {
+            return ty;
+        }
+
         if self.tcx().sess.verbose_internals() {
             // make this code only run with -Zverbose-internals because it is probably slow
             if let Ok(lint_str) = self.tcx.sess.source_map().span_to_snippet(expr.span) {
@@ -551,6 +559,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     ) -> Ty<'tcx> {
         let tcx = self.tcx;
 
+        // verus: ghost variables can't be used in non-ghost code (see verus.rs)
+        if let Some(guar) = self.verus_check_ghost_var_use(qpath, expr) {
+            return Ty::new_error(tcx, guar);
+        }
+
         if let Some((_, [arg])) = call_expr_and_args
             && let QPath::Resolved(_, path) = qpath
             && let Res::Def(_, def_id) = path.res
@@ -712,6 +725,18 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         expr: &'tcx hir::Expr<'tcx>,
     ) -> Ty<'tcx> {
         let tcx = self.tcx;
+        // verus: when type-checking delayed ghost code, the enclosing non-ghost loops
+        // have already been type-checked. Verus's mode checking rejects
+        // a `break` from ghost code to non-ghost code, so we just skip it here.
+        if self.verus_checking_ghost()
+            && let Ok(target_id) = destination.target_id
+            && self.enclosing_breakables.borrow_mut().opt_find_breakable(target_id).is_none()
+        {
+            if let Some(e) = expr_opt {
+                self.check_expr(e);
+            }
+            return tcx.types.never;
+        }
         if let Ok(target_id) = destination.target_id {
             let (e_ty, cause);
             if let Some(e) = expr_opt {

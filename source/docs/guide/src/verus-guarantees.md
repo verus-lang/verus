@@ -45,20 +45,24 @@ The guarantees Verus does provide are contingent on the following:
 1. The invocation of Verus is trusted.  Verus supports flags like
    `--verify-function` and `--no-verify` that disable some or all verification
    checks during development.  Verification results should only be trusted when
-   flags like these are not included in the invocation of Verus.  The
-   `--no-cheating` flag will report an error if these specific flags are provided,
+   flags like these are not included in the invocation of Verus.  Verus's
+   [no-cheating mode](tcb.md#no-cheating-mode) will report an error if these specific flags are provided,
    but even then, the invocation of Verus is still a trusted action.
 2. Verus supports various ways to introduce [assumptions](tcb.md),
    since assumptions are often necessary in realistic verification projects.
    If these assumptions are wrong or violated, then that undermines the verification guarantees.
-   To control for this, please see the `--no-cheating` command-line flag.
-3. As discussed later in this chapter, verified code that expects to be called
+   To control for this, please see the discussion of Verus's [no-cheating mode](tcb.md#no-cheating-mode).
+3. Verus's standard library, `vstd`, provides assumed specifications for various aspects of the Rust
+   standard library.  At present, these specifications are intended for the version of Rust
+   [pinned by the Verus toolchain](https://github.com/verus-lang/verus/blob/main/rust-toolchain.toml),
+   so they may not be accurate for other versions of the Rust standard library.
+4. As discussed later in this chapter, verified code that expects to be called
    from unverified code needs to [take additional precautions](call-from-unverified-code.md).
    Verus provides the (experimental) `-V check-api-safety` flag to help with this.
-4. Rust proc-macros can make arbitrary changes to Rust source code before Verus sees the code,
+5. Rust proc-macros can make arbitrary changes to Rust source code before Verus sees the code,
    or they can change what code Verus sees during verification compared to what a normal Rust compile
    sees.  Verus does not prevent such shenanigans.
-5. Verus does not typically support unstable Rust features.  It attempts to reject uses of such
+6. Verus does not typically support unstable Rust features.  It attempts to reject uses of such
    features, but we cannot guarantee that we will catch them all.
-6. The correctness of Verus, the solvers it depends on, and on Rust itself (including `rustc`,
+7. The correctness of Verus, the solvers it depends on, and on Rust itself (including `rustc`,
    `cargo`, etc.).

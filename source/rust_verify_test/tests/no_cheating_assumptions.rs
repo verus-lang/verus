@@ -354,6 +354,105 @@ fn external_body_obeys_item_trust() {
     );
 }
 
+fn assume_compatibility_files(method_attr: &str) -> Vec<(String, String)> {
+    vec![entry(
+        "#![verus::trusted]",
+        &format!(
+            "verus! {{\n\
+             #[verifier::external]\n\
+             pub trait Tr {{ fn good(&self); fn bad(&self); }}\n\
+             #[verifier::external_trait_specification]\n\
+             pub trait ExTr {{ type ExternalTraitSpecificationFor: Tr; fn good(&self); }}\n\
+             struct X {{}}\n\
+             impl Tr for X {{\n\
+                 fn good(&self) {{}}\n\
+                 {method_attr}\n\
+                 #[verifier::assume_compatibility_with_trait_spec]\n\
+                 fn bad(&self) {{}}\n\
+             }}\n\
+             }}"
+        ),
+    )]
+}
+
+#[test]
+fn assume_compatibility_with_trait_spec_obeys_item_trust() {
+    expect_ok(
+        "assume_compatibility_with_trait_spec_obeys_item_trust_allowed",
+        assume_compatibility_files(""),
+    );
+
+    let err = verify_files(
+        "assume_compatibility_with_trait_spec_obeys_item_trust_rejected",
+        assume_compatibility_files("#[verus::untrusted]"),
+        "test.rs".to_string(),
+        NO_CHEATING,
+    )
+    .expect_err("expected an error");
+    assert_vir_error_msg(
+        err,
+        "`#[verifier::assume_compatibility_with_trait_spec]` not allowed with `--no-cheating`",
+    );
+
+    let err = verify_files(
+        "assume_compatibility_with_trait_spec_obeys_item_trust_trusted_spec_rejected",
+        assume_compatibility_files("#[verus::trusted(spec)]"),
+        "test.rs".to_string(),
+        NO_CHEATING,
+    )
+    .expect_err("expected an error");
+    assert_vir_error_msg(
+        err,
+        "`#[verifier::assume_compatibility_with_trait_spec]` not allowed with `--no-cheating`",
+    );
+}
+
+fn assume_unsupported_attributes_files(fn_attr: &str) -> Vec<(String, String)> {
+    vec![entry(
+        "",
+        &format!(
+            "verus! {{\n\
+             {fn_attr}\n\
+             #[verifier::assume_unsupported_attributes]\n\
+             #[no_mangle]\n\
+             pub extern \"C\" fn malloc(size: usize) -> usize {{ 4096 }}\n\
+             }}"
+        ),
+    )]
+}
+
+#[test]
+fn assume_unsupported_attributes_obeys_item_trust() {
+    expect_ok(
+        "assume_unsupported_attributes_obeys_item_trust_allowed",
+        assume_unsupported_attributes_files("#[verus::trusted]"),
+    );
+
+    let err = verify_files(
+        "assume_unsupported_attributes_obeys_item_trust_rejected",
+        assume_unsupported_attributes_files(""),
+        "test.rs".to_string(),
+        NO_CHEATING,
+    )
+    .expect_err("expected an error");
+    assert_vir_error_msg(
+        err,
+        "`#[verifier::assume_unsupported_attributes]` cannot be used with --no-cheating",
+    );
+
+    let err = verify_files(
+        "assume_unsupported_attributes_obeys_item_trust_trusted_spec_rejected",
+        assume_unsupported_attributes_files("#[verus::trusted(spec)]"),
+        "test.rs".to_string(),
+        NO_CHEATING,
+    )
+    .expect_err("expected an error");
+    assert_vir_error_msg(
+        err,
+        "`#[verifier::assume_unsupported_attributes]` cannot be used with --no-cheating",
+    );
+}
+
 #[test]
 fn trust_attributes_are_inert_without_flag() {
     let files = vec![entry(

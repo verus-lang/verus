@@ -260,7 +260,7 @@ pub fn thread_routine(
 // threads, the result is 2.
 pub fn count_to_two() -> (result: Result<u32, ()>)
     ensures
-        result is Ok ==> result.unwrap() == 2,
+        result matches Ok(r) ==> r == 2,
 {
     // Create two one-shots, one for each thread we're going to
     // fork. Calling `create_oneshot` provides two permissions to

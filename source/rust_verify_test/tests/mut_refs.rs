@@ -150,7 +150,7 @@ test_verify_one_file_with_options! {
             let mut x = 0;
             let x_ref = &mut x;
 
-            let y = Ghost(after_borrow(x));
+            let y: Ghost<i32> = Ghost(after_borrow(x));
 
             *x_ref = 20;
         }
