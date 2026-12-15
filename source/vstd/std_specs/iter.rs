@@ -1131,6 +1131,7 @@ pub broadcast axiom fn rev_postcondition<I: DoubleEndedIteratorSpec>(i: I, r: Re
     ensures
         IteratorSpec::remaining(&r) == IteratorSpec::remaining(&i).reverse(),
         IteratorSpec::produces(&r) == i.produces().reverse(),
+        rev_iter(r) == i,
         IteratorSpec::decrease(&r) is Some == i.decrease() is Some,
 ;
 
