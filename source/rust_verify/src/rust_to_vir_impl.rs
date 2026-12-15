@@ -881,6 +881,60 @@ pub(crate) fn translate_impl_item<'tcx>(
     Ok(())
 }
 
+/// With `--no-cheating`: the impls of traits known to Verus that rustc has but that none of
+/// `krates` has, because the filters for external impls below dropped them, or because they
+/// are in a crate that Verus did not process. Impls in core, alloc and std (trusted, as vstd's
+/// specifications of them are), negative impls, and impls that `--no-cheating` may rely on
+/// (trusted, or the output of a standard library derive) are left out.
+pub(crate) fn trait_impls_unknown_to_vir<'tcx>(
+    ctxt: &Context<'tcx>,
+    krates: &[&Krate],
+) -> Result<Vec<vir::traits::UnknownTraitImpl>, VirErr> {
+    let tcx = ctxt.tcx;
+    let traits: HashSet<&Path> =
+        krates.iter().flat_map(|k| k.traits.iter()).map(|t| &t.x.name).collect();
+    let impls: HashSet<&Path> =
+        krates.iter().flat_map(|k| k.trait_impls.iter()).map(|ti| &ti.x.impl_path).collect();
+    let mut unknown = Vec::new();
+    for trait_id in tcx.all_traits_including_private() {
+        let Some(trait_path) = def_id_to_vir_path_option(tcx, &ctxt.verus_items, trait_id) else {
+            continue;
+        };
+        if !traits.contains(&trait_path) {
+            continue;
+        }
+        for impl_def_id in tcx.all_impls(trait_id) {
+            if matches!(
+                tcx.crate_name(impl_def_id.krate).as_str(),
+                "core" | "alloc" | "std" | "vstd" | "verus_builtin"
+            ) || tcx.impl_polarity(impl_def_id) != rustc_middle::ty::ImplPolarity::Positive
+            {
+                continue;
+            }
+            let Some(impl_path) = def_id_to_vir_path_option(tcx, &ctxt.verus_items, impl_def_id)
+            else {
+                continue;
+            };
+            if impls.contains(&impl_path) {
+                continue;
+            }
+            let span = tcx.def_span(impl_def_id);
+            if crate::no_cheating::effective_trust(tcx, impl_def_id)?.permits_assumptions()
+                || crate::external::derive_macro_crate(tcx, span)
+                    .is_some_and(|k| matches!(k.as_str(), "core" | "alloc" | "std"))
+            {
+                continue;
+            }
+            unknown.push(vir::traits::UnknownTraitImpl {
+                impl_path,
+                trait_path: trait_path.clone(),
+                span: ctxt.spans.to_air_span(span),
+            });
+        }
+    }
+    Ok(unknown)
+}
+
 pub(crate) fn collect_external_trait_impls<'tcx>(
     ctxt: &Context<'tcx>,
     imported: &Vec<Krate>,

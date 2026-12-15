@@ -2125,33 +2125,74 @@ fn trait_method_spec_is_assumed(f: &Function) -> bool {
     unwind || mask
 }
 
+/// An impl of a trait known to Verus that rustc has but that no crate's VIR has: the filters
+/// for external impls dropped it (where clauses or associated types that Verus does not
+/// support), or it is in a crate that Verus did not process
+pub struct UnknownTraitImpl {
+    pub impl_path: Path,
+    pub trait_path: Path,
+    pub span: Span,
+}
+
 /// With `--no-cheating`: Verus takes an impl that it does not verify (written outside
 /// `verus!`, or `#[verifier::external]`) to meet its trait's specification. A generic
 /// function `f<T: Tr>` is verified under `Tr`'s `ensures`, so a call `f::<X>()` (or a coercion
 /// of an `X` to `dyn Tr`) assumes them of `X`'s impl; for a proof method, no call is even needed,
 /// since a broadcast lemma over `T: Tr` is instantiated for `X` by the solver. These are
 /// assumptions, so `--no-cheating` rejects
-/// - calls and `dyn` coercions in this crate's untrusted functions that use such an impl of a
-///   trait with an exec or proof method whose specification is assumed (and that the impl does
-///   not inherit from the trait's verified default), and
+/// - uses of such an impl of a trait with an exec or proof method whose specification is assumed
+///   (and that the impl does not inherit from the trait's verified default): calls and `dyn`
+///   coercions in this crate's untrusted functions, and the opaque return types of the untrusted
+///   functions that this crate has, also through the impls that satisfy the bounds of a used
+///   impl's associated types and trait arguments, and
 /// - such impls of traits with proof methods whose specification is assumed.
-/// Not rejected: impls the user trusts (`#[verus::trusted]`), the output of the standard
+/// Impls that rustc has but the VIR does not (`unknown_impls`) count as such impls for their
+/// uses. Not rejected: impls the user trusts (`#[verus::trusted]`), the output of the standard
 /// library's derive macros, and impls in core, alloc, std and vstd, which are trusted as vstd's
 /// specifications of them are.
 pub fn check_no_cheating_unverified_impls(
     krate: &Krate,
+    imported: &[Krate],
+    unknown_impls: &[UnknownTraitImpl],
     current_crate: &CrateId,
 ) -> Result<(), VirErr> {
-    let funs: HashMap<&Fun, &Function> = krate.functions.iter().map(|f| (&f.x.name, f)).collect();
-    let traits: HashMap<&Path, &Trait> = krate.traits.iter().map(|t| (&t.x.name, t)).collect();
+    // `krate` is pruned, so it may lack the traits and trait methods of imported crates
+    let funs: HashMap<&Fun, &Function> = imported
+        .iter()
+        .flat_map(|k| k.functions.iter())
+        .chain(krate.functions.iter())
+        .map(|f| (&f.x.name, f))
+        .collect();
+    let traits: HashMap<&Path, &Trait> = imported
+        .iter()
+        .flat_map(|k| k.traits.iter())
+        .chain(krate.traits.iter())
+        .map(|t| (&t.x.name, t))
+        .collect();
     // (`verus_builtin` is Verus's own, as vstd: its impls for `Ghost` and `Tracked` hold no data
     // at run time)
     let trusted_crate = |k: &CrateId| match k {
         CrateId::Internal | CrateId::Core | CrateId::Alloc | CrateId::Vstd => true,
         CrateId::Id(name, _) => matches!(name.as_str(), "std" | "verus_builtin"),
     };
-    // impl path -> (impl, method whose specification is assumed)
-    let mut unverified: HashMap<&Path, (&TraitImpl, &Fun)> = HashMap::new();
+    // The trait's methods whose specification a caller assumes, except those in `inherited`.
+    // A method that cannot be found counts as assumed.
+    let assumed_methods = |tr: &Trait, inherited: &[Fun]| -> Vec<(Fun, Option<Mode>)> {
+        let mut assumed = Vec::new();
+        for m in tr.x.methods.iter() {
+            if inherited.contains(m) {
+                continue;
+            }
+            match funs.get(m) {
+                Some(f) if !trait_method_spec_is_assumed(f) => {}
+                Some(f) => assumed.push((m.clone(), Some(f.x.mode))),
+                None => assumed.push((m.clone(), None)),
+            }
+        }
+        assumed
+    };
+    // impl path -> (span of the impl, trait path, method whose specification is assumed)
+    let mut unverified: HashMap<Path, (Span, Path, Fun)> = HashMap::new();
     for ti in krate.trait_impls.iter() {
         if !ti.x.is_external
             || ti.x.no_cheating_trusted
@@ -2161,68 +2202,118 @@ pub fn check_no_cheating_unverified_impls(
             continue;
         }
         let Some(tr) = traits.get(&ti.x.trait_path) else { continue };
-        let mut exec_method: Option<&Fun> = None;
-        for m in tr.x.methods.iter() {
-            if ti.x.inherited_default_methods.contains(m) {
-                continue;
-            }
-            let Some(f) = funs.get(m) else { continue };
-            if !trait_method_spec_is_assumed(f) {
-                continue;
-            }
-            if f.x.mode == Mode::Proof {
+        let assumed = assumed_methods(tr, &ti.x.inherited_default_methods);
+        for (m, mode) in assumed.iter() {
+            if *mode != Some(Mode::Exec) {
                 let in_crate = if &ti.x.impl_path.krate == current_crate {
                     "".to_string()
                 } else {
                     format!(" (in a dependency, `{}`)", path_as_friendly_rust_name(&ti.x.impl_path))
                 };
+                let kind = if *mode == Some(Mode::Proof) { "proof function" } else { "method" };
                 return Err(error(
                     &ti.span,
                     format!(
-                        "this impl of `{}` is not verified, but Verus assumes that its proof function `{}` meets the trait's specification{}: not allowed with `--no-cheating`",
+                        "this impl of `{}` is not verified, but Verus assumes that its {} `{}` meets the trait's specification{}: not allowed with `--no-cheating`",
                         path_as_friendly_rust_name(&ti.x.trait_path),
+                        kind,
                         crate::ast_util::fun_as_friendly_rust_name(m),
                         in_crate,
                     ),
                 )
                 .help("write the impl inside `verus!`, or mark it `#[verus::trusted]`"));
             }
-            exec_method.get_or_insert(m);
         }
-        if let Some(m) = exec_method {
-            unverified.insert(&ti.x.impl_path, (ti, m));
+        if let Some((m, _)) = assumed.first() {
+            unverified.insert(
+                ti.x.impl_path.clone(),
+                (ti.span.clone(), ti.x.trait_path.clone(), m.clone()),
+            );
+        }
+    }
+    for u in unknown_impls.iter() {
+        if trusted_crate(&u.impl_path.krate) {
+            continue;
+        }
+        let Some(tr) = traits.get(&u.trait_path) else { continue };
+        // which default methods the impl inherits is not known here
+        if let Some((m, _)) = assumed_methods(tr, &[]).first() {
+            unverified
+                .entry(u.impl_path.clone())
+                .or_insert_with(|| (u.span.clone(), u.trait_path.clone(), m.clone()));
         }
     }
     if unverified.is_empty() {
         return Ok(());
     }
+    // A used impl also uses the impls that satisfy the bounds of its associated types
+    // (`impl Tr for X { type O = O; }` with `trait Tr { type O: Oracle; }` uses `O`'s `Oracle`
+    // impl) and of its trait's type arguments.
+    let mut impl_deps: HashMap<&Path, Vec<&ImplPath>> = HashMap::new();
+    for k in imported.iter().chain(std::iter::once(krate)) {
+        for ati in k.assoc_type_impls.iter() {
+            impl_deps.entry(&ati.x.impl_path).or_default().extend(ati.x.impl_paths.iter());
+        }
+        for ti in k.trait_impls.iter() {
+            impl_deps.entry(&ti.x.impl_path).or_default().extend(ti.x.trait_typ_arg_impls.x.iter());
+        }
+    }
+    let check_uses = |span: &Span, impl_paths: &ImplPaths| -> Result<(), VirErr> {
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let mut todo: Vec<&ImplPath> = impl_paths.iter().collect();
+        while let Some(impl_path) = todo.pop() {
+            let ImplPath::TraitImplPath(p) = impl_path else { continue };
+            if !seen.insert(p) {
+                continue;
+            }
+            if let Some((impl_span, trait_path, m)) = unverified.get(p) {
+                return Err(error(
+                    span,
+                    format!(
+                        "this uses an impl of `{}` that Verus does not verify, and assumes that its `{}` meets the trait's specification: not allowed with `--no-cheating`",
+                        path_as_friendly_rust_name(trait_path),
+                        crate::ast_util::fun_as_friendly_rust_name(m),
+                    ),
+                )
+                .secondary_label(impl_span, "unverified impl")
+                .help("write the impl inside `verus!`, or mark it `#[verus::trusted]`"));
+            }
+            if let Some(deps) = impl_deps.get(p) {
+                todo.extend(deps.iter().copied());
+            }
+        }
+        Ok(())
+    };
     for function in krate.functions.iter() {
-        if &function.x.name.path.krate != current_crate
-            || function.x.attrs.no_cheating_trusted
+        if function.x.attrs.no_cheating_trusted
             || crate::def::trait_inherit_default_method_name(&function.x.name).is_some()
         {
             continue;
         }
+        // A caller sees an opaque return type only through its bounds, which the impls of
+        // the hidden type satisfy; this holds for the functions of dependencies too, which
+        // `krate` has if this crate uses them.
+        for eq in function.x.return_opaque_type_eqs.iter() {
+            check_uses(&function.span, &eq.impl_paths)?;
+        }
+        if &function.x.name.path.krate != current_crate {
+            continue;
+        }
         crate::ast_visitor::function_visitor_check(function, &mut |expr| -> Result<(), VirErr> {
-            let impl_paths = match &expr.x {
-                ExprX::Call { target: CallTarget::Fun(_, _, _, impl_paths, _), .. } => impl_paths,
-                ExprX::UnaryOpr(crate::ast::UnaryOpr::ToDyn(_, impl_paths), _) => impl_paths,
-                _ => return Ok(()),
-            };
-            for impl_path in impl_paths.iter() {
-                let ImplPath::TraitImplPath(p) = impl_path else { continue };
-                if let Some((ti, m)) = unverified.get(p) {
-                    return Err(error(
-                        &expr.span,
-                        format!(
-                            "this uses an impl of `{}` that Verus does not verify, and assumes that its `{}` meets the trait's specification: not allowed with `--no-cheating`",
-                            path_as_friendly_rust_name(&ti.x.trait_path),
-                            crate::ast_util::fun_as_friendly_rust_name(m),
-                        ),
-                    )
-                    .secondary_label(&ti.span, "unverified impl")
-                    .help("write the impl inside `verus!`, or mark it `#[verus::trusted]`"));
+            match &expr.x {
+                ExprX::Call { target: CallTarget::Fun(kind, _, _, impl_paths, _), .. } => {
+                    check_uses(&expr.span, impl_paths)?;
+                    if let CallTargetKind::DynamicResolved { impl_paths, .. } = kind {
+                        check_uses(&expr.span, impl_paths)?;
+                    }
                 }
+                ExprX::Call { target: CallTarget::BuiltinSpecFun(_, _, impl_paths), .. } => {
+                    check_uses(&expr.span, impl_paths)?;
+                }
+                ExprX::UnaryOpr(crate::ast::UnaryOpr::ToDyn(_, impl_paths), _) => {
+                    check_uses(&expr.span, impl_paths)?;
+                }
+                _ => {}
             }
             Ok(())
         })?;

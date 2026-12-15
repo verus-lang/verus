@@ -334,3 +334,125 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+const NO_CHEATING_TRAITS_A: &str = verus_code_str! {
+    pub open spec fn g(n: int) -> bool { false }
+    pub trait Laws { proof fn law(n: int) ensures g(n); }
+    pub proof fn generic<T: Laws>() ensures false { T::law(0); }
+    pub trait Oracle { fn ask() -> (r: u8) ensures false; }
+    pub fn generic_exec<T: Oracle>() ensures false { let _ = T::ask(); }
+};
+
+#[test]
+fn test_no_cheating_unverified_impl_of_imported_proof_trait() {
+    // the methods of a trait from a verified dependency are not in this crate's pruned VIR
+    let result = verify_crates(
+        "test_no_cheating_unverified_impl_of_imported_proof_trait",
+        vec![
+            ("a", NO_CHEATING_TRAITS_A.to_string()),
+            (
+                "c",
+                code! {
+                    use vstd::prelude::*;
+                    verus! {
+                    pub struct Proofs;
+                    proof fn derive_false() ensures false { a::generic::<Proofs>(); }
+                    }
+                    impl a::Laws for Proofs { fn law(_n: vstd::prelude::int) {} }
+                },
+            ),
+        ],
+        &["--no-cheating"],
+    );
+    assert_vir_error_msg(
+        result.unwrap_err(),
+        "is not verified, but Verus assumes that its proof function",
+    );
+}
+
+#[test]
+fn test_no_cheating_unverified_impl_of_imported_exec_trait() {
+    let result = verify_crates(
+        "test_no_cheating_unverified_impl_of_imported_exec_trait",
+        vec![
+            ("a", NO_CHEATING_TRAITS_A.to_string()),
+            (
+                "c",
+                code! {
+                    use vstd::prelude::*;
+                    verus! {
+                    pub struct Proofs;
+                    fn derive_false_exec() { a::generic_exec::<Proofs>(); assert(false); }
+                    }
+                    impl a::Oracle for Proofs { fn ask() -> u8 { 0 } }
+                },
+            ),
+        ],
+        &["--no-cheating"],
+    );
+    assert_vir_error_msg(result.unwrap_err(), "Oracle` that Verus does not verify");
+}
+
+test_verify_one_file_with_options! {
+    // the impl's bound names a trait that Verus does not know, so the impl is not in the VIR
+    #[test] test_no_cheating_unverified_impl_dropped_by_bound ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        pub trait Hidden {}
+        impl Hidden for u8 {}
+        verus! {
+        pub trait Oracle { fn ask() -> (r: u8) ensures false; }
+        pub struct W<T>(pub T);
+        fn generic<T: Oracle>() { let _ = T::ask(); assert(false); }
+        fn use_it() { generic::<W<u8>>(); }
+        }
+        impl<T: Hidden> Oracle for W<T> { fn ask() -> u8 { 0 } }
+    } => Err(err) => assert_vir_error_msg(err, "Oracle` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // the impl's associated type is a type that Verus does not know, so the impl is not in
+    // the VIR
+    #[test] test_no_cheating_unverified_impl_dropped_by_assoc_type ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        pub struct Hidden;
+        verus! {
+        pub open spec fn g(n: int) -> bool { false }
+        pub trait Laws { type A; proof fn law(n: int) ensures g(n); }
+        pub struct Proofs;
+        proof fn generic<T: Laws>() ensures false { T::law(0); }
+        proof fn derive_false() ensures false { generic::<Proofs>(); }
+        }
+        impl Laws for Proofs { type A = Hidden; fn law(n: vstd::prelude::int) {} }
+    } => Err(err) => assert_vir_error_msg(err, "Laws` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // the unverified impl satisfies the bound of a verified impl's associated type
+    #[test] test_no_cheating_unverified_impl_assoc_type_bound ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Oracle { fn ask() -> (r: u8) ensures false; }
+        pub trait Tr { type O: Oracle; }
+        pub struct O;
+        pub struct X;
+        impl Tr for X { type O = O; }
+        fn generic<T: Tr>() { let _ = T::O::ask(); assert(false); }
+        fn use_it() { generic::<X>(); }
+        }
+        impl Oracle for O { fn ask() -> u8 { 0 } }
+    } => Err(err) => assert_vir_error_msg(err, "Oracle` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // the unverified impl satisfies the bound of an opaque return type
+    #[test] test_no_cheating_unverified_impl_opaque_type ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Oracle { fn ask(&self) -> (r: u8) ensures false; }
+        pub struct O;
+        fn mk() -> impl Oracle { O }
+        fn use_it() { let o = mk(); o.ask(); assert(false); }
+        }
+        impl Oracle for O { fn ask(&self) -> u8 { 0 } }
+    } => Err(err) => assert_vir_error_msg(err, "Oracle` that Verus does not verify")
+}
