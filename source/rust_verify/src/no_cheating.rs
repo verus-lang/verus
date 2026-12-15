@@ -146,10 +146,8 @@ fn loads_verus_source(ctxt: &ContextX<'_>, module: LocalDefId, name: Symbol) -> 
     })
 }
 
-/// With `--is-core`, vstd and verus_builtin are modules of core.
-/// They are trusted, like an imported vstd,
-/// if they are top-level modules that load Verus's own source,
-/// and they are not checked for closure.
+/// Check if we have `--is-core` and the module is either `vstd` or `verus_builtin`,
+/// as a top-level module that loads Verus's own source.
 fn is_vstd_in_core<'tcx>(ctxt: &ContextX<'tcx>, def_id: DefId) -> bool {
     if ctxt.cmd_line_args.vstd != Vstd::IsCore {
         return false;

@@ -68,7 +68,7 @@ pub struct ContextX<'tcx> {
     pub(crate) external_trait_extension_spec_to_impl: RefCell<HashMap<Path, Path>>,
     /// Cache of TSpec DefId -> TSpecImpl DefId (None if TSpec is not an extension trait)
     pub(crate) external_trait_extension_impl_def_ids: RefCell<HashMap<DefId, Option<DefId>>>,
-    /// With `--is-core`: whether each top-level `mod vstd` / `mod verus_builtin` loads Verus's own source,
+    /// with `--is-core`, whether each top-level `mod vstd` / `mod verus_builtin` loads Verus's own source,
     /// cached since `no_cheating::is_vstd_in_core` runs per item and reads the file system
     pub(crate) embedded_verus_modules: RefCell<HashMap<LocalDefId, bool>>,
 }

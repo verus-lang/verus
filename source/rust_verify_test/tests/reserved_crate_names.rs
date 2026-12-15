@@ -89,6 +89,7 @@ test_verify_one_file_with_options! {
         FEATURE_PRELUDE.to_string() + code_str! {
             #![feature(rustc_attrs)]
             use vstd::prelude::*;
+            #[verus::trusted]
             #[rustc_diagnostic_item = "verus::vstd::invariant::open_invariant_end"]
             pub fn fake() {}
         }
