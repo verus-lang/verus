@@ -2408,9 +2408,10 @@ fn verus_item_to_vir<'tcx, 'a>(
                     ),
                 );
             }
+            record_spec_fn_pure_args_only(&bctx, expr);
 
-            record_spec_fn(bctx, expr);
-            let exp = expr_to_vir_consume(bctx, &args[0])?;
+            let bctx = BodyCtxt { in_explicit_prophecy_node: true, ..bctx.clone() };
+            let exp = expr_to_vir_consume(&bctx, &args[0])?;
             let op = match verus_item {
                 VerusItem::MutRefCurrent => UnaryOp::MutRefCurrent,
                 VerusItem::MutRefFuture => {
