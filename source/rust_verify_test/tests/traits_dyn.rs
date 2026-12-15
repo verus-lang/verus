@@ -1352,3 +1352,69 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file_with_options! {
+    // Higher-ranked lifetimes are part of a trait object type: `dyn for<'a> L<&'a u8>` and
+    // `dyn L<&'static u8>` are different types, which may have different impls (rustc accepts
+    // both, with the `coherence_leak_check` warning), as are `dyn for<'a, 'b> L2<&'a u8, &'b u8>`
+    // and `dyn for<'a> L2<&'a u8, &'a u8>`. With the binders dropped, Verus took the impls it
+    // does not see to be the ones it sees and proved both assertions.
+    #[test] dyn_higher_ranked_unseen_impl ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        impl Tr for dyn for<'a, 'b> L2<&'a u8, &'b u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn one() {
+            let b = sz::<dyn for<'a> L<&'a u8>>();
+            assert(b == 1);
+            let a = sz::<dyn L<&'static u8>>();
+            assert(a == 1); // FAILS
+        }
+        fn two() {
+            let b = sz::<dyn for<'c, 'd> L2<&'c u8, &'d u8>>();
+            assert(b == 1);
+            let a = sz::<dyn for<'a> L2<&'a u8, &'a u8>>();
+            assert(a == 1); // FAILS
+        }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> { type X = u16; }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'a u8, &'a u8> { type X = u16; }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // alpha-equivalent binders give one type: the impl for `dyn for<'a> L<&'a u8>` is the impl
+    // for `dyn for<'b> L<&'b u8>`; calls through a higher-ranked trait object use the trait's
+    // specification
+    #[test] dyn_higher_ranked_same_type_and_calls verus_code! {
+        use vstd::prelude::*;
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        pub trait G<A> { fn g(&self, a: A) -> (r: u8) ensures r == 1; }
+        pub struct S;
+        impl<'a> G<&'a u8> for S { fn g(&self, a: &'a u8) -> u8 { 1 } }
+        fn test() {
+            let b = sz::<dyn for<'b> L<&'b u8>>();
+            assert(b == 1);
+            let s = S;
+            let d: &dyn for<'a> G<&'a u8> = &s;
+            let r = d.g(&5);
+            assert(r == 1);
+            assert(r == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}

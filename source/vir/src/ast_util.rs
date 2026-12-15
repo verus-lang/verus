@@ -1121,6 +1121,8 @@ pub fn typ_to_diagnostic_str(typ: &Typ) -> String {
         TypX::Decorate(TypDecoration::AutoTrait(a), _, typ) => {
             format!("{} + {:?}", typ_to_diagnostic_str(typ), a)
         }
+        // (the lifetimes of a higher-ranked `dyn for<'a> T<&'a A>` are not shown)
+        TypX::Decorate(TypDecoration::Binders(_), _, typ) => typ_to_diagnostic_str(typ),
         TypX::Decorate(TypDecoration::ConstPtr, _, typ) => match &**typ {
             TypX::Primitive(crate::ast::Primitive::Ptr, typs) => {
                 format!("*const {}", typ_to_diagnostic_str(&typs[0]))

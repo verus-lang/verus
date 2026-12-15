@@ -137,6 +137,10 @@ fn gen_typ(state: &mut State, typ: &vir::ast::Typ) -> Typ {
             };
             gen_num_typ(n, gen_typs(state, ts))
         }
+        // A higher-ranked trait object is modelled as the trait object without the binders, so
+        // that it implements its trait in the generated code; this can merge two types, which
+        // only makes the check reject more (the merged impls conflict), never less
+        vir::ast::TypX::Decorate(TypDecoration::Binders(_), _, t) => gen_typ(state, t),
         vir::ast::TypX::Decorate(d, targ, t) => {
             let n = match d {
                 TypDecoration::Ref => TypNum::Ref,
@@ -154,6 +158,7 @@ fn gen_typ(state: &mut State, typ: &vir::ast::Typ) -> Typ {
                     vir::ast::AutoTrait::UnwindSafe => TypNum::AutoUnwindSafe,
                     vir::ast::AutoTrait::RefUnwindSafe => TypNum::AutoRefUnwindSafe,
                 },
+                TypDecoration::Binders(_) => unreachable!(),
             };
             let mut ts = vec![t.clone()];
             match targ {
