@@ -4509,6 +4509,13 @@ impl Visitor {
             });
         }
 
+        // `cfg` and `cfg_attr` apply to the `for` statement as a whole (`#[cfg(test)] for .. {}`,
+        // which rustc removes when the cfg is not set): they go on the desugared block, which
+        // takes the statement's place. On the inner `loop`, an arm of a `match`, rustc could not
+        // remove the expression.
+        let (cfg_attrs, mut attrs): (Vec<Attribute>, Vec<Attribute>) = attrs
+            .into_iter()
+            .partition(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
         attrs.push(mk_verus_attr(span, quote! { for_loop }));
         let decrease_is_some_msg = "Failed to prove that the iterator always returns a decreases metric.
             If you don't expect the iterator to provide such a metric, try adding #[verifier::exec_allows_no_decreases_clause].
@@ -4715,7 +4722,7 @@ impl Visitor {
             };
             #x_loop_result
         }));
-        let f = Expr::Verbatim(quote_spanned!(span => {
+        let f = Expr::Verbatim(quote_spanned!(span => #(#cfg_attrs)* {
             #[#VERUS_INTERNAL(loop_isolation_boundary)]
             #f
         }));
