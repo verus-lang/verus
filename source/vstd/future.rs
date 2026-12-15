@@ -31,8 +31,11 @@ pub trait ExFuture {
                 let m = self.mut_ref();
                 &&& m.future.value().obeys_future_laws() == m.current.obeys_future_laws()
                 &&& m.current.obeys_future_laws() ==> match r {
-                    Poll::Ready(v) => v == m.current.view() && future_awaited(&m.current),
-                    Poll::Pending => m.future.value().view() == m.current.view(),
+                    Poll::Ready(v) => v == m.current.view() && future_awaited(m.current),
+                    Poll::Pending => {
+                        &&& m.future.value().view() == m.current.view()
+                        &&& future_awaited(m.future.value()) ==> future_awaited(m.current)
+                    },
                 }
             }),
     ;
@@ -72,6 +75,19 @@ impl<V, T: Future<Output = V>> FutureAdditionalSpecFns<V> for T {
 #[doc(hidden)]
 #[verifier::prophetic]
 pub uninterp spec fn future_awaited<F: ?Sized>(f: &F) -> bool;
+
+/// Loop invariant for the `loop` in the desugaring of `.await`,
+/// where `init` is the future being awaited and `cur` is its current state.
+/// Do not use this directly.
+#[doc(hidden)]
+#[verifier::prophetic]
+pub open spec fn await_loop_invariant<F: Future>(init: F, cur: F) -> bool {
+    &&& cur.obeys_future_laws() == init.obeys_future_laws()
+    &&& init.obeys_future_laws() ==> {
+        &&& cur@ == init@
+        &&& future_awaited(&cur) ==> future_awaited(&init)
+    }
+}
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

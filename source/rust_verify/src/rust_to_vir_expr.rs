@@ -3652,18 +3652,17 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             //           _task_context = yield ();
             //       }
             //   }
-            // The only difference from an ordinary match is that the loop is
-            // translated with `loop_isolation: false`.
-            let arm_bctx_await;
-            let arm_bctx = if *match_source == rustc_hir::MatchSource::AwaitDesugar {
-                arm_bctx_await = BodyCtxt { in_await_desugar: true, ..bctx.clone() };
-                &arm_bctx_await
-            } else {
-                bctx
-            };
+            // The differences from an ordinary match are that the loop is
+            // translated with `loop_isolation: false`, and that we add a loop invariant
+            // (see add_await_loop_invariant).
+            // (Note that the inner `match` on the result of `poll` also has
+            // `MatchSource::AwaitDesugar`; only the outer one has a `loop` arm.)
+            let arm_bctx_await = BodyCtxt { in_await_desugar: true, ..bctx.clone() };
             let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
             for arm in arms.iter() {
-                let bctx = arm_bctx;
+                let is_await_loop_arm = *match_source == rustc_hir::MatchSource::AwaitDesugar
+                    && matches!(arm.body.kind, ExprKind::Loop(_, _, LoopSource::Loop, _));
+                let bctx = if is_await_loop_arm { &arm_bctx_await } else { bctx };
                 let pattern = pattern_to_vir(bctx, &arm.pat)?;
                 let guard = match &arm.guard {
                     None => bctx.spanned_typed_new(
@@ -3674,6 +3673,11 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     Some(guard_expr) => expr_to_vir_consume(bctx, guard_expr)?,
                 };
                 let body = expr_to_vir_consume(bctx, &arm.body)?;
+                let body = if is_await_loop_arm {
+                    add_await_loop_invariant(bctx, arm.body.span, &pattern, &body)?
+                } else {
+                    body
+                };
                 let vir_arm = ArmX { pattern, guard, body };
                 vir_arms.push(bctx.spanned_new(arm.span, vir_arm));
             }
@@ -3681,7 +3685,9 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
         }
         ExprKind::Loop(block, label, LoopSource::Loop, header_span) => {
             let label = bctx.fresh_label(expr.hir_id, label);
-            let allow_complex_invariants = allow_complex_invariants();
+            // The loop of a desugared `.await` gets an `invariant_except_break`
+            // (see add_await_loop_invariant), which needs allow_complex_invariants.
+            let allow_complex_invariants = bctx.in_await_desugar || allow_complex_invariants();
             let typ = typ_of_node_unadjusted(bctx, block.span, &block.hir_id)?;
             // The loop of a desugared `.await` (see ExprKind::Match above) is not isolated.
             // It also has no `decreases` clause (polling may return `Pending` any number of
@@ -5499,6 +5505,128 @@ fn ty_is_integer_or_ref_integer<'tcx>(
 
 fn ty_is_float_or_ref_float<'tcx>(ty: rustc_middle::ty::Ty<'tcx>) -> bool {
     maybe_strip_shared_ref(ty).is_floating_point()
+}
+
+/// In the desugaring of `.await`, the arm `mut __awaitee => loop { ... }` polls `__awaitee`
+/// until it is ready.  Snapshot the initial future and add the loop invariant
+/// `vstd::future::await_loop_invariant(__awaitee_init, __awaitee)`, which relates the
+/// current state of the future to its initial state:
+///
+/// ```text
+/// mut __awaitee => {
+///     let ghost __awaitee_init;
+///     proof { __awaitee_init = __awaitee; }
+///     loop invariant_except_break await_loop_invariant(__awaitee_init, __awaitee) { ... }
+/// }
+/// ```
+fn add_await_loop_invariant<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    arm_span: Span,
+    pattern: &vir::ast::Pattern,
+    body: &vir::ast::Expr,
+) -> Result<vir::ast::Expr, VirErr> {
+    let span = &body.span;
+    let (PatternX::Var(binding), ExprX::Loop { invs, .. }) = (&pattern.x, &body.x) else {
+        let msg = "unexpected form of `.await` desugaring".to_string();
+        return crate::util::internal_err_span(arm_span, msg);
+    };
+    if !invs.is_empty() {
+        let msg = "unexpected loop invariants in `.await`".to_string();
+        return crate::util::internal_err_span(arm_span, msg);
+    }
+    let future_typ = binding.typ.clone();
+    let init_var =
+        vir::ast_util::str_unique_var(&format!("{}_init", binding.name.0), binding.name.1.clone());
+
+    // Generated nodes have no corresponding source HIR node.
+    let fresh = || -> vir::messages::Span {
+        let mut s = span.clone();
+        s.id = bctx.ctxt.spans.get_next_span_id();
+        let mut erasure_info = bctx.erasure_info.borrow_mut();
+        erasure_info.local_hir_vir_ids.push((None, s.id));
+        erasure_info.binder_hir_vir_ids.push((None, s.id));
+        erasure_info.ctor_hir_vir_ids.push((None, s.id));
+        s
+    };
+    let spec_read = |x: &VarIdent| -> vir::ast::Expr {
+        let place = SpannedTyped::new(&fresh(), &future_typ, PlaceX::Local(x.clone()));
+        ExprOrPlace::Place(place).to_spec_expr(bctx)
+    };
+
+    // let ghost __awaitee_init; proof { __awaitee_init = __awaitee; }
+    let init_pattern = SpannedTyped::new(
+        &fresh(),
+        &future_typ,
+        PatternX::Var(vir::ast::PatternBinding {
+            name: init_var.clone(),
+            by_ref: vir::ast::ByRef::No,
+            typ: future_typ.clone(),
+            user_mut: None,
+            copy: false,
+            move_exec_to_proof_okay: vir::ast::MoveExecToProofOkay::Yes,
+        }),
+    );
+    let decl = vir::def::Spanned::new(
+        fresh(),
+        StmtX::Decl {
+            pattern: init_pattern,
+            mode: Some((Mode::Spec, vir::ast::DeclProph::Default)),
+            init: None,
+            els: None,
+            assert_irrefutable: false,
+        },
+    );
+    let assign = SpannedTyped::new(
+        &fresh(),
+        &vir::ast_util::unit_typ(),
+        ExprX::Assign {
+            place: SpannedTyped::new(&fresh(), &future_typ, PlaceX::Local(init_var.clone())),
+            rhs: spec_read(&binding.name),
+            op: None,
+            resolve: false,
+            typ: future_typ.clone(),
+        },
+    );
+    let ghost_assign = SpannedTyped::new(
+        &fresh(),
+        &vir::ast_util::unit_typ(),
+        ExprX::Ghost { alloc_wrapper: false, tracked: false, expr: assign },
+    );
+    let ghost_assign = vir::def::Spanned::new(fresh(), StmtX::Expr(ghost_assign));
+
+    // await_loop_invariant(__awaitee_init, __awaitee)
+    let inv = SpannedTyped::new(
+        &fresh(),
+        &bool_typ(),
+        ExprX::Call {
+            target: CallTarget::Fun(
+                vir::ast::CallTargetKind::Static,
+                vir::fun!(CrateId::Vstd => "future"; "await_loop_invariant"),
+                Arc::new(vec![future_typ.clone()]),
+                Arc::new(vec![]),
+                vir::ast::CallTargetAttrs {
+                    autospec: vir::ast::AutospecUsage::Final,
+                    const_var: false,
+                    assume_external_allowed: false,
+                },
+            ),
+            args: Arc::new(vec![spec_read(&init_var), spec_read(&binding.name)]),
+            post_args: None,
+            body: None,
+        },
+    );
+    let mut loop_x = body.x.clone();
+    let ExprX::Loop { invs, .. } = &mut loop_x else { unreachable!() };
+    *invs = Arc::new(vec![vir::ast::LoopInvariant {
+        kind: vir::ast::LoopInvariantKind::InvariantExceptBreak,
+        inv,
+    }]);
+    let new_loop = SpannedTyped::new(span, &body.typ, loop_x);
+    Ok(SpannedTyped::new(
+        &fresh(),
+        &body.typ,
+        ExprX::Block(Arc::new(vec![decl, ghost_assign]), Some(new_loop)),
+    ))
 }
 
 /// Check that we can unambiguously identify a loop inside this loop_isolation_boundary block,
