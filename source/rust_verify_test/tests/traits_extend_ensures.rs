@@ -1364,7 +1364,7 @@ test_verify_one_file! {
         impl T for u8 {
             fn e() -> u8 returns 3u8 { 3 }
         }
-    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`")
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare a `returns` clause because the trait declaration is marked `impls_cannot_extend_spec`")
 }
 
 test_verify_one_file! {
@@ -1394,5 +1394,5 @@ test_verify_one_file! {
             assert(call_ensures(u8::f::<u8>, (), r));
             assert(false);
         }
-    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`")
+    } => Err(err) => assert_vir_error_msg(err, "trait method implementation cannot declare a `returns` clause because the trait declaration is marked `impls_cannot_extend_spec`")
 }
