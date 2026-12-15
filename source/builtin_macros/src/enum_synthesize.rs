@@ -1,3 +1,4 @@
+use crate::internal_attrs::VERUS_INTERNAL;
 use std::collections::HashMap;
 
 #[cfg(verus_keep_ghost)]
@@ -191,8 +192,8 @@ pub(crate) fn visit_item_enum_synthesize(
                     quote_spanned_builtin! { verus_builtin, enum_.span() =>
                         #[cfg(verus_keep_ghost)]
                         #[allow(non_snake_case)]
-                        #[verus::internal(verus_macro)]
-                        #[verus::internal(spec)]
+                        #[#VERUS_INTERNAL(verus_macro)]
+                        #[#VERUS_INTERNAL(spec)]
                         #[verifier::inline]
                         #publish
                         #vis fn #method_ident(self) -> #ty_ {
@@ -204,9 +205,9 @@ pub(crate) fn visit_item_enum_synthesize(
                     quote_spanned! { enum_.span() =>
                         #[cfg(verus_keep_ghost)]
                         #[allow(non_snake_case)]
-                        #[verus::internal(verus_macro)]
-                        #[verus::internal(spec)]
-                        #[verus::internal(get_field_many_variants)]
+                        #[#VERUS_INTERNAL(verus_macro)]
+                        #[#VERUS_INTERNAL(spec)]
+                        #[#VERUS_INTERNAL(get_field_many_variants)]
                         #[verifier::external]
                         #publish
                         #vis fn #method_ident(self) -> #ty_ {
@@ -247,8 +248,8 @@ pub(crate) fn visit_item_enum_synthesize(
                 quote_spanned_builtin! { verus_builtin, enum_.span() =>
                     #[cfg(verus_keep_ghost)]
                     #[allow(non_snake_case)]
-                    #[verus::internal(verus_macro)]
-                    #[verus::internal(spec)]
+                    #[#VERUS_INTERNAL(verus_macro)]
+                    #[#VERUS_INTERNAL(spec)]
                     #[verifier::inline]
                     #publish
                     #vis fn #method_ident(self) -> #ty_ {
@@ -275,7 +276,7 @@ pub(crate) fn visit_item_enum_synthesize(
             .collect();
         Some(Item::Verbatim(quote_spanned! { enum_.span() =>
             #(#trust_attrs)*
-            #[verus::internal(verus_macro)]
+            #[#VERUS_INTERNAL(verus_macro)]
             impl #impl_generics #enum_ident #ty_generics #where_clause {
                 #methods
             }

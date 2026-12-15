@@ -141,6 +141,15 @@ pub assume_specification<T: Clone, A: Allocator + Clone>[ <Box<T, A> as Clone>::
         cloned::<T>(**b, *res),
 ;
 
+// Box::clone_from delegates to the pointee's clone_from.
+pub assume_specification<T: Clone, A: Allocator + Clone>[ <Box<T, A> as Clone>::clone_from ](
+    dest: &mut Box<T, A>,
+    source: &Box<T, A>,
+)
+    ensures
+        strictly_cloned_from(**source, **old(dest), **final(dest)),
+;
+
 pub assume_specification<T, A: Allocator>[ Rc::<T, A>::try_unwrap ](v: Rc<T, A>) -> (result: Result<
     T,
     Rc<T, A>,

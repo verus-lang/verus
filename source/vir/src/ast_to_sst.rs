@@ -1376,7 +1376,7 @@ pub(crate) fn expr_to_one_stm_with_post(
                 expr.span.clone(),
                 StmX::Return {
                     base_error,
-                    ret_exp: Some(exp),
+                    ret_exp: Arc::new(vec![exp]),
                     inside_body: false,
                     assert_id: state.next_assert_id(),
                 },
@@ -1474,7 +1474,7 @@ fn stm_call(
     is_trait_default: Option<bool>,
     typs: Typs,
     args: Exps,
-    dest: Option<Dest>,
+    dest: Vec<Dest>,
     body: Option<Stm>,
 ) -> Result<Stm, VirErr> {
     let fun = get_function(ctx, span, &name)?;
@@ -1522,7 +1522,7 @@ fn stm_call(
         typ_args: typs,
         args: small_args.clone(),
         split: None,
-        dest,
+        dest: Arc::new(dest),
         assert_id: state.next_assert_id(),
         body,
     };
@@ -1839,7 +1839,7 @@ pub(crate) fn expr_to_stm_opt(
                             is_trait_default,
                             typs.clone(),
                             args.clone(),
-                            Some(dest),
+                            vec![dest],
                             body,
                         )?);
                         // REVIEW: this emits a StmX::Assign to set the value of the destination when,
@@ -1879,7 +1879,7 @@ pub(crate) fn expr_to_stm_opt(
                             is_trait_default,
                             typs.clone(),
                             args,
-                            None,
+                            vec![],
                             body,
                         )?);
                         let ti = if may_unwind { TypInv::UnwindError } else { TypInv::Call(x) };
@@ -1919,7 +1919,7 @@ pub(crate) fn expr_to_stm_opt(
                 typ_args: Arc::new(vec![]),
                 args: Arc::new(exps),
                 split: None,
-                dest: Some(dest),
+                dest: Arc::new(vec![dest]),
                 assert_id: None,
                 body,
             };
@@ -3714,7 +3714,7 @@ pub(crate) fn expr_to_stm_opt(
                         expr.span.clone(),
                         StmX::Return {
                             base_error,
-                            ret_exp: Some(ret_exp),
+                            ret_exp: Arc::new(vec![ret_exp]),
                             inside_body: true,
                             assert_id: state.next_assert_id(),
                         },
@@ -4761,7 +4761,7 @@ fn stmt_to_stm(
                             is_trait_default,
                             typs,
                             args,
-                            Some(dest),
+                            vec![dest],
                             body,
                         )?);
                         // REVIEW: for a similar case in `ExprX::Call` we emit a StmX::Assign to set the
