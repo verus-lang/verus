@@ -130,6 +130,27 @@ the rest are for later.
     The macros get marked `#[verus::trusted]` (which `--emit-trust-manifest` requires), so their full definitions are in the snapshot.
     Fix: render each such item as a reference to its macro's definition plus the invocation that produced it,
     from the manifest's `call_site` (recorded, but not read by the renderer; only the nearest invocation is recorded).
+20. **Reconcile the branch's shadow-data compiler code with #2561** (not urgent).
+    #2561 (`origin/shadow_data`) is authoritative (PR 3 in `diff.md`),
+    and its 12-06 commits are on this branch (2026-12-15),
+    but the branch still differs from it.
+    For each item, adopt #2561's version or raise the branch's on #2561.
+    - In the branch and `pr-shadow-data`, not in #2561:
+      - Typed shadows (`vir/src/shadow_data.rs`: `ShadowFun`, `shadow_as`):
+        a variable's shadow is used for a call argument, call destination, assignment or return
+        only when its declared type matches (up to `Ghost` / `Tracked`);
+        otherwise, e.g. for an implicit `&x` or `*x`, which SST lowers to a bare `Var(x)`, it gets a havoc.
+      - `shadow_data` is rejected on async functions.
+      - The return value's shadow is added once, shared by `outer_ret` and `inner_ret`.
+        `pr-shadow-data` does this with an `extra_rets` field instead; the branch's version is in neither PR.
+      - `sst_call_requires` / `sst_call_ensures` (`vir/src/sst_util.rs`) also leave the shadow parameters out of the parameter types
+        (`take(n_orig_params)`); #2561 does this only for the arguments.
+        Test: `shadow_data.rs`'s `test_call_ensures_after_call`.
+    - In #2561 (and `pr-shadow-data`), not in the branch:
+      - `vir/src/recursive_types.rs`: #2561 checks `ShadowData<T>`'s argument for well-foundedness;
+        the branch (like `pr-shadow-data`) accepts it unconditionally.
+      - `vir/src/sst_vars.rs`: `stm_get_assignment_shallow` reads from `stm_get_dest_shallow`;
+        the branch keeps the older explicit `match`.
 
 ## rustlib side
 
