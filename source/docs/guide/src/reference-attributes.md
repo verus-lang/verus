@@ -27,9 +27,9 @@
  - [`when_used_as_spec`](#verifierwhen_used_as_spec)
  - [`exec_allows_no_decreases_clause`](#verifierexec_allows_no_decreases_clause)
  - [`assume_termination`](#verifierassume_termination)
+ - [`assume_external_impl`](#verifierassume_external_impl)
  - [`assume_compatibility_with_trait_spec`](#verifierassume_compatibility_with_trait_spec)
  - [`assume_unsupported_attributes`](#verifierassume_unsupported_attributes)
- - [`assume_external_impl`](#verifierassume_external_impl)
 
 ## `#![all_triggers]`
 
@@ -321,25 +321,6 @@ This is currently unneeded, as `exec` termination checking does not check that c
 Because it introduces an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly) [annotated as trusted](./tcb.md).
 
-## `#[verifier::assume_compatibility_with_trait_spec]`
-
-Applies to a method in a trait impl, when the trait's specification
-(for example, one declared with `#[verifier::external_trait_specification]`)
-does not include that method.
-Verus normally rejects such a method;
-with this attribute, it accepts the method
-and assumes, without checking, that the implementation is compatible with the trait's specification.
-Because it introduces an unverified assumption, it is rejected under
-[no-cheating mode](./tcb.md#no-cheating-mode) unless the method is (directly or indirectly) [annotated as trusted](./tcb.md).
-
-## `#[verifier::assume_unsupported_attributes]`
-
-Allows an item to carry Rust attributes that Verus does not support (for example, `#[no_mangle]`).
-Verus normally rejects these attributes, since it cannot check that they are used correctly;
-with this attribute, it assumes that they are.
-Because it introduces an unverified assumption, it is rejected under
-[no-cheating mode](./tcb.md#no-cheating-mode) unless the item is (directly or indirectly) [annotated as trusted](./tcb.md).
-
 ## `#[verifier::assume_external_impl]`
 
 Applies to an impl of an [external trait extension](./external_trait_specifications.md#external-trait-extension-spec-helper-functions)
@@ -369,3 +350,22 @@ Because it introduces an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the impl is (directly or indirectly) [annotated as trusted](./tcb.md).
 A matching impl inside `verus!` counts as verified even if some of its methods are
 `#[verifier::external_body]`; those methods are already marked as assumptions.
+
+## `#[verifier::assume_compatibility_with_trait_spec]`
+
+Applies to a method in a trait impl, when the trait's specification
+(for example, one declared with `#[verifier::external_trait_specification]`)
+does not include that method.
+Verus normally rejects such a method;
+with this attribute, it accepts the method
+and assumes, without checking, that the implementation is compatible with the trait's specification.
+Because it introduces an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the method is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::assume_unsupported_attributes]`
+
+Allows an item to carry Rust attributes that Verus does not support (for example, `#[no_mangle]`).
+Verus normally rejects these attributes, since it cannot check that they are used correctly;
+with this attribute, it assumes that they are.
+Because it introduces an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the item is (directly or indirectly) [annotated as trusted](./tcb.md).
