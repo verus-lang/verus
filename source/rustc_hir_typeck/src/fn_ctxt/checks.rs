@@ -4,6 +4,7 @@ use std::{fmt, iter};
 use itertools::Itertools;
 use rustc_ast as ast;
 use rustc_data_structures::fx::FxIndexSet;
+use rustc_data_structures::smallvec::SmallVec; // verus
 use rustc_data_structures::thin_vec::ThinVec;
 use rustc_errors::codes::*;
 use rustc_errors::{Applicability, Diag, ErrorGuaranteed, MultiSpan, a_or_an, listify, pluralize};
@@ -29,7 +30,6 @@ use rustc_span::{DUMMY_SP, Ident, Span, bug, kw, span_bug, sym};
 use rustc_trait_selection::error_reporting::infer::{FailureCode, ObligationCauseExt};
 use rustc_trait_selection::infer::InferCtxtExt;
 use rustc_trait_selection::traits::{self, ObligationCauseCode, ObligationCtxt, SelectionContext};
-use smallvec::SmallVec;
 use tracing::debug;
 
 use crate::Expectation::*;
@@ -210,6 +210,18 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // The generics of the function being called. Only used for splatting
         callee_generic_args: Option<ty::GenericArgsRef<'tcx>>,
     ) {
+        // verus: the arguments of calls to ghost functions are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_call_args(
+            call_expr,
+            fn_id,
+            formal_input_tys,
+            provided_args,
+            c_variadic,
+            tuple_arguments,
+        ) {
+            return;
+        }
+
         let tcx = self.tcx;
 
         // Conceptually, we've got some number of expected inputs, and some number of provided arguments
@@ -1207,6 +1219,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     /// Type check a `let` statement.
     fn check_decl_local(&self, local: &'tcx hir::LetStmt<'tcx>) {
+        // verus: ghost let statements are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_let(local) {
+            return;
+        }
+
         GatherLocalsVisitor::gather_from_local(self, local);
 
         let ty = self.check_decl(local.into());
@@ -1224,6 +1241,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         match stmt.kind {
             hir::StmtKind::Item(..) => return,
             hir::StmtKind::Let(..) | hir::StmtKind::Expr(..) | hir::StmtKind::Semi(..) => {}
+        }
+
+        // verus: ghost statements are type-checked later (see verus.rs)
+        if self.verus_try_defer_ghost_expr_stmt(stmt) {
+            return;
         }
 
         self.warn_if_unreachable(stmt.hir_id, stmt.span, "statement");

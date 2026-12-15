@@ -1,3 +1,4 @@
+use crate::internal_attrs::VERUS_INTERNAL;
 use verus_syn::spanned::Spanned;
 
 pub fn derive_structural_mut(s: &mut synstructure::Structure) -> proc_macro2::TokenStream {
@@ -17,7 +18,7 @@ pub fn derive_structural_mut(s: &mut synstructure::Structure) -> proc_macro2::To
         .collect::<proc_macro2::TokenStream>();
 
     let mut tokens1 = quote::quote_spanned!(s.ast().span() =>
-        #[verus::internal(structural_const_wrapper)]
+        #[#VERUS_INTERNAL(structural_const_wrapper)]
     );
     let tokens2 = s.gen_impl(quote_spanned_builtin! { verus_builtin, s.ast().span() =>
         #[automatically_derived]
@@ -48,13 +49,13 @@ pub fn derive_structural_eq(mut s: synstructure::Structure) -> proc_macro2::Toke
         #[automatically_derived]
         #[allow(non_local_definitions)]
         impl #vstd::std_specs::cmp::PartialEqSpecImpl for #name {
-            #[verus::internal(spec)]
-            #[verus::internal(open)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(open)]
             fn obeys_eq_spec() -> ::core::primitive::bool {
                 true
             }
-            #[verus::internal(spec)]
-            #[verus::internal(open)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(open)]
             fn eq_spec(&self, other: &Self) -> ::core::primitive::bool {
                 #builtin::spec_eq(self, other)
             }
