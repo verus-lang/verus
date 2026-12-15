@@ -192,12 +192,8 @@ fn vstd_to_str(vstd: Vstd) -> &'static str {
     }
 }
 
-/// The environment variable that names the file in which the subprocess spawned by
-/// `run_with_erase_macro_compile` records the path of the dep-info file it wrote, if any
-const ERASE_DEP_INFO_OUT_VAR: &str = "VERUS_ERASE_DEP_INFO_OUT";
-
 /// Entry point of the subprocess spawned by `run_with_erase_macro_compile`:
-/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <rustc args...>`.
+/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <rustc args...>`.
 pub fn erase_compile_driver(args: &[String]) -> ! {
     let do_compile = args[0] == "1";
     let vstd = match args[1].as_str() {
@@ -208,13 +204,14 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
         "ImportedViaCore" => Vstd::ImportedViaCore,
         other => panic!("erase_compile_driver: unknown vstd mode {other}"),
     };
-    let rustc_args = args[2..].to_vec();
-    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
-    if let (Ok(Some(dep_info)), Ok(out)) = (&r, std::env::var(ERASE_DEP_INFO_OUT_VAR)) {
-        if std::fs::write(&out, dep_info.as_os_str().as_encoded_bytes()).is_err() {
-            std::process::exit(1);
-        }
-    }
+    let first_pass_dep_info = (!args[2].is_empty()).then(|| std::path::PathBuf::from(&args[2]));
+    let rustc_args = args[3..].to_vec();
+    let r = erase_compile_and_combine_dep_info(
+        rustc_args,
+        do_compile,
+        vstd,
+        first_pass_dep_info.as_deref(),
+    );
     std::process::exit(if r.is_ok() { 0 } else { 1 })
 }
 
@@ -224,45 +221,58 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
 /// expansion could differ from the first. Running the pass in a new process gives it the
 /// same starting state as the verification pass (and as a plain `rustc` run).
 /// `VERUS_ERASE_IN_PROCESS=1` restores the old in-process behaviour.
+/// The pass that runs the erased compilation also combines its dep-info file with the
+/// verification pass's (`first_pass_dep_info`).
 pub(crate) fn run_with_erase_macro_compile(
     rustc_args: Vec<String>,
     do_compile: bool,
     vstd: Vstd,
-) -> Result<Option<std::path::PathBuf>, ()> {
-    if std::env::var("VERUS_ERASE_IN_PROCESS").as_deref() == Ok("1") {
-        return run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
+    first_pass_dep_info: Option<&std::path::Path>,
+) -> Result<(), ()> {
+    let in_process = std::env::var("VERUS_ERASE_IN_PROCESS").as_deref() == Ok("1");
+    let Some(exe) = (if in_process { None } else { std::env::current_exe().ok() }) else {
+        return erase_compile_and_combine_dep_info(
+            rustc_args,
+            do_compile,
+            vstd,
+            first_pass_dep_info,
+        );
     };
-    // the subprocess writes the path of its dep-info file (if it wrote one) to this file
-    let dep_info_out = std::env::temp_dir().join(format!(
-        "verus-erase-dep-info-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
     let status = std::process::Command::new(exe)
         .arg(ERASE_DRIVER_ARG)
         .arg(if do_compile { "1" } else { "0" })
         .arg(vstd_to_str(vstd))
+        .arg(first_pass_dep_info.map(|p| p.as_os_str()).unwrap_or_default())
         .args(&rustc_args)
-        .env(ERASE_DEP_INFO_OUT_VAR, &dep_info_out)
         .status();
-    let dep_info = std::fs::read(&dep_info_out).ok();
-    let _ = std::fs::remove_file(&dep_info_out);
     match status {
-        Ok(s) if s.success() => Ok(dep_info.map(|bytes| {
-            // SAFETY: the bytes were written by `erase_compile_driver` with `as_encoded_bytes`,
-            // on the same platform
-            std::path::PathBuf::from(unsafe {
-                std::ffi::OsString::from_encoded_bytes_unchecked(bytes)
-            })
-        })),
-        _ => Err(()),
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err(()),
+        Err(err) => {
+            eprintln!("error: failed to run the erased compilation: {err}");
+            // The subprocess did not run, so the first pass's dep-info is restored here
+            if let Err(err) = combine_dep_info(first_pass_dep_info, None) {
+                eprintln!("error: {err}");
+            }
+            Err(())
+        }
     }
+}
+
+fn erase_compile_and_combine_dep_info(
+    rustc_args: Vec<String>,
+    do_compile: bool,
+    vstd: Vstd,
+    first_pass_dep_info: Option<&std::path::Path>,
+) -> Result<(), ()> {
+    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
+    // Rustc writes dep-info after after_expansion, so combine files after the pass returns.
+    let second_pass_dep_info = r.as_ref().ok().and_then(|path| path.as_deref());
+    if let Err(err) = combine_dep_info(first_pass_dep_info, second_pass_dep_info) {
+        eprintln!("error: {err}");
+        return Err(());
+    }
+    r.map(|_| ())
 }
 
 fn run_with_erase_macro_compile_in_process(
@@ -429,23 +439,23 @@ pub fn run(
     };
 
     let first_pass_failed = first_pass_result.is_err() || verifier.encountered_vir_error;
-    let second_pass_result = if first_pass_failed {
-        Err(())
-    } else if verifier.has_second_compile_pass() {
+    let second_pass = !first_pass_failed && verifier.has_second_compile_pass();
+    let second_pass_result = if second_pass {
         let do_compile = verifier.compile || verifier.via_cargo_args.is_some();
-        run_with_erase_macro_compile(rustc_args, do_compile, verifier.args.vstd)
+        // (this also combines the dep-info files of the two passes)
+        run_with_erase_macro_compile(
+            rustc_args,
+            do_compile,
+            verifier.args.vstd,
+            first_pass_dep_info.as_deref(),
+        )
+    } else if first_pass_failed {
+        Err(())
     } else {
-        Ok(None)
+        Ok(())
     };
 
     let time2 = if first_pass_failed { time1 } else { Instant::now() };
-
-    // Rustc writes dep-info after after_expansion, so combine files after the passes return.
-    let second_pass_dep_info = second_pass_result.as_ref().ok().and_then(|path| path.as_ref());
-    let dep_info_result = combine_dep_info(
-        first_pass_dep_info.as_deref(),
-        second_pass_dep_info.map(|path| path.as_path()),
-    );
 
     let stats = Stats {
         time_rustc,
@@ -454,9 +464,11 @@ pub fn run(
         time_compile: time2 - time1,
     };
 
-    if let Err(err) = dep_info_result {
-        eprintln!("error: {err}");
-        return (verifier, stats, Err(()));
+    if !second_pass {
+        if let Err(err) = combine_dep_info(first_pass_dep_info.as_deref(), None) {
+            eprintln!("error: {err}");
+            return (verifier, stats, Err(()));
+        }
     }
 
     // Run borrow checker and compiler with #[exec] (not #[proof])
