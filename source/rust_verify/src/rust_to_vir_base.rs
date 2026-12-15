@@ -244,16 +244,25 @@ fn is_sizedness_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
         || Some(trait_def_id) == lang_items.pointee_sized_trait()
 }
 
-/// Minimal sanity check that id is not obviously public
-/// (it's hard to check whether id is really "effectively" non-public, because of re-exports)
+/// Check that id is from another crate and cannot be named from outside its crate.
+/// It is not enough to check the visibility of id and its ancestor modules,
+/// since an item in a private module may be publicly re-exported, as in:
+///   mod private { pub trait Seal {} }
+///   pub use private::Seal;
+/// To account for re-exports, we use visible_parent_map, which rustc builds
+/// by walking all public paths (including re-exports) of the external crates.
+/// Any item reachable by such a path has an entry in visible_parent_map
 pub(crate) fn is_private_non_local<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
+    if id.is_local() {
+        return false;
+    }
     let mut is_public = true;
     let mut ancestor = Some(id);
     while let Some(a) = ancestor {
         is_public = is_public && tcx.visibility(a).is_public();
         ancestor = tcx.opt_parent(a);
     }
-    !is_public && !id.is_local()
+    !is_public && !tcx.visible_parent_map(()).contains_key(&id)
 }
 
 /// Add the clauses implied by the supertraits of each trait bound (transitively).
