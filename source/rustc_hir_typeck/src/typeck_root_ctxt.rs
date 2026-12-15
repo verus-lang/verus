@@ -70,6 +70,9 @@ pub(crate) struct TypeckRootCtxt<'tcx> {
 
     /// Parent module
     pub(super) mod_id: LocalModId,
+
+    /// verus: state for delaying type-checking of ghost code
+    pub(super) verus: crate::verus::VerusTypeckState<'tcx>,
 }
 
 impl<'tcx> Deref for TypeckRootCtxt<'tcx> {
@@ -107,6 +110,7 @@ impl<'tcx> TypeckRootCtxt<'tcx> {
             deferred_repeat_expr_checks: RefCell::new(Vec::new()),
             diverging_type_vars: RefCell::new(Default::default()),
             mod_id,
+            verus: crate::verus::VerusTypeckState::new(tcx, def_id), // verus
         }
     }
 

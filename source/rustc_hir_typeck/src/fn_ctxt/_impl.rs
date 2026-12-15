@@ -1555,6 +1555,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     #[cold]
     pub(crate) fn type_must_be_known_at_this_point(&self, sp: Span, ty: Ty<'tcx>) -> Ty<'tcx> {
         let guar = self.tainted_by_errors().unwrap_or_else(|| {
+            // verus: explain types that are only determined by ghost code (see verus.rs)
+            if let Some(guar) = self.verus_ghost_type_must_be_known(sp, ty) {
+                return guar;
+            }
             self.err_ctxt()
                 .emit_inference_failure_err(
                     self.body_def_id,

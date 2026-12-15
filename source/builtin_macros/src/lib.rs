@@ -18,6 +18,7 @@ mod calc_macro;
 mod contrib;
 mod enum_synthesize;
 mod fndecl;
+mod internal_attrs;
 mod is_variant;
 mod rustdoc;
 mod struct_decl_inv;

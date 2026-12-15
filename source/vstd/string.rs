@@ -418,6 +418,12 @@ pub assume_specification[ <String as Clone>::clone ](s: &String) -> (res: String
 ;
 
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
+pub assume_specification[ <String as Clone>::clone_from ](dest: &mut String, source: &String)
+    ensures
+        final(dest)@ == source@,
+;
+
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub assume_specification[ String::reserve ](s: &mut String, additional: usize)
     ensures
         final(s)@ == old(s)@,
