@@ -84,6 +84,61 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+// The coercion to `Pin<Box<dyn Shape>>` depends on the impl of `Shape`, so a cycle through it
+// is found (as for `Box<dyn Shape>`).
+test_verify_one_file! {
+    #[test] pin_box_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let b: Pin<Box<dyn Shape + Unpin>> = Box::pin(Square);
+                let c: Box<dyn Shape + Unpin> = Pin::into_inner(b);
+                c.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// The coerced `Pin<&mut [u8]>` is opaque: the facts about the borrowed array are lost.
+test_verify_one_file! {
+    #[test] pin_mut_unsize_forgets_place verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        fn mut_slice() {
+            let mut a: [u8; 3] = [1, 2, 3];
+            {
+                let p: Pin<&mut [u8; 3]> = Pin::new(&mut a);
+                let q: Pin<&mut [u8]> = p;
+                let r: &mut [u8] = Pin::into_inner(q);
+                if r.len() > 0 {
+                    r[0] = 9;
+                }
+            }
+            assert(a[0] == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// The function that the coercion is lowered to is not callable
+test_verify_one_file! {
+    #[test] pin_unsize_not_callable verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        fn call(b: Pin<Box<u8>>) {
+            let c: Pin<Box<u16>> = vstd::std_specs::pin::pin_unsize::<Box<u8>, Box<u16>>(b);
+        }
+    } => Err(err) => assert_rust_error_msg(err, "function `pin_unsize` is private")
+}
+
 test_verify_one_file! {
     #[test] pin_new_unchecked_ok verus_code! {
         use vstd::prelude::*;

@@ -1249,6 +1249,10 @@ pub fn exec_await_path() -> Path {
     fun!(CrateId::Vstd => "future"; "exec_await").path.clone()
 }
 
+pub fn pin_unsize_fun() -> Fun {
+    fun!(CrateId::Vstd => "std_specs", "pin"; "pin_unsize")
+}
+
 pub fn nonstatic_call_fun(is_proof: bool) -> Fun {
     Arc::new(FunX { path: nonstatic_call_path(is_proof) })
 }

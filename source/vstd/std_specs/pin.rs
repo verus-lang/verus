@@ -95,12 +95,11 @@ pub broadcast group group_pin_axioms {
     axiom_pin_mut_ref_pointer,
 }
 
-/// The unsizing coercion `Pin<P> -> Pin<Q>` (e.g. `Pin<Box<F>>` to `Pin<Box<dyn Future>>`),
-/// used by Verus to lower that coercion. Nothing is said about the result: the pointee is
-/// opaque on both sides.
-#[doc(hidden)]
+// Do not call this function. Verus lowers the unsizing coercion `Pin<P> -> Pin<Q>` (e.g.
+// `Pin<Box<F>>` to `Pin<Box<dyn Future>>`) to a call of it. Nothing is said about the result:
+// the pointee is opaque on both sides.
 #[verifier::external_body]
-pub fn pin_unsize<P, Q>(p: Pin<P>) -> Pin<Q>
+fn pin_unsize<P, Q>(p: Pin<P>) -> Pin<Q>
     opens_invariants none
     no_unwind
 {
