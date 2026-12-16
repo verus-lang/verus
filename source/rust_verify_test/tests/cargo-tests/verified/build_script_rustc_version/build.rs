@@ -23,4 +23,5 @@ fn main() {
     let vv = run(&["-vV"]);
     assert!(vv.starts_with("rustc 1"), "unexpected `rustc -vV`: {vv}");
     assert!(vv.lines().any(|l| l.starts_with("host: ")), "no host in `rustc -vV`: {vv}");
+    assert!(vv.lines().any(|l| l.starts_with("verus: ")), "no verus line in `-vV`: {vv}");
 }
