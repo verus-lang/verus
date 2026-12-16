@@ -84,8 +84,8 @@ fn exec_await<F: Future>(
 #[verifier::reject_recursive_types(F)]
 pub struct ExPollFn<F>(PollFn<F>);
 
-/// `poll_fn(f)` (`tokio::select!` builds its future with it). Nothing is said about the
-/// future, so awaiting it yields an unconstrained value.
+/// The awaited value is the value of the call of `f` that returns `Poll::Ready`, which may
+/// never happen, so the specification says nothing about it.
 pub assume_specification<T, F: FnMut(&mut Context<'_>) -> Poll<T>>[ core::future::poll_fn ](
     f: F,
 ) -> PollFn<F>
