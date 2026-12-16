@@ -179,9 +179,11 @@ test_verify_one_file! {
 }
 
 // The cfg `verus_keep_ghost_body`: the verification pass sets it, the erasure pass
-// (which builds the binary with `--compile`) does not. Before, this verified with
-// `--no-cheating --compile`, and the binary ran the other `f` and failed the index.
+// (which builds the binary with `--compile`) does not. Without the check, the first test verifies
+// with `--no-cheating --compile`, and the binary runs the other `f` and fails the index.
 const GHOST_BODY_CFG: &str = "`verus_keep_ghost_body` not allowed with `--no-cheating`";
+const GHOST_BODY_CONCAT: &str =
+    "feature `macro_metavar_expr_concat` not allowed with `--no-cheating`";
 const GHOST_BODY_CFG_WARNING: &str = "`verus_keep_ghost_body` in the crate's source";
 
 test_verify_one_file_with_options! {
@@ -272,7 +274,7 @@ test_verify_one_file_with_options! {
 
 // A field type that does not implement every auto trait changes the struct's auto traits in the
 // erasure pass: here `S` is `Send` only there, and `(&w).which()` resolves to `ViaSend`'s
-// method there. Without the auto-trait condition, this verified and the binary failed the index
+// method there. Without the auto-trait condition, this verifies and the binary fails the index
 // behind `assert(r == 2)`.
 test_verify_one_file_with_options! {
     #[test] test_no_cheating_ghost_body_cfg_auto_trait ["--no-cheating"] => verus_code! {
@@ -356,4 +358,45 @@ test_verify_one_file_with_options! {
             assert!(e.message.contains(GHOST_BODY_CFG), "{}", e.message);
         }
     }
+}
+
+// A crate's own `macro_rules!` can build the cfg's name with `${concat(..)}`, which the scan of
+// the source text does not see. Without the feature check, this verifies and the binary runs
+// the other `f`.
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_ghost_body_cfg_concat ["--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![feature(macro_metavar_expr_concat)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        macro_rules! gated {
+            () => {
+                verus! {
+                    #[cfg(${concat(verus_keep_ghost, _body)})]
+                    fn f() -> (r: u8) ensures r == 0 { 0 }
+                    #[cfg(not(${concat(verus_keep_ghost, _body)}))]
+                    fn f() -> (r: u8) { 1 }
+                }
+            };
+        }
+        gated!();
+        verus! {
+            pub fn g() -> (r: u8) ensures r == 0 { f() }
+        }
+    } => Err(err) => assert_vir_error_msg(err, GHOST_BODY_CONCAT)
+}
+
+// With `--no-vstd`, the cfg `verus_no_vstd` is set in both passes, so `g` is verified with the
+// `f` that the binary runs. Without it in the verification pass, this verifies and the binary
+// runs the other `f`.
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_no_vstd_cfg_same_in_both_passes ["--no-cheating", "--no-vstd"] => code! {
+        verus! {
+            #[cfg(not(verus_no_vstd))]
+            fn f() -> (r: u8) ensures r == 0 { 0 }
+            #[cfg(verus_no_vstd)]
+            fn f() -> (r: u8) { 1 }
+            pub fn g() -> (r: u8) ensures r == 0 { f() } // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }

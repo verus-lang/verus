@@ -308,6 +308,8 @@ pub fn run(
     rustc_args_verify.extend(["--cfg", "verus_keep_ghost_body"].map(|s| s.to_string()));
     if matches!(verifier.args.vstd, Vstd::IsCore | Vstd::ImportedViaCore) {
         rustc_args_verify.extend(["--cfg", "verus_verify_core"].map(|s| s.to_string()));
+    } else if verifier.args.vstd == Vstd::NoVstd {
+        rustc_args_verify.extend(["--cfg", "verus_no_vstd"].map(|s| s.to_string()));
     }
     // Build VIR and run verification
     let mut verifier_callbacks = VerifierCallbacksEraseMacro {

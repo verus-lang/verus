@@ -68,7 +68,9 @@ explicitly allowed:
    crate and not when it compiles it, so code under `cfg(verus_keep_ghost_body)` is verified and
    not compiled, and code under its negation is compiled and not verified. (Verus's own macros
    use it for ghost code; their output is not in the crate's files. Without `--no-cheating`,
-   Verus warns about it. It is not found in the output of another crate's macros.) One form is
+   Verus warns about it. It is not found in the output of another crate's macros. The unstable
+   feature `macro_metavar_expr_concat`, which can build the name in a `macro_rules!` macro, is
+   rejected too.) One form is
    allowed, the attribute syntax's ghost fields: `#[cfg(verus_keep_ghost_body)]` on a named
    struct field, written outside macros, whose type is `Ghost<_>` or `Tracked<_>` and
    implements every auto trait (`Send`, `Sync`, `Unpin`, ...). Such a field holds no data, so

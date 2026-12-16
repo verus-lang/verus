@@ -1,47 +1,28 @@
 //! The cfg `verus_keep_ghost_body` in the crate's own source.
 //!
 //! The verification pass sets this cfg and the erasure pass, which builds the binary with
-//! `--compile`, does not. So code under `cfg(verus_keep_ghost_body)` is verified and not
-//! compiled, and code under its negation is compiled and not verified. Verus's own macros emit it
-//! for ghost code (`verus!`, `open_atomic_invariant!`, state machines); their output is not in
-//! the crate's files. `rejected_tokens` finds the identifier in the local crate's files in the
-//! source map (the crate root, module files, `include!`d files, also `include_str!`d ones, whose
-//! text then counts too), lexed with rustc's lexer, so that comments and string literals do not
-//! count, and compared as rustc compares identifiers (raw identifiers, NFC normalization). Not
-//! covered: the cfg in the output of a macro from another crate.
+//! `--compile`, does not. Code under `cfg(verus_keep_ghost_body)` is therefore verified and not
+//! compiled, and code under its negation is compiled and not verified. Verus's own macros emit
+//! the cfg for ghost code; their output is not in the crate's files. `findings` scans the local
+//! crate's source files with rustc's lexer (comments and string literals do not count; raw
+//! identifiers and NFC normalization are compared as rustc does).
 //!
-//! One form is allowed (`allowed_ghost_field`), the one that the attribute syntax uses for ghost
-//! fields: `#[cfg(verus_keep_ghost_body)]` on a named field of a struct, written outside macro
-//! invocations and definitions, whose type is `Ghost<_>` or `Tracked<_>` and implements every
-//! auto trait. The program that the erasure pass compiles is then the verified program without
-//! that field, and without it the exec code behaves as with it:
+//! Assumption: an identifier in a user's cfg comes from the source text, from a `macro_rules!`
+//! copy of source tokens, or from a proc macro (outside Verus's guarantees). The unstable feature
+//! `macro_metavar_expr_concat` can build an identifier in a `macro_rules!` body, so `findings`
+//! rejects crates that enable it. The feature check is narrower than rejecting every `#![feature]`
+//! because Verus enables features of its own, and the guarantees leave unstable features outside
+//! their scope.
 //!
-//! - The attribute applies to that field only: Rust attaches outer attributes to the field that
-//!   follows, and as the tokens are in no macro invocation or definition, no `macro_rules!` macro
-//!   can use them elsewhere (an attribute proc macro on the struct could, but proc macros are
-//!   outside Verus's guarantees, see the guide's "Verus guarantees"; Verus's `#[verus_verify]`
-//!   does not; rustc's derives see the struct after cfg evaluation and copy no attributes).
-//! - Code that names the field is erased in the erasure pass (ghost code, Verus's
-//!   `proof_with!`), or that pass does not compile, as the field does not exist there; a struct
-//!   literal field under the cfg is not this form and is rejected.
-//! - `Ghost<A>` and `Tracked<A>` hold only a `PhantomData<A>`: no data, size 0, alignment 1, no
-//!   drop glue, so the struct's runtime values, drops and size are those without the field.
-//!   Verified facts about the struct's layout come only from layout directives (`global size_of`),
-//!   which `--no-cheating` rejects; field offsets (`offset_of!`) are unspecified to verified
-//!   code.
-//! - The struct's traits: auto traits hold for a struct when they hold for all its field types
-//!   (or by an explicit impl, the same in both passes), so with every auto trait holding for the
-//!   field's type in the struct's typing environment, the struct implements the same auto traits
-//!   in both passes. Without that condition, an autoref-specialization call (`(&w).which()` with
-//!   `impl<T: Send> ViaSend for W<T>` and `impl<T> ViaAny for &W<T>`) resolves to another impl
-//!   in the erasure pass, where the struct is `Send`: test
-//!   `test_no_cheating_ghost_body_cfg_auto_trait` verified `r == 2` without the condition, and
-//!   the binary computed 1. Other impls do not depend on the fields, except
-//!   derived ones: of rustc's derives only `Clone`, `Copy` (no runtime effect for these types)
-//!   and `Debug` (`Tracked`'s writes nothing; the derived impl writes the field's name, and
-//!   formatted output is unspecified to verified code) compile for such a field.
-//! - Borrow checking, variance and drop check differ (`PhantomData<A>` owns an `A` for drop
-//!   check): they decide which programs compile, not how they run, and both passes must compile.
+//! The allowed form (`allowed_ghost_field`) is the one of the attribute syntax for ghost fields:
+//! `#[cfg(verus_keep_ghost_body)]` on a named struct field, outside macro invocations and
+//! definitions, whose type is `Ghost<_>` or `Tracked<_>` and implements every auto trait. Both
+//! types hold only a `PhantomData`, so the struct without the field has the same values, size
+//! and drop behavior, and with every auto trait implemented by the field's type, the struct
+//! implements the same auto traits in both passes (otherwise a trait method call can resolve to
+//! another impl in the erasure pass). Code that names the field is erased or does not compile
+//! in the erasure pass. Of rustc's derives, only `Clone`, `Copy` and `Debug` compile for such a
+//! field.
 
 use crate::verus_items::{BuiltinTypeItem, VerusItem, VerusItems};
 use rustc_hir::def::DefKind;
@@ -49,7 +30,7 @@ use rustc_hir::def_id::LocalDefId;
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_lexer::TokenKind;
 use rustc_middle::ty::{TyCtxt, TyKind};
-use rustc_span::{BytePos, Span};
+use rustc_span::{BytePos, FileName, Span};
 use rustc_trait_selection::infer::InferCtxtExt;
 use std::collections::HashMap;
 
@@ -151,13 +132,24 @@ fn tokens(src: &str, start: usize) -> Vec<Tok> {
     out
 }
 
-/// The spans of the identifiers `verus_keep_ghost_body` in the crate's own source files that
-/// are not in the allowed form (see the module comment)
-pub(crate) fn rejected_tokens<'tcx>(tcx: TyCtxt<'tcx>, verus_items: &VerusItems) -> Vec<Span> {
+/// The spans in the crate that the module comment rejects, each with a description: the
+/// identifiers `verus_keep_ghost_body` in the crate's own source files that are not in the allowed
+/// form, source files that cannot be scanned, and the feature `macro_metavar_expr_concat`
+pub(crate) fn findings<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &VerusItems,
+) -> Vec<(Span, &'static str)> {
+    const CFG: &str = "`verus_keep_ghost_body`";
+    let mut spans = vec![];
+    let concat = rustc_span::Symbol::intern("macro_metavar_expr_concat");
+    for (feature, span) in tcx.features().enabled_features_iter_stable_order() {
+        if feature == concat {
+            spans.push((span, "feature `macro_metavar_expr_concat`"));
+        }
+    }
     let name = rustc_span::Symbol::intern("verus_keep_ghost_body");
     // the named fields of the crate's structs, by the position of the field's name
     let mut fields: Option<HashMap<(BytePos, BytePos), LocalDefId>> = None;
-    let mut spans = vec![];
     // (the source map's lock is released before the queries below, which may load files)
     let files: Vec<_> = tcx
         .sess
@@ -165,13 +157,18 @@ pub(crate) fn rejected_tokens<'tcx>(tcx: TyCtxt<'tcx>, verus_items: &VerusItems)
         .files()
         .iter()
         .filter(|sf| {
+            // (the command line is trusted)
             sf.cnum == rustc_span::def_id::LOCAL_CRATE
-                && matches!(sf.name, rustc_span::FileName::Real(_))
+                && !matches!(sf.name, FileName::CliCrateAttr(_) | FileName::CfgSpec(_))
         })
         .cloned()
         .collect();
     for sf in files.iter() {
         let Some(src) = &sf.src else {
+            spans.push((
+                Span::with_root_ctxt(sf.start_pos, sf.start_pos),
+                "an unreadable source file",
+            ));
             continue;
         };
         let start = rustc_lexer::strip_shebang(src).unwrap_or(0);
@@ -196,7 +193,7 @@ pub(crate) fn rejected_tokens<'tcx>(tcx: TyCtxt<'tcx>, verus_items: &VerusItems)
                 .and_then(|f| fields.get(&(span_of(&toks[f]).lo(), span_of(&toks[f]).hi())))
                 .is_some_and(|field| allowed_ghost_field(tcx, verus_items, *field));
             if !allowed {
-                spans.push(span_of(t));
+                spans.push((span_of(t), CFG));
             }
         }
     }
