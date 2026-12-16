@@ -1477,6 +1477,27 @@ test_verify_one_file! {
             }
             tab.repeat(n) // FAILS
         }
+        // two bytes per repetition: usize::MAX / 2 repetitions exceed isize::MAX bytes
+        fn bad_two() -> String {
+            let ab = "ab";
+            proof {
+                reveal_strlit("ab");
+                is_ascii_spec_bytes(ab);
+            }
+            assert(ab.spec_bytes().len() == 2);
+            ab.repeat(usize::MAX / 2) // FAILS
+        }
+        // isize::MAX / 2 repetitions of two bytes fit in isize::MAX bytes
+        fn ok_two() -> String {
+            let ab = "ab";
+            proof {
+                reveal_strlit("ab");
+                is_ascii_spec_bytes(ab);
+            }
+            assert(ab.spec_bytes().len() == 2);
+            ab.repeat(isize::MAX as usize / 2)
+        }
+        // control: an empty string passes under any bound
         fn ok_empty(n: usize) -> String {
             let e = "";
             proof {
@@ -1484,5 +1505,5 @@ test_verify_one_file! {
             }
             e.repeat(n)
         }
-    } => Err(err) => assert_fails(err, 2)
+    } => Err(err) => assert_fails(err, 3)
 }
