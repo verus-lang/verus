@@ -679,6 +679,33 @@ test_verify_one_file! {
     } => Err(e) => assert_one_fails(e)
 }
 
+// A cfg'd-out external_trait_extension must also drop its generated items
+// (here they would reference the nonexistent `DoesNotExist`).
+test_verify_one_file! {
+    #[test] test_trait_extension_cfg_gated verus_code! {
+        #[verifier::external]
+        trait T {
+            fn f(&self) -> u8;
+        }
+
+        #[cfg(any())]
+        #[verifier::external_trait_specification]
+        #[verifier::external_trait_extension(TSpec via TSpecImpl)]
+        trait Ex: DoesNotExist {
+            type ExternalTraitSpecificationFor: T;
+
+            spec fn s(&self) -> bool;
+
+            fn f(&self) -> (r: u8)
+                ensures
+                    self.s();
+        }
+
+        fn test() {
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] test_trait_extension_default_method_context_order verus_code! {
         use vstd::prelude::*;
@@ -1852,4 +1879,72 @@ test_verify_one_file! {
             spec fn f(&self) -> bool;
         }
     } => Err(err) => assert_vir_error_msg(err, "spec function `f` is declared by more than one `external_trait_extension` for trait `test_crate::T`")
+}
+
+test_verify_one_file! {
+    #[test] test_trait_spec_lifetime_gat verus_code! {
+        #[verifier::external]
+        trait T {
+            type G<'a>;
+            fn f<'a>(&self, x: &'a u8) -> Self::G<'a>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            type G<'a>;
+            fn f<'a>(&self, x: &'a u8) -> Self::G<'a>;
+        }
+        fn test<A: T>(a: &A, x: &u8) {
+            let _g = a.f(x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_trait_spec_lifetime_gat_with_bound verus_code! {
+        #[verifier::external]
+        trait U<'a> {
+            fn get(&self) -> &'a u8;
+        }
+        #[verifier::external]
+        trait T {
+            type G<'a>: U<'a>;
+            fn f<'a>(&self, x: &'a u8) -> Self::G<'a>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExU<'a> {
+            type ExternalTraitSpecificationFor: U<'a>;
+            fn get(&self) -> &'a u8;
+        }
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            type G<'a>: U<'a>;
+            fn f<'a>(&self, x: &'a u8) -> Self::G<'a>;
+        }
+        fn test<A: T>(a: &A, x: &u8) {
+            let g = a.f(x);
+            let _y = g.get();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_trait_spec_lifetime_gat_bound_mismatch verus_code! {
+        #[verifier::external]
+        trait U<'a> {}
+        #[verifier::external]
+        trait T {
+            type G<'a>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExU<'a> {
+            type ExternalTraitSpecificationFor: U<'a>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            type G<'a>: U<'a>;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "mismatched bounds on associated type")
 }

@@ -165,6 +165,992 @@ pub assume_specification[ str::split_at ](s: &str, mid: usize) -> (res: (&str, &
         res.1.spec_bytes() =~= s.spec_bytes()[mid..],
 ;
 
+// `verus_keep_ghost` only: a plain cargo build can't name `Pattern` (nightly `pattern`
+// feature), but `--is-core` still needs the trait registered.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(PatternSpec via PatternSpecImpl)]
+pub trait ExPattern: Sized {
+    type ExternalTraitSpecificationFor: core::str::pattern::Pattern;
+
+    /// When false, the `str` search methods give no guarantees for this pattern.
+    #[verifier::prophetic]
+    spec fn obeys_pattern_spec(&self) -> bool;
+
+    /// True iff this pattern instance matches exactly the bytes haystack[start..end).
+    /// See `pattern_matches_at` for the char-indexed view.
+    #[verifier::prophetic]
+    spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool;
+
+    type Searcher<'a>: core::str::pattern::Searcher<'a>;
+
+    fn into_searcher(self, haystack: &str) -> (r: Self::Searcher<'_>)
+        ensures
+            self.obeys_pattern_spec() ==> searcher_built_from(
+                r,
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+            ),
+    ;
+
+    // `str::contains`/`starts_with`/`ends_with` call these, and impls may override them.
+    fn is_contained_in(self, haystack: &str) -> (r: bool)
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                false,
+                false,
+            ),
+    ;
+
+    fn is_prefix_of(self, haystack: &str) -> (r: bool)
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                true,
+                false,
+            ),
+    ;
+
+    fn is_suffix_of<'a>(self, haystack: &'a str) -> (r: bool) where
+        Self::Searcher<'a>: core::str::pattern::ReverseSearcher<'a>,
+
+        ensures
+            self.obeys_pattern_spec() ==> r == str_has_match(
+                haystack,
+                |b: Seq<u8>, i: int, j: int| self.matches_at_bytes(b, i, j),
+                false,
+                true,
+            ),
+    ;
+}
+
+/// `matches` holds between the byte offsets of some chars `start <= end` of `haystack`, with
+/// `start` at the beginning if `at_start` and `end` at the end if `at_end`. `ExPattern` can't
+/// name `pattern_matches_at` (`Self: Pattern` isn't known there), so it states its specs with this.
+#[cfg(not(verus_verify_core))]
+pub open spec fn str_has_match(
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+    at_start: bool,
+    at_end: bool,
+) -> bool {
+    exists|start: int, end: int|
+        #![trigger char_offset(haystack@, start), char_offset(haystack@, end)]
+        {
+            &&& 0 <= start <= end <= haystack@.len()
+            &&& at_start ==> start == 0
+            &&& at_end ==> end == haystack@.len()
+            &&& matches(
+                haystack.spec_bytes(),
+                char_offset(haystack@, start),
+                char_offset(haystack@, end),
+            )
+        }
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn str_has_match(
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+    at_start: bool,
+    at_end: bool,
+) -> bool;
+
+/// Byte offset of the char at index `i` in `chars`' UTF-8 encoding.
+pub open spec fn char_offset(chars: Seq<char>, i: int) -> int {
+    encode_utf8(chars.subrange(0, i)).len() as int
+}
+
+/// `pat` matches the chars haystack[start..end): `matches_at_bytes` between their byte offsets.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::prophetic]
+pub open spec fn pattern_matches_at<P: core::str::pattern::Pattern>(
+    pat: P,
+    haystack: Seq<char>,
+    start: int,
+    end: int,
+) -> bool {
+    &&& 0 <= start <= end <= haystack.len()
+    &&& pat.matches_at_bytes(
+        encode_utf8(haystack),
+        char_offset(haystack, start),
+        char_offset(haystack, end),
+    )
+}
+
+/// A byte match a searcher can report: `Searcher` only returns indices on char boundaries.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::prophetic]
+pub open spec fn pattern_matches_at_boundaries<P: core::str::pattern::Pattern>(
+    pat: P,
+    haystack: Seq<char>,
+    start: int,
+    end: int,
+) -> bool {
+    &&& pat.matches_at_bytes(encode_utf8(haystack), start, end)
+    &&& is_char_offset(haystack, start)
+    &&& is_char_offset(haystack, end)
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the `&str`-like `Pattern` impls: matches exactly the bytes of `pat`.
+pub open spec fn str_pattern_matches_at_bytes(pat: Seq<char>, h: Seq<u8>, i: int, j: int) -> bool {
+    0 <= i <= j <= h.len() && h.subrange(i, j) =~= encode_utf8(pat)
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the char-set `Pattern` impls: matches the bytes of any single char in `set`.
+pub open spec fn char_set_matches_at_bytes(set: Seq<char>, h: Seq<u8>, i: int, j: int) -> bool {
+    0 <= i <= j <= h.len() && exists|c: char|
+        set.contains(c) && h.subrange(i, j) =~= encode_scalar(c as u32)
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl PatternSpecImpl for char {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        0 <= start <= end <= haystack.len() && haystack.subrange(start, end) =~= encode_scalar(
+            *self as u32,
+        )
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'b> PatternSpecImpl for &'b str {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        str_pattern_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'b> PatternSpecImpl for &'b [char] {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        char_set_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<const N: usize> PatternSpecImpl for [char; N] {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        char_set_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'b, const N: usize> PatternSpecImpl for &'b [char; N] {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        char_set_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'b, 'c> PatternSpecImpl for &'c &'b str {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        str_pattern_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(feature = "alloc", verus_keep_ghost, not(verus_verify_core)))]
+impl<'b> PatternSpecImpl for &'b String {
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        true
+    }
+
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        str_pattern_matches_at_bytes(self@, haystack, start, end)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<F: FnMut(char) -> bool> PatternSpecImpl for F {
+    // The closure must accept every char, and can't promise both results for one char
+    // (NAND rather than XOR: closure `ensures` axioms only go one way).
+    #[verifier::prophetic]
+    open spec fn obeys_pattern_spec(&self) -> bool {
+        &&& forall|c: char| #[trigger] self.requires((c,))
+        &&& forall|c: char| !(self.ensures((c,), true) && self.ensures((c,), false))
+    }
+
+    #[verifier::prophetic]
+    open spec fn matches_at_bytes(&self, haystack: Seq<u8>, start: int, end: int) -> bool {
+        0 <= start <= end <= haystack.len() && exists|c: char|
+            self.ensures((c,), true) && haystack.subrange(start, end) =~= encode_scalar(c as u32)
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// `h`'s bytes between the offsets of chars `i` and `j` encode `pat` iff `h[i..j]` is `pat`.
+proof fn lemma_encode_utf8_subrange_eq(h: Seq<char>, i: int, j: int, pat: Seq<char>)
+    requires
+        0 <= i <= j <= h.len(),
+    ensures
+        0 <= char_offset(h, i) <= char_offset(h, j) <= encode_utf8(h).len(),
+        (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) == encode_utf8(pat)) <==> (
+        h.subrange(i, j) == pat),
+{
+    if i < j {
+        lemma_encode_utf8_len_strictly_monotonic(h, i, j);
+    }
+    assert(h.subrange(0, h.len() as int) =~= h);
+    if j < h.len() {
+        lemma_encode_utf8_len_strictly_monotonic(h, j, h.len() as int);
+    }
+    lemma_encode_utf8_subrange(h, i, j);
+    encode_utf8_decode_utf8(h.subrange(i, j));
+    encode_utf8_decode_utf8(pat);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+/// Shared by the single-char patterns: the bytes between chars `i` and `j` encode `c` iff
+/// `h[i..j]` is just `c`.
+proof fn lemma_one_char_subrange(h: Seq<char>, i: int, j: int)
+    requires
+        0 <= i <= j <= h.len(),
+    ensures
+        0 <= char_offset(h, i) <= char_offset(h, j) <= encode_utf8(h).len(),
+        forall|c: char|
+            (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j))
+                =~= #[trigger] encode_scalar(c as u32)) <==> (j == i + 1 && h[i] == c),
+{
+    assert forall|c: char|
+        (encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= #[trigger] encode_scalar(
+            c as u32,
+        )) <==> (j == i + 1 && h[i] == c) by {
+        encode_utf8_push(Seq::empty(), c);
+        assert(Seq::<char>::empty().push(c) =~= seq![c]);
+        assert(encode_utf8(Seq::<char>::empty()) =~= Seq::<u8>::empty());
+        assert(Seq::<u8>::empty() + encode_scalar(c as u32) =~= encode_scalar(c as u32));
+        lemma_encode_utf8_subrange_eq(h, i, j, seq![c]);
+        if j == i + 1 && h[i] == c {
+            assert(h.subrange(i, j) =~= seq![c]);
+        }
+        if h.subrange(i, j) == seq![c] {
+            assert(h.subrange(i, j).len() == 1 && h.subrange(i, j)[0] == h[i]);
+        }
+    }
+    lemma_encode_utf8_subrange_eq(h, i, j, h.subrange(i, j));
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+proof fn lemma_char_set_matches(set: Seq<char>, h: Seq<char>, i: int, j: int)
+    ensures
+        (0 <= i <= j <= h.len() && char_set_matches_at_bytes(
+            set,
+            encode_utf8(h),
+            char_offset(h, i),
+            char_offset(h, j),
+        )) <==> (0 <= i && j == i + 1 && j <= h.len() && set.contains(h[i])),
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+        if j == i + 1 && set.contains(h[i]) {
+            assert(encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= encode_scalar(
+                h[i] as u32,
+            ));
+        }
+    }
+}
+
+// The char-indexed meaning of `pattern_matches_at` for std's own patterns.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char(pat: char, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && h[i] == pat,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_str(pat: &str, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_str_ref(pat: &&str, h: Seq<char>, i: int, j: int)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(feature = "alloc", verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_string_ref(
+    pat: &String,
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i <= j <= h.len() && h.subrange(i, j)
+            == pat@,
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_encode_utf8_subrange_eq(h, i, j, pat@);
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_slice(
+    pat: &[char],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_array<const N: usize>(
+    pat: [char; N],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_char_array_ref<const N: usize>(
+    pat: &[char; N],
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat@.contains(h[i]),
+{
+    lemma_char_set_matches(pat@, h, i, j);
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast proof fn lemma_pattern_matches_at_pred<F: FnMut(char) -> bool>(
+    pat: F,
+    h: Seq<char>,
+    i: int,
+    j: int,
+)
+    ensures
+        #[trigger] pattern_matches_at(pat, h, i, j) <==> 0 <= i && j == i + 1 && j <= h.len()
+            && pat.ensures((h[i],), true),
+{
+    if 0 <= i <= j <= h.len() {
+        lemma_one_char_subrange(h, i, j);
+        if j == i + 1 && pat.ensures((h[i],), true) {
+            assert(encode_utf8(h).subrange(char_offset(h, i), char_offset(h, j)) =~= encode_scalar(
+                h[i] as u32,
+            ));
+        }
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub broadcast group group_pattern_matches_at {
+    lemma_pattern_matches_at_char,
+    lemma_pattern_matches_at_str,
+    lemma_pattern_matches_at_str_ref,
+    lemma_pattern_matches_at_char_slice,
+    lemma_pattern_matches_at_char_array,
+    lemma_pattern_matches_at_char_array_ref,
+    lemma_pattern_matches_at_pred,
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub assume_specification<P: core::str::pattern::Pattern>[ str::starts_with::<P> ](
+    s: &str,
+    pat: P,
+) -> (r: bool)
+    ensures
+        pat.obeys_pattern_spec() ==> r == exists|end: int| pattern_matches_at(pat, s@, 0, end),
+;
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub assume_specification<P: core::str::pattern::Pattern>[ str::contains::<P> ](
+    s: &str,
+    pat: P,
+) -> (r: bool)
+    ensures
+        pat.obeys_pattern_spec() ==> r == exists|start: int, end: int|
+            pattern_matches_at(pat, s@, start, end),
+;
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::allow(undeclared_external_trait)]
+pub assume_specification<P: core::str::pattern::Pattern>[ str::ends_with::<P> ](
+    s: &str,
+    pat: P,
+) -> (r: bool) where for <'a>P::Searcher<'a>: core::str::pattern::ReverseSearcher<'a>
+    ensures
+        pat.obeys_pattern_spec() ==> r == exists|start: int|
+            pattern_matches_at(pat, s@, start, s@.len() as int),
+;
+
+// `find`/`rfind` return the byte offset of the first/last match start.
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub assume_specification<P: core::str::pattern::Pattern>[ str::find::<P> ](s: &str, pat: P) -> (res:
+    Option<usize>)
+    ensures
+        pat.obeys_pattern_spec() ==> {
+            let bytes = s.spec_bytes();
+            match res {
+                Some(i) => {
+                    &&& exists|end: int|
+                        i <= end <= bytes.len() && pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            i as int,
+                            end,
+                        )
+                    &&& forall|k: int, end: int|
+                        0 <= k < i && k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            k,
+                            end,
+                        )
+                },
+                None => forall|k: int, end: int|
+                    0 <= k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                        pat,
+                        s@,
+                        k,
+                        end,
+                    ),
+            }
+        },
+;
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+#[verifier::allow(undeclared_external_trait)]
+pub assume_specification<P: core::str::pattern::Pattern>[ str::rfind::<P> ](
+    s: &str,
+    pat: P,
+) -> (res: Option<usize>) where for <'a>P::Searcher<'a>: core::str::pattern::ReverseSearcher<'a>
+    ensures
+        pat.obeys_pattern_spec() ==> {
+            let bytes = s.spec_bytes();
+            match res {
+                Some(i) => {
+                    &&& exists|end: int|
+                        i <= end <= bytes.len() && pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            i as int,
+                            end,
+                        )
+                    &&& forall|k: int, end: int|
+                        i < k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                            pat,
+                            s@,
+                            k,
+                            end,
+                        )
+                },
+                None => forall|k: int, end: int|
+                    0 <= k <= end <= bytes.len() ==> !pattern_matches_at_boundaries(
+                        pat,
+                        s@,
+                        k,
+                        end,
+                    ),
+            }
+        },
+;
+
+/// Byte offset `k` of `chars`' UTF-8 encoding is a char boundary.
+pub open spec fn is_char_offset(chars: Seq<char>, k: int) -> bool {
+    exists|i: int| 0 <= i <= chars.len() && #[trigger] encode_utf8(chars.subrange(0, i)).len() == k
+}
+
+/// `searcher.haystack()` returns the haystack the searcher was built on.
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_haystack_is(r: &str, haystack: Seq<char>) -> bool {
+    r@ == haystack
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn searcher_haystack_is(r: &str, haystack: Seq<char>) -> bool;
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+pub struct ExSearchStep(core::str::pattern::SearchStep);
+
+// A searcher's state: the haystack, the unsearched byte window [front, back), and whether an
+// empty match at `front`/`back` was already returned (only the empty `&str` pattern has those).
+// Double-ended searchers share the window between both directions. `StrSearcher` doesn't (its
+// forward and backward searches ignore each other's cursor), so a direction is exact only while
+// the other one is unused.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(SearcherSpec via SearcherSpecImpl)]
+pub unsafe trait ExSearcher<'a> {
+    type ExternalTraitSpecificationFor: core::str::pattern::Searcher<'a>;
+
+    /// When false, the methods below give no guarantees.
+    spec fn obeys_searcher_spec(&self) -> bool;
+
+    spec fn haystack_view(&self) -> Seq<char>;
+
+    /// The pattern matches bytes [start, end) of the haystack.
+    spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    spec fn front(&self) -> int;
+
+    spec fn back(&self) -> int;
+
+    spec fn front_empty_match_done(&self) -> bool;
+
+    spec fn back_empty_match_done(&self) -> bool;
+
+    spec fn is_double_ended(&self) -> bool;
+
+    fn haystack(&self) -> (r: &'a str)
+        ensures
+            self.obeys_searcher_spec() ==> searcher_haystack_is(r, self.haystack_view()),
+    ;
+
+    fn next(&mut self) -> (r: core::str::pattern::SearchStep)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+                &&& r matches core::str::pattern::SearchStep::Match(a, b) ==> old(
+                    self,
+                ).searcher_matches_at(a as int, b as int)
+            },
+    ;
+
+    fn next_match(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+                &&& r matches Some((a, b)) ==> old(self).searcher_matches_at(a as int, b as int)
+                &&& r is Some ==> final(self).back_empty_match_done() == old(
+                    self,
+                ).back_empty_match_done()
+            },
+            // The leftmost match in the window not already returned.
+            old(self).obeys_searcher_spec() && (old(self).is_double_ended() || (old(self).back()
+                == encode_utf8(old(self).haystack_view()).len() && !old(
+                self,
+            ).back_empty_match_done())) ==> {
+                let s = old(self);
+                // An empty match already returned at either cursor (only the empty `&str`
+                // pattern sets these flags; for the other searchers they stay false).
+                let returned = |k: int, e: int|
+                    k == e && ((s.front_empty_match_done() && k == s.front()) || (
+                    s.back_empty_match_done() && e == s.back()));
+                match r {
+                    Some((a, b)) => {
+                        &&& s.front() <= a <= b <= s.back()
+                        &&& !returned(a as int, b as int)
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k < a && k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).front() == b
+                        &&& final(self).front_empty_match_done() == (a == b)
+                    },
+                    // The empty-match flags are left unconstrained on `None`: `StrSearcher`'s
+                    // two directions share one `is_finished`, so a later call on the other side
+                    // can return `None` even though its own flag is still unset.
+                    None => {
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).front() == s.back()
+                    },
+                }
+            },
+    ;
+
+    fn next_reject(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).back() == old(self).back()
+            },
+    ;
+}
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_trait_specification]
+pub unsafe trait ExReverseSearcher<'a>: core::str::pattern::Searcher<'a> {
+    type ExternalTraitSpecificationFor: core::str::pattern::ReverseSearcher<'a>;
+
+    fn next_back(&mut self) -> (r: core::str::pattern::SearchStep)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+                &&& r matches core::str::pattern::SearchStep::Match(a, b) ==> old(
+                    self,
+                ).searcher_matches_at(a as int, b as int)
+            },
+    ;
+
+    fn next_match_back(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+                &&& r matches Some((a, b)) ==> old(self).searcher_matches_at(a as int, b as int)
+                &&& r is Some ==> final(self).front_empty_match_done() == old(
+                    self,
+                ).front_empty_match_done()
+            },
+            // The rightmost match in the window not already returned.
+            old(self).obeys_searcher_spec() && (old(self).is_double_ended() || (old(self).front()
+                == 0 && !old(self).front_empty_match_done())) ==> {
+                let s = old(self);
+                // An empty match already returned at either cursor (only the empty `&str`
+                // pattern sets these flags; for the other searchers they stay false).
+                let returned = |k: int, e: int|
+                    k == e && ((s.front_empty_match_done() && k == s.front()) || (
+                    s.back_empty_match_done() && e == s.back()));
+                match r {
+                    Some((a, b)) => {
+                        &&& s.front() <= a <= b <= s.back()
+                        &&& !returned(a as int, b as int)
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            a < k && k <= e <= s.back() && s.searcher_matches_at(k, e) ==> returned(
+                                k,
+                                e,
+                            )
+                        &&& final(self).back() == a
+                        &&& final(self).back_empty_match_done() == (a == b)
+                    },
+                    // The empty-match flags are left unconstrained on `None`: `StrSearcher`'s
+                    // two directions share one `is_finished`, so a later call on the other side
+                    // can return `None` even though its own flag is still unset.
+                    None => {
+                        &&& forall|k: int, e: int|
+                            #![trigger s.searcher_matches_at(k, e)]
+                            s.front() <= k <= e <= s.back() && s.searcher_matches_at(k, e)
+                                ==> returned(k, e)
+                        &&& final(self).back() == s.front()
+                    },
+                }
+            },
+    ;
+
+    fn next_reject_back(&mut self) -> (r: Option<(usize, usize)>)
+        ensures
+            old(self).obeys_searcher_spec() ==> {
+                &&& final(self).obeys_searcher_spec()
+                &&& final(self).haystack_view() == old(self).haystack_view()
+                &&& final(self).is_double_ended() == old(self).is_double_ended()
+                &&& forall|k: int, e: int| #[trigger]
+                    final(self).searcher_matches_at(k, e) == old(self).searcher_matches_at(k, e)
+                &&& final(self).front() == old(self).front()
+            },
+    ;
+}
+
+// Each searcher type's state is uninterpreted; `into_searcher` (in `ExPattern`) ties it to the
+// haystack and the pattern it was built from.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharSearcher<'a>(core::str::pattern::CharSearcher<'a>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStrSearcher<'a, 'b>(core::str::pattern::StrSearcher<'a, 'b>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharArraySearcher<'a, const N: usize>(core::str::pattern::CharArraySearcher<'a, N>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharArrayRefSearcher<'a, 'b, const N: usize>(
+    core::str::pattern::CharArrayRefSearcher<'a, 'b, N>,
+);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCharSliceSearcher<'a, 'b>(core::str::pattern::CharSliceSearcher<'a, 'b>);
+
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(F)]
+pub struct ExCharPredicateSearcher<'a, F: FnMut(char) -> bool>(
+    core::str::pattern::CharPredicateSearcher<'a, F>,
+);
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a> SearcherSpecImpl<'a> for core::str::pattern::CharSearcher<'a> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b> SearcherSpecImpl<'a> for core::str::pattern::StrSearcher<'a, 'b> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    uninterp spec fn front_empty_match_done(&self) -> bool;
+
+    uninterp spec fn back_empty_match_done(&self) -> bool;
+
+    open spec fn is_double_ended(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, const N: usize> SearcherSpecImpl<'a> for core::str::pattern::CharArraySearcher<'a, N> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b, const N: usize> SearcherSpecImpl<'a> for core::str::pattern::CharArrayRefSearcher<
+    'a,
+    'b,
+    N,
+> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, 'b> SearcherSpecImpl<'a> for core::str::pattern::CharSliceSearcher<'a, 'b> {
+    open spec fn obeys_searcher_spec(&self) -> bool {
+        true
+    }
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+impl<'a, F: FnMut(char) -> bool> SearcherSpecImpl<'a> for core::str::pattern::CharPredicateSearcher<
+    'a,
+    F,
+> {
+    uninterp spec fn obeys_searcher_spec(&self) -> bool;
+
+    uninterp spec fn haystack_view(&self) -> Seq<char>;
+
+    uninterp spec fn searcher_matches_at(&self, start: int, end: int) -> bool;
+
+    uninterp spec fn front(&self) -> int;
+
+    uninterp spec fn back(&self) -> int;
+
+    open spec fn front_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn back_empty_match_done(&self) -> bool {
+        false
+    }
+
+    open spec fn is_double_ended(&self) -> bool {
+        true
+    }
+}
+
+/// A freshly built searcher over `haystack`: the whole haystack unsearched, no match returned.
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_fresh<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+) -> bool {
+    &&& SearcherSpec::haystack_view(&s) == haystack@
+    &&& SearcherSpec::front(&s) == 0
+    &&& SearcherSpec::back(&s) == haystack.spec_bytes().len()
+    &&& !SearcherSpec::front_empty_match_done(&s)
+    &&& !SearcherSpec::back_empty_match_done(&s)
+}
+
+/// `s` is a fresh searcher over `haystack` for a pattern whose byte matches are `matches`.
+/// Searchers only report matches on char boundaries (the `Searcher` safety contract).
+#[cfg(not(verus_verify_core))]
+pub open spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+) -> bool {
+    &&& searcher_fresh(s, haystack)
+    &&& SearcherSpec::obeys_searcher_spec(&s)
+    &&& forall|i: int, j: int| #[trigger]
+        SearcherSpec::searcher_matches_at(&s, i, j) == (matches(haystack.spec_bytes(), i, j)
+            && is_char_offset(haystack@, i) && is_char_offset(haystack@, j))
+}
+
+#[cfg(verus_verify_core)]
+pub uninterp spec fn searcher_built_from<'a, S: core::str::pattern::Searcher<'a>>(
+    s: S,
+    haystack: &str,
+    matches: spec_fn(Seq<u8>, int, int) -> bool,
+) -> bool;
+
 #[cfg(not(verus_verify_core))]
 pub assume_specification[ str::from_utf8_unchecked ](v: &[u8]) -> (res: &str)
     requires
