@@ -2337,3 +2337,12 @@ fn parse_solver_version() {
     assert_eq!(parse_version_response("(:version \"1.3.1\")\r"), Some("1.3.1"));
     assert_eq!(parse_version_response("(:status sat)"), None);
 }
+
+#[test]
+fn clean_up_lines_indentation() {
+    use crate::printer::clean_up_lines;
+    assert_eq!(clean_up_lines("(a\n  )\n)".to_string(), "  "), "(a\n) )");
+    // an empty indentation, or one whose first character is more than one byte
+    assert_eq!(clean_up_lines(")\n)".to_string(), ""), "))");
+    assert_eq!(clean_up_lines(")\n)".to_string(), "\u{e9} "), ") )");
+}
