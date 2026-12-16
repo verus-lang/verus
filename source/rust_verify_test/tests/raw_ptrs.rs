@@ -731,3 +731,33 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_crates! {
+    // an `assume_specification` of another crate's function does not make it verified
+    #[test] raw_ptr_handover_proxy_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            #[verifier::external]
+            pub fn helper(p: *mut u8) { unsafe { *p = 7; } }
+            pub assume_specification[helper](p: *mut u8);
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn bad(p: *mut u8) { a::helper(p); } // FAILS
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `a::helper`")
+}
+
+test_verify_crates! {
+    // a verified function of another crate may get a raw pointer
+    #[test] raw_ptr_handover_verified_fn_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            pub fn keep(p: *mut u8) -> *mut u8 { p }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn ok(p: *mut u8) { let q = a::keep(p); }
+        },
+    ] => Ok(())
+}

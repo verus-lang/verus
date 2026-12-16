@@ -143,6 +143,8 @@ enum Unknown {
 struct FunInfo {
     exec: bool,
     external_body: bool,
+    /// an `assume_specification` of the function: the function's body is not verified
+    proxy: bool,
     has_body: bool,
     claims_no_tracked_writes: bool,
 }
@@ -295,10 +297,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     }
 
     /// Is `g` a function whose body Verus verifies (of this crate, an executable function with a
-    /// body that is not `external_body`; of another crate, one that its crate verified)?
+    /// body that is not `external_body`; of another crate, one that its crate verified and that
+    /// no `assume_specification` specifies)?
     fn is_verified_fn(&self, g: DefId) -> bool {
         match self.info(g) {
-            Some(i) => i.exec && !i.external_body && (i.has_body || !g.is_local()),
+            Some(i) => i.exec && !i.external_body && !i.proxy && (i.has_body || !g.is_local()),
             None => false,
         }
     }
@@ -1405,6 +1408,7 @@ pub(crate) fn check_handover<'tcx>(
             FunInfo {
                 exec: f.x.mode == Mode::Exec,
                 external_body: f.x.attrs.is_external_body,
+                proxy: f.x.proxy.is_some(),
                 has_body: f.x.body.is_some(),
                 claims_no_tracked_writes: f.x.attrs.writes_no_tracked_memory,
             },
