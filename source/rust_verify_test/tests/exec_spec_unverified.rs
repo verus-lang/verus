@@ -92,22 +92,6 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // Test constants of primitive types written as qualified paths, as vstd's integer
-    // specifications write them
-    #[test] test_exec_spec_unverified_qualified_constants IMPORTS.to_string() + verus_code_str! {
-        exec_spec_unverified! {
-            spec fn is_extreme(x: i8) -> bool {
-                x == <i8>::MIN || x == <i8>::MAX
-            }
-        }
-
-        fn test() {
-            let a = exec_is_extreme(-128);
-        }
-    } => Ok(())
-}
-
-test_verify_one_file! {
     // Test using exec_spec_verified! and exec_spec_unverified! macros together
     #[test] test_exec_spec_mixed_modes IMPORTS.to_string() + verus_code_str! {
         exec_spec_verified! {

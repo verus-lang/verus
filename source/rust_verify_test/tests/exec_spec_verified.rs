@@ -198,6 +198,72 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    /// Rejects a qualified callee, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_call_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn call_q(x: u8) -> S {
+                <S>::mk(x)
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
+    /// Rejects a qualified path in a pattern, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_pattern_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn match_q(e: E) -> u8 {
+                match e {
+                    <E>::A(x) => x,
+                    <E>::B => 0,
+                }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
+    /// Rejects a qualified path in a struct literal, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_struct_literal_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn lit_q(x: u8) -> E {
+                <E>::C { v: x }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
     /// Tests string indexing.
     #[test] test_exec_spec_index1 IMPORTS.to_string() + verus_code_str! {
         exec_spec_verified! {
