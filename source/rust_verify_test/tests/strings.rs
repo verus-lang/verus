@@ -1426,22 +1426,31 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_string_reserve verus_code! {
         use vstd::prelude::*;
+        use vstd::string::*;
+        use vstd::utf8::encode_utf8;
         fn f(s: &mut String, a: &str)
+            requires encode_utf8(old(s)@).len() + a.spec_bytes().len() <= isize::MAX,
             ensures final(s)@ == old(s)@ + a@,
         {
-            s.reserve(a.unicode_len());
+            s.reserve(a.len());
             s.push_str(a);
         }
-        fn wrong(s: &mut String) {
+        fn wrong(s: &mut String)
+            requires encode_utf8(old(s)@).len() < 1000,
+        {
             s.reserve(1);
             assert(s@.len() > 0); // FAILS
         }
-    } => Err(err) => assert_one_fails(err)
+        // the new capacity must fit in isize::MAX bytes
+        fn too_big(s: &mut String, n: usize) {
+            s.reserve(n); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
 }
 
 test_verify_one_file! {
     // `str::repeat`: the result is the string repeated, so its length is the product; the
-    // product must fit in usize (std panics otherwise)
+    // product must fit in isize::MAX bytes (std panics otherwise)
     #[test] test_str_repeat verus_code! {
         use vstd::prelude::*;
         use vstd::string::*;
@@ -1459,5 +1468,21 @@ test_verify_one_file! {
         fn bad(n: usize) -> String {
             "ab".repeat(n) // FAILS
         }
-    } => Err(err) => assert_one_fails(err)
+        // one byte per repetition: the bound is isize::MAX, not usize::MAX
+        fn bad_one_byte(n: usize) -> String {
+            let tab = "\t";
+            proof {
+                reveal_strlit("\t");
+                is_ascii_spec_bytes(tab);
+            }
+            tab.repeat(n) // FAILS
+        }
+        fn ok_empty(n: usize) -> String {
+            let e = "";
+            proof {
+                reveal_strlit("");
+            }
+            e.repeat(n)
+        }
+    } => Err(err) => assert_fails(err, 2)
 }

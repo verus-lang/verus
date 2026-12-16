@@ -123,14 +123,15 @@ pub assume_specification[ str::to_owned ](s: &str) -> (res: String)
         s@ == res@,
 ;
 
-/// `str::repeat` panics ("capacity overflow") when `s.len() * n` overflows `usize`.
-/// The first disjunct is implied by the second (`n <= usize::MAX`); it is stated so that a
-/// string of at most one byte (`"\t".repeat(n)`) needs no reasoning about the product, which
-/// the solver treats as uninterpreted when neither factor is a literal.
+/// `str::repeat` panics ("capacity overflow") when the result would exceed `isize::MAX` bytes.
+/// The first two disjuncts are implied by the third; they are stated so that the empty string and
+/// strings of one byte (`"\t".repeat(n)`) need no reasoning about the product, which the solver
+/// treats as uninterpreted when neither factor is a literal.
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub assume_specification[ str::repeat ](s: &str, n: usize) -> (res: String)
     requires
-        s.spec_bytes().len() <= 1 || s.spec_bytes().len() * n <= usize::MAX,
+        s.spec_bytes().len() == 0 || (s.spec_bytes().len() == 1 && n <= isize::MAX)
+            || s.spec_bytes().len() * n <= isize::MAX,
     ensures
         res@ == s@.repeat(n as nat),
 ;
@@ -423,8 +424,13 @@ pub assume_specification[ <String as Clone>::clone_from ](dest: &mut String, sou
         final(dest)@ == source@,
 ;
 
+// `reserve` panics if the new capacity exceeds `isize::MAX` bytes. It also panics if doubling the
+// old capacity does; that needs a string holding more than a quarter of the address space, and is
+// not excluded.
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub assume_specification[ String::reserve ](s: &mut String, additional: usize)
+    requires
+        encode_utf8(old(s)@).len() + additional <= isize::MAX,
     ensures
         final(s)@ == old(s)@,
 ;

@@ -42,6 +42,7 @@ impl<A> Seq<A> {
         }
     }
 
+    /// The length of `self.repeat(n)` is `self.len() * n`
     pub broadcast proof fn lemma_repeat_len(self, n: nat)
         ensures
             #[trigger] self.repeat(n).len() == self.len() * n,
