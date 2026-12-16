@@ -94,8 +94,8 @@ signature. Verus checks this wherever such a value passes to code that it does n
 In generic code, a value of a type parameter counts as holding a raw pointer where it passes to
 such code (other than std's), since the type parameter may be instantiated with one. Where no
 caller can check the code that runs (the `Drop` impl of a generic type, the impls behind a
-coercion to `dyn` or an opaque type, the impls of a callee's bounds, the drop glue of its type
-arguments), a type parameter counts as holding a raw pointer, also where the function only
+coercion to `dyn` or an opaque type, the impl that a call through a `dyn` value runs, the impls of
+a callee's bounds, the drop glue of its type arguments), a type parameter counts as holding a raw pointer, also where the function only
 passes it on to another generic function.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
@@ -105,7 +105,9 @@ impls of `PartialEq`, `PartialOrd`, `Ord`, `Hash`, `Clone`, `Debug` and `fmt::Po
 pointer types, and std's `Drop` impls, write through no raw pointer; and that a reference that a
 std function returns points into memory that its arguments reach. vstd marks its specifications
 of std functions that take raw pointers and write through none (`<*mut T>::addr`, `NonNull::new`,
-...) with `#[verifier::writes_no_tracked_memory]`.
+...) with `#[verifier::writes_no_tracked_memory]`. vstd's `thread::spawn` and `JoinHandle::join`
+carry the claim too: they pass the closure and its result between threads, and the drop glue of
+both is still checked where `spawn` is called.
 
 This leaves an assumption about code that Verus does not verify: through raw pointers that it
 makes itself (from a reference, an address, or memory that it reaches), and, when it calls

@@ -952,6 +952,101 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // a raw pointer reaches an impl through a `dyn` value's trait argument, in generic code
+    #[test] raw_ptr_handover_dyn_trait_argument verus_code! {
+        use vstd::prelude::*;
+        pub struct H3 { pub x: u8 }
+        pub trait Sink<U> { fn put2(&self, u: U); }
+        impl<U> Sink<U> for H3 { #[verifier::external_body] fn put2(&self, u: U) { } }
+        fn g<W>(d: &dyn Sink<W>, w: W) { d.put2(w); } // FAILS
+        fn coerce(h: &H3) { let d: &dyn Sink<*mut u8> = h; } // FAILS
+        fn ok(h: &H3) { let d: &dyn Sink<u8> = h; }
+    } => Err(err) => assert_handover_at(err, &["d.put2(w)", "let d: &dyn Sink<*mut u8> = h"])
+}
+
+test_verify_one_file! {
+    // a raw pointer reaches a bound's impl through an associated type of a type argument
+    #[test] raw_ptr_handover_assoc_type_bound verus_code! {
+        use vstd::prelude::*;
+        pub struct H3 { pub x: u8 }
+        pub trait Has { type Out; }
+        impl Has for H3 { type Out = *mut u8; }
+        pub trait Put { fn put<U>(&self, u: U); }
+        impl Put for H3 { #[verifier::external_body] fn put<U>(&self, u: U) { } }
+        fn via<T: Put + Has>(t: &T, x: T::Out) { t.put(x); }
+        fn bad(h: &H3, p: *mut u8) { via(h, p); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["via(h, p)"])
+}
+
+test_verify_one_file_with_options! {
+    // a crate that is compiled with the name `core` is not std
+    #[test] raw_ptr_handover_crate_named_core ["--crate-name=core"] => verus_code! {
+        use vstd::prelude::*;
+        pub struct Hide { pub p: *mut u8 }
+        #[verifier::external_body]
+        fn w(h: Hide) {}
+        fn bad(p: *mut u8) { w(Hide { p }); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["w(Hide { p })"])
+}
+
+test_verify_one_file! {
+    // the guards of std's locks and cells give access to the value that they guard
+    #[test] raw_ptr_handover_lends_guards verus_code! {
+        use vstd::prelude::*;
+        use std::cell::RefMut;
+        use std::sync::{MutexGuard, RwLockWriteGuard};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExMutexGuard<'a, T: ?Sized + 'a>(MutexGuard<'a, T>);
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExRwLockWriteGuard<'a, T: ?Sized + 'a>(RwLockWriteGuard<'a, T>);
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExRefMut<'a, T: ?Sized + 'a>(RefMut<'a, T>);
+        #[verifier::external_body]
+        fn mutex_guard() -> MutexGuard<'static, *mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn rw_guard() -> RwLockWriteGuard<'static, *mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn ref_mut() -> RefMut<'static, *mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn guard_no_pointer() -> MutexGuard<'static, u8> { unimplemented!() }
+        fn t1() { let g = mutex_guard(); } // FAILS
+        fn t2() { let g = rw_guard(); } // FAILS
+        fn t3() { let g = ref_mut(); } // FAILS
+        fn ok() { let g = guard_no_pointer(); }
+    } => Err(err) => assert_handover_at(err, &["let g = mutex_guard()", "let g = rw_guard()", "let g = ref_mut()"])
+}
+
+test_verify_one_file! {
+    // `spawn` claims no tracked writes through its arguments and result, but the drop glue of
+    // its type arguments is still checked (std drops the closure's result if it is not joined)
+    #[test] raw_ptr_handover_thread_spawn_drop verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for Holder {}
+        impl Drop for Holder {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { unsafe { *self.p = 7; } }
+        }
+        pub struct SendPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for SendPtr {}
+        fn test(p: *mut u8) {
+            let s = SendPtr { p };
+            // (the drops of `h`, whose drop glue drops the result, fail too)
+            let h = // FAILS
+                vstd::thread::spawn(move || { let s = s; Holder { p: s.p } }); // FAILS
+        } // FAILS
+    } => Err(err) => assert_handover_at(err, &["let h =", "vstd::thread::spawn(move", "}"])
+}
+
+test_verify_one_file! {
     // vstd's `spawn` and `join` claim `writes_no_tracked_memory`: a closure that holds a raw pointer
     // (in a `Send` wrapper) may be spawned
     #[test] raw_ptr_handover_thread_spawn verus_code! {
