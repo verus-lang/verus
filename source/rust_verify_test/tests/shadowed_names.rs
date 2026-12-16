@@ -101,3 +101,33 @@ test_verify_one_file! {
         } // verus!
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_crates! {
+    // a crate compiled with `--crate-name std` is not std: renaming it to `core` is rejected
+    #[test] extern_crate_fake_std_as_core [
+        "std" => code! {
+            pub mod prelude {
+                pub mod rust_2015 {
+                    pub use ::std::prelude::rust_2015::*;
+                }
+                pub mod rust_2018 {
+                    pub use ::std::prelude::rust_2018::*;
+                }
+                pub mod rust_2021 {
+                    pub use ::std::prelude::rust_2021::*;
+                }
+                pub mod rust_2024 {
+                    pub use ::std::prelude::rust_2024::*;
+                }
+            }
+            pub use ::std::*;
+        },
+        "b" ["std"] => code! {
+            extern crate std as core;
+
+            verus! {
+            fn f() {}
+            } // verus!
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "Verus does not currently support renaming a crate to `core`")
+}
