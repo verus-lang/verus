@@ -1631,7 +1631,6 @@ test_verify_one_file! {
             }
         }
 
-        #[verifier::writes_no_tracked_memory]
         assume_specification <T: Tr + ?Sized> [ <T as Blanket>::stuff2 ] (x: &T)
             ensures x.foo();
 

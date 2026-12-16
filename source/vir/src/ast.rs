@@ -1704,11 +1704,13 @@ pub struct FunctionAttrsX {
     /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
     /// Only for a function whose body Verus does not verify (see `mir_handover`).
     pub writes_no_tracked_memory: bool,
-    /// The type parameters (by index) whose values the function's body hands to code that Verus
-    /// does not verify (other than std), directly or through the verified functions it calls: a
-    /// call may not instantiate one of them with a type that holds a raw pointer. Computed for
-    /// verified functions by `mir_handover` and exported with them.
-    pub type_params_handed_to_unverified: Arc<Vec<u32>>,
+    /// The type parameters (by index among all the function's generic parameters, lifetimes
+    /// included) whose values the function's body hands to code that Verus does not verify (other
+    /// than std), directly or through the verified functions it calls: a call may not instantiate
+    /// one of them with a type that holds a raw pointer. Computed for verified functions by
+    /// `mir_handover` and exported with them. `None` if the function's crate computed no summary
+    /// (it was built with `--no-lifetime`): every type parameter counts as handed.
+    pub type_params_handed_to_unverified: Option<Arc<Vec<u32>>>,
 }
 
 /// Function specification of its invariant mask

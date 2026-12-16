@@ -865,6 +865,17 @@ pub fn verify_crates_with_deps(
     crates: Vec<(&str, Option<Vec<&str>>, String)>,
     options: &[&str],
 ) -> Result<TestErr, TestErr> {
+    verify_crates_with_crate_options(name, crates, options, &[])
+}
+
+/// Like verify_crates_with_deps, with extra options for individual crates:
+/// each `(crate name, option)` of `crate_options` applies to that crate only.
+pub fn verify_crates_with_crate_options(
+    name: &str,
+    crates: Vec<(&str, Option<Vec<&str>>, String)>,
+    options: &[&str],
+    crate_options: &[(&str, &str)],
+) -> Result<TestErr, TestErr> {
     assert!(crates.len() >= 1);
     let current_exe = std::env::current_exe().unwrap();
     let target_dir = current_exe.parent().unwrap().parent().unwrap();
@@ -883,8 +894,10 @@ pub fn verify_crates_with_deps(
         let code = format!("{}{}\n{}", FEATURE_PRELUDE, USE_PRELUDE, code);
         std::fs::write(&entry_file, code).expect("failed to write test file");
         let crate_name_opt = format!("--crate-name={crate_name}");
-        let mut crate_options: Vec<&str> = options.to_vec();
-        crate_options.push(&crate_name_opt);
+        let mut options_of_crate: Vec<&str> = options.to_vec();
+        options_of_crate
+            .extend(crate_options.iter().filter(|(n, _)| *n == crate_name).map(|(_, o)| *o));
+        options_of_crate.push(&crate_name_opt);
         let export = if is_last {
             None
         } else {
@@ -907,7 +920,7 @@ pub fn verify_crates_with_deps(
         };
         let crate_args = CrateArgs { deps: crate_deps, export: export.clone() };
         let run = run_verus_with_crate_args(
-            &crate_options,
+            &options_of_crate,
             &test_input_dir,
             &entry_file,
             true,

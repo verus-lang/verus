@@ -186,13 +186,25 @@ struct HandUse {
     /// the index from which the callee's type arguments are not known here (the method's own
     /// ones, for a method of an impl that a bound selects)
     unknown_from: Option<u32>,
+    /// for such a use, the type arguments that select the impl
+    inst: Inst,
+}
+
+/// What the type arguments that select the code behind a site tell the check of that code
+#[derive(Clone, Default)]
+struct Inst {
+    /// some type holds a raw pointer, for sure
+    raw: bool,
+    /// the type parameters of the calling function that the types mention
+    params: BTreeSet<u32>,
 }
 
 struct Cx<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     verus_items: &'a VerusItems,
     funs: HashMap<Path, FunInfo>,
-    /// the summaries of the functions of other crates, as they exported them
+    /// the summaries of the functions of other crates, as they exported them (a function that is
+    /// not in the map, or whose crate computed none, counts as handing every type parameter)
     imported_hands: HashMap<Path, Vec<u32>>,
     path_of: &'a dyn Fn(DefId) -> Path,
     /// the body being checked (a function, or a closure or async block in one)
@@ -766,6 +778,25 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 {
                     walker.skip_current_subtree();
                 }
+                // (a closure's generic arguments include all of its parent's: only its captures
+                // and its signature hand values)
+                TyKind::Closure(_, cargs) => {
+                    let sig =
+                        self.tcx.instantiate_bound_regions_with_erased(cargs.as_closure().sig());
+                    for u in
+                        cargs.as_closure().upvar_tys().iter().chain(sig.inputs_and_output.iter())
+                    {
+                        out.extend(self.mentioned_params(u));
+                    }
+                    walker.skip_current_subtree();
+                }
+                TyKind::Coroutine(_, cargs) => {
+                    let c = cargs.as_coroutine();
+                    for u in c.upvar_tys().iter().chain([c.return_ty()]) {
+                        out.extend(self.mentioned_params(u));
+                    }
+                    walker.skip_current_subtree();
+                }
                 _ => {}
             }
         }
@@ -791,6 +822,45 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         Ok(())
     }
 
+    /// The type parameters `ps` of the calling function go into its summary
+    fn add_hands(&self, ps: &BTreeSet<u32>) {
+        if !ps.is_empty() {
+            self.facts
+                .borrow_mut()
+                .direct
+                .entry(self.caller())
+                .or_default()
+                .extend(ps.iter().copied());
+        }
+    }
+
+    /// The type arguments `tys`: whether one of them holds a raw pointer (`raw_of`), and the type
+    /// parameters of the calling function that they mention
+    fn inst_of(
+        &self,
+        tys: impl Iterator<Item = Ty<'tcx>>,
+        raw_of: impl Fn(Ty<'tcx>) -> bool,
+    ) -> Inst {
+        let mut inst = Inst::default();
+        for t in tys {
+            inst.raw |= raw_of(t);
+            inst.params.extend(self.mentioned_params(t));
+        }
+        inst
+    }
+
+    /// A site where code that Verus does not verify would get a raw pointer if the type
+    /// parameters of the calling function that `inst` mentions held one: with a raw pointer for
+    /// sure, the error `fail`; otherwise the type parameters go into the summary, and callers that
+    /// instantiate them with a type that holds one are rejected
+    fn hands_if_params(&self, inst: &Inst, fail: impl FnOnce() -> R) -> R {
+        if inst.raw {
+            return fail();
+        }
+        self.add_hands(&inst.params);
+        Ok(())
+    }
+
     /// A use of the verified function `callee` with the generic arguments `cargs` (from index
     /// `unknown_from` on, not known here): checked against its summary when the summaries are
     /// computed (`finish_summaries`), and adding to the caller's summary the caller's type
@@ -800,6 +870,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         callee: DefId,
         cargs: GenericArgsRef<'tcx>,
         unknown_from: Option<u32>,
+        inst: &Inst,
     ) -> R {
         let mut args = vec![];
         for (j, a) in cargs.iter().enumerate() {
@@ -824,6 +895,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             callee,
             args,
             unknown_from,
+            inst: inst.clone(),
         });
         Ok(())
     }
@@ -834,10 +906,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if callee.is_local() {
             local.get(&callee).cloned().unwrap_or_default()
         } else {
-            self.imported_hands
-                .get(&(self.path_of)(callee))
-                .map(|v| v.iter().copied().collect())
-                .unwrap_or_default()
+            match self.imported_hands.get(&(self.path_of)(callee)) {
+                Some(v) => v.iter().copied().collect(),
+                None => (0..self.tcx.generics_of(callee).count() as u32).collect(),
+            }
         }
     }
 
@@ -857,6 +929,18 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         for p in ps.iter() {
                             changed |= e.insert(*p);
                         }
+                    }
+                }
+                // (an impl method that a bound selects, with type arguments of its own that the
+                // caller does not see: with the caller's type parameters in the types that select
+                // it, the caller hands them)
+                if let Some(k) = u.unknown_from
+                    && !u.inst.raw
+                    && ch.iter().any(|j| *j >= k)
+                {
+                    let e = hands.entry(u.caller).or_default();
+                    for p in u.inst.params.iter() {
+                        changed |= e.insert(*p);
                     }
                 }
             }
@@ -880,6 +964,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             }
             if msg.is_none()
                 && let Some(k) = u.unknown_from
+                && u.inst.raw
                 && ch.iter().any(|j| *j >= k)
             {
                 msg = Some(format!(
@@ -1001,7 +1086,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 match self.handed_to(g) {
                     // (a verified callee may hand values of its type parameters to such code: its
                     // summary is checked against the call's type arguments)
-                    HandedTo::Verified => self.record_use(g, gargs, None)?,
+                    HandedTo::Verified => self.record_use(g, gargs, None, &Inst::default())?,
                     HandedTo::Trusted => {}
                     HandedTo::Std if std_impl_for_raw_ptr(tcx, g) => {}
                     // (a std function's result that borrows from a `dyn` value, which code that
@@ -1188,6 +1273,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 any_raw = true;
             }
         }
+        let inst = self
+            .inst_of(gargs.types(), |t| self.holds(t, Unknown::ExceptParams, &mut HashSet::new()));
         for clause in tcx.param_env(g).caller_bounds().into_iter() {
             let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
                 .instantiate(tcx, gargs)
@@ -1199,7 +1286,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             // (with any type argument that holds a raw pointer, every bound counts: `g` may hand
             // the value to a method of another bound, `t.m(u)` with `U = *mut u8`)
             if any_raw || trait_ref.args.types().any(holds) {
-                self.check_impl(trait_ref, 0)?;
+                self.check_impl(trait_ref, 0, &inst)?;
             }
         }
         Ok(())
@@ -1211,7 +1298,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// verify whose parameters hold a raw pointer, unless it claims
     /// `#[verifier::writes_no_tracked_memory]` or takes a permission. The impl's own bounds are
     /// checked in turn.
-    fn check_impl(&self, trait_ref: TraitRef<'tcx>, depth: usize) -> R {
+    fn check_impl(&self, trait_ref: TraitRef<'tcx>, depth: usize, inst: &Inst) -> R {
         use rustc_middle::traits::ImplSource;
         let tcx = self.tcx;
         let printed = || {
@@ -1232,10 +1319,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if is_downcast_trait(tcx, trait_ref.def_id)
             && self.holds(trait_ref.self_ty(), Unknown::Yes, &mut HashSet::new())
         {
-            return err(&format!(
-                "this use of `{}` here, for a type that holds a raw pointer: a `dyn` value of it could be downcast back to the type by code that Verus does not verify, which would get the pointer",
-                printed()
-            ));
+            let ps = self.mentioned_params(trait_ref.self_ty());
+            if self.holds(trait_ref.self_ty(), Unknown::ExceptParams, &mut HashSet::new()) {
+                return err(&format!(
+                    "this use of `{}` here, for a type that holds a raw pointer: a `dyn` value of it could be downcast back to the type by code that Verus does not verify, which would get the pointer",
+                    printed()
+                ));
+            }
+            self.add_hands(&ps);
         }
         if !has_fns(trait_ref.def_id) && !is_fn_trait {
             return Ok(());
@@ -1305,7 +1396,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 } else {
                                     data.args
                                 };
-                                self.record_use(m, parent_args, Some(parent_args.len() as u32))?;
+                                self.record_use(
+                                    m,
+                                    parent_args,
+                                    Some(parent_args.len() as u32),
+                                    inst,
+                                )?;
                                 continue;
                             }
                             HandedTo::Trusted => continue,
@@ -1319,11 +1415,22 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         }
                         let declared =
                             tcx.fn_sig(m).instantiate_identity().skip_norm_wip().skip_binder();
-                        if declared.inputs().iter().any(|t| self.hands(*t, Unknown::Yes)) {
+                        // (the impl's and the method's own type parameters, as the callers
+                        // instantiate them: with the calling function's type parameters in the
+                        // types that select the impl, it may be a raw pointer)
+                        if declared.inputs().iter().any(|t| self.hands(*t, Unknown::ExceptParams)) {
                             return fail(format!(
                                 "`{}`, which Verus does not verify",
                                 tcx.def_path_str(m)
                             ));
+                        }
+                        if declared.inputs().iter().any(|t| self.hands(*t, Unknown::Yes)) {
+                            self.hands_if_params(inst, || {
+                                fail(format!(
+                                    "`{}`, which Verus does not verify",
+                                    tcx.def_path_str(m)
+                                ))
+                            })?;
                         }
                     }
                 }
@@ -1335,7 +1442,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     if let Some(t) = clause.as_trait_clause() {
                         let tr = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
                         if any_raw || tr.args.types().any(holds) {
-                            self.check_impl(tr, depth + 1)?;
+                            self.check_impl(tr, depth + 1, inst)?;
                         }
                     }
                 }
@@ -1367,7 +1474,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return match self_ty.kind() {
                         TyKind::Closure(d, _) if self.handed_to(*d) == HandedTo::Verified => Ok(()),
                         TyKind::FnDef(d, fargs) => match self.handed_to(*d) {
-                            HandedTo::Verified => self.record_use(*d, fargs.skip_binder(), None),
+                            HandedTo::Verified => {
+                                self.record_use(*d, fargs.skip_binder(), None, &Inst::default())
+                            }
                             HandedTo::Trusted => Ok(()),
                             _ => {
                                 let sig = tcx
@@ -1375,11 +1484,23 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                     .instantiate(tcx, fargs.skip_binder())
                                     .skip_norm_wip()
                                     .skip_binder();
-                                if sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes)) {
+                                if sig
+                                    .inputs()
+                                    .iter()
+                                    .any(|t| self.hands(*t, Unknown::ExceptParams))
+                                {
                                     fail(format!(
                                         "`{}`, which Verus does not verify",
                                         tcx.def_path_str(*d)
                                     ))
+                                } else if sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes))
+                                {
+                                    self.hands_if_params(inst, || {
+                                        fail(format!(
+                                            "`{}`, which Verus does not verify",
+                                            tcx.def_path_str(*d)
+                                        ))
+                                    })
                                 } else {
                                     Ok(())
                                 }
@@ -1400,7 +1521,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     };
                     for c in comps {
                         let tr = TraitRef::new(tcx, trait_ref.def_id, [c]);
-                        self.check_impl(tr, depth + 1)?;
+                        self.check_impl(tr, depth + 1, inst)?;
                     }
                 }
                 // (other built-in impls run no code of a crate's: `Sized`, `Copy`, pointer
@@ -1440,10 +1561,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 {
                     continue;
                 }
-                if self.holds(t, Unknown::Yes, &mut HashSet::new()) {
+                if self.holds(t, Unknown::ExceptParams, &mut HashSet::new()) {
                     return err(&format!(
                         "dropping a value of type `{t}` here, whose `Drop` impl Verus does not verify and which holds a raw pointer"
                     ));
+                }
+                // (with a type parameter of the calling function in the type, it may hold one)
+                if self.holds(t, Unknown::Yes, &mut HashSet::new()) {
+                    self.add_hands(&self.mentioned_params(t));
                 }
             }
         }
@@ -1462,13 +1587,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if !self.hands(a, Unknown::Yes) {
             return Ok(());
         }
+        let inst = self.inst_of(std::iter::once(a), |t| self.hands(t, Unknown::ExceptParams));
         self.check_drop_glue(a)?;
         let TyKind::Dynamic(preds, ..) = dyn_ty.kind() else {
             return Ok(());
         };
         if let Some(principal) = preds.principal() {
             let tr = tcx.instantiate_bound_regions_with_erased(principal).with_self_ty(tcx, a);
-            self.check_impl(tr, 0)?;
+            self.check_impl(tr, 0, &inst)?;
             // (the supertraits' methods can be called through the `dyn` value too)
             for clause in tcx.param_env(tr.def_id).caller_bounds().into_iter() {
                 let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
@@ -1476,7 +1602,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     .skip_norm_wip();
                 if let Some(t) = clause.as_trait_clause() {
                     let sup = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
-                    self.check_impl(sup, 0)?;
+                    self.check_impl(sup, 0, &inst)?;
                 }
             }
         }
@@ -1503,6 +1629,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 continue;
             }
             self.span.set(hidden.span);
+            let inst = self.inst_of(std::iter::once(ty), |t| {
+                self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
+            });
             let mut r = self.check_drop_glue(ty);
             if r.is_ok() {
                 for clause in tcx.item_bounds(def_id).instantiate_identity().skip_norm_wip().iter()
@@ -1515,7 +1644,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             std::iter::once(rustc_middle::ty::GenericArg::from(ty))
                                 .chain(tr.args.iter().skip(1)),
                         );
-                        r = self.check_impl(tr, 0);
+                        r = self.check_impl(tr, 0, &inst);
                         if r.is_err() {
                             break;
                         }
@@ -1528,9 +1657,62 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
+    /// The uses of verified functions as values (a function item that is cast to a function
+    /// pointer, or passed as a `Fn` argument): their summaries apply to the item's type arguments,
+    /// also where the callee that runs it is not known (the call of a function item is a use
+    /// where it is called)
+    fn check_fn_values(&self, body: &Body<'tcx>) {
+        struct Values<'a, 'tcx> {
+            body: &'a Body<'tcx>,
+            found: Vec<(Span, DefId, GenericArgsRef<'tcx>)>,
+        }
+        impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for Values<'_, 'tcx> {
+            fn visit_terminator(
+                &mut self,
+                term: &rustc_middle::mir::Terminator<'tcx>,
+                location: rustc_middle::mir::Location,
+            ) {
+                match &term.kind {
+                    // (the function that a call runs is a use of its own: `check_call`)
+                    TerminatorKind::Call { args, .. } | TerminatorKind::TailCall { args, .. } => {
+                        for a in args.iter() {
+                            self.visit_operand(&a.node, location);
+                        }
+                    }
+                    _ => self.super_terminator(term, location),
+                }
+            }
+            fn visit_operand(
+                &mut self,
+                op: &rustc_middle::mir::Operand<'tcx>,
+                location: rustc_middle::mir::Location,
+            ) {
+                if let rustc_middle::mir::Operand::Constant(c) = op
+                    && let TyKind::FnDef(d, args) = c.const_.ty().kind()
+                {
+                    self.found.push((self.body.source_info(location).span, *d, args.skip_binder()));
+                }
+            }
+        }
+        let mut v = Values { body, found: vec![] };
+        rustc_middle::mir::visit::Visitor::visit_body(&mut v, body);
+        for (span, f, args) in v.found {
+            if !is_exec_fn(self.tcx, f) {
+                continue;
+            }
+            self.span.set(span);
+            if let Some((g, gargs)) = self.resolved_callee(f, args)
+                && self.handed_to(g) == HandedTo::Verified
+            {
+                let _ = self.record_use(g, gargs, None, &Inst::default());
+            }
+        }
+    }
+
     /// The checks in the MIR `body`
     fn check_body(&self, body: &Body<'tcx>, out: &mut Vec<HandoverFinding>) {
         let tcx = self.tcx;
+        self.check_fn_values(body);
         let mut report = |span: Span, r: R| {
             if let Err(msg) = r {
                 out.push(HandoverFinding { span, msg });
@@ -1605,7 +1787,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
 /// The hand-over check of the crate's verified bodies: the findings, and the summaries of the
 /// crate's functions (by path, for the functions that hand values of some type parameter), to be
-/// exported with them
+/// exported with them (a function without one counts as handing every type parameter)
 pub(crate) fn check_handover<'tcx>(
     tcx: TyCtxt<'tcx>,
     krate: &Krate,
@@ -1615,11 +1797,8 @@ pub(crate) fn check_handover<'tcx>(
     let mut funs = HashMap::new();
     let mut imported_hands = HashMap::new();
     for f in krate.functions.iter() {
-        if !f.x.attrs.type_params_handed_to_unverified.is_empty() {
-            imported_hands.insert(
-                f.x.name.path.clone(),
-                (*f.x.attrs.type_params_handed_to_unverified).clone(),
-            );
+        if let Some(ps) = &f.x.attrs.type_params_handed_to_unverified {
+            imported_hands.insert(f.x.name.path.clone(), (**ps).clone());
         }
         funs.insert(
             f.x.name.path.clone(),

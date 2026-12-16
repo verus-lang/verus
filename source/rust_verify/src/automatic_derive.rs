@@ -516,7 +516,7 @@ fn mk_spec_function_stub(
                 has_trivial_clone: false,
                 is_pin_new_unchecked: false,
                 writes_no_tracked_memory: false,
-                type_params_handed_to_unverified: Arc::new(vec![]),
+                type_params_handed_to_unverified: None,
                 assume_compatibility_with_trait_spec: false,
             }),
         },

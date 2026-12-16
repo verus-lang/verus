@@ -3360,7 +3360,8 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             }
         }
 
-        let mut summaries = HashMap::new();
+        // (none with `--no-lifetime`, which skips the check)
+        let mut summaries = None;
         if !self.verifier.args.no_lifetime {
             // after borrowck, as for the drop check: raw pointers that verified code hands to
             // code that Verus does not verify
@@ -3388,16 +3389,17 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
-            summaries = hands;
+            summaries = Some(hands);
         }
         if let Some((metadata, krate)) = self.verifier.pending_export.take() {
             // the hand-over summaries go with the exported functions
             let mut kratex = (*krate).clone();
-            for func in kratex.functions.iter_mut() {
-                if let Some(ps) = summaries.get(&func.x.name.path) {
+            if let Some(summaries) = &summaries {
+                for func in kratex.functions.iter_mut() {
+                    let ps = summaries.get(&func.x.name.path).cloned().unwrap_or_default();
                     let mut functionx = func.x.clone();
                     let mut attrs = (*functionx.attrs).clone();
-                    attrs.type_params_handed_to_unverified = Arc::new(ps.clone());
+                    attrs.type_params_handed_to_unverified = Some(Arc::new(ps));
                     functionx.attrs = Arc::new(attrs);
                     *func = func.new_x(functionx);
                 }
