@@ -225,7 +225,10 @@ test_verify_one_file! {
         fn make(n: usize) -> Vec<u8> {
             vec![0u8; n]
         }
-    } => Err(err) => assert_vir_error_msg(err, "precondition not satisfied")
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "precondition not satisfied");
+        assert!(err.errors[0].rendered.contains("vec![0u8; n]"));
+    }
 }
 
 test_verify_one_file! {
@@ -250,5 +253,20 @@ test_verify_one_file! {
         fn resize(d: &mut VecDeque<u8>, n: usize) {
             d.resize(n, 0); // FAILS
         }
-    } => Err(err) => assert_fails(err, 3)
+        // only the bound on the new length fails
+        fn grow_zst(d: &mut VecDeque<()>, n: usize) {
+            d.reserve(n); // FAILS
+        }
+        fn ok_zst(d: &mut VecDeque<()>, n: usize)
+            requires old(d)@.len() + n <= usize::MAX,
+        {
+            d.reserve(n);
+        }
+        // only the bound on the bytes fails
+        fn grow_wide(d: &mut VecDeque<u64>, n: usize)
+            requires n <= isize::MAX, old(d)@.len() < 1000,
+        {
+            d.reserve(n); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 5)
 }

@@ -113,10 +113,11 @@ pub assume_specification<T, A: Allocator>[ Vec::<T, A>::new_in ](alloc: A) -> (v
 ;
 
 // std documents that `with_capacity`, `with_capacity_in`, `reserve` and `resize` panic if the new
-// capacity exceeds `isize::MAX` bytes. `reserve` and `resize` also panic if the new length
-// overflows `usize`, which only happens for a zero-sized `T`.
-// `reserve` at least doubles the capacity and panics if that exceeds `isize::MAX` bytes. That
-// needs a vector holding more than a quarter of the address space, and is not excluded.
+// capacity exceeds `isize::MAX` bytes. `reserve` also panics if the new length overflows `usize`,
+// which only happens for a zero-sized `T`.
+// Growing at least doubles the capacity (`reserve`, `resize`, and the same functions of
+// `VecDeque`), which panics if that exceeds `isize::MAX` bytes. That needs a vector holding more
+// than a quarter of the address space, and is not excluded.
 pub assume_specification<T>[ Vec::<T>::with_capacity ](capacity: usize) -> (v: Vec<T>)
     requires
         capacity * super::super::layout::size_of::<T>() <= isize::MAX,

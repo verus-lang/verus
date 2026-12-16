@@ -102,6 +102,8 @@ pub assume_specification<T>[ <VecDeque<T> as core::default::Default>::default ](
         v@ == Seq::<T>::empty(),
 ;
 
+// `with_capacity`, `reserve` and `resize` panic as described for `Vec` in `std_specs/vec.rs`,
+// including the doubling case, which is not excluded.
 pub assume_specification<T>[ VecDeque::<T>::with_capacity ](capacity: usize) -> (v: VecDeque<T>)
     requires
         capacity * super::super::layout::size_of::<T>() <= isize::MAX,
