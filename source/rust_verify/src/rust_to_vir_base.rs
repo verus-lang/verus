@@ -972,13 +972,15 @@ impl<'tcx> rustc_type_ir::TypeVisitor<TyCtxt<'tcx>> for BinderPattern {
 /// The code is the patterns of the binders, one after the other, read as the digits of a number
 /// in base n + 1 (n the number of lifetime positions; each digit is at most n), the first
 /// position as the lowest digit. For a trait object with a used binder, the predicates contain
-/// no type parameters and no aliases (projections, opaque types), otherwise the type is
+/// no type or const parameters and no aliases (projections, opaque types), otherwise the type is
 /// rejected: a substitution of a type parameter or a normalization of an alias can change n and
-/// the pattern, but the code is computed once, before. For closed predicates without aliases, two
-/// types with the same VIR type without the decoration differ at most in their lifetimes, so
-/// they have the same lifetime positions, so the same n; their codes are equal exactly when
-/// their patterns are. Examples (`BinderPattern` lists the lifetimes in the order the visitor
-/// meets them):
+/// the pattern, but the code is computed once, before. Lifetime parameters are allowed:
+/// substituting a region for one changes neither n nor the pattern, since the substituted region
+/// is never bound by this binder (bound variables are shifted). For predicates without type or
+/// const parameters and without aliases, two types with the same VIR type without the decoration
+/// differ at most in their lifetimes, so they have the same lifetime positions, so the same n;
+/// their codes are equal exactly when their patterns are. Examples (`BinderPattern` lists the
+/// lifetimes in the order the visitor meets them):
 /// - `dyn for<'a, 'b> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 1 + 2 * 4 + 1 * 16 = 25
 /// - `dyn for<'a> T<&'a u8, &'a u8, &'static u16>`: pattern [1, 1, 0], code 1 + 1 * 4 = 5
 /// - `dyn for<'b, 'a> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 25 (alpha-equivalent
@@ -995,7 +997,9 @@ fn binders_code<'tcx, T: rustc_type_ir::TypeVisitable<TyCtxt<'tcx>>>(
     let mut pattern: Vec<u64> = Vec::new();
     let mut has_param_or_alias = false;
     for binder in binders {
-        has_param_or_alias |= binder.has_param() || binder.has_aliases();
+        has_param_or_alias |= binder.has_type_flags(
+            rustc_middle::ty::TypeFlags::HAS_TY_PARAM | rustc_middle::ty::TypeFlags::HAS_CT_PARAM,
+        ) || binder.has_aliases();
         if binder
             .bound_vars()
             .iter()
@@ -1017,7 +1021,7 @@ fn binders_code<'tcx, T: rustc_type_ir::TypeVisitable<TyCtxt<'tcx>>>(
     if has_param_or_alias {
         unsupported_err!(
             span,
-            "higher-ranked trait object (`dyn for<'a> ...`) that uses its bound lifetimes and has type parameters or associated or opaque types"
+            "higher-ranked trait object (`dyn for<'a> ...`) that uses its bound lifetimes and has type or const parameters or associated or opaque types"
         );
     }
     let base = pattern.len() as u64 + 1;

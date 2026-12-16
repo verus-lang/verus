@@ -1552,3 +1552,41 @@ test_verify_one_file! {
         fn f<T>(x: &dyn for<'a> L<T>, y: &dyn for<'a> L<<T as Id6>::Out>) {}
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // lifetime parameters are accepted next to a used binder
+    #[test] dyn_used_binder_with_lifetime_param verus_code! {
+        use vstd::prelude::*;
+        pub trait L<A, B> {}
+        pub struct S<'x> { pub f: Box<dyn for<'a> L<&'a u8, &'x u8>> }
+        pub fn m<'x>(b: &dyn for<'a> L<&'a u8, &'x u8>) {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // substituting a lifetime parameter keeps the code: for `'x = 'static`, the type is
+    // `dyn for<'a> L2<&'static u8, &'a u8>`, whose `X` is `u16`
+    #[test] dyn_used_binder_lifetime_param_substituted verus_code! {
+        use vstd::prelude::*;
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L2<&'a u8, &'static u8> { type X = u8; }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'static u8, &'a u8> { type X = u16; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn g<'x>() -> (r: usize)
+            where dyn for<'a> L2<&'x u8, &'a u8>: Tr
+            ensures r == vstd::layout::size_of::<<dyn for<'a> L2<&'x u8, &'a u8> as Tr>::X>()
+        {
+            sz::<dyn for<'a> L2<&'x u8, &'a u8>>()
+        }
+        fn test() {
+            let r = g::<'static>();
+            assert(r == 2);
+            assert(r == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
