@@ -154,9 +154,8 @@ pub(crate) fn visit_item_enum_synthesize(
     }
 
     // A variant or field under `#[cfg(..)]` may not exist after cfg expansion, and the types it
-    // names may not resolve then (hyper's `Kind::H2 { ping: ping::Recorder, .. }` without the
-    // `http2` feature): each accessor exists exactly when one of the variants (and fields) it
-    // reads does (`cfg_condition`).
+    // names may not resolve then: each accessor exists exactly when one of the variants (and
+    // fields) it reads does (`cfg_condition`).
     type Cond = Option<proc_macro2::TokenStream>;
     let and = |a: &Cond, b: Cond| -> Cond {
         match (a, b) {
@@ -388,8 +387,11 @@ pub(crate) fn visit_item_enum_synthesize(
                 segs == ["verus", "trusted"] || segs == ["verus", "untrusted"]
             })
             .collect();
+        // the accessors exist exactly when the enum does
+        let enum_cfg = cfg_any(&[cfg_condition(&enum_.attrs)]);
         Some(Item::Verbatim(quote_spanned! { enum_.span() =>
             #(#trust_attrs)*
+            #enum_cfg
             #[#VERUS_INTERNAL(verus_macro)]
             impl #impl_generics #enum_ident #ty_generics #where_clause {
                 #methods

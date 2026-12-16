@@ -168,10 +168,14 @@ fn attribute_is_variant_internal(
 
     let generics = &ast.generics;
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    // the functions exist exactly when the enum does
+    let enum_cfg =
+        crate::enum_synthesize::cfg_any(&[crate::enum_synthesize::cfg_condition_syn(&ast.attrs)]);
 
     quote! {
         #ast
 
+        #enum_cfg
         #[verus::internal(verus_macro)]
         #[cfg(verus_keep_ghost)]
         #[automatically_derived]

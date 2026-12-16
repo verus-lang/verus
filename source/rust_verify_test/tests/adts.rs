@@ -2033,9 +2033,8 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // variants and fields under a false `#[cfg(..)]` name types that do not exist (hyper's
-    // `Kind::H2 { ping: ping::Recorder, .. }` without its features): rustc removes them before
-    // name resolution, and so do the generated `->` accessors
+    // variants and fields under a false `#[cfg(..)]` name types that do not exist: rustc removes
+    // them before name resolution, and so do the generated `->` accessors
     #[test] test_cfg_disabled_struct_variant_and_fields verus_code! {
         use vstd::prelude::*;
         pub enum Kind {
@@ -2084,6 +2083,51 @@ test_verify_one_file! {
             match e { E::A { x } => x }
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    // an enum under a false `#[cfg(..)]`, also through `cfg_attr`, does not exist, and neither do
+    // its accessors
+    #[test] test_cfg_disabled_enum verus_code! {
+        use vstd::prelude::*;
+        #[cfg(any())]
+        pub enum E { A { x: NoSuchType }, B(u8) }
+        #[cfg_attr(all(), cfg(any()))]
+        pub enum F { A { x: u8 } }
+        pub enum G { A { x: u8 } }
+        fn g(e: G) -> (r: u8) ensures r == e->x { match e { G::A { x } => x } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the deprecated `#[is_variant]` attribute on a disabled enum generates no functions
+    #[test] test_is_variant_cfg_disabled_enum verus_code! {
+        use vstd::prelude::*;
+        #[cfg(any())]
+        #[is_variant]
+        pub enum E { A { x: NoSuchType }, B(u8) }
+        #[is_variant]
+        pub enum G { A(u8) }
+        fn g(e: G) -> (r: u8) requires e.is_A() ensures r == e.get_A_0() { match e { G::A(x) => x } }
+    } => Ok(_err) => { /* ignore deprecation warning */ }
+}
+
+test_verify_one_file! {
+    // a `cfg_attr` whose condition is false does not apply its `cfg`: the variant stays
+    #[test] test_cfg_attr_false_condition_keeps_variant verus_code! {
+        use vstd::prelude::*;
+        pub enum E { A(u8), #[cfg_attr(any(), cfg(any()))] V { v: u8 } }
+        fn f(e: E) -> (r: u8) requires e is V ensures r == e->v { match e { E::V { v } => v, _ => 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a field of two variants that both exist (a third is disabled) has no `->` accessor
+    #[test] test_cfg_two_variants_share_field verus_code! {
+        use vstd::prelude::*;
+        pub enum E { A { x: u8 }, #[cfg(all())] B { x: u8 }, #[cfg(any())] C { x: u8 } }
+        fn f(e: E) -> (r: u8) ensures r == e->x { 0 }
+    } => Err(err) => assert_vir_error_msg(err, "this field is present in multiple variants, cannot use -> syntax")
 }
 
 test_verify_one_file! {
