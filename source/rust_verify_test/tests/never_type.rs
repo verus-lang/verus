@@ -100,7 +100,8 @@ test_verify_one_file! {
         fn test_exec() -> ! {
             let ghost x = make_never();
         }
-    } => Err(e) => assert_vir_error_msg(e, "never-to-any coercion is not allowed in spec mode")
+        // ghost code is type-checked after non-ghost code, so it doesn't make the body diverge
+    } => Err(e) => assert_rust_error_msg(e, "mismatched types")
 }
 
 test_verify_one_file! {
