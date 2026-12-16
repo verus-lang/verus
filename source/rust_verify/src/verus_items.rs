@@ -818,6 +818,15 @@ pub(crate) struct VerusItems {
     pub(crate) name_to_id: HashMap<VerusItem, DefId>,
     // RustPrivate items also map to an underlying Rust DefId (in addition to the Verus DefId):
     pub(crate) name_to_rust_private_id: HashMap<VerusItem, DefId>,
+    // For each external trait T with an external_trait_specification,
+    // the private traits named by verifier::external_trait_private_bound
+    // in T's specifications (from this crate and imported crates).
+    // Implied supertrait bounds for these private traits are omitted (see
+    // rust_to_vir_base::elaborate_supertrait_clauses).
+    // This is set by rust_to_vir_trait::set_external_trait_private_bounds before
+    // any items are translated to VIR.
+    pub(crate) external_trait_private_bounds:
+        std::sync::OnceLock<HashMap<vir::ast::Path, Vec<vir::ast::Path>>>,
 }
 
 pub(crate) fn from_diagnostic_items(tcx: TyCtxt) -> VerusItems {
@@ -861,7 +870,12 @@ pub(crate) fn from_diagnostic_items(tcx: TyCtxt) -> VerusItems {
             }
         }
     }
-    VerusItems { id_to_name, name_to_id, name_to_rust_private_id }
+    VerusItems {
+        id_to_name,
+        name_to_id,
+        name_to_rust_private_id,
+        external_trait_private_bounds: std::sync::OnceLock::new(),
+    }
 }
 
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]

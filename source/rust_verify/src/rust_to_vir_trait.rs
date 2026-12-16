@@ -125,6 +125,71 @@ pub(crate) fn make_external_trait_extension_impl_map<'tcx>(
     Ok(())
 }
 
+/// Collect the external_trait_private_bounds of all external_trait_specifications
+/// in this crate and the imported crates into ctxt.verus_items.
+/// This must be called before translating any items,
+/// since every translation of a trait bound may need this information.
+pub(crate) fn set_external_trait_private_bounds<'tcx>(
+    ctxt: &crate::context::ContextX<'tcx>,
+    imported: &Vec<vir::ast::Krate>,
+    crate_items: &CrateItems,
+) {
+    use crate::external::{GeneralItemId, VerifOrExternal};
+    use rustc_hir::ItemKind;
+
+    let mut map: HashMap<vir::ast::Path, Vec<vir::ast::Path>> = HashMap::new();
+    let mut add = |trait_path: &vir::ast::Path, bounds: &Vec<vir::ast::Path>| {
+        if !bounds.is_empty() {
+            let v = map.entry(trait_path.clone()).or_default();
+            for b in bounds.iter() {
+                if !v.contains(b) {
+                    v.push(b.clone());
+                }
+            }
+        }
+    };
+
+    for krate in imported.iter() {
+        for t in &krate.traits {
+            add(&t.x.name, &t.x.external_trait_private_bounds);
+        }
+    }
+
+    for crate_item in crate_items.items.iter() {
+        if let (VerifOrExternal::VerusAware { .. }, GeneralItemId::ItemId(item_id)) =
+            (&crate_item.verif, crate_item.id)
+        {
+            let item = ctxt.tcx.hir_item(item_id);
+            if let ItemKind::Trait { items: trait_items, .. } = &item.kind {
+                // Any errors here are reported later by translate_trait
+                let attrs = ctxt.tcx.hir_attrs(item.hir_id());
+                let Ok(vattrs) = crate::attributes::get_verifier_attrs(attrs, None) else {
+                    continue;
+                };
+                if vattrs.external_trait_private_bounds.is_empty() {
+                    continue;
+                }
+                let Ok(Some(ex_trait_ref_for)) =
+                    external_trait_specification_of(ctxt.tcx, trait_items, &vattrs)
+                else {
+                    continue;
+                };
+                let bounds = crate::rust_to_vir_func::resolve_external_trait_private_bounds(
+                    ctxt.tcx,
+                    &ctxt.verus_items,
+                    ex_trait_ref_for.def_id,
+                    &vattrs.external_trait_private_bounds,
+                );
+                add(&ctxt.def_id_to_vir_path(ex_trait_ref_for.def_id), &bounds);
+            }
+        }
+    }
+
+    if ctxt.verus_items.external_trait_private_bounds.set(map).is_err() {
+        panic!("external_trait_private_bounds already set");
+    }
+}
+
 pub(crate) fn external_trait_specification_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     trait_items: &'tcx [TraitItemId],
@@ -629,6 +694,16 @@ pub(crate) fn translate_trait<'tcx>(
     } else {
         vec![]
     };
+    let external_trait_private_bounds = if let Some(ex_trait_id_for) = ex_trait_id_for {
+        crate::rust_to_vir_func::resolve_external_trait_private_bounds(
+            tcx,
+            &ctxt.verus_items,
+            ex_trait_id_for,
+            &trait_vattrs.external_trait_private_bounds,
+        )
+    } else {
+        vec![]
+    };
     let traitx = TraitX {
         name: trait_path,
         proxy: ex_trait_id_for.map(|_| (*ctxt.spanned_new(trait_span, orig_trait_path)).clone()),
@@ -644,6 +719,7 @@ pub(crate) fn translate_trait<'tcx>(
         },
         dyn_compatible: None,
         external_trait_extension,
+        external_trait_private_bounds,
     };
     vir.traits.push(ctxt.spanned_new(trait_span, traitx));
     Ok(())

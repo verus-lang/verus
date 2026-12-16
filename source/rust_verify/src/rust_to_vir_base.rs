@@ -244,27 +244,6 @@ fn is_sizedness_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
         || Some(trait_def_id) == lang_items.pointee_sized_trait()
 }
 
-/// Check that id is from another crate and cannot be named from outside its crate.
-/// It is not enough to check the visibility of id and its ancestor modules,
-/// since an item in a private module may be publicly re-exported, as in:
-///   mod private { pub trait Seal {} }
-///   pub use private::Seal;
-/// To account for re-exports, we use visible_parent_map, which rustc builds
-/// by walking all public paths (including re-exports) of the external crates.
-/// Any item reachable by such a path has an entry in visible_parent_map
-pub(crate) fn is_private_non_local<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
-    if id.is_local() {
-        return false;
-    }
-    let mut is_public = true;
-    let mut ancestor = Some(id);
-    while let Some(a) = ancestor {
-        is_public = is_public && tcx.visibility(a).is_public();
-        ancestor = tcx.opt_parent(a);
-    }
-    !is_public && !tcx.visible_parent_map(()).contains_key(&id)
-}
-
 /// Add the clauses implied by the supertraits of each trait bound (transitively).
 /// For example, for `trait T: U` and a bound `A: T`, add the bound `A: U`.
 /// Rust considers `A: U` implied by `A: T`, but we make all such bounds explicit in VIR,
@@ -272,14 +251,19 @@ pub(crate) fn is_private_non_local<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
 /// in its impl_paths, not just the implementation of `T` for `D`.
 /// The original clauses come first, in their original order, followed by the implied clauses.
 /// Implied clauses that are already in `exclude` are omitted.
-/// Implied clauses for private traits of other crates are also omitted,
-/// since such traits may be hidden from Verus by `external_trait_private_bound`
-/// (and this crate cannot name or implement such traits).
+/// Implied clauses for traits named by `external_trait_private_bound` in an
+/// `external_trait_specification` of the supertrait's subtrait are also omitted,
+/// since Verus ignores these traits.
 fn elaborate_supertrait_clauses<'tcx>(
     tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
     clauses: &[(Clause<'tcx>, Span)],
     exclude: &[(Clause<'tcx>, Span)],
 ) -> Vec<(Clause<'tcx>, Span)> {
+    let external_trait_private_bounds = verus_items
+        .external_trait_private_bounds
+        .get()
+        .expect("external_trait_private_bounds should be set before translating items");
     let mut all: Vec<(Clause<'tcx>, Span)> = exclude.to_vec();
     let n_exclude = all.len();
     all.extend(clauses.iter().copied());
@@ -298,6 +282,14 @@ fn elaborate_supertrait_clauses<'tcx>(
             // Like rustc, don't elaborate Sized into MetaSized, etc.
             continue;
         }
+        let private_bounds = if external_trait_private_bounds.is_empty() || data.def_id().is_local()
+        {
+            None
+        } else {
+            let path =
+                def_id_to_vir_path(tcx, verus_items, data.def_id(), None::<&mut HashMap<_, _>>);
+            external_trait_private_bounds.get(&path)
+        };
         let poly_trait_ref = bound_clause.rebind(data.trait_ref);
         for (super_clause, super_span) in tcx.explicit_super_clauses_of(data.def_id()).skip_binder()
         {
@@ -305,14 +297,22 @@ fn elaborate_supertrait_clauses<'tcx>(
             if all.iter().any(|(c, _)| *c == child) {
                 continue;
             }
-            let child_trait_id = match child.kind().skip_binder() {
-                ClauseKind::Trait(t) => Some(t.def_id()),
-                ClauseKind::Projection(p) => Some(p.projection_term.trait_def_id(tcx)),
-                _ => None,
-            };
-            if let Some(child_trait_id) = child_trait_id {
-                if is_private_non_local(tcx, child_trait_id) {
-                    continue;
+            if let Some(private_bounds) = private_bounds {
+                let child_trait_id = match child.kind().skip_binder() {
+                    ClauseKind::Trait(t) => Some(t.def_id()),
+                    ClauseKind::Projection(p) => Some(p.projection_term.trait_def_id(tcx)),
+                    _ => None,
+                };
+                if let Some(child_trait_id) = child_trait_id {
+                    let child_path = def_id_to_vir_path(
+                        tcx,
+                        verus_items,
+                        child_trait_id,
+                        None::<&mut HashMap<_, _>>,
+                    );
+                    if private_bounds.contains(&child_path) {
+                        continue;
+                    }
                 }
             }
             // Point to the original bound if possible.
@@ -329,22 +329,24 @@ fn elaborate_supertrait_clauses<'tcx>(
 /// ancestor clauses (except for clauses that were explicitly written in def_id).
 pub(crate) fn elaborated_clauses_of<'tcx>(
     tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
     def_id: DefId,
 ) -> (Vec<(Clause<'tcx>, Span)>, Vec<(Clause<'tcx>, Span)>) {
     let preds = tcx.clauses_of(def_id);
     let parent_clauses = if let Some(parent_id) = preds.parent {
-        let (mut ps, own) = elaborated_clauses_of(tcx, parent_id);
+        let (mut ps, own) = elaborated_clauses_of(tcx, verus_items, parent_id);
         ps.extend(own);
         ps
     } else {
         vec![]
     };
-    let own = elaborate_supertrait_clauses(tcx, preds.clauses, &parent_clauses);
+    let own = elaborate_supertrait_clauses(tcx, verus_items, preds.clauses, &parent_clauses);
     (parent_clauses, own)
 }
 
 fn instantiate_pred_clauses<'tcx>(
     tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
     mut def_id: DefId,
     args: rustc_middle::ty::GenericArgsRef<'tcx>,
 ) -> Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)> {
@@ -364,7 +366,8 @@ fn instantiate_pred_clauses<'tcx>(
     let mut ancestor_clauses: Vec<(Clause<'tcx>, Span)> = Vec::new();
     for def_id in ancestors.iter().rev() {
         let preds = tcx.clauses_of(*def_id);
-        let own_clauses = elaborate_supertrait_clauses(tcx, preds.clauses, &ancestor_clauses);
+        let own_clauses =
+            elaborate_supertrait_clauses(tcx, verus_items, preds.clauses, &ancestor_clauses);
         for (clause, span) in own_clauses.iter() {
             // This is based on GenericClauses.instantiate_into, which is close to what
             // we need but doesn't track the relation between the uninstantiated and
@@ -409,7 +412,7 @@ pub(crate) fn get_impl_paths<'tcx>(
     remove_self_trait_bound: Option<(DefId, &mut Option<vir::ast::ImplPath>)>,
     span: Span,
 ) -> Result<vir::ast::ImplPaths, VirErr> {
-    let clauses = instantiate_pred_clauses(tcx, target_id, node_substs);
+    let clauses = instantiate_pred_clauses(tcx, verus_items, target_id, node_substs);
     get_impl_paths_for_clauses(
         tcx,
         verus_items,
@@ -496,7 +499,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                         }
                     }
 
-                    let clauses = instantiate_pred_clauses(tcx, u.impl_def_id, u.args);
+                    let clauses = instantiate_pred_clauses(tcx, verus_items, u.impl_def_id, u.args);
                     for p in clauses {
                         if !predicate_worklist.contains(&p) {
                             predicate_worklist.push(p);
@@ -536,6 +539,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
 
                                         let clauses = instantiate_pred_clauses(
                                             tcx,
+                                            verus_items,
                                             *fn_def_id,
                                             fn_def_args(*fn_node_substs, span)?,
                                         );
@@ -2258,7 +2262,7 @@ fn check_generics_bounds_main<'tcx>(
 
     // Process all trait bounds.
     // Include implied supertrait bounds (e.g. `A: U` for `A: T` where `trait T: U`)
-    let (_, predicates) = elaborated_clauses_of(tcx, def_id);
+    let (_, predicates) = elaborated_clauses_of(tcx, verus_items, def_id);
     let bounds = process_predicate_bounds(tcx, def_id, verus_items, predicates.iter(), generics)?;
 
     // In traits, the first type param is Self. This is handled specially,
