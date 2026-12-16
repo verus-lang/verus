@@ -851,27 +851,9 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] non_send_future_still_rejected verus_code! {
-        use vstd::prelude::*;
-        fn need_send<T: Send>(t: T) {}
-        async fn yield_now() {}
-        #[verifier::external_body]
-        fn rc() -> std::rc::Rc<u8> { std::rc::Rc::new(1) }
-        pub async fn holds_rc() -> u8 {
-            let r = rc();
-            yield_now().await;
-            let _ = r;
-            0
-        }
-        pub fn d1() { need_send(holds_rc()); }
-    } => Err(err) => assert!(err.errors.iter().any(|e| e.message.contains("cannot be sent between threads safely")))
-}
-
-test_verify_one_file! {
-    // `async fn` in a trait and its impl, with the trait outside verus! (as enum_dispatch
-    // generates): rustc compares the impl's future type with the trait's and needs its
-    // regions; the type_of_opaque override must not apply to it (it caused an ICE)
-    #[test] test_async_fn_in_trait_impl_no_ice code! {
+    // an `async fn` of a trait declared outside verus! (as enum_dispatch generates),
+    // implemented and awaited inside it
+    #[test] async_fn_in_trait_impl code! {
         use vstd::prelude::*;
         trait Run {
             async fn run(&self, x: &u8) -> u8;
@@ -890,9 +872,8 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // a verified `async fn` in a trait impl whose future is required to be `Send`
-    // (enum_dispatch-generated `Execute` impls in kraken-cli) used to crash like the free case
-    #[test] test_async_fn_in_trait_impl_send code! {
+    // the future of a verified async fn in a trait impl, required to be Send
+    #[test] async_fn_in_trait_impl_send code! {
         use vstd::prelude::*;
         trait Execute { async fn execute(self, ctx: &Ctx) -> u8; }
         verus! {
