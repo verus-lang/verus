@@ -81,6 +81,76 @@ macro_rules! untyped {
     };
 }
 
+#[allow(dead_code)]
+#[derive(Clone)]
+struct SharedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run a failing query of a context whose `smt.mbqi` option is `mbqi`, with an observation of
+/// the parameter `x` that the query assigns. Returns the value observed for `x` and the SMT log.
+#[allow(dead_code)]
+fn run_observed_failure(mbqi: bool) -> (Option<String>, String) {
+    use crate::model::Observation;
+    let message_interface = std::sync::Arc::new(crate::messages::AirMessageInterface {});
+    let mut context = crate::context::Context::new(message_interface.clone(), SmtSolver::Z3);
+    let log = SharedLog(Default::default());
+    context.set_smt_log(Box::new(log.clone()));
+    context.set_solver_option("air_recommended_options", "true");
+    context.set_solver_option("smt.mbqi", if mbqi { "true" } else { "false" });
+    let nodes = [node!(
+        (check-valid
+            (declare-var x Int)
+            (block
+                (assume (<= 0 x))
+                (assign x (+ x 1))
+                (assert (<= x 3))
+            )
+        )
+    )];
+    let commands = Parser::new(message_interface.clone()).nodes_to_commands(&nodes).unwrap();
+    context.set_observations(vec![Observation::Value(
+        "x".to_string(),
+        crate::ast_util::string_var(&"x".to_string()),
+    )]);
+    let result =
+        context.command(&*message_interface, &Reporter {}, &commands[0], Default::default());
+    let ValidityResult::Invalid(Some(model), _, _) = result else { panic!("expected a failure") };
+    let x = model.observed.values.iter().find(|(n, _)| n == "x").map(|(_, v)| v.clone());
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    (x, text)
+}
+
+// `x` is assigned in the query, so its entry version `x@0` is observed
+#[test]
+fn observed_parameter_is_the_entry_value() {
+    let (x, _) = run_observed_failure(false);
+    assert!(x.expect("a value for x").parse::<i64>().unwrap() >= 3);
+}
+
+// the replay of the observed values switches `smt.mbqi` on, then restores the setting
+#[test]
+fn observation_replay_restores_mbqi() {
+    for mbqi in [false, true] {
+        let (_, log) = run_observed_failure(mbqi);
+        let last = log
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| l.starts_with("(set-option :smt.mbqi "))
+            .last();
+        assert_eq!(last, Some(format!("(set-option :smt.mbqi {mbqi})").as_str()));
+        // the replay did run
+        assert!(log.contains("(set-option :smt.mbqi true)"));
+    }
+}
+
 #[test]
 fn yes_true() {
     yes!(
@@ -2336,74 +2406,4 @@ fn parse_solver_version() {
     );
     assert_eq!(parse_version_response("(:version \"1.3.1\")\r"), Some("1.3.1"));
     assert_eq!(parse_version_response("(:status sat)"), None);
-}
-
-#[allow(dead_code)]
-#[derive(Clone)]
-struct SharedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for SharedLog {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().write(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Run a failing query of a context whose `smt.mbqi` option is `mbqi`, with an observation of
-/// the parameter `x` that the query assigns. Returns the value observed for `x` and the SMT log.
-#[allow(dead_code)]
-fn run_observed_failure(mbqi: bool) -> (Option<String>, String) {
-    use crate::model::Observation;
-    let message_interface = std::sync::Arc::new(crate::messages::AirMessageInterface {});
-    let mut context = crate::context::Context::new(message_interface.clone(), SmtSolver::Z3);
-    let log = SharedLog(Default::default());
-    context.set_smt_log(Box::new(log.clone()));
-    context.set_solver_option("air_recommended_options", "true");
-    context.set_solver_option("smt.mbqi", if mbqi { "true" } else { "false" });
-    let nodes = [node!(
-        (check-valid
-            (declare-var x Int)
-            (block
-                (assume (<= 0 x))
-                (assign x (+ x 1))
-                (assert (<= x 3))
-            )
-        )
-    )];
-    let commands = Parser::new(message_interface.clone()).nodes_to_commands(&nodes).unwrap();
-    context.set_observations(vec![Observation::Value(
-        "x".to_string(),
-        crate::ast_util::string_var(&"x".to_string()),
-    )]);
-    let result =
-        context.command(&*message_interface, &Reporter {}, &commands[0], Default::default());
-    let ValidityResult::Invalid(Some(model), _, _) = result else { panic!("expected a failure") };
-    let x = model.observed.values.iter().find(|(n, _)| n == "x").map(|(_, v)| v.clone());
-    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    (x, text)
-}
-
-// `x` is assigned in the query, so its entry version `x@0` is observed
-#[test]
-fn observed_parameter_is_the_entry_value() {
-    let (x, _) = run_observed_failure(false);
-    assert!(x.expect("a value for x").parse::<i64>().unwrap() >= 3);
-}
-
-// the replay of the observed values switches `smt.mbqi` on, then restores the setting
-#[test]
-fn observation_replay_restores_mbqi() {
-    for mbqi in [false, true] {
-        let (_, log) = run_observed_failure(mbqi);
-        let last = log
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| l.starts_with("(set-option :smt.mbqi "))
-            .last();
-        assert_eq!(last, Some(format!("(set-option :smt.mbqi {mbqi})").as_str()));
-        // the replay did run
-        assert!(log.contains("(set-option :smt.mbqi true)"));
-    }
 }
