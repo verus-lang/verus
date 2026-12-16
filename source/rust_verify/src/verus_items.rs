@@ -816,15 +816,14 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
 pub(crate) struct VerusItems {
     pub(crate) id_to_name: HashMap<DefId, VerusItem>,
     pub(crate) name_to_id: HashMap<VerusItem, DefId>,
-    // RustPrivate items also map to an underlying Rust DefId (in addition to the Verus DefId):
+    /// RustPrivate items also map to an underlying Rust DefId (in addition to the Verus DefId):
     pub(crate) name_to_rust_private_id: HashMap<VerusItem, DefId>,
-    // For each external trait T with an external_trait_specification,
-    // the private traits named by verifier::external_trait_private_bound
-    // in T's specifications (from this crate and imported crates).
-    // Implied supertrait bounds for these private traits are omitted (see
-    // rust_to_vir_base::elaborate_supertrait_clauses).
-    // This is set by rust_to_vir_trait::set_external_trait_private_bounds before
-    // any items are translated to VIR.
+
+    /// All traits that are named by some `verifier::external_trait_private_bound`
+    /// for a `verifier::external_trait_specification`.
+    ///
+    /// TODO: Cleanup. The only reason this is here is because it's
+    /// needed by mid_ty_to_vir, and it's annoying to add arguments to `mid_ty_to_vir`.
     pub(crate) external_trait_private_bounds:
         std::sync::OnceLock<HashMap<vir::ast::Path, Vec<vir::ast::Path>>>,
 }
