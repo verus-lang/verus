@@ -323,10 +323,19 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
                     }
                 }
                 let self_ty = node_substs.type_at(0);
-                let is_clone = Some(tcx.parent(f)) == tcx.lang_items().clone_trait();
-                if is_clone && clone_is_copy(self_ty) && args.as_ref().is_some_and(|a| a.len() == 1)
+                let is_clone = Some(f) == tcx.lang_items().clone_fn();
+                let arg = args.as_ref().and_then(|a| a.first().copied());
+                if is_clone
+                    && clone_is_copy(self_ty)
+                    && let Some(arg) = arg
                 {
-                    let arg = args.as_ref().unwrap()[0];
+                    // the copy is not a call, so the mode checker does not see it
+                    if bctx.in_ghost {
+                        return err_span(
+                            expr.span,
+                            "cannot call function `core::clone::Clone::clone` with mode exec",
+                        );
+                    }
                     let arg_ty = bctx.types.expr_ty_adjusted(arg);
                     let place = crate::rust_to_vir_expr::expr_to_vir_place(bctx, arg)?;
                     let place =
@@ -338,26 +347,16 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
                 }
                 // For a tuple with a component whose clone is not a copy (`(String, u8)`), the
                 // shim clones component-wise; vstd's `clone_tupleN` does the same, with each
-                // component's clone as its postcondition, so the call is lowered to it.
+                // component's clone as its postcondition, so the call is lowered to it. The arities match
+                // the `clone_tuple_impl!` invocations in vstd/std_specs/clone.rs.
                 if let TyKind::Tuple(ts) = self_ty.kind()
                     && is_clone
                     && !bctx.ctxt.no_vstd
                     && (1..=12).contains(&ts.len())
-                    && args.as_ref().is_some_and(|a| a.len() == 1)
+                    && let Some(arg) = arg
                 {
-                    let arg = args.as_ref().unwrap()[0];
                     let arg_vir = crate::rust_to_vir_expr::expr_to_vir_consume(bctx, arg)?;
-                    let seg = |x: &str| Arc::new(x.to_string());
-                    let fun = Arc::new(vir::ast::FunX {
-                        path: Arc::new(vir::ast::PathX {
-                            krate: CrateId::Vstd,
-                            segments: Arc::new(vec![
-                                vir::ast::Segment::T(seg("std_specs"), 0),
-                                vir::ast::Segment::T(seg("clone"), 0),
-                                vir::ast::Segment::V(seg(&format!("clone_tuple{}", ts.len())), 0),
-                            ]),
-                        }),
-                    });
+                    let fun = crate::automatic_derive::clone_tuple_fun(ts.len());
                     let typ_args: Result<Vec<vir::ast::Typ>, VirErr> =
                         ts.iter().map(|t| bctx.mid_ty_to_vir(expr.span, &t)).collect();
                     // the impl paths of the components' `Clone` bounds, which are those of

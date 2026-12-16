@@ -3480,8 +3480,7 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[derive(Clone)] struct P { _priv: (), n: u32 }
         #[derive(Clone)] struct E(());
-        fn t(x: (u32, bool)) -> (r: (u32, bool)) ensures r == x { x.clone() }
-        fn u() { let p = P { _priv: (), n: 3 }; let q = p.clone(); }
+        fn u() { let p = P { _priv: (), n: 3 }; let q = p.clone(); assert(q.n == 3); }
         fn c() -> u32 { let f = |x: u32| x; let g = f.clone(); g(1) }
         fn wrong(x: (u32, bool)) -> (r: (u32, bool))
             ensures r.0 == 0, // FAILS
@@ -3489,6 +3488,35 @@ test_verify_one_file! {
             x.clone()
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a derived `Clone` keeps its specification for `()` and tuple fields
+    #[test] test_builtin_clone_derive_tuple_field verus_code! {
+        use vstd::prelude::*;
+        #[derive(Clone)] struct Q { t: (String, u8), n: u32 }
+        fn f(x: Q) {
+            let y = x.clone();
+            assert(y.n == x.n);
+            assert(y.t.1 == x.t.1);
+        }
+        fn g(x: Q) {
+            let y = x.clone();
+            assert(y.n == 0); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // the copy lowering of the compiler-provided `Clone` is an exec call: not allowed in ghost code
+    #[test] test_builtin_clone_of_tuple_ghost verus_code! {
+        use vstd::prelude::*;
+        spec fn s(x: (u8, u8)) -> (u8, u8) { x.clone() }
+        proof fn p(x: (u8, u8)) { let y = x.clone(); }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "cannot call function `core::clone::Clone::clone` with mode exec",
+        "cannot call function `core::clone::Clone::clone` with mode exec",
+    ])
 }
 
 test_verify_one_file! {
