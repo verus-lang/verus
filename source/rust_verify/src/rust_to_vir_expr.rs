@@ -2083,12 +2083,37 @@ fn dyn_coercion_impl_paths<'tcx>(
     )
 }
 
-/// The type that the pointer type `ty` (a reference, raw pointer, or a smart pointer such as
-/// `Box`, `Rc`, `Arc`) points to
-fn unsize_pointee_ty<'tcx>(ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
-    match ty.kind() {
-        TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) => Some(*t),
-        TyKind::Adt(_, args) => args.types().next(),
+/// The pointee types of the pointers `p` and `q` of a `Pin<p> -> Pin<q>` unsizing coercion,
+/// after removing nested `Pin`s and one `&`, `&mut`, `Box`, `Rc` or `Arc` layer
+fn pin_unsize_pointees<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    mut p: Ty<'tcx>,
+    mut q: Ty<'tcx>,
+) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
+    let pin = tcx.lang_items().pin_type();
+    while let (TyKind::Adt(a1, args1), TyKind::Adt(a2, args2)) = (p.kind(), q.kind()) {
+        if pin.is_some() && pin == Some(a1.did()) && pin == Some(a2.did()) {
+            p = args1.type_at(0);
+            q = args2.type_at(0);
+        } else {
+            break;
+        }
+    }
+    match (p.kind(), q.kind()) {
+        (TyKind::Ref(_, t1, m1), TyKind::Ref(_, t2, m2)) if m1 == m2 => Some((*t1, *t2)),
+        (TyKind::Adt(a1, args1), TyKind::Adt(a2, args2))
+            if matches!(
+                (
+                    verus_items::get_rust_item(tcx, a1.did()),
+                    verus_items::get_rust_item(tcx, a2.did())
+                ),
+                (Some(verus_items::RustItem::Box), Some(verus_items::RustItem::Box))
+                    | (Some(verus_items::RustItem::Rc), Some(verus_items::RustItem::Rc))
+                    | (Some(verus_items::RustItem::Arc), Some(verus_items::RustItem::Arc))
+            ) =>
+        {
+            Some((args1.type_at(0), args2.type_at(0)))
+        }
         _ => None,
     }
 }
@@ -2426,17 +2451,25 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                     // trait for the pointee when `Q` points to a `dyn Trait`.
                     let fun = vir::def::pin_unsize_fun();
                     let (p, q) = (args1.type_at(0), args2.type_at(0));
-                    if let (Some(p_pointee), Some(q_pointee)) =
-                        (unsize_pointee_ty(p), unsize_pointee_ty(q))
-                    {
-                        if let TyKind::Dynamic(preds, _) = q_pointee.kind() {
-                            call_impl_paths =
-                                dyn_coercion_impl_paths(bctx, expr.span, p_pointee, preds)?;
-                        }
+                    let supported = match pin_unsize_pointees(bctx.ctxt.tcx, p, q) {
+                        Some((pp, qp)) => match (pp.kind(), qp.kind()) {
+                            (_, TyKind::Dynamic(preds, _)) => {
+                                call_impl_paths =
+                                    dyn_coercion_impl_paths(bctx, expr.span, pp, preds)?;
+                                true
+                            }
+                            (TyKind::Array(el_ty1, _), TyKind::Slice(el_ty2)) => el_ty1 == el_ty2,
+                            _ => false,
+                        },
+                        None => false,
+                    };
+                    if supported {
+                        let p = bctx.mid_ty_to_vir(expr.span, &p)?;
+                        let q = bctx.mid_ty_to_vir(expr.span, &q)?;
+                        Some((fun, Arc::new(vec![p, q])))
+                    } else {
+                        None
                     }
-                    let p = bctx.mid_ty_to_vir(expr.span, &p)?;
-                    let q = bctx.mid_ty_to_vir(expr.span, &q)?;
-                    Some((fun, Arc::new(vec![p, q])))
                 }
                 _ => {
                     let (ty1, ty2) = remove_decoration_typs_for_unsizing(bctx.ctxt.tcx, ty1, ty2);

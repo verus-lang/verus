@@ -106,6 +106,75 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
 
+// The cycle is found through nested `Pin`s.
+test_verify_one_file! {
+    #[test] pin_pin_box_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let a: Pin<Pin<Box<Square>>> = Pin::new(Box::pin(Square));
+                let b: Pin<Pin<Box<dyn Shape + Unpin>>> = a;
+                let c: Pin<Box<dyn Shape + Unpin>> = Pin::into_inner(b);
+                let d: Box<dyn Shape + Unpin> = Pin::into_inner(c);
+                d.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// The cycle is found through `Pin<&mut T>`.
+test_verify_one_file! {
+    #[test] pin_mut_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let mut sq = Square;
+                let p: Pin<&mut Square> = Pin::new(&mut sq);
+                let q: Pin<&mut (dyn Shape + Unpin)> = p;
+                let r: &mut (dyn Shape + Unpin) = Pin::into_inner(q);
+                r.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// Only a `dyn` or slice pointee is supported, as without `Pin`.
+test_verify_one_file! {
+    #[test] pin_unsize_struct_tail_unsupported verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct W<T: ?Sized> {
+            t: T,
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                3
+            }
+        }
+        fn f() {
+            let a: Pin<Box<W<Square>>> = Box::pin(W { t: Square });
+            let b: Pin<Box<W<dyn Shape + Unpin>>> = a;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsizing operation")
+}
+
 // The coerced `Pin<&mut [u8]>` is opaque: the facts about the borrowed array are lost.
 test_verify_one_file! {
     #[test] pin_mut_unsize_forgets_place verus_code! {
