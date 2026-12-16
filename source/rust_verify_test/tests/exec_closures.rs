@@ -2412,7 +2412,8 @@ test_verify_one_file_with_options! {
 
 // A closure whose proof code passes a spec variable to a proof function captures it (only pure
 // spec code, like `assert`, is skipped when computing captures), but the variable's binding is
-// erased; the erased body crashed building the closure ("var_local_id failed")
+// erased; building the erased closure needs an erased value for the capture (without it,
+// building fails with "var_local_id failed")
 const GHOST_CAPTURED_BY_PROOF_CODE: &str = verus_code_str! {
     use vstd::prelude::*;
     proof fn lem(s: Seq<u8>) ensures s.len() >= 0 {}
