@@ -933,7 +933,11 @@ impl Parser {
 pub(crate) fn parse_sexpression(lines: &Vec<String>) -> Result<Node, String> {
     let expr = lines.join("\n");
     let mut parser = sise::Parser::new(expr.as_str());
-    sise::parse_tree(&mut parser).map_err(|e| format!("cannot parse solver output ({e:?}): {expr}"))
+    sise::parse_tree(&mut parser).map_err(|e| {
+        // keep the diagnostic short: at most the first lines of the output
+        let head: Vec<&str> = expr.lines().take(20).collect();
+        format!("cannot parse solver output ({e:?}): {}", head.join("\n"))
+    })
 }
 
 fn is_quoted_pair(nodes: &[Node]) -> bool {

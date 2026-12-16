@@ -2337,3 +2337,30 @@ fn parse_solver_version() {
     assert_eq!(parse_version_response("(:version \"1.3.1\")\r"), Some("1.3.1"));
     assert_eq!(parse_version_response("(:status sat)"), None);
 }
+
+#[test]
+fn unparsable_solver_output_is_an_error() {
+    use crate::parser::parse_sexpression;
+    // an unterminated string spanning a line break, and an unbalanced list
+    let broken =
+        vec!["(model".to_string(), "(define-fun \"a".to_string(), "b\" Int 1)".to_string()];
+    assert!(parse_sexpression(&broken).is_err());
+    let message_interface = std::sync::Arc::new(crate::messages::AirMessageInterface {});
+    assert!(Parser::new(message_interface).lines_to_model(&broken).is_err());
+    assert!(parse_sexpression(&vec!["(a b".to_string()]).is_err());
+}
+
+#[test]
+fn malformed_statistics_are_an_error() {
+    use crate::smt_verify::parse_rlimit_count;
+    let reply = |s: &str| vec![s.to_string()];
+    assert!(matches!(parse_rlimit_count(&reply("(:rlimit-count 42 :x 1)")), Ok(42)));
+    assert!(matches!(parse_rlimit_count(&reply("(:x 1)")), Ok(0)));
+    // not parsable, an atom instead of a list, an odd number of items, a non-numeric count
+    for bad in ["(:x", "unsupported", "(:rlimit-count)", "(:rlimit-count abc)"] {
+        assert!(
+            matches!(parse_rlimit_count(&reply(bad)), Err(ValidityResult::UnexpectedOutput(_))),
+            "{bad}"
+        );
+    }
+}

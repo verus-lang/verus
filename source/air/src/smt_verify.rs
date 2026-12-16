@@ -409,11 +409,21 @@ pub(crate) fn smt_get_rlimit_count(context: &mut Context) -> Result<u64, Validit
     context.smt_log.log_get_info("all-statistics");
     let smt_data = context.smt_log.take_pipe_data();
     let smt_output = context.get_smt_process().send_commands(smt_data);
-    let statistics = crate::parser::parse_sexpression(&smt_output)
-        .map_err(|e| ValidityResult::UnexpectedOutput(e))?;
+    parse_rlimit_count(&smt_output)
+}
+
+/// The `rlimit-count` of Z3's reply to `(get-info :all-statistics)`.
+pub(crate) fn parse_rlimit_count(smt_output: &Vec<String>) -> Result<u64, ValidityResult> {
+    let statistics =
+        crate::parser::parse_sexpression(smt_output).map_err(ValidityResult::UnexpectedOutput)?;
     let stats_map = statistics
         .as_list()
-        .unwrap()
+        .ok_or_else(|| {
+            ValidityResult::UnexpectedOutput(format!(
+                "expected a list of statistics: {}",
+                smt_output.join("\n")
+            ))
+        })?
         .chunks(2)
         .map(|chunk| {
             let [key, value] = chunk else {
