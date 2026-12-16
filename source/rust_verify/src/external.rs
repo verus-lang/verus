@@ -708,17 +708,14 @@ impl<'a> GeneralItem<'a> {
 }
 
 /// The crate defining the derive macro whose expansion produced `span`, if any.
-pub(crate) fn derive_macro_crate<'tcx>(
-    tcx: rustc_middle::ty::TyCtxt<'tcx>,
-    span: Span,
-) -> Option<rustc_span::Symbol> {
+pub(crate) fn derive_macro_crate(span: Span) -> Option<rustc_hir::def_id::CrateNum> {
     let mut ctxt = span.ctxt();
     while !ctxt.is_root() {
         let data = ctxt.outer_expn_data();
         if let rustc_span::hygiene::ExpnKind::Macro(rustc_span::hygiene::MacroKind::Derive, _) =
             data.kind
         {
-            return data.macro_def_id.map(|d| tcx.crate_name(d.krate));
+            return data.macro_def_id.map(|d| d.krate);
         }
         ctxt = data.call_site.ctxt();
     }

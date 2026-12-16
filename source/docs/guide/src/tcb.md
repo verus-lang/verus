@@ -64,8 +64,28 @@ explicitly allowed:
  * calls enabled by `externals_available_without_declaration`
  * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
  * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
+ * relying on a trait impl that Verus does not verify (see below)
 
-(`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
+(`#[verifier::external]` is not affected for items other than trait impls, since on its own it does
+not introduce an assumption.)
+
+### Unverified trait impls
+
+Verified code that is generic over a trait `Tr` may rely on `Tr`'s specification: the `ensures`,
+`returns`, `no_unwind` and `opens_invariants` of its methods, and the type invariants of the
+values that its exec and proof methods return or leave in `&mut` parameters. An impl of `Tr`
+that Verus does not verify (written outside `verus!`, or marked `#[verifier::external]`) is
+taken to meet this specification, which is an assumption. With `--no-cheating`,
+ * a use of such an impl is rejected: a call or a `dyn` coercion in untrusted code, an opaque
+   return type, or an impl that another used impl needs for its associated types or trait
+   arguments;
+ * such an impl of a trait with a proof method that has such a specification is rejected, since
+   a broadcast lemma over the trait can be instantiated for the impl without a call.
+
+Not rejected are impls marked `#[verus::trusted]`, the output of the standard library's derive
+macros, and impls in the trusted crates (core, alloc, std, vstd and verus_builtin, identified by
+the items they define, not by name). An impl in a dependency cannot be marked trusted from the
+current crate; mark it where it is written, or write it inside `verus!`.
 
 Some macros provided with Verus generate assumptions. Since generated code is untrusted by
 default, these macros are rejected under `--no-cheating`. Currently, this applies to

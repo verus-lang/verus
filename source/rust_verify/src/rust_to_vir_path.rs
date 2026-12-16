@@ -276,3 +276,16 @@ pub(crate) fn mk_crate_id<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> CrateId {
         _ => CrateId::Id(Arc::new(s), tcx.stable_crate_id(krate).as_u64()),
     }
 }
+
+/// Crates whose trait impls `--no-cheating` may rely on, as Verus trusts vstd's specifications
+/// of them: core, alloc, vstd, the standard library (it defines the `termination` lang item)
+/// and verus_builtin (it defines the `verus_builtin::admit` diagnostic item). Like `mk_crate_id`,
+/// this does not look at crate names.
+pub(crate) fn is_no_cheating_trusted_crate<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> bool {
+    let defined_by_krate = |def_id: Option<DefId>| def_id.map(|d| d.krate) == Some(krate);
+    !matches!(mk_crate_id(tcx, krate), CrateId::Id(..))
+        || defined_by_krate(tcx.lang_items().termination())
+        || defined_by_krate(
+            tcx.get_diagnostic_item(rustc_span::Symbol::intern("verus::verus_builtin::admit")),
+        )
+}

@@ -4,7 +4,7 @@ use crate::external::CrateItems;
 use crate::rust_to_vir::State;
 use crate::rust_to_vir_base::{mid_ty_const_to_vir, mk_visibility};
 use crate::rust_to_vir_func::{CheckItemFnEither, FunctionOrConstInfo, check_item_fn};
-use crate::rust_to_vir_path::def_id_to_vir_path_option;
+use crate::rust_to_vir_path::{def_id_to_vir_path_option, is_no_cheating_trusted_crate};
 use crate::unsupported_err;
 use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
@@ -215,8 +215,8 @@ fn trait_impl_to_vir<'tcx>(
     // output is part of what Verus trusts, as for std itself)
     let no_cheating_trusted = is_external
         && (crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions()
-            || crate::external::derive_macro_crate(ctxt.tcx, ctxt.tcx.def_span(impl_def_id))
-                .is_some_and(|k| matches!(k.as_str(), "core" | "alloc" | "std")));
+            || crate::external::derive_macro_crate(ctxt.tcx.def_span(impl_def_id))
+                .is_some_and(|k| is_no_cheating_trusted_crate(ctxt.tcx, k)));
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,
@@ -883,8 +883,8 @@ pub(crate) fn translate_impl_item<'tcx>(
 
 /// With `--no-cheating`: the impls of traits known to Verus that rustc has but that none of
 /// `krates` has, because the filters for external impls below dropped them, or because they
-/// are in a crate that Verus did not process. Impls in core, alloc and std (trusted, as vstd's
-/// specifications of them are), negative impls, and impls that `--no-cheating` may rely on
+/// are in a crate that Verus did not process. Impls in trusted crates (see
+/// `is_no_cheating_trusted_crate`), negative impls, and impls that `--no-cheating` may rely on
 /// (trusted, or the output of a standard library derive) are left out.
 pub(crate) fn trait_impls_unknown_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
@@ -904,10 +904,8 @@ pub(crate) fn trait_impls_unknown_to_vir<'tcx>(
             continue;
         }
         for impl_def_id in tcx.all_impls(trait_id) {
-            if matches!(
-                tcx.crate_name(impl_def_id.krate).as_str(),
-                "core" | "alloc" | "std" | "vstd" | "verus_builtin"
-            ) || tcx.impl_polarity(impl_def_id) != rustc_middle::ty::ImplPolarity::Positive
+            if is_no_cheating_trusted_crate(tcx, impl_def_id.krate)
+                || tcx.impl_polarity(impl_def_id) != rustc_middle::ty::ImplPolarity::Positive
             {
                 continue;
             }
@@ -920,8 +918,8 @@ pub(crate) fn trait_impls_unknown_to_vir<'tcx>(
             }
             let span = tcx.def_span(impl_def_id);
             if crate::no_cheating::effective_trust(tcx, impl_def_id)?.permits_assumptions()
-                || crate::external::derive_macro_crate(tcx, span)
-                    .is_some_and(|k| matches!(k.as_str(), "core" | "alloc" | "std"))
+                || crate::external::derive_macro_crate(span)
+                    .is_some_and(|k| is_no_cheating_trusted_crate(tcx, k))
             {
                 continue;
             }

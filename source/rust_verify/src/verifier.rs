@@ -2857,11 +2857,18 @@ impl Verifier {
             let unknown_impls =
                 crate::rust_to_vir_impl::trait_impls_unknown_to_vir(&ctxt, &all_crates)
                     .map_err(map_err_diagnostics)?;
+            let trusted_crates: Vec<CrateId> = tcx
+                .crates(())
+                .iter()
+                .filter(|c| crate::rust_to_vir_path::is_no_cheating_trusted_crate(tcx, **c))
+                .map(|c| mk_crate_id(tcx, *c))
+                .collect();
             vir::traits::check_no_cheating_unverified_impls(
                 &merged_crate,
                 &other_vir_crates,
                 &unknown_impls,
                 self.crate_id.as_ref().expect("crate_id"),
+                &trusted_crates,
             )
             .map_err(map_err_diagnostics)?;
         }

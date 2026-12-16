@@ -1,8 +1,8 @@
 use crate::ast::{
-    CallTarget, CallTargetKind, CrateId, Expr, ExprX, Fun, Function, FunctionKind, FunctionX,
-    GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths, Krate, Mode,
-    Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX, TraitX, Typ, TypX,
-    Typs, VirErr,
+    CallTarget, CallTargetKind, CrateId, Datatype, Dt, Expr, ExprX, Fun, Function, FunctionKind,
+    FunctionX, GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths,
+    Krate, Mode, Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX,
+    TraitX, Typ, TypX, Typs, VirErr,
 };
 use crate::ast_util::{path_as_friendly_rust_name, typ_to_diagnostic_str};
 use crate::ast_visitor::VisitorScopeMap;
@@ -2103,12 +2103,85 @@ fn check_assume_external_impl(
     }
 }
 
+/// Can a value of type `typ` hold a value whose datatype has a `#[verifier::type_invariant]`
+/// (also inside the fields of its datatype, or in its type arguments)? Verified code may assume
+/// the invariant of such a value, since `use_type_invariant` is available for it. The type
+/// parameters and projections that `generic` does not resolve count as holding one.
+fn typ_may_hold_invariant(
+    datatypes: &HashMap<&Dt, &Datatype>,
+    visiting: &mut HashSet<Dt>,
+    generic: &dyn Fn(&Typ) -> Option<bool>,
+    typ: &Typ,
+) -> bool {
+    let rec = |visiting: &mut HashSet<Dt>, t: &Typ| {
+        typ_may_hold_invariant(datatypes, visiting, generic, t)
+    };
+    match &**typ {
+        TypX::Bool
+        | TypX::Int(_)
+        | TypX::Real
+        | TypX::Float(_)
+        | TypX::TypeId
+        | TypX::ConstInt(_)
+        | TypX::ConstBool(_)
+        | TypX::Air(_) => false,
+        TypX::SpecFn(ts, t) | TypX::AnonymousClosure(ts, t, _, _) => {
+            ts.iter().any(|t| rec(visiting, t)) || rec(visiting, t)
+        }
+        TypX::FnDef(_, ts, _) | TypX::Primitive(_, ts) => ts.iter().any(|t| rec(visiting, t)),
+        TypX::Decorate(_, _, t) | TypX::Boxed(t) | TypX::MutRef(t) => rec(visiting, t),
+        TypX::Datatype(dt, ts, _) => {
+            if ts.iter().any(|t| rec(visiting, t)) {
+                return true;
+            }
+            if let Dt::Tuple(_) = dt {
+                return false;
+            }
+            let Some(d) = datatypes.get(dt) else { return true };
+            if d.x.user_defined_invariant_fn.is_some() {
+                return true;
+            }
+            if !visiting.insert(dt.clone()) {
+                return false;
+            }
+            // The datatype's own type parameters are covered by its arguments above
+            let field_generic = |t: &Typ| match &**t {
+                TypX::TypParam(_) => Some(false),
+                _ => None,
+            };
+            let holds = d.x.variants.iter().any(|v| {
+                v.fields
+                    .iter()
+                    .any(|f| typ_may_hold_invariant(datatypes, visiting, &field_generic, &f.a.0))
+            });
+            visiting.remove(dt);
+            holds
+        }
+        TypX::TypParam(_) | TypX::Projection { .. } => generic(typ).unwrap_or(true),
+        TypX::Dyn(..) | TypX::Opaque { .. } | TypX::PointeeMetadata(_) => true,
+    }
+}
+
 /// Does a caller of the trait method `f` assume something about the impl that a call through
-/// the trait reaches (its `ensures`, `returns`, and for exec methods, `no_unwind` and
-/// `opens_invariants` restrictions)? `requires` is the caller's obligation, not an assumption.
-fn trait_method_spec_is_assumed(f: &Function) -> bool {
+/// the trait reaches? That is its `ensures`, its `returns`, for exec methods its `no_unwind`
+/// and `opens_invariants` restrictions, and for exec and proof methods the type invariants of
+/// the values that it returns or leaves behind in a `&mut` parameter (`holds_invariant` decides
+/// this for a type). `requires` is the caller's obligation, not an assumption.
+fn trait_method_spec_is_assumed(f: &Function, holds_invariant: &dyn Fn(&Typ) -> bool) -> bool {
     use crate::ast::{MaskSpec, UnwindSpec};
-    if !f.x.ensure.0.is_empty() || !f.x.ensure.1.is_empty() || f.x.returns.is_some() {
+    // (the trait-default ensures `ensure.1` hold only for the default body)
+    if !f.x.ensure.0.is_empty() || f.x.returns.is_some() {
+        return true;
+    }
+    if f.x.mode == Mode::Spec {
+        return false;
+    }
+    let mut_param = |typ: &Typ| match &**typ {
+        TypX::MutRef(t) => holds_invariant(t),
+        TypX::Decorate(_, _, t) => matches!(&**t, TypX::MutRef(t) if holds_invariant(t)),
+        _ => false,
+    };
+    if holds_invariant(&f.x.outer_ret.x.typ) || f.x.params.iter().any(|p| mut_param(&p.x.typ)) {
         return true;
     }
     if f.x.mode != Mode::Exec {
@@ -2145,16 +2218,17 @@ pub struct UnknownTraitImpl {
 ///   coercions in this crate's untrusted functions, and the opaque return types of the untrusted
 ///   functions that this crate has, also through the impls that satisfy the bounds of a used
 ///   impl's associated types and trait arguments, and
-/// - such impls of traits with proof methods whose specification is assumed.
+/// - such impls of traits with proof methods whose specification is assumed (see
+///   `trait_method_spec_is_assumed`).
 /// Impls that rustc has but the VIR does not (`unknown_impls`) count as such impls for their
 /// uses. Not rejected: impls the user trusts (`#[verus::trusted]`), the output of the standard
-/// library's derive macros, and impls in core, alloc, std and vstd, which are trusted as vstd's
-/// specifications of them are.
+/// library's derive macros, and impls in `trusted_crates`.
 pub fn check_no_cheating_unverified_impls(
     krate: &Krate,
     imported: &[Krate],
     unknown_impls: &[UnknownTraitImpl],
     current_crate: &CrateId,
+    trusted_crates: &[CrateId],
 ) -> Result<(), VirErr> {
     // `krate` is pruned, so it may lack the traits and trait methods of imported crates
     let funs: HashMap<&Fun, &Function> = imported
@@ -2169,27 +2243,68 @@ pub fn check_no_cheating_unverified_impls(
         .chain(krate.traits.iter())
         .map(|t| (&t.x.name, t))
         .collect();
-    // (`verus_builtin` is Verus's own, as vstd: its impls for `Ghost` and `Tracked` hold no data
-    // at run time)
-    let trusted_crate = |k: &CrateId| match k {
-        CrateId::Internal | CrateId::Core | CrateId::Alloc | CrateId::Vstd => true,
-        CrateId::Id(name, _) => matches!(name.as_str(), "std" | "verus_builtin"),
-    };
+    let trusted_crate = |k: &CrateId| matches!(k, CrateId::Internal) || trusted_crates.contains(k);
+    let datatypes: HashMap<&Dt, &Datatype> = imported
+        .iter()
+        .flat_map(|k| k.datatypes.iter())
+        .chain(krate.datatypes.iter())
+        .map(|d| (&d.x.name, d))
+        .collect();
+    let assoc_typ_impls: HashMap<(&Path, &Ident), &Typ> = imported
+        .iter()
+        .flat_map(|k| k.assoc_type_impls.iter())
+        .chain(krate.assoc_type_impls.iter())
+        .map(|a| ((&a.x.impl_path, &a.x.name), &a.x.typ))
+        .collect();
     // The trait's methods whose specification a caller assumes, except those in `inherited`.
-    // A method that cannot be found counts as assumed.
-    let assumed_methods = |tr: &Trait, inherited: &[Fun]| -> Vec<(Fun, Option<Mode>)> {
-        let mut assumed = Vec::new();
-        for m in tr.x.methods.iter() {
-            if inherited.contains(m) {
-                continue;
+    // A method that cannot be found counts as assumed. `impl_path` and `trait_typ_args` are
+    // those of the impl, if known; they give the types of `Self`, the other trait arguments
+    // and the associated types, for the methods' type invariant assumptions.
+    let assumed_methods =
+        |tr: &Trait, inherited: &[Fun], ti: Option<(&Path, &Typs)>| -> Vec<(Fun, Option<Mode>)> {
+            let may_hold = |t: &Typ, generic: &dyn Fn(&Typ) -> Option<bool>| {
+                typ_may_hold_invariant(&datatypes, &mut HashSet::new(), generic, t)
+            };
+            // type parameters of the impl, and of the method, may be anything
+            let impl_generic = |_: &Typ| None;
+            let method_generic = |t: &Typ| -> Option<bool> {
+                let (impl_path, trait_typ_args) = ti?;
+                match &**t {
+                    TypX::TypParam(x) if *x == crate::def::trait_self_type_param() => {
+                        Some(may_hold(trait_typ_args.get(0)?, &impl_generic))
+                    }
+                    TypX::TypParam(x) => {
+                        let i = tr.x.typ_params.iter().position(|(p, _)| p == x)?;
+                        Some(may_hold(trait_typ_args.get(i + 1)?, &impl_generic))
+                    }
+                    TypX::Projection { trait_path, name, .. } if *trait_path == tr.x.name => {
+                        let typ = assoc_typ_impls.get(&(impl_path, name))?;
+                        Some(may_hold(typ, &impl_generic))
+                    }
+                    _ => None,
+                }
+            };
+            let holds_invariant = |t: &Typ| may_hold(t, &method_generic);
+            let mut assumed = Vec::new();
+            for m in tr.x.methods.iter() {
+                if inherited.contains(m) {
+                    continue;
+                }
+                match funs.get(m) {
+                    Some(f) if !trait_method_spec_is_assumed(f, &holds_invariant) => {}
+                    Some(f) => assumed.push((m.clone(), Some(f.x.mode))),
+                    None => assumed.push((m.clone(), None)),
+                }
             }
-            match funs.get(m) {
-                Some(f) if !trait_method_spec_is_assumed(f) => {}
-                Some(f) => assumed.push((m.clone(), Some(f.x.mode))),
-                None => assumed.push((m.clone(), None)),
-            }
+            assumed
+        };
+    let impl_help = |impl_path: &Path| {
+        if &impl_path.krate == current_crate {
+            "write the impl inside `verus!`, or mark it `#[verus::trusted]`"
+        } else {
+            "the impl is in a dependency: write it inside `verus!` there, or mark it \
+            `#[verus::trusted]` there"
         }
-        assumed
     };
     // impl path -> (span of the impl, trait path, method whose specification is assumed)
     let mut unverified: HashMap<Path, (Span, Path, Fun)> = HashMap::new();
@@ -2202,7 +2317,11 @@ pub fn check_no_cheating_unverified_impls(
             continue;
         }
         let Some(tr) = traits.get(&ti.x.trait_path) else { continue };
-        let assumed = assumed_methods(tr, &ti.x.inherited_default_methods);
+        let assumed = assumed_methods(
+            tr,
+            &ti.x.inherited_default_methods,
+            Some((&ti.x.impl_path, &ti.x.trait_typ_args)),
+        );
         for (m, mode) in assumed.iter() {
             if *mode != Some(Mode::Exec) {
                 let in_crate = if &ti.x.impl_path.krate == current_crate {
@@ -2221,7 +2340,7 @@ pub fn check_no_cheating_unverified_impls(
                         in_crate,
                     ),
                 )
-                .help("write the impl inside `verus!`, or mark it `#[verus::trusted]`"));
+                .help(impl_help(&ti.x.impl_path)));
             }
         }
         if let Some((m, _)) = assumed.first() {
@@ -2237,7 +2356,7 @@ pub fn check_no_cheating_unverified_impls(
         }
         let Some(tr) = traits.get(&u.trait_path) else { continue };
         // which default methods the impl inherits is not known here
-        if let Some((m, _)) = assumed_methods(tr, &[]).first() {
+        if let Some((m, _)) = assumed_methods(tr, &[], None).first() {
             unverified
                 .entry(u.impl_path.clone())
                 .or_insert_with(|| (u.span.clone(), u.trait_path.clone(), m.clone()));
@@ -2276,7 +2395,7 @@ pub fn check_no_cheating_unverified_impls(
                     ),
                 )
                 .secondary_label(impl_span, "unverified impl")
-                .help("write the impl inside `verus!`, or mark it `#[verus::trusted]`"));
+                .help(impl_help(p)));
             }
             if let Some(deps) = impl_deps.get(p) {
                 todo.extend(deps.iter().copied());

@@ -181,7 +181,7 @@ test_verify_one_file! {
 // Verus takes an impl that it does not verify (outside `verus!`, or `#[verifier::external]`) to
 // meet its trait's specification; with `--no-cheating`, relying on that is rejected.
 test_verify_one_file_with_options! {
-    // without the check, this proved `a == b`, and the program printed `a = 0, b = 1`
+    // without the check, Verus would prove `a == b`, and the program prints `a = 0, b = 1`
     #[test] test_no_cheating_unverified_impl_generic_call ["--no-cheating"] => code! {
         use vstd::prelude::*;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -247,7 +247,7 @@ test_verify_one_file_with_options! {
 
 test_verify_one_file_with_options! {
     // vstd's `RangeBounds` specification says `start_bound` returns `spec_start_bound()`,
-    // which an unverified impl need not do: without the check, `s == t` was proved
+    // which an unverified impl need not do: without the check, Verus would prove `s == t`
     #[test] test_no_cheating_unverified_impl_std_trait ["--no-cheating"] => code! {
         use vstd::prelude::*;
         use core::ops::{Bound, RangeBounds};
@@ -455,4 +455,181 @@ test_verify_one_file_with_options! {
         }
         impl Oracle for O { fn ask(&self) -> u8 { 0 } }
     } => Err(err) => assert_vir_error_msg(err, "Oracle` that Verus does not verify")
+}
+
+// A crate is trusted by the items it defines, not by its name.
+const NO_CHEATING_ORACLE_IMPL: &str = code_str! {
+    use vstd::prelude::*;
+    verus! {
+    pub trait Oracle { fn ask() -> (r: u8) ensures false; }
+    pub struct O;
+    fn generic<T: Oracle>() { let _ = T::ask(); assert(false); }
+    fn use_it() { generic::<O>(); }
+    }
+    impl Oracle for O { fn ask() -> u8 { 0 } }
+};
+
+#[test]
+fn test_no_cheating_unverified_impl_in_crate_named_std() {
+    let result = verify_crates(
+        "test_no_cheating_unverified_impl_in_crate_named_std",
+        vec![("std", NO_CHEATING_ORACLE_IMPL.to_string())],
+        &["--no-cheating"],
+    );
+    assert_vir_error_msg(result.unwrap_err(), "Oracle` that Verus does not verify");
+}
+
+#[test]
+fn test_no_cheating_unverified_impl_in_crate_named_verus_builtin() {
+    let result = verify_crates(
+        "test_no_cheating_unverified_impl_in_crate_named_verus_builtin",
+        vec![("verus_builtin", NO_CHEATING_ORACLE_IMPL.to_string())],
+        &["--no-cheating"],
+    );
+    assert_vir_error_msg(result.unwrap_err(), "Oracle` that Verus does not verify");
+}
+
+// An unverified impl in a dependency is rejected where it is used, also if the current crate
+// has an `external_type_specification` for its type.
+fn no_cheating_unverified_impl_in_dependency(name: &str, dep_impl: &str, use_it: &str) -> TestErr {
+    let dep =
+        format!("{}{}\npub struct P;\n{}", NO_CHEATING_TRAITS_A, "use vstd::prelude::*;", dep_impl);
+    let user = format!(
+        "{}{}",
+        "use vstd::prelude::*;\n",
+        verus_code_str! {
+            #[verifier::external_type_specification]
+            pub struct ExP(a::P);
+        },
+    );
+    let result = verify_crates(
+        name,
+        vec![("a", dep), ("c", format!("{user}\nverus! {{ {use_it} }}"))],
+        &["--no-cheating"],
+    );
+    result.unwrap_err()
+}
+
+#[test]
+fn test_no_cheating_unverified_impl_in_dependency_proof() {
+    let err = no_cheating_unverified_impl_in_dependency(
+        "test_no_cheating_unverified_impl_in_dependency_proof",
+        "impl Laws for P { fn law(_n: vstd::prelude::int) {} }",
+        "proof fn derive_false() ensures false { a::generic::<a::P>(); }",
+    );
+    assert_vir_error_msg(err, "(in a dependency, ");
+}
+
+#[test]
+fn test_no_cheating_unverified_impl_in_dependency_exec() {
+    let err = no_cheating_unverified_impl_in_dependency(
+        "test_no_cheating_unverified_impl_in_dependency_exec",
+        "impl Oracle for P { fn ask() -> u8 { 0 } }",
+        "fn derive_false_exec() { a::generic_exec::<a::P>(); assert(false); }",
+    );
+    assert_vir_error_msg(err, "Oracle` that Verus does not verify");
+}
+
+// Verified code may assume the type invariant of a value that a trait method returns or leaves
+// in a `&mut` parameter, so an unverified impl of such a method is an assumption.
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_type_invariant_proof ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { false }
+        }
+        pub trait Mk { proof fn mk() -> (tracked s: S); }
+        pub open spec fn foo<T>() -> int { 7 }
+        pub broadcast proof fn bl<T: Mk>() ensures #[trigger] foo::<T>() == 0 {
+            let tracked s = T::mk();
+            use_type_invariant(&s);
+        }
+        proof fn test() ensures false {
+            broadcast use bl;
+            assert(foo::<u8>() == 0);
+        }
+        }
+        impl Mk for u8 { fn mk() -> S { S { x: 1 } } }
+    } => Err(err) => assert_vir_error_msg(err, "is not verified, but Verus assumes that its proof function")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_type_invariant_exec ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Mk { fn mk() -> S; }
+        pub struct O;
+        fn generic<T: Mk>() -> (r: u8) ensures r == 0 { let s = T::mk(); s.get() }
+        fn use_it() -> (r: u8) ensures r == 0 { generic::<O>() }
+        }
+        impl Mk for O { fn mk() -> S { S { x: 1 } } }
+    } => Err(err) => assert_vir_error_msg(err, "Mk` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_type_invariant_mut_param ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Fill { fn fill(s: &mut S); }
+        pub struct O;
+        fn generic<T: Fill>(s: &mut S) -> (r: u8) ensures r == 0 { T::fill(s); s.get() }
+        fn use_it(s: &mut S) -> (r: u8) ensures r == 0 { generic::<O>(s) }
+        }
+        impl Fill for O { fn fill(s: &mut S) { s.x = 1; } }
+    } => Err(err) => assert_vir_error_msg(err, "Fill` that Verus does not verify")
+}
+
+// the result type is the trait's `Self`, which is a type with an invariant
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_type_invariant_self ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+            fn new() -> Self { S { x: 0 } }
+        }
+        fn dup<T: Clone>(t: &T) -> T { t.clone() }
+        fn use_it() {
+            let s = S::new();
+            let t = dup(&s);
+            let r = t.get();
+            assert(r == 0);
+        }
+        }
+        impl Clone for S { fn clone(&self) -> S { S { x: 1 } } }
+    } => Err(err) => assert_vir_error_msg(err, "Clone` that Verus does not verify")
+}
+
+// accepted: the types that the trait's methods return hold no type invariant
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_no_type_invariant_ok ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct P { x: u8 }
+        fn dup<T: Clone>(t: &T) -> T { t.clone() }
+        fn use_it() {
+            let p = P { x: 0 };
+            let q = dup(&p);
+        }
+        }
+        impl Clone for P { fn clone(&self) -> P { P { x: 1 } } }
+    } => Ok(())
 }
