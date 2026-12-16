@@ -66,7 +66,11 @@
 //! Verus does not verify (other than std) counts as holding a raw pointer: the type parameter may
 //! be instantiated with one. A call that the caller's callers resolve (a method of a type
 //! parameter's bound, a value of a type parameter `F: Fn(..)`) is checked where they instantiate
-//! the bound, as the impl that it selects (see above).
+//! the bound, as the impl that it selects (see above). Where no caller can check the code that
+//! runs (the `Drop` impl of a generic type that a drop runs, the impls behind a coercion to `dyn`
+//! or an opaque type, the impls of a callee's bounds, and the drop glue of its type arguments),
+//! a type parameter of the calling function counts as holding a raw pointer. That also covers
+//! a type parameter that the calling function passes on to a generic function.
 //!
 //! The assumption that remains is about pointers that such code makes itself (from a reference,
 //! an address, or memory it reaches) and about code that Verus does not verify and that calls
@@ -1000,7 +1004,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if gargs.len() != tcx.generics_of(g).count() {
             return Ok(());
         }
-        let holds = |t: Ty<'tcx>| self.holds(t, Unknown::ExceptParams, &mut HashSet::new());
+        let holds = |t: Ty<'tcx>| self.holds(t, Unknown::Yes, &mut HashSet::new());
         let mut any_raw = false;
         for t in gargs.types() {
             if holds(t) {
@@ -1050,7 +1054,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         // `dyn` value back to its type, by code that Verus does not verify too: it would get the
         // raw pointer
         if is_downcast_trait(tcx, trait_ref.def_id)
-            && self.holds(trait_ref.self_ty(), Unknown::ExceptParams, &mut HashSet::new())
+            && self.holds(trait_ref.self_ty(), Unknown::Yes, &mut HashSet::new())
         {
             return err(&format!(
                 "this use of `{}` here, for a type that holds a raw pointer: a `dyn` value of it could be downcast back to the type by code that Verus does not verify, which would get the pointer",
@@ -1095,7 +1099,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             typing_env,
             value: trait_ref,
         });
-        let holds = |t: Ty<'tcx>| self.holds(t, Unknown::ExceptParams, &mut HashSet::new());
+        let holds = |t: Ty<'tcx>| self.holds(t, Unknown::Yes, &mut HashSet::new());
         match candidate {
             Ok(ImplSource::UserDefined(data)) => {
                 let impl_did = data.impl_def_id;
@@ -1233,7 +1237,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 {
                     continue;
                 }
-                if self.holds(t, Unknown::ExceptParams, &mut HashSet::new()) {
+                if self.holds(t, Unknown::Yes, &mut HashSet::new()) {
                     return err(&format!(
                         "dropping a value of type `{t}` here, whose `Drop` impl Verus does not verify and which holds a raw pointer"
                     ));
@@ -1251,7 +1255,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let Some((a, dyn_ty)) = unsize_source_and_dyn(from, to) else {
             return Ok(());
         };
-        if !self.holds(a, Unknown::ExceptParams, &mut HashSet::new()) {
+        // (a function item counts by its signature: `ext::<T> as &dyn Fn(T)`)
+        if !self.hands(a, Unknown::Yes) {
             return Ok(());
         }
         self.check_drop_glue(a)?;
@@ -1291,7 +1296,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 continue;
             }
             let ty = hidden.ty.instantiate_identity().skip_norm_wip();
-            if !self.holds(ty, Unknown::ExceptParams, &mut HashSet::new()) {
+            if !self.holds(ty, Unknown::Yes, &mut HashSet::new()) {
                 continue;
             }
             let mut r = self.check_drop_glue(ty);
@@ -1385,7 +1390,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 }
                 TerminatorKind::Drop { place, .. } => {
                     let ty = place.ty(body, tcx).ty;
-                    if self.holds(ty, Unknown::ExceptParams, &mut HashSet::new()) {
+                    if self.holds(ty, Unknown::Yes, &mut HashSet::new()) {
                         report(span, self.check_drop_glue(ty));
                     }
                 }

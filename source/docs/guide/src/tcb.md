@@ -92,7 +92,11 @@ signature. Verus checks this wherever such a value passes to code that it does n
    store a raw pointer there), and statics whose type holds a raw pointer.
 
 In generic code, a value of a type parameter counts as holding a raw pointer where it passes to
-such code (other than std's), since the type parameter may be instantiated with one.
+such code (other than std's), since the type parameter may be instantiated with one. Where no
+caller can check the code that runs (the `Drop` impl of a generic type, the impls behind a
+coercion to `dyn` or an opaque type, the impls of a callee's bounds, the drop glue of its type
+arguments), a type parameter counts as holding a raw pointer, also where the function only
+passes it on to another generic function.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
 its own type parameters (it writes through no raw pointer that it gets through them, also from

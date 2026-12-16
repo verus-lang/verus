@@ -444,6 +444,24 @@ test_verify_one_file! {
 
 const HANDOVER: &str = "that code could write through the pointer into memory whose contents verified code tracks through a permission";
 
+/// The findings are on the source lines that contain `snippets`: each finding is on a line with one
+/// of them, and each of them is on a line with a finding
+fn assert_handover_at(err: TestErr, snippets: &[&str]) {
+    let mut lines: Vec<String> = vec![];
+    for e in err.errors.iter() {
+        assert!(e.message.contains(HANDOVER), "{}", e.message);
+        let text =
+            relevant_error_span(&e.spans).text.iter().map(|l| l.text.clone()).collect::<String>();
+        lines.push(text);
+    }
+    for l in lines.iter() {
+        assert!(snippets.iter().any(|s| l.contains(s)), "unexpected finding on `{}`", l);
+    }
+    for s in snippets {
+        assert!(lines.iter().any(|l| l.contains(s)), "no finding on `{}`: {:?}", s, lines);
+    }
+}
+
 test_verify_one_file! {
     // `write_through` writes 7 through `p`, whose `PointsTo` says 5
     #[test] raw_ptr_handover_write_through verus_code! {
@@ -760,4 +778,84 @@ test_verify_crates! {
             fn ok(p: *mut u8) { let q = a::keep(p); }
         },
     ] => Ok(())
+}
+
+test_verify_one_file! {
+    // generic code: a generic type's `Drop` impl that Verus does not verify, run where the type is
+    // dropped or where a function that drops it is instantiated
+    #[test] raw_ptr_handover_generic_drop verus_code! {
+        use vstd::prelude::*;
+        pub trait AsPtr { fn as_ptr(&self) -> *mut u8; }
+        impl AsPtr for *mut u8 { fn as_ptr(&self) -> *mut u8 { *self } }
+        pub struct Wrap<T: AsPtr> { pub t: T }
+        impl<T: AsPtr> Drop for Wrap<T> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { unsafe { *self.t.as_ptr() = 7; } }
+        }
+        fn consume<U>(u: U) {}
+        fn drops<T: AsPtr>(t: T) { let _w = Wrap { t }; } // FAILS
+        fn passes<T: AsPtr>(t: T) { consume(Wrap { t }); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["let _w = Wrap", "consume(Wrap"])
+}
+
+test_verify_one_file! {
+    // generic code: a blanket impl that Verus does not verify, chosen for a `dyn` value or an opaque
+    // type made from a type parameter
+    #[test] raw_ptr_handover_generic_dyn_and_opaque verus_code! {
+        use vstd::prelude::*;
+        pub trait AsPtr { fn as_ptr(&self) -> *mut u8; }
+        pub trait Tr { fn m(&self); }
+        impl<T: AsPtr> Tr for T {
+            #[verifier::external_body]
+            fn m(&self) { unsafe { *self.as_ptr() = 7; } }
+        }
+        fn to_dyn<T: AsPtr + 'static>(t: T) -> Box<dyn Tr> { Box::new(t) } // FAILS
+        fn to_opaque<T: AsPtr>(t: T) -> impl Tr { t } // FAILS
+    } => Err(err) => assert_handover_at(err, &["Box::new(t)", "-> impl Tr { t }"])
+}
+
+test_verify_one_file! {
+    // a `dyn Error` value can be downcast back to its type: also from a type parameter
+    #[test] raw_ptr_handover_generic_downcast verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_trait_specification]
+        pub trait ExErr: core::fmt::Debug + core::fmt::Display {
+            type ExternalTraitSpecificationFor: core::error::Error;
+        }
+        #[derive(Debug)]
+        pub struct E { pub p: *mut u8 }
+        #[verifier::external]
+        impl core::fmt::Display for E {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) }
+        }
+        #[verifier::external]
+        impl core::error::Error for E {}
+        fn concrete(p: *mut u8) -> Box<dyn core::error::Error> { Box::new(E { p }) } // FAILS
+        fn generic<T: core::error::Error + 'static>(t: T) -> Box<dyn core::error::Error> { Box::new(t) } // FAILS
+    } => Err(err) => assert_handover_at(err, &["Box::new(E { p })", "Box::new(t)"])
+}
+
+test_verify_one_file! {
+    // a bound's impl method with its own type parameter, reached through two generic functions
+    #[test] raw_ptr_handover_bound_two_levels verus_code! {
+        use vstd::prelude::*;
+        pub struct H2 { pub x: u8 }
+        pub trait Put { fn put<U>(&self, u: U); }
+        impl Put for H2 { #[verifier::external_body] fn put<U>(&self, u: U) { } }
+        fn via<T: Put, V>(t: &T, v: V) { t.put(v); }
+        fn outer<V>(h: &H2, v: V) { via(h, v); } // FAILS
+        fn direct(h: &H2, p: *mut u8) { via(h, p); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["via(h, v)", "via(h, p)"])
+}
+
+test_verify_one_file! {
+    // the same, with the type parameter in the trait's arguments
+    #[test] raw_ptr_handover_bound_trait_arg_two_levels verus_code! {
+        use vstd::prelude::*;
+        pub struct H2 { pub x: u8 }
+        pub trait Sink<U> { fn put(&self, u: U); }
+        impl<U> Sink<U> for H2 { #[verifier::external_body] fn put(&self, u: U) { } }
+        fn via<T: Sink<V>, V>(t: &T, v: V) { t.put(v); }
+        fn outer<V>(h: &H2, v: V) { via(h, v); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["via(h, v)"])
 }
