@@ -9813,3 +9813,18 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] ghost_value_in_transition_assert_by IMPORTS.to_string() + verus_code_str! {
+        state_machine!{ X {
+            fields { pub a: u8 }
+            transition!{ tr() {
+                require pre.a < 5;
+                assert(pre.a < 6) by {
+                    let saved = Ghost(pre.a);
+                    assert(saved@ == pre.a);
+                };
+            } }
+        }}
+    } => Ok(())
+}

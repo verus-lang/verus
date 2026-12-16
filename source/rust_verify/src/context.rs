@@ -48,6 +48,9 @@ pub struct ErasureInfo {
     /// Binders (PatKind::Binding HirIds) of function parameters (including the inner binders
     /// of unwrapped `Tracked(x)`/`Ghost(x)` parameters) that are not exec-mode
     pub(crate) ghost_param_binders: Vec<HirId>,
+    /// Nodes that rust_to_vir translates as ghost code, such as proof blocks, ghost `let`s and
+    /// `Ghost(..)` calls. `erasure_map_check` compares them with the erasure maps.
+    pub(crate) ghost_constructs: Vec<HirId>,
 }
 
 type ErasureInfoRef = std::rc::Rc<std::cell::RefCell<ErasureInfo>>;
@@ -374,6 +377,7 @@ impl ErasureInfo {
             extra_erase_ast_ids: vec![],
             local_invariant_bodies: vec![],
             ghost_param_binders: vec![],
+            ghost_constructs: vec![],
         }
     }
 }

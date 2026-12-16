@@ -890,8 +890,8 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
-test_verify_one_file! {
-    #[test] header_after_statements_in_block verus_code! {
+test_verify_one_file_with_options! {
+    #[test] header_after_statements_in_block ["--allow-hand-written-internal-attrs"] => verus_code! {
         fn f(x: u8) -> (r: u8)
             ensures
                 r == x,
@@ -900,6 +900,7 @@ test_verify_one_file! {
                 if x == 0 {
                     return 1;
                 }
+                #[verus::internal(header_call)]
                 verus_builtin::no_unwind();
             }
             x

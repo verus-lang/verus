@@ -285,6 +285,7 @@ test_verify_one_file_with_options! {
     #[test] async_with_mismatch_type ["--allow-hand-written-internal-attrs"] => code! {
         #[verus::internal(verus_macro)]
         async fn foo() -> u64 {
+            #[verus::internal(header_call)]
             ::vstd::prelude::ensures(|ret: u32|
                     [::vstd::prelude::spec_eq(ret, 3u64)]);
             return 3;

@@ -327,8 +327,9 @@ test_verify_one_file_with_options! {
         mod M2 {
             struct S {}
             impl crate::M1::T for S {
-                fn f(&self, x: &Self, n: u64) {
-                    verus_builtin::decreases(n);
+                fn f(&self, x: &Self, n: u64)
+                    decreases n,
+                {
                     if n > 0 {
                         self.f(x, n - 1);
                         x.f(self, n - 1);
@@ -352,8 +353,8 @@ test_verify_one_file! {
             struct S {}
             impl crate::M1::T for S {
                 fn f(&self, x: &Self, n: u64)
+                    decreases 0int,
                 {
-                    verus_builtin::decreases(0);
                     self.f(x, n - 1); // FAILS
                 }
             }
@@ -375,8 +376,9 @@ test_verify_one_file! {
         mod M2 {
             struct S {}
             impl crate::M1::T for S {
-                fn f(&self, x: &Self, n: u64) {
-                    verus_builtin::decreases(n);
+                fn f(&self, x: &Self, n: u64)
+                    decreases n,
+                {
                     self.f(x, n - 1); // FAILS
                 }
             }
@@ -398,8 +400,9 @@ test_verify_one_file_with_options! {
             #[allow(unused_imports)] use crate::M1::T;
             struct S {}
             impl crate::M1::T for S {
-                fn f(&self, x: &Self, n: u64) {
-                    verus_builtin::decreases(n);
+                fn f(&self, x: &Self, n: u64)
+                    decreases n,
+                {
                     g(self, x, n - 1); // FAILS
                 }
             }
@@ -426,8 +429,9 @@ test_verify_one_file! {
         mod M2 {
             struct S {}
             impl crate::M1::T for S {
-                fn f(&self, x: &Self, n: u64) {
-                    verus_builtin::decreases(0);
+                fn f(&self, x: &Self, n: u64)
+                    decreases 0int,
+                {
                     x.f(self, n - 1); // FAILS
                 }
             }
@@ -449,8 +453,9 @@ test_verify_one_file! {
         mod M2 {
             struct S {}
             impl crate::M1::T for S {
-                fn f(&self, x: &Self, n: u64) {
-                    verus_builtin::decreases(n);
+                fn f(&self, x: &Self, n: u64)
+                    decreases n,
+                {
                     x.f(self, n - 1); // FAILS
                 }
             }

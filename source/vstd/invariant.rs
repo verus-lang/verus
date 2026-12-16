@@ -455,42 +455,31 @@ macro_rules! open_atomic_invariant {
 #[macro_export]
 macro_rules! open_atomic_invariant_in_proof {
     [$($tail:tt)*] => {
-        $crate::vstd::prelude::verus_ghost_inv_macro_exprs!($crate::vstd::invariant::open_atomic_invariant_in_proof_internal!($($tail)*))
+        $crate::vstd::prelude::verus_ghost_inv_macro_exprs!($crate::vstd::invariant::open_atomic_invariant_internal!($($tail)*))
     };
 }
 
 #[macro_export]
 macro_rules! open_atomic_invariant_internal {
-    ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
+    (@keep $credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(proof)]
             #[allow(unused_mut)] let (guard, mut $iident) =
                 $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
             $bblock
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(ghost_call)]
             $crate::vstd::invariant::open_invariant_end(guard, $iident);
         }
-    }
-}
-
-#[macro_export]
-macro_rules! open_atomic_invariant_in_proof_internal {
-    ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
+    };
+    (@erase $credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
-            #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) =
-                $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
             $bblock
-            #[cfg(verus_keep_ghost_body)]
-            $crate::vstd::invariant::open_invariant_end(guard, $iident);
         }
-    }
+    };
 }
 
 pub use open_atomic_invariant;
 pub use open_atomic_invariant_in_proof;
-#[doc(hidden)]
-pub use open_atomic_invariant_in_proof_internal;
 #[doc(hidden)]
 pub use open_atomic_invariant_internal;
 
@@ -601,39 +590,29 @@ macro_rules! open_local_invariant {
 #[macro_export]
 macro_rules! open_local_invariant_in_proof {
     [$($tail:tt)*] => {
-        $crate::vstd::prelude::verus_ghost_inv_macro_exprs!($crate::vstd::invariant::open_local_invariant_in_proof_internal!($($tail)*))
+        $crate::vstd::prelude::verus_ghost_inv_macro_exprs!($crate::vstd::invariant::open_local_invariant_internal!($($tail)*))
     };
 }
 
 #[macro_export]
 macro_rules! open_local_invariant_internal {
-    ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
+    (@keep $credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(proof)]
             #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(ghost_call)]
             $crate::vstd::invariant::open_invariant_end(guard, $iident);
         }
-    }
-}
-
-#[macro_export]
-macro_rules! open_local_invariant_in_proof_internal {
-    ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
+    };
+    (@erase $credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
-            #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock
-            #[cfg(verus_keep_ghost_body)]
-            $crate::vstd::invariant::open_invariant_end(guard, $iident);
         }
-    }
+    };
 }
 
 pub use open_local_invariant;
 pub use open_local_invariant_in_proof;
-#[doc(hidden)]
-pub use open_local_invariant_in_proof_internal;
 #[doc(hidden)]
 pub use open_local_invariant_internal;

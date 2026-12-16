@@ -355,8 +355,9 @@ test_verify_one_file! {
 }
 
 test_verify_one_file_with_options! {
-    #[test] test_regression_115_mut_ref_pattern_case_2 ["--no-external-by-default"] => code! {
+    #[test] test_regression_115_mut_ref_pattern_case_2 ["--no-external-by-default", "--allow-hand-written-internal-attrs"] => code! {
         fn foo(x: &mut bool) -> (u8, u8) {
+            #[verus::internal(header_call)]
             ensures(|ret: (u8, u8)| (*final_(x)) == ! *old(x));
 
             *x = ! *x;

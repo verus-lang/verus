@@ -825,3 +825,230 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
+
+// In the tests below, `observed` returns the length of `A`, which const evaluation computes during
+// type checking. Tests that run the binary print the compiled program's values.
+
+// Consts and const fns with a hand-written `#[verifier::spec]` are evaluated, as in the compiled
+// program, and so is the body of a `pub` proof const. A `spec const` and a proof const that is not
+// `pub` are stubbed, so `Q` can have ghost code.
+const GHOST_CONSTS: &str = code_str! {
+    use vstd::prelude::*;
+    verus! {
+        #[verifier::spec]
+        pub const N: usize = 5;
+        pub struct S;
+        impl S {
+            #[verifier::spec]
+            pub const N: usize = 6;
+        }
+        #[verifier::spec]
+        pub const fn n() -> usize { 7 }
+        pub spec const Z: usize = 5usize;
+        pub proof const P: u8 = { u8::MAX };
+        proof fn lemma() {}
+        pub(crate) proof const Q: u8 = { lemma(); 7u8 };
+    }
+    type A = [u8; N + S::N + n() + Z + P as usize];
+    verus! {
+        fn observed(a: A) -> (r: usize) ensures r == 273 { a.len() }
+    }
+    fn main() { println!("{} {} {} {} {}", N, S::N, n(), Z, P); }
+};
+
+#[test]
+fn ghost_consts_are_evaluated_as_compiled() {
+    assert_eq!(verify_compile_and_run(GHOST_CONSTS, &[]), "5 6 7 0 255\n");
+}
+
+test_verify_one_file! {
+    #[test] hand_written_ghost_attributes_are_evaluated code! {
+        use vstd::prelude::*;
+        verus! {
+            pub const fn set(x: &mut usize, v: usize)
+                ensures *final(x) == v
+            {
+                *x = v;
+            }
+            // Verification and const evaluation ignore these attributes on exec
+            // expressions other than blocks
+            pub const fn f1() -> (r: usize)
+                ensures r == 1
+            {
+                let mut x: usize = 0;
+                #[verifier::tracked_block] set(&mut x, 1);
+                x
+            }
+            pub const fn f2() -> (r: usize)
+                ensures r == 2
+            {
+                let mut x: usize = 0;
+                #[verifier::spec] set(&mut x, 2);
+                x
+            }
+        }
+        // Unverified code under ghost attributes is evaluated as exec code
+        pub const fn f3() -> usize {
+            let mut x: usize = 0;
+            #[verifier::tracked_block] { x = 3; }
+            x
+        }
+        pub const fn f4() -> usize {
+            let mut x: usize = 0;
+            #[verifier::spec] let _y = { x = 4; 0usize };
+            x
+        }
+        pub const fn f5() -> usize {
+            let mut x: usize = 0;
+            let _g: Ghost<u8> = verus_builtin::ghost_exec({ x = 5; 0u8 });
+            x
+        }
+        pub const SUM: usize = f1() + f2() + f3() + f4() + f5();
+        type A = [u8; SUM];
+        verus! {
+            fn observed(a: A) -> (r: usize) ensures r == 15 { a.len() }
+        }
+    } => Ok(())
+}
+
+// Ghost code from the attribute macros and `proof!`/`proof_decl!` in a verified const fn, and from
+// `verus_exec_expr_keep_ghost!` in an unverified const
+const OTHER_MACROS_GHOST_CODE: &str = code_str! {
+    use vstd::prelude::*;
+    verus! {
+        pub proof fn seven() -> (r: u64) ensures r == 7 { 7 }
+    }
+    #[verus_verify]
+    #[verus_spec(r =>
+        requires n < 10
+        ensures r == n + 1
+    )]
+    pub const fn f(n: u8) -> u8 {
+        let mut x: u8 = n;
+        proof_decl! {
+            let ghost g: int = x as int;
+        }
+        proof! { let s = seven(); assert(g == n && s == 7); }
+        x = x + 1;
+        x
+    }
+    pub const K: u8 = f(3);
+    pub const L: u8 = verus_exec_expr_keep_ghost!({ let mut x: u8 = 1; proof { x = K; } x });
+    type A = [u8; (K + L) as usize];
+    verus! {
+        fn observed(a: A) -> (r: usize) ensures r == 5 { a.len() }
+    }
+    fn main() { println!("{} {} {}", K, L, observed([0u8; 5])); }
+};
+
+#[test]
+fn other_macros_ghost_code_is_erased() {
+    assert_eq!(verify_compile_and_run(OTHER_MACROS_GHOST_CODE, &[]), "4 1 5\n");
+}
+
+// Ghost code changes the values of these `pub` proof consts. `W` is 2 in verification and 1 in the
+// compiled program, which drops the `let tracked` that sets `b`. `N` is 3 in verification and 2 in
+// the compiled program, where `K` is a stub. The `7` of `L` is a spec literal. In `P` and `Q`, `E`
+// and `e` are true in verification and false in the compiled program.
+test_verify_one_file! {
+    #[test] pub_proof_const_with_ghost_code verus_code! {
+        proof const K: u8 = 5u8;
+        pub proof const W: u8 ensures W == 2u8 {
+            let mut b: bool = false;
+            let tracked _t: () = { b = true; };
+            if b { 2u8 } else { 1u8 }
+        }
+        pub proof const N: u8 ensures N == 3u8 { match 0u8 { K => 2u8, _ => 3u8 } }
+        pub proof const L: u8 = 7;
+
+        spec const SPEC_E: bool = true;
+        #[verifier::when_used_as_spec(SPEC_E)]
+        exec const E: bool = false;
+        pub proof const P: bool ensures P { if E { true } else { false } }
+
+        spec fn spec_e() -> bool { true }
+        #[verifier::when_used_as_spec(spec_e)]
+        const fn e() -> bool { false }
+        pub proof const Q: bool ensures Q { if e() { true } else { false } }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "the proof const `W` has ghost code",
+        "the proof const `N` has ghost code",
+        "the proof const `L` has ghost code",
+        "the proof const `P` has ghost code",
+        "the proof const `Q` has ghost code",
+    ])
+}
+
+// A spec const of another crate is ghost code too. Verification computes `R` as 2 from `a::S`,
+// while the compiled library has the stub value `false`.
+test_verify_crates! {
+    #[test] spec_const_of_another_crate_in_a_pub_proof_const [
+        "a" => code! {
+            use vstd::prelude::*;
+            verus! {
+                pub spec const S: bool = true;
+            }
+        },
+        "b" => code! {
+            use vstd::prelude::*;
+            verus! {
+                pub proof const R: u8 ensures R == 2u8 { if a::S { 2u8 } else { 1u8 } }
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "the proof const `R` has ghost code")
+}
+
+// Const evaluation runs the body of an invariant block without the `let` that opens it and the
+// call that closes it, as the compiled program does.
+const INVARIANT_BLOCKS_IN_CONST_FNS: &str = code_str! {
+    use vstd::prelude::*;
+    use vstd::invariant::*;
+    verus! {
+        pub struct P;
+        impl InvariantPredicate<(), u64> for P {
+            open spec fn inv(k: (), v: u64) -> bool { true }
+        }
+        pub const fn atomic_value(Tracked(i): Tracked<&AtomicInvariant<(), u64, P>>) -> (r: u64)
+            ensures r == 3,
+            opens_invariants any
+        {
+            let mut x: u64 = 1;
+            open_atomic_invariant!(i => inner => {
+                x = 3;
+            });
+            x
+        }
+        pub const fn local_value(Tracked(i): Tracked<&LocalInvariant<(), u64, P>>) -> (r: u64)
+            ensures r == 4,
+            opens_invariants any
+        {
+            let mut x: u64 = 1;
+            open_local_invariant!(i => inner => {
+                x = 4;
+            });
+            x
+        }
+        #[verifier::external_body]
+        pub const fn atomic_invariant() -> Tracked<&'static AtomicInvariant<(), u64, P>> {
+            Tracked::assume_new()
+        }
+        #[verifier::external_body]
+        pub const fn local_invariant() -> Tracked<&'static LocalInvariant<(), u64, P>> {
+            Tracked::assume_new()
+        }
+        fn observed(
+            a: [u8; atomic_value(atomic_invariant()) as usize],
+            l: [u8; local_value(local_invariant()) as usize],
+        ) -> (r: usize)
+            ensures r == 7,
+        {
+            a.len() + l.len()
+        }
+    }
+    fn main() { println!("{}", observed([0u8; 3], [0u8; 4])); }
+};
+
+#[test]
+fn invariant_blocks_in_const_fns_are_evaluated() {
+    assert_eq!(verify_compile_and_run(INVARIANT_BLOCKS_IN_CONST_FNS, &[]), "7\n");
+}

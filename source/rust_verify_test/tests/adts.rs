@@ -152,8 +152,9 @@ test_verify_one_file! {
     #[test] test_update2 verus_code! {
         struct S2 { u: u64, v: u64 }
 
-        fn g() -> S2 {
-            ensures(|s: S2| s.u == 100);
+        fn g() -> (s: S2)
+            ensures s.u == 100,
+        {
             S2 { u: 100, v: 200 }
         }
 
@@ -219,9 +220,10 @@ test_verify_one_file! {
             pub v: u64,
         }
 
-        pub fn add1(a: u64) -> u64 {
-            requires(a < 10);
-            ensures(|res: u64| res == a + 1);
+        pub fn add1(a: u64) -> (res: u64)
+            requires a < 10,
+            ensures res == a + 1,
+        {
             a + 1
         }
 
@@ -376,8 +378,9 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_is_variant_get_1 IS_VARIANT_MAYBE.to_string() + verus_code_str! {
-        pub fn test1(m: Maybe<u64>) {
-            requires(m.is_Some() && m.get_Some_0() > 10);
+        pub fn test1(m: Maybe<u64>)
+            requires m.is_Some() && m.get_Some_0() > 10,
+        {
         }
     } => Ok(_err) => { /* ignore deprecation warning */ }
 }
@@ -416,8 +419,9 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_is_variant_get_fail IS_VARIANT_MAYBE.to_string() + verus_code_str! {
-        pub fn test1(m: Maybe<u64>) -> u64 {
-            requires(m->0 == 4);
+        pub fn test1(m: Maybe<u64>) -> u64
+            requires m->0 == 4,
+        {
             if let Maybe::Some(v) = m {
                 v
             } else {
@@ -593,9 +597,10 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_field_update_1_call_pass FIELD_UPDATE.to_string() + verus_code_str! {
-        fn add1(a: i32) -> i32 {
-            requires(a < 30);
-            ensures(|ret: i32| ret == a + 1);
+        fn add1(a: i32) -> (ret: i32)
+            requires a < 30,
+            ensures ret == a + 1,
+        {
             a + 1
         }
 

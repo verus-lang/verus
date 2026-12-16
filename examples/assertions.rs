@@ -12,8 +12,10 @@ fn test(b: bool) {
     assert(b);
 }
 
-fn has_expectations(b: bool) {
-    requires(b);
+fn has_expectations(b: bool)
+    requires
+        b,
+{
 }
 
 fn fails_expectations() {

@@ -355,7 +355,7 @@ pub fn output_primary_stuff(
                 rel_fn = quote_vstd! { vstd =>
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
-                    #[verifier::spec]
+                    #[verus::internal(spec)]
                     #[verus::internal(open)] /* vattr */
                     #prophetic_attr
                     pub fn #name (#args) -> ::core::primitive::bool {
@@ -367,7 +367,7 @@ pub fn output_primary_stuff(
                 rel_fn = quote_vstd! { vstd =>
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
-                    #[verifier::spec]
+                    #[verus::internal(spec)]
                     #[verus::internal(open)] /* vattr */
                     #prophetic_attr
                     pub fn #name (#args) -> ::core::primitive::bool {
@@ -391,7 +391,7 @@ pub fn output_primary_stuff(
             let rel_fn = quote_vstd! { vstd =>
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
-                #[verifier::spec]
+                #[verus::internal(spec)]
                 #[verus::internal(open)] /* vattr */
                 #prophetic_attr
                 pub fn #name (#params) -> ::core::primitive::bool {
@@ -412,7 +412,7 @@ pub fn output_primary_stuff(
             let rel_fn = quote_vstd! { vstd =>
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
-                #[verifier::spec]
+                #[verus::internal(spec)]
                 #[verus::internal(open)] /* vattr */
                 #prophetic_attr
                 pub fn #name (#params) -> ::core::primitive::bool {
@@ -430,7 +430,7 @@ pub fn output_primary_stuff(
             let rel_fn = quote_vstd! { vstd =>
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
-                #[verifier::spec]
+                #[verus::internal(spec)]
                 #[verus::internal(open)] /* vattr */
                 #prophetic_attr
                 pub fn #name (#params) -> ::core::primitive::bool {
@@ -457,7 +457,7 @@ pub fn output_primary_stuff(
             impl_stream.extend(quote_vstd! { vstd =>
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
-                #[verifier::proof]
+                #[verus::internal(proof)]
                 pub fn #name(#params) {
                     #vstd::prelude::assume_(pre.invariant());
                     #vstd::prelude::verus_proof_expr!({
@@ -543,7 +543,7 @@ fn output_take_step_fns(
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
                 #[verifier::external_body] /* vattr */
-                #[verifier::proof]
+                #[verus::internal(proof)]
                 pub fn #tr_name#gen1(#params) -> #super_self_ty #gen2 {
                     #vstd::prelude::requires(
                         super::State::#tr_name_enabled(#args) && pre.invariant()
@@ -583,7 +583,7 @@ fn output_take_step_fns(
                 #[cfg(verus_keep_ghost_body)]
                 #[verus::internal(verus_macro)]
                 #[verifier::external_body] /* vattr */
-                #[verifier::proof]
+                #[verus::internal(proof)]
                 pub fn #tr_name#gen1(#params) -> #super_self_ty #gen2 {
                     #vstd::prelude::requires(
                         #super_self_ty_turbo::#tr_name_enabled(#args)
@@ -694,7 +694,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn init_by(post: #self_ty, #label_param step: #step_ty) -> ::core::primitive::bool {
                 match step {
@@ -708,7 +708,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn init(post: #self_ty, #label_param) -> ::core::primitive::bool {
                 #vstd::prelude::exists(|step: #step_ty| Self::init_by(post, #label_arg step))
@@ -740,7 +740,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn next_by(pre: #self_ty, post: #self_ty, #label_param step: #step_ty) -> ::core::primitive::bool {
                 match step {
@@ -753,7 +753,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn next(pre: #self_ty, post: #self_ty, #label_param) -> ::core::primitive::bool {
                 #vstd::prelude::exists(|step: #step_ty| Self::next_by(pre, post, #label_arg step))
@@ -763,7 +763,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn next_strong_by(pre: #self_ty, post: #self_ty, #label_param step: #step_ty) -> ::core::primitive::bool {
                 match step {
@@ -776,7 +776,7 @@ fn output_step_datatype(
             #[verifier::opaque] /* vattr */
             #[verus::internal(open)] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::spec]
+            #[verus::internal(spec)]
             #prophetic_attr
             pub fn next_strong(pre: #self_ty, post: #self_ty, #label_param) -> ::core::primitive::bool {
                 #vstd::prelude::exists(|step: #step_ty| Self::next_strong_by(pre, post, #label_arg step))
@@ -807,7 +807,7 @@ fn output_step_datatype(
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
                     #[verifier::external_body] /* vattr */
-                    #[verifier::proof]
+                    #[verus::internal(proof)]
                     pub fn #tr_name#gen1(#params) #gen2 {
                         #vstd::prelude::requires(super::State::#tr_name(#args));
                         #vstd::prelude::ensures(super::State::init(post #label_arg));
@@ -824,7 +824,7 @@ fn output_step_datatype(
                     #[cfg(verus_keep_ghost_body)]
                     #[verus::internal(verus_macro)]
                     #[verifier::external_body] /* vattr */
-                    #[verifier::proof]
+                    #[verus::internal(proof)]
                     pub fn #tr_name#gen1(#params) #gen2 {
                         #vstd::prelude::requires(super::State::#tr_name(#args));
                         #vstd::prelude::ensures(super::State::next(pre, post #label_arg));
@@ -1127,7 +1127,7 @@ fn output_other_fns(
     };
     impl_stream.extend(quote! {
         #[cfg(verus_keep_ghost_body)]
-        #[verifier::spec]
+        #[verus::internal(spec)]
         #[verus::internal(verus_macro)]
         #[verus::internal(open)] /* vattr */
         #prophetic_attr
@@ -1157,7 +1157,7 @@ fn output_other_fns(
             #[cfg(verus_keep_ghost_body)]
             #[verifier::external_body] /* vattr */
             #[verus::internal(verus_macro)]
-            #[verifier::proof]
+            #[verus::internal(proof)]
             fn #lemma_msg_ident(s: #self_ty) {
                 #vstd::prelude::requires(
                     #[verifier::custom_err(#error_msg)] /* vattr */

@@ -2132,6 +2132,57 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+// An exec `FnOnce` closure returns a reborrow through its environment. rustc drops the environment
+// at the end of the body, so `Guard`'s destructor runs while the borrow is still in use.
+test_verify_one_file_with_options! {
+    #[test] exec_closure_environment_drop_requires_borrow_ended ["--no-erasure-check"] => verus_code! {
+        use vstd::prelude::*;
+        struct Guard<'a> { p: &'a mut u8 }
+        impl<'a> Drop for Guard<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn call_once<'a, F: FnOnce() -> &'a u8>(f: F) -> &'a u8
+            requires f.requires(()),
+        {
+            f()
+        }
+        fn lend<'a>(guard: Guard<'a>) -> &'a u8 {
+            call_once(move || -> &'a u8 { &*guard.p })
+        }
+    } => Err(err) => assert_rust_error_msg(err, "borrow may still be in use when destructor runs")
+}
+
+// The same closure as a proof closure verifies, since ghost code never drops its environment.
+test_verify_one_file! {
+    #[test] proof_closure_environment_not_dropped verus_code! {
+        use vstd::prelude::*;
+        tracked struct Guard<'a> { tracked p: &'a mut u8 }
+        impl<'a> Drop for Guard<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn lend<'a>(Tracked(guard): Tracked<Guard<'a>>) -> Tracked<&'a u8> {
+            let tracked once = move proof_fn[Once]|| -> tracked &'a u8 {
+                &*guard.p
+            };
+            Tracked(once())
+        }
+        fn lend_in_proof_block<'a>(Tracked(guard): Tracked<Guard<'a>>) -> Tracked<&'a u8> {
+            let tracked r: &'a u8;
+            proof {
+                let tracked once = move proof_fn[Once]|| -> tracked &'a u8 { &*guard.p };
+                r = once();
+            }
+            Tracked(r)
+        }
+        proof fn lend_proof<'a>(tracked guard: Guard<'a>) -> (tracked r: &'a u8) {
+            let tracked once = move proof_fn[Once]|| -> tracked &'a u8 { &*guard.p };
+            once()
+        }
+    } => Ok(())
+}
+
 test_verify_one_file_with_options! {
     #[test] proof_with_exec_temp_drop_requires_borrow_live ["--no-erasure-check", "--edition 2021"] => code! {
         use vstd::prelude::*;

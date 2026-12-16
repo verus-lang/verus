@@ -112,11 +112,12 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
-    #[test] test_ill_formed_2 ["--no-external-by-default"] => code! {
+    #[test] test_ill_formed_2 ["--no-external-by-default", "--allow-hand-written-internal-attrs"] => code! {
         trait T1 {
             fn f(&self);
 
             fn VERUS_SPEC__f(&self) {
+                #[verus::internal(header_call)]
                 no_method_body();
                 let b = true; // no code after no_method_body
             }
@@ -135,10 +136,11 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
-    #[test] test_ill_formed_4 ["--no-external-by-default"] => code! {
+    #[test] test_ill_formed_4 ["--no-external-by-default", "--allow-hand-written-internal-attrs"] => code! {
         trait T1 {
             fn f(&self) {
                 let b = true;
+                #[verus::internal(header_call)]
                 no_method_body() // can't appear after header
             }
         }

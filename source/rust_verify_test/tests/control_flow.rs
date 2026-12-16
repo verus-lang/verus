@@ -93,15 +93,17 @@ test_verify_one_file! {
             assert(equal(x, ()));
         }
 
-        fn test_add_u32_and_never() -> u32 {
-            ensures(|r: u32| r < 3);
+        fn test_add_u32_and_never() -> (r: u32)
+            ensures r < 3,
+        {
             let x: u32 = {return 1; 3};
             let y: u32 = {return 2;};
             x + y
         }
 
-        fn test_final_stmt_return() -> u8 {
-            ensures(|y: u8| y == 5);
+        fn test_final_stmt_return() -> (y: u8)
+            ensures y == 5,
+        {
             return 5;
         }
 

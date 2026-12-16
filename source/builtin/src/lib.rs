@@ -136,9 +136,7 @@ pub fn recommends_by<F>(_f: F) {
 #[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::verus_builtin::extra_dependency"]
 #[verifier::proof]
-pub fn extra_dependency<F>(_f: F) {
-    unimplemented!();
-}
+pub fn extra_dependency<F>(_f: F) {}
 
 // Can only appear at beginning of function body
 #[cfg(verus_keep_ghost)]

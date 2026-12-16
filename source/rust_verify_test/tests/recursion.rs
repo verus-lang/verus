@@ -1313,10 +1313,11 @@ test_verify_one_file! {
     } => Err(e) => assert_fails(e, 1)
 }
 
-test_verify_one_file! {
-    #[test] exec_no_decreases verus_code! {
+test_verify_one_file_with_options! {
+    #[test] exec_no_decreases ["--allow-hand-written-internal-attrs"] => verus_code! {
         fn e(s: &mut u64, i: usize) -> usize
         {
+            #[verus::internal(header_call)]
             decreases_by(check_e);
             if i < 10 {
                 e(s, i + 1)

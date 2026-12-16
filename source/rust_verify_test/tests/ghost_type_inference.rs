@@ -289,3 +289,40 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+// The ghost statement that closes an invariant block is not linted as unreachable when the body
+// never completes. An exec statement after the block still is.
+test_verify_one_file! {
+    #[test] invariant_block_whose_body_never_completes verus_code! {
+        use vstd::prelude::*;
+        use vstd::invariant::*;
+
+        #[verifier::external_body]
+        fn halt() -> !
+            opens_invariants none
+            no_unwind
+        {
+            std::process::exit(0)
+        }
+
+        pub fn after_block<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) -> u8 {
+            open_local_invariant!(&i => inner => {
+                halt();
+            });
+            let y = 3u8;
+            y
+        }
+    } => Ok(err) => {
+        let unreachable: Vec<_> =
+            err.warnings.iter().filter(|w| w.message == "unreachable statement").collect();
+        assert_eq!(unreachable.len(), 1, "{:#?}", err.warnings);
+        assert!(unreachable[0].rendered.contains("let y = 3u8;"), "{}", unreachable[0].rendered);
+    }
+}
+
+// `Tracked(x)` parameters bind proof variables, which exec code can't use.
+test_verify_one_file! {
+    #[test] tracked_parameter_in_exec_code verus_code! {
+        fn t(Tracked(x): Tracked<u64>) -> u64 { x }
+    } => Err(err) => assert_vir_error_msg(err, "cannot access proof-mode place in executable context")
+}

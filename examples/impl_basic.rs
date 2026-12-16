@@ -10,13 +10,17 @@ struct Car {
 }
 
 impl Car {
-    fn new() -> Car {
-        ensures(|result: Car| equal(result.passengers, 201));
+    fn new() -> (result: Car)
+        ensures
+            result.passengers == 201,
+    {
         Car { four_doors: false, passengers: 201 }
     }
 
-    fn get_passengers(&self) -> u64 {
-        ensures(|result: u64| result == self.passengers);
+    fn get_passengers(&self) -> (result: u64)
+        ensures
+            result == self.passengers,
+    {
         self.passengers
     }
 }

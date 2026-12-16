@@ -1147,54 +1147,34 @@ macro_rules! try_open_atomic_update_in_proof {
 
 #[macro_export]
 macro_rules! try_open_atomic_update_internal {
-    ($au:expr, $x:pat => $body:block, @EXEC, $wrap_fn:ident) => {
-        $crate::atomic::try_open_atomic_update_internal!($au, $x => {
-            #[verifier::exec]
-            let v = $body;
-
-            match () {
-                #[cfg(verus_keep_ghost_body)]
-                _ => $crate::atomic::$wrap_fn(v),
-
-                #[cfg(not(verus_keep_ghost_body))]
-                _ => $crate::vstd::prelude::Tracked::assume_new_fallback(|| ::core::unreachable!()),
-            }
-        })
-    };
-
-    ($au:expr, $x:pat => $body:block, @PROOF, $wrap_fn:ident) => {
-        $crate::atomic::try_open_atomic_update_internal!($au, $x => {
-            #[verifier::proof]
-            let v = $body;
-
-            match () {
-                #[cfg(verus_keep_ghost_body)]
-                _ => $crate::atomic::$wrap_fn(v),
-
-                #[cfg(not(verus_keep_ghost_body))]
-                _ => $crate::vstd::prelude::Tracked::assume_new_fallback(|| ::core::unreachable!()),
-            }
-        })
-    };
-
-    ($au:expr, $x:pat => $body:block) => {
+    (@keep $au:expr, $x:pat => $body:block) => {
         // The types of `res` and of the result are only determined by ghost code
         // (`try_open_atomic_update_end`), and they are only used by ghost code
         #[cfg_attr(verus_keep_ghost, verifier::open_au_block)] /* vattr */
-        #[cfg_attr(verus_keep_ghost, verus::internal(ghost_determined_type))]
+        #[verus::internal(ghost_determined_type)]
         {
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(proof)]
             let guard = $crate::atomic::try_open_atomic_update_begin($au);
-            #[cfg(verus_keep_ghost_body)]
+            #[verus::internal(proof)]
             let $x = $crate::atomic::bind_lifetime_internal(&guard);
-            #[cfg_attr(verus_keep_ghost, verus::internal(ghost_determined_type))]
+            #[verus::internal(ghost_determined_type)]
             let res = $body;
 
             match res {
-                #[cfg(verus_keep_ghost_body)]
-                res => $crate::atomic::try_open_atomic_update_end(guard, res),
+                res =>
+                    #[verus::internal(ghost_wrapper)]
+                    $crate::atomic::try_open_atomic_update_end(guard, res),
+            }
+        }
+    };
 
-                #[cfg(not(verus_keep_ghost_body))]
+    // The Erase and EraseAll arm. It also takes the extra `@mode, wrap_fn` arguments that
+    // `open_atomic_update!`, `peek_atomic_update!` and their `_in_proof` forms pass.
+    (@erase $au:expr, $x:pat => $body:block $(, @$mode:ident, $wrap_fn:ident)?) => {
+        #[cfg_attr(verus_keep_ghost, verifier::open_au_block)] /* vattr */ {
+            let res = $body;
+
+            match res {
                 _ => $crate::vstd::prelude::Tracked::assume_new_fallback(|| ::core::unreachable!()),
             }
         }
