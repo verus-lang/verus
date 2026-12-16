@@ -1359,9 +1359,10 @@ pub(crate) mod parsing {
         } else if input.peek(Token![assert]) && !input.peek2(Token![!]) && !input.peek2(Token![::])
         {
             Expr::Assert(input.parse()?)
-        } else if input.peek(Token![reveal])
+        } else if (input.peek(Token![reveal])
             || input.peek(Token![reveal_with_fuel])
-            || input.peek(Token![hide])
+            || input.peek(Token![hide]))
+            && !input.peek2(Token![::])
         {
             Expr::RevealHide(input.parse()?)
         } else if input.peek(Token![match]) {
@@ -2047,9 +2048,10 @@ pub(crate) mod parsing {
         } else if input.peek(Token![assert]) && !input.peek2(Token![!]) && !input.peek2(Token![::])
         {
             input.parse().map(Expr::Assert)
-        } else if input.peek(Token![reveal])
+        } else if (input.peek(Token![reveal])
             || input.peek(Token![reveal_with_fuel])
-            || input.peek(Token![hide])
+            || input.peek(Token![hide]))
+            && !input.peek2(Token![::])
         {
             input.parse().map(Expr::RevealHide)
         } else if input.peek(Token![match]) {

@@ -344,7 +344,8 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // Calls of user functions named `assert`, `assume` and `exists` were parsed as Verus syntax
+    // User functions named `assert`, `assume` and `exists` can be called, with a turbofish or
+    // without a closure argument
     #[test] user_functions_named_like_verus_syntax verus_code! {
         fn assert<T: Send>() {}
         fn assume<T>() {}
@@ -353,11 +354,27 @@ test_verify_one_file! {
         {
             x == 3
         }
+        fn reveal<T>() {}
+        fn reveal_with_fuel<T>() {}
+        fn hide<T>() {}
         fn uses() {
+            reveal::<u8>();
+            reveal_with_fuel::<u8>();
+            hide::<u8>();
             assert::<u8>();
             assume::<u8>();
             let b = exists(3);
             assert(b);
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    // A closure in parentheses is still rejected as a call of `forall`
+    #[test] quantifier_call_with_parenthesized_closure verus_code! {
+        spec fn f(i: int) -> bool { true }
+        proof fn p() {
+            assert(forall((|i: int| f(i))));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "forall, choose, and exists do not allow parentheses")
 }
