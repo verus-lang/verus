@@ -1137,6 +1137,8 @@ test_verify_one_file! {
             pub u: u64
         }
 
+        global layout X is size == 8, align == 8;
+
         impl Clone for X {
             fn clone(&self) -> (s: Self)
                 ensures s.u == (if self.u < 1000 { self.u + 1 } else { 1000 })

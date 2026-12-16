@@ -103,6 +103,8 @@ pub assume_specification<T>[ <VecDeque<T> as core::default::Default>::default ](
 ;
 
 pub assume_specification<T>[ VecDeque::<T>::with_capacity ](capacity: usize) -> (v: VecDeque<T>)
+    requires
+        capacity * super::super::layout::size_of::<T>() <= isize::MAX,
     ensures
         v@ == Seq::<T>::empty(),
 ;
@@ -111,6 +113,9 @@ pub assume_specification<T, A: Allocator>[ VecDeque::<T, A>::reserve ](
     v: &mut VecDeque<T, A>,
     additional: usize,
 )
+    requires
+        old(v)@.len() + additional <= usize::MAX,
+        (old(v)@.len() + additional) * super::super::layout::size_of::<T>() <= isize::MAX,
     ensures
         final(v)@ == old(v)@,
 ;
@@ -263,6 +268,8 @@ pub assume_specification<T: Clone, A: Allocator>[ VecDeque::<T, A>::resize ](
     len: usize,
     value: T,
 )
+    requires
+        len > old(v).len() ==> len * super::super::layout::size_of::<T>() <= isize::MAX,
     ensures
         len <= old(v).len() ==> final(v)@ == old(v)@[..len],
         len > old(v).len() ==> {

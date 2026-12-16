@@ -153,8 +153,9 @@ test_verify_one_file! {
         fn grow(v: &mut Vec<u8>, n: usize) {
             v.reserve(n); // FAILS
         }
+        // only the bound on the bytes fails
         fn grow_wide(v: &mut Vec<u64>, n: usize)
-            requires n <= isize::MAX,
+            requires n <= isize::MAX, old(v)@.len() < 1000,
         {
             v.reserve(n); // FAILS
         }
@@ -165,4 +166,89 @@ test_verify_one_file! {
             v.reserve(usize::MAX); // FAILS
         }
     } => Err(err) => assert_fails(err, 4)
+}
+
+const WITH_CAPACITY_IN: &str = code_str! {
+    #![feature(allocator_api)]
+    use vstd::prelude::*;
+    use std::alloc::Allocator;
+    verus! {
+    fn ok<A: Allocator>(n: usize, a: A)
+        requires n < 1000,
+    {
+        let v: Vec<u64, A> = Vec::with_capacity_in(n, a);
+    }
+    fn make<A: Allocator>(n: usize, a: A) -> Vec<u8, A> {
+        Vec::with_capacity_in(n, a) // FAILS
+    }
+    }
+};
+
+test_verify_one_file_with_options! {
+    // `with_capacity_in` panics if the capacity exceeds `isize::MAX` bytes
+    #[test] vec_with_capacity_in_precondition ["no-auto-import-verus_builtin"] =>
+        FEATURE_PRELUDE.to_string() + WITH_CAPACITY_IN
+    => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // `resize` allocates for the new length
+    #[test] vec_resize_precondition verus_code! {
+        use vstd::prelude::*;
+        fn ok(v: &mut Vec<u64>, n: usize)
+            requires n < 1000,
+        {
+            v.resize(n, 0);
+            v.resize(0, 0);
+        }
+        fn ok_zst(v: &mut Vec<()>) {
+            v.resize(usize::MAX, ());
+        }
+        fn grow(v: &mut Vec<u8>, n: usize) {
+            v.resize(n, 0); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // `vec![x; n]` allocates for `n` elements
+    #[test] vec_from_elem_precondition verus_code! {
+        use vstd::prelude::*;
+        fn ok(n: usize)
+            requires n < 1000,
+        {
+            let w = vec![0u64; n];
+        }
+        fn ok_zst() {
+            let w = vec![(); usize::MAX];
+        }
+        fn make(n: usize) -> Vec<u8> {
+            vec![0u8; n]
+        }
+    } => Err(err) => assert_vir_error_msg(err, "precondition not satisfied")
+}
+
+test_verify_one_file! {
+    // `VecDeque::with_capacity`, `reserve` and `resize` panic if the capacity exceeds
+    // `isize::MAX` bytes
+    #[test] vecdeque_capacity_preconditions verus_code! {
+        use vstd::prelude::*;
+        use std::collections::VecDeque;
+        fn ok(d: &mut VecDeque<u64>, n: usize)
+            requires n < 1000, old(d)@.len() < 1000,
+        {
+            let e: VecDeque<u64> = VecDeque::with_capacity(n);
+            d.reserve(n);
+            d.resize(n, 0);
+        }
+        fn make(n: usize) -> VecDeque<u8> {
+            VecDeque::with_capacity(n) // FAILS
+        }
+        fn grow(d: &mut VecDeque<u8>, n: usize) {
+            d.reserve(n); // FAILS
+        }
+        fn resize(d: &mut VecDeque<u8>, n: usize) {
+            d.resize(n, 0); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
 }
