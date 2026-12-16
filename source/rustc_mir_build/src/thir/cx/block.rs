@@ -8,10 +8,6 @@ use crate::thir::cx::ThirBuildCx;
 
 impl<'tcx> ThirBuildCx<'tcx> {
     pub(crate) fn mirror_block(&mut self, block: &'tcx hir::Block<'tcx>) -> BlockId {
-        if let Some(b) = crate::verus::possibly_handle_complex_closure_block(self, block) {
-            return b;
-        }
-
         let hir_block = block;
         let did_enter = crate::verus_expr::enter_block(self, hir_block);
 

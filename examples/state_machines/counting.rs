@@ -27,7 +27,7 @@ tokenized_state_machine!{ CountingPermissions<T> {
 
     transition!{
         writeable_to_readable(t: T) {
-            require pre.main_counter.is_none();
+            require pre.main_counter is None;
             update main_counter = Some((0, t));
             deposit stored += Some(t);
         }
@@ -95,18 +95,14 @@ tokenized_state_machine!{ CountingPermissions<T> {
     pub spec fn main_inv(&self) -> bool {
         match self.stored {
             None => {
-                &&& self.main_counter.is_none()
+                &&& self.main_counter is None
                 &&& self.read_ref =~= Multiset::empty()
             }
             Some(t) => {
-                match self.main_counter {
-                    Some((count, t1)) => {
-                        &&& t == t1
-                        &&& self.read_ref.count(t) == count
-                        &&& (forall |t0: T| t0 != t ==> self.read_ref.count(t0) == 0)
-                    }
-                    None => false,
-                }
+                &&& self.main_counter matches Some((count, t1))
+                &&& t == t1
+                &&& self.read_ref.count(t) == count
+                &&& (forall |t0: T| t0 != t ==> self.read_ref.count(t0) == 0)
             }
         }
     }
@@ -166,10 +162,10 @@ impl<T> Instance<T> {
       self.instance.id()
     }
 
-    proof fn new() -> (tracked res: (Instance<T>, MainCounter<T>))
+    proof fn new() -> (tracked (inst, counter): (Instance<T>, MainCounter<T>))
         ensures
-            res.1.instance_id() == res.0.id(),
-            res.1.value() == None
+            counter.instance_id() == inst.id(),
+            counter.value() == None
     {
         let tracked (Tracked(inst), Tracked(c), Tracked(_r)) =
             CountingPermissions::Instance::new(None);
@@ -197,10 +193,7 @@ impl<T> Instance<T> {
     ) -> (tracked t: T)
         requires
             old(counter).instance_id() == self.id(),
-            match old(counter).value() {
-                None => false,
-                Some((count, _)) => count == 0,
-            }
+            old(counter).value() matches Some((count, _)) && count == 0,
         ensures
             final(counter).instance_id() == self.id(),
             final(counter).value() == None,
@@ -215,15 +208,12 @@ impl<T> Instance<T> {
     ) -> (tracked read_ref: ReadRef<T>)
         requires
             old(counter).instance_id() == self.id(),
-            old(counter).value().is_some()
+            old(counter).value() is Some,
         ensures
             final(counter).instance_id() == self.id(),
-            match old(counter).value() {
-                None => false,
-                Some((count, t)) =>
-                    final(counter).value() == Some((count + 1, t))
-                      && read_ref.value() == t
-            },
+            old(counter).value() matches Some((count, t))
+                && final(counter).value() == Some((count + 1, t))
+                && read_ref.value() == t,
     {
         ReadRef { token: self.instance.new_ref(&mut counter.token) }
     }
@@ -235,16 +225,13 @@ impl<T> Instance<T> {
     )
         requires
             old(counter).instance_id() == self.id(),
-            old(counter).value().is_some(),
+            old(counter).value() is Some,
             read_ref.instance_id() == self.id(),
         ensures
             final(counter).instance_id() == self.id(),
-            match old(counter).value() {
-                None => false,
-                Some((count, t)) =>
-                    count >= 1
-                      && final(counter).value() == Some(((count - 1) as nat, t))
-            },
+            old(counter).value() matches Some((count, t))
+                && count >= 1
+                && final(counter).value() == Some(((count - 1) as nat, t)),
     {
         self.instance.delete_ref(read_ref.token.element(), &mut counter.token, read_ref.token)
     }

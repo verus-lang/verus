@@ -1,6 +1,13 @@
 use regex::Regex;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=VARGO_TOOLCHAIN");
+
+    if let Ok(toolchain) = std::env::var("VARGO_TOOLCHAIN") {
+        println!("cargo:rustc-env=VERUS_TOOLCHAIN={toolchain}");
+        return;
+    }
+
     let output = match std::process::Command::new("rustup")
         .arg("show")
         .arg("active-toolchain")
