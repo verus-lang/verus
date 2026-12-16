@@ -394,6 +394,83 @@ pub broadcast proof fn lemma_string_obeys_cmp_spec()
     }
 }
 
+/// `String`'s order agrees with equality of its view.
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
+pub broadcast proof fn lemma_string_obeys_cmp_deep_eq()
+    ensures
+        #[trigger] obeys_cmp_deep_eq::<alloc::string::String>(),
+{
+    use alloc::string::String;
+
+    assert forall|x: String, y: String|
+        x.cmp_spec(&y) is Equal <==> x.deep_view() == y.deep_view() by {
+        lemma_char_seq_cmp_equal(x@, y@);
+    }
+}
+
+/// The order of `&str` is that of `str`: the lexicographic order of its characters by code
+/// point (`string::char_seq_cmp`), a total order. Together with `obeys_cmp::<String>()` it
+/// gives the bound that `BTreeMap<String, _>` lookups by `&str` need.
+#[cfg(not(verus_verify_core))]
+pub broadcast proof fn lemma_str_ref_obeys_cmp_spec()
+    ensures
+        #[trigger] obeys_cmp::<&str>(),
+{
+    assert(obeys_eq::<&str>()) by {
+        reveal(obeys_eq_spec_properties);
+    }
+    assert(obeys_cmp_partial_ord::<&str>()) by {
+        reveal(obeys_cmp_partial_ord);
+        assert forall|x: &str, y: &str|
+            <&str as PartialEqSpec>::eq_spec(&x, &y)
+                <==> <&str as PartialOrdSpec>::partial_cmp_spec(&x, &y) == Some(
+                Ordering::Equal,
+            ) by {
+            lemma_char_seq_cmp_equal(x@, y@);
+        }
+    }
+    assert(obeys_cmp_ord::<&str>()) by {
+        reveal(obeys_cmp_ord);
+    }
+    assert(obeys_partial_cmp_spec_properties::<&str>()) by {
+        reveal(obeys_partial_cmp_spec_properties);
+        reveal(obeys_eq_spec_properties);
+        assert forall|x: &str, y: &str| #[trigger]
+            <&str as PartialOrdSpec>::partial_cmp_spec(&x, &y) == Some(Ordering::Equal)
+                <==> <&str as PartialEqSpec>::eq_spec(&x, &y) by {
+            lemma_char_seq_cmp_equal(x@, y@);
+        }
+        assert forall|x: &str, y: &str| #[trigger]
+            <&str as PartialOrdSpec>::partial_cmp_spec(&x, &y) == Some(Ordering::Less)
+                <==> <&str as PartialOrdSpec>::partial_cmp_spec(&y, &x) == Some(
+                Ordering::Greater,
+            ) by {
+            lemma_char_seq_cmp_antisym(x@, y@);
+        }
+        assert forall|x: &str, y: &str, z: &str|
+            <&str as PartialOrdSpec>::partial_cmp_spec(&x, &y) == Some(Ordering::Less)
+                && #[trigger] <&str as PartialOrdSpec>::partial_cmp_spec(&y, &z) == Some(
+                Ordering::Less,
+            ) implies #[trigger] <&str as PartialOrdSpec>::partial_cmp_spec(&x, &z) == Some(
+            Ordering::Less,
+        ) by {
+            lemma_char_seq_cmp_trans(x@, y@, z@);
+        }
+        assert forall|x: &str, y: &str, z: &str|
+            <&str as PartialOrdSpec>::partial_cmp_spec(&x, &y) == Some(Ordering::Greater)
+                && #[trigger] <&str as PartialOrdSpec>::partial_cmp_spec(&y, &z) == Some(
+                Ordering::Greater,
+            ) implies #[trigger] <&str as PartialOrdSpec>::partial_cmp_spec(&x, &z) == Some(
+            Ordering::Greater,
+        ) by {
+            lemma_char_seq_cmp_antisym(y@, x@);
+            lemma_char_seq_cmp_antisym(z@, y@);
+            lemma_char_seq_cmp_antisym(z@, x@);
+            lemma_char_seq_cmp_trans(z@, y@, x@);
+        }
+    }
+}
+
 /// `obeys_cmp` makes `eq_spec` reflexive: `x.partial_cmp_spec(&x)` is
 /// `Some(x.cmp_spec(&x))`, and `Less` or `Greater` would contradict antisymmetry
 /// with `y = x`.
@@ -471,6 +548,10 @@ pub broadcast group group_laws_cmp {
     lemma_option_obeys_cmp_spec,
     #[cfg(all(feature = "alloc", not(verus_verify_core)))]
     lemma_string_obeys_cmp_spec,
+    #[cfg(all(feature = "alloc", not(verus_verify_core)))]
+    lemma_string_obeys_cmp_deep_eq,
+    #[cfg(not(verus_verify_core))]
+    lemma_str_ref_obeys_cmp_spec,
     tuple_1_laws::lemma_obeys_cmp_spec,
     tuple_2_laws::lemma_obeys_cmp_spec,
     tuple_3_laws::lemma_obeys_cmp_spec,

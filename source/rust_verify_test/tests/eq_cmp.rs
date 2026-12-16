@@ -807,33 +807,59 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] test_string_cmp verus_code! {
+    // `cmp` and the operators on `String` and `&str` return the lexicographic order
+    #[test] test_string_cmp_exec verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::char_seq_cmp;
+        use core::cmp::Ordering;
+
+        fn string_cmp(a: &String, b: &String) -> (r: bool)
+            ensures
+                r == (char_seq_cmp(a@, b@) == Ordering::Less),
+        {
+            match a.cmp(b) {
+                Ordering::Less => true,
+                _ => false,
+            }
+        }
+
+        fn str_cmp(a: &str, b: &str) -> (r: bool)
+            ensures
+                r == (char_seq_cmp(a@, b@) == Ordering::Less),
+        {
+            match a.cmp(b) {
+                Ordering::Less => true,
+                _ => false,
+            }
+        }
+
+        fn string_lt(a: &String, b: &String) -> (r: bool)
+            ensures
+                r == (char_seq_cmp(a@, b@) == Ordering::Less),
+        {
+            a < b
+        }
+
+        fn str_le(a: &str, b: &str) -> (r: bool)
+            ensures
+                r == (char_seq_cmp(a@, b@) != Ordering::Greater),
+        {
+            a <= b
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // `String` and `&str` obey the comparison laws
+    #[test] test_string_cmp_laws verus_code! {
         use vstd::prelude::*;
         use vstd::laws_cmp::*;
         use vstd::std_specs::cmp::OrdSpec;
 
-        fn lt(a: &String, b: &String) -> (r: bool)
-            ensures
-                r == (vstd::string::char_seq_cmp(a@, b@) == core::cmp::Ordering::Less),
-        {
-            match a.cmp(b) {
-                core::cmp::Ordering::Less => true,
-                _ => false,
-            }
-        }
-
-        fn str_lt(a: &str, b: &str) -> (r: bool)
-            ensures
-                r == (vstd::string::char_seq_cmp(a@, b@) == core::cmp::Ordering::Less),
-        {
-            match a.cmp(b) {
-                core::cmp::Ordering::Less => true,
-                _ => false,
-            }
-        }
-
         proof fn total() {
             assert(obeys_cmp::<String>());
+            assert(obeys_cmp::<&str>());
+            assert(obeys_cmp_deep_eq::<String>());
         }
 
         proof fn antisym(a: String, b: String)
@@ -844,6 +870,31 @@ test_verify_one_file! {
             reveal(obeys_cmp_ord);
             assert(b.cmp_spec(&a) == core::cmp::Ordering::Greater);
         }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a `BTreeMap<String, _>` can be read with a `&String` key
+    #[test] test_string_btree_lookup verus_code! {
+        use vstd::prelude::*;
+        use std::collections::BTreeMap;
+        broadcast use {vstd::laws_cmp::group_laws_cmp, vstd::std_specs::btree::group_btree_axioms};
+
+        fn by_string(k: String) {
+            let mut m: BTreeMap<String, u8> = BTreeMap::new();
+            let k2 = k.clone();
+            m.insert(k, 3);
+            let v = m.get(&k2);
+            assert(v == Some(&3u8));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the order of `String` is not known beyond the lexicographic order
+    #[test] test_string_cmp_not_vacuous verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::OrdSpec;
 
         proof fn canary(a: String, b: String) {
             assert(a.cmp_spec(&b) == core::cmp::Ordering::Less); // FAILS
