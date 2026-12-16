@@ -3884,12 +3884,12 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // `==`, `!=`, `<` and `cmp` on references call the referents' impls (std's impls for `&A`
-    // forward to `A`'s), so they have those impls' `ensures`, as the explicit calls do; before,
-    // `a == b` on `&Id` gave nothing ("postcondition not satisfied")
+    // `==`, `!=`, `<`, `<=`, `>`, `>=`, `partial_cmp` and `cmp` on references call the referents'
+    // impls (std's impls for `&A` forward to `A`'s), so they have those impls' `ensures`, as the
+    // explicit calls do
     #[test] reference_comparisons_use_the_impls_ensures verus_code! {
         use vstd::prelude::*;
-        use vstd::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl};
+        use vstd::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl, OrdSpecImpl};
         use core::cmp::Ordering;
         pub struct Id {
             pub v: u32,
@@ -3903,13 +3903,23 @@ test_verify_one_file! {
             open spec fn obeys_partial_cmp_spec() -> bool { false }
             open spec fn partial_cmp_spec(&self, other: &Id) -> Option<Ordering> { None }
         }
+        impl OrdSpecImpl for Id {
+            open spec fn obeys_cmp_spec() -> bool { false }
+            open spec fn cmp_spec(&self, other: &Id) -> Ordering { Ordering::Equal }
+        }
         impl PartialEq for Id {
             fn eq(&self, other: &Id) -> (r: bool)
                 ensures r == (self.v == other.v),
             {
                 self.v == other.v
             }
+            fn ne(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v != other.v),
+            {
+                self.v != other.v
+            }
         }
+        impl Eq for Id {}
         impl PartialOrd for Id {
             fn partial_cmp(&self, other: &Id) -> (r: Option<Ordering>)
                 ensures r == Some(if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater }),
@@ -3921,26 +3931,44 @@ test_verify_one_file! {
             {
                 self.v < other.v
             }
+            fn le(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v <= other.v),
+            {
+                self.v <= other.v
+            }
+            fn gt(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v > other.v),
+            {
+                self.v > other.v
+            }
+            fn ge(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v >= other.v),
+            {
+                self.v >= other.v
+            }
         }
-        fn same_op(a: &Id, b: &Id) -> (r: bool)
-            ensures r == (a.v == b.v),
-        {
-            a == b
+        impl Ord for Id {
+            fn cmp(&self, other: &Id) -> (r: Ordering)
+                ensures r == if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater },
+            {
+                if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater }
+            }
         }
-        fn same_call(a: &Id, b: &Id) -> (r: bool)
-            ensures r == (a.v == b.v),
+        fn eq_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v == b.v) { a == b }
+        fn ne_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v != b.v) { a != b }
+        fn lt_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v < b.v) { a < b }
+        fn le_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v <= b.v) { a <= b }
+        fn gt_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v > b.v) { a > b }
+        fn ge_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v >= b.v) { a >= b }
+        fn partial_cmp_call(a: &Id, b: &Id) -> (r: Option<Ordering>)
+            ensures r == Some(if a.v < b.v { Ordering::Less } else if a.v == b.v { Ordering::Equal } else { Ordering::Greater }),
         {
-            a.eq(b)
+            (&a).partial_cmp(&b)
         }
-        fn less(a: &Id, b: &Id) -> (r: bool)
-            ensures r == (a.v < b.v),
+        fn cmp_call(a: &Id, b: &Id) -> (r: Ordering)
+            ensures r == if a.v < b.v { Ordering::Less } else if a.v == b.v { Ordering::Equal } else { Ordering::Greater },
         {
-            a < b
-        }
-        fn not_eq(a: &Id, b: &Id) -> (r: bool)
-        {
-            // (`Id` overrides no `ne`: the default `ne` is `!eq`, which nothing here states)
-            a != b
+            (&a).cmp(&b)
         }
         fn wrong(a: &Id, b: &Id) -> (r: bool)
             ensures r == (a.v != b.v), // FAILS
