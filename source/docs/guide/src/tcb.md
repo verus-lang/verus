@@ -96,10 +96,10 @@ hands to such code (other than std's), directly or through the verified function
 also across crates, and rejects a call that instantiates one of them with a type that holds a raw
 pointer: for `fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is fine and
 `g(p)` with `p: *mut u8` is rejected. Where no caller can check the code that runs (the `Drop`
-impl of a generic type, the impls behind a coercion to `dyn` or an opaque type, the impls of a
-callee's bounds, the drop glue of its type arguments), the type parameters that the type mentions
-count as handed if that code is not verified, also where the function only passes them on to
-another generic function. A verified impl method that hands values of its own type parameters to
+impl of a generic type, the impls behind a coercion to `dyn` or an opaque type, the impl that a
+call through a `dyn` value runs, the impls of a callee's bounds, the drop glue of its type
+arguments), the type parameters that the type mentions count as handed if that code is not
+verified, also where the function only passes them on to another generic function. A verified impl method that hands values of its own type parameters to
 such code is rejected where a trait bound runs it for a type that holds a raw pointer, since
 Verus does not see the method's type arguments there.
 
@@ -110,7 +110,9 @@ impls of `PartialEq`, `PartialOrd`, `Ord`, `Hash`, `Clone`, `Debug` and `fmt::Po
 pointer types, and std's `Drop` impls, write through no raw pointer; and that a reference that a
 std function returns points into memory that its arguments reach. vstd marks its specifications
 of std functions that take raw pointers and write through none (`<*mut T>::addr`, `NonNull::new`,
-...) with `#[verifier::writes_no_tracked_memory]`.
+...) with `#[verifier::writes_no_tracked_memory]`. vstd's `thread::spawn` and `JoinHandle::join`
+carry the claim too: they pass the closure and its result between threads, and the drop glue of
+both is still checked where `spawn` is called.
 
 This leaves an assumption about code that Verus does not verify: through raw pointers that it
 makes itself (from a reference, an address, or memory that it reaches), and, when it calls

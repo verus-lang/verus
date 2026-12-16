@@ -47,10 +47,11 @@
 //!   state);
 //! - the impls that a call's trait bounds select for its type arguments, where a type argument
 //!   holds a raw pointer (`T: Tr` with `T = Holder`, for a `Holder` with a raw-pointer field and
-//!   an `external_body` impl method); the impls that a `dyn` value runs, where the value is made
-//!   (`&h as &dyn Tr`), and that an opaque type (`-> impl Tr`) runs, where it is defined; making a
-//!   `dyn Any` or `dyn Error` value, which can be downcast back to its type, of a type that holds
-//!   a raw pointer;
+//!   an `external_body` impl method, or where an associated type that a type argument supplies
+//!   holds one); the impls that a `dyn` value runs, where the value is made (`&h as &dyn Tr`,
+//!   and `&h as &dyn Tr<*mut u8>`), and that an opaque type (`-> impl Tr`) runs, where it is
+//!   defined; making a `dyn Any` or `dyn Error` value, which can be downcast back to its type,
+//!   of a type that holds a raw pointer;
 //! - statics whose type holds a raw pointer (verified code could store one in it).
 //!
 //! std is judged by its declared parameter types: it is parametric in its own type parameters
@@ -74,10 +75,10 @@
 //! selects (see above).
 //!
 //! Where no caller can check the code that runs (the `Drop` impl of a generic type that a drop
-//! runs, the impls behind a coercion to `dyn` or an opaque type, the impls of a callee's bounds,
-//! and the drop glue of its type arguments), the type parameters of the calling function that
-//! the type mentions go into its summary if that code would hand a raw pointer to code that
-//! Verus does not verify. That also covers a type parameter that the calling function passes on
+//! runs, the impls behind a coercion to `dyn` or an opaque type, the impl that a call through a
+//! `dyn` value runs, the impls of a callee's bounds, and the drop glue of its type arguments),
+//! the type parameters of the calling function that the type mentions go into its summary if
+//! that code would hand a raw pointer to code that Verus does not verify. That also covers a type parameter that the calling function passes on
 //! to a generic function. A verified impl method that such a bound selects, where its own type
 //! arguments are not known, adds those type parameters to the summary if its own summary has
 //! one of its own type parameters (and is rejected if the type holds a raw pointer).
@@ -216,13 +217,35 @@ struct Cx<'a, 'tcx> {
     dyn_method_depth: std::cell::Cell<u32>,
 }
 
+/// The crate numbers of the standard library's crates (`core`, `alloc`, `std`) and of Verus's
+/// builtin crate. Each is identified by an item that only it defines, not by its name: any crate
+/// can be compiled with `--crate-name core`.
+fn std_crates<'tcx>(tcx: TyCtxt<'tcx>) -> [Option<rustc_span::def_id::CrateNum>; 4] {
+    let lang = tcx.lang_items();
+    let krate = |d: Option<DefId>| d.map(|d| d.krate);
+    [
+        krate(lang.sized_trait()),
+        krate(lang.owned_box()),
+        krate(lang.start_fn()),
+        krate(
+            tcx.get_diagnostic_item(rustc_span::Symbol::intern(
+                BUILTIN_IDENTIFYING_DIAGNOSTIC_ITEM,
+            )),
+        ),
+    ]
+}
+
+/// A diagnostic item that only Verus's builtin crate defines
+const BUILTIN_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::verus_builtin::admit";
+
 /// Is `did` std's (of `core`, `alloc` or `std`, or of a crate that they depend on, such as
 /// `hashbrown`), or of Verus's builtin crate?
 fn is_std_or_builtin<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
+    let std = std_crates(tcx);
     let mut krate = did.krate;
     // (a crate that std depends on was loaded as a dependency of a std crate)
     for _ in 0..16 {
-        if matches!(tcx.crate_name(krate).as_str(), "core" | "alloc" | "std" | "verus_builtin") {
+        if std.contains(&Some(krate)) {
             return true;
         }
         if krate == rustc_span::def_id::LOCAL_CRATE {
@@ -265,9 +288,7 @@ fn std_impl_for_raw_ptr<'tcx>(tcx: TyCtxt<'tcx>, g: DefId) -> bool {
 
 /// Is `did` core's `NonNull` (a raw pointer that verified code makes from a raw pointer)?
 fn is_non_null<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
-    matches!(crate::rust_to_vir_path::mk_crate_id(tcx, did.krate), vir::ast::CrateId::Core)
-        && crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref()
-            == Some("core::ptr::non_null::NonNull")
+    tcx.is_lang_item(did, rustc_hir::attrs::lang_items::LangItem::NonNull)
 }
 
 /// Is `did` the std item with the diagnostic item `name`?
@@ -275,13 +296,13 @@ fn is_diag_item<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, name: &str) -> bool {
     tcx.is_diagnostic_item(rustc_span::Symbol::intern(name), did)
 }
 
-/// Is `did` std's `mpsc::Sender` or `SyncSender` (which have no diagnostic item)?
+/// Is `did` std's `mpsc::Sender` (a diagnostic item) or `SyncSender` (which has none, so it is
+/// identified by its path in std)?
 fn is_mpsc_sender<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
-    is_std_or_builtin(tcx, did)
-        && matches!(
-            crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref(),
-            Some("std::sync::mpsc::Sender" | "std::sync::mpsc::SyncSender")
-        )
+    is_diag_item(tcx, did, "MpscSender")
+        || (is_std_or_builtin(tcx, did)
+            && crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref()
+                == Some("std::sync::mpsc::SyncSender"))
 }
 
 /// Is `tr` std's `Any` or `Error` (whose `dyn` values can be downcast), or a trait with one of
@@ -701,9 +722,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// let verified code write a raw pointer where that code may read it later: a mutable
     /// reference to a value whose type holds a raw pointer (`&mut *mut u8`), or a shared reference
     /// to, or an `Rc`/`Arc` (or their `Weak`) of, such a value with interior mutability
-    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one?  (`dyn` values count as holding one; behind such a reference, type
-    /// parameters, projections and opaque types do if `unknown_lends`, and projections and opaque
-    /// types also elsewhere.)
+    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one, or a std lock's
+    /// or cell's guard of one (`MutexGuard<*mut u8>`; a read guard only with interior
+    /// mutability)? (`dyn` values count as holding one; behind such a reference, type parameters,
+    /// projections and opaque types do if `unknown_lends`, and projections and opaque types also
+    /// elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
         if !visited.insert(ty) {
             return false;
@@ -734,9 +757,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         .iter()
                         .any(|n| is_diag_item(tcx, did, n));
                     let channel = is_mpsc_sender(tcx, did);
+                    // (a guard gives access to the value that it guards: mutable access through
+                    // `deref_mut`, shared access to interior mutability otherwise)
+                    let guard_mut = ["MutexGuard", "RwLockWriteGuard", "RefCellRefMut"]
+                        .iter()
+                        .any(|n| is_diag_item(tcx, did, n));
+                    let guard_shared =
+                        ["RwLockReadGuard", "RefCellRef"].iter().any(|n| is_diag_item(tcx, did, n));
                     return args.types().any(|t| {
-                        (shared && holds_shared(t))
-                            || (channel && holds(t))
+                        ((shared || guard_shared) && holds_shared(t))
+                            || ((channel || guard_mut) && holds(t))
                             || self.lends(t, unknown_lends, visited)
                     });
                 }
@@ -1249,13 +1279,69 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         true
     }
 
+    /// Does an associated type of the trait reference `tr` (of the trait or its supertraits),
+    /// normalized, hold a raw pointer? A value of it may reach the methods of the impl that `tr`
+    /// selects (`T: Has` with `T = H` and `<H as Has>::Out = *mut u8`, through
+    /// `fn put(&self, u: T::Out)`).
+    /// An associated type with its own type parameters counts as holding one.
+    fn assoc_types_hold(&self, tr: TraitRef<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let mut traits = vec![tr];
+        for clause in tcx.param_env(tr.def_id).caller_bounds().into_iter() {
+            let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                .instantiate(tcx, tr.args)
+                .skip_norm_wip();
+            if let Some(t) = clause.as_trait_clause() {
+                let sup = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+                if sup.self_ty() == tr.self_ty() && sup.def_id != tr.def_id {
+                    traits.push(sup);
+                }
+            }
+        }
+        traits.iter().any(|t| {
+            tcx.associated_items(t.def_id).in_definition_order().any(|item| {
+                if !matches!(item.kind, rustc_middle::ty::AssocKind::Type { .. }) {
+                    return false;
+                }
+                if tcx
+                    .generics_of(item.def_id)
+                    .own_params
+                    .iter()
+                    .any(|p| !matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Lifetime))
+                {
+                    return true;
+                }
+                let args = tcx.mk_args_from_iter(
+                    t.args.iter().chain(
+                        rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id)
+                            .iter()
+                            .skip(t.args.len())
+                            .map(|a| match a.kind() {
+                                rustc_middle::ty::GenericArgKind::Lifetime(_) => {
+                                    tcx.lifetimes.re_erased.into()
+                                }
+                                _ => a,
+                            }),
+                    ),
+                );
+                let proj = Ty::new_projection_from_args(
+                    tcx,
+                    rustc_middle::ty::IsRigid::No,
+                    item.def_id,
+                    args,
+                );
+                self.holds(self.normalize(proj), Unknown::Yes, &mut HashSet::new())
+            })
+        })
+    }
+
     /// The instantiation of the bounds of `g` with the generic arguments `gargs`: where a type
-    /// argument or a bound's type holds a raw pointer (`T: Tr` with `T = Holder`), the impls that
-    /// the bounds select may be run by `g` with a value of that type, so they must not run code
-    /// that Verus does not verify with one (`check_impl`); and the drop glue of such a type
-    /// argument, which `g` may run, must not run such a `Drop` impl (`check_drop_glue`). (Types
-    /// of the calling function's own type parameters, and projections on them, count as holding
-    /// none: its callers check them.)
+    /// argument, a bound's type, or an associated type of a bound holds a raw pointer (`T: Tr`
+    /// with `T = Holder`), the impls that the bounds select may be run by `g` with a value of
+    /// that type, so they must not run code that Verus does not verify with one (`check_impl`);
+    /// and the drop glue of the type arguments, which `g` may run, must not run such a `Drop`
+    /// impl (`check_drop_glue`). (A type parameter of the calling function counts as holding
+    /// one: `g` may run the impl with a value of it.)
     fn check_instantiation(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> R {
         let tcx = self.tcx;
         if gargs.len() != tcx.generics_of(g).count() {
@@ -1273,16 +1359,24 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 any_raw = true;
             }
         }
+        let trait_refs: Vec<TraitRef<'tcx>> = tcx
+            .param_env(g)
+            .caller_bounds()
+            .into_iter()
+            .filter_map(|clause| {
+                let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                    .instantiate(tcx, gargs)
+                    .skip_norm_wip();
+                clause
+                    .as_trait_clause()
+                    .map(|t| tcx.instantiate_bound_regions_with_erased(t).trait_ref)
+            })
+            .collect();
+        // (a raw pointer that a type argument supplies through an associated type)
+        any_raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr));
         let inst = self
             .inst_of(gargs.types(), |t| self.holds(t, Unknown::ExceptParams, &mut HashSet::new()));
-        for clause in tcx.param_env(g).caller_bounds().into_iter() {
-            let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
-                .instantiate(tcx, gargs)
-                .skip_norm_wip();
-            let Some(t) = clause.as_trait_clause() else {
-                continue;
-            };
-            let trait_ref = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+        for trait_ref in trait_refs {
             // (with any type argument that holds a raw pointer, every bound counts: `g` may hand
             // the value to a method of another bound, `t.m(u)` with `U = *mut u8`)
             if any_raw || trait_ref.args.types().any(holds) {
@@ -1434,16 +1528,24 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         }
                     }
                 }
-                let any_raw = data.args.types().any(holds);
-                for clause in tcx.param_env(impl_did).caller_bounds().into_iter() {
-                    let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
-                        .instantiate(tcx, data.args)
-                        .skip_norm_wip();
-                    if let Some(t) = clause.as_trait_clause() {
-                        let tr = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
-                        if any_raw || tr.args.types().any(holds) {
-                            self.check_impl(tr, depth + 1, inst)?;
-                        }
+                let trs: Vec<TraitRef<'tcx>> = tcx
+                    .param_env(impl_did)
+                    .caller_bounds()
+                    .into_iter()
+                    .filter_map(|clause| {
+                        let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                            .instantiate(tcx, data.args)
+                            .skip_norm_wip();
+                        clause
+                            .as_trait_clause()
+                            .map(|t| tcx.instantiate_bound_regions_with_erased(t).trait_ref)
+                    })
+                    .collect();
+                let any_raw =
+                    data.args.types().any(holds) || trs.iter().any(|tr| self.assoc_types_hold(*tr));
+                for tr in trs {
+                    if any_raw || tr.args.types().any(holds) {
+                        self.check_impl(tr, depth + 1, inst)?;
                     }
                 }
                 Ok(())
@@ -1453,13 +1555,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             // The impl of a `dyn` value's type: checked where verified code made the value (the
             // coercion), or code that Verus does not verify made it, with values of its own. The
             // trait's other type arguments are values that pass to that impl (`dyn Fn(*mut u8)`
-            // called through `Box<dyn Fn(*mut u8)>`'s impl of `Fn`)
+            // called through `Box<dyn Fn(*mut u8)>`'s impl of `Fn`); a type parameter of the
+            // calling function among them counts, since no instantiation selects this impl
             Ok(ImplSource::Builtin(
                 rustc_trait_selection::traits::BuiltinImplSource::Object(_)
                 | rustc_trait_selection::traits::BuiltinImplSource::TraitUpcasting(_),
                 _,
             )) => {
-                if trait_ref.args.types().skip(1).any(|t| self.hands(t, Unknown::ExceptParams)) {
+                if trait_ref.args.types().skip(1).any(|t| self.hands(t, Unknown::Yes)) {
                     return fail(
                         "the impl of a `dyn` value, which may be one that Verus does not verify"
                             .to_string(),
@@ -1584,7 +1687,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             return Ok(());
         };
         // (a function item counts by its signature: `ext::<T> as &dyn Fn(T)`)
-        if !self.hands(a, Unknown::Yes) {
+        // (or the `dyn` type's trait arguments do: `&h as &dyn Sink<*mut u8>`)
+        if !self.hands(a, Unknown::Yes) && !self.holds(dyn_ty, Unknown::Yes, &mut HashSet::new()) {
             return Ok(());
         }
         let inst = self.inst_of(std::iter::once(a), |t| self.hands(t, Unknown::ExceptParams));
