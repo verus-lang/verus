@@ -1109,3 +1109,15 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
     //} => Err(err) => assert_vir_error_msg(err, "creating an invariant credit in potentially-unbounded ghost code")
 }
+
+test_both! {
+    ghost_inv_arg_in_exec ghost_inv_arg_in_exec_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            // The invariant argument is ghost code, even in an exec-mode `open_atomic_invariant!`
+            open_atomic_invariant!(if 1int + 1 == 2 { &i } else { &i } => inner => {
+            });
+        }
+    } => Ok(())
+}

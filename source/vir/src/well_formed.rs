@@ -1216,6 +1216,13 @@ fn check_function_inner(
                     "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`",
                 ));
             }
+            // (a `returns` clause becomes an `ensures` clause in ast_simplify)
+            if function.x.returns.is_some() {
+                return Err(error(
+                    &function.span,
+                    "trait method implementation cannot declare a `returns` clause because the trait declaration is marked `impls_cannot_extend_spec`",
+                ));
+            }
         }
 
         if orig_decl.x.returns && function.x.returns.is_some() {
