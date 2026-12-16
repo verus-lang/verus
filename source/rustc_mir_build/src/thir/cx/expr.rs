@@ -799,17 +799,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
                 let def_id = def_id.expect_local();
 
                 #[rustfmt::skip]
-                let kind = if let Some((upvars, fake_reads)) =
-                    crate::verus::get_override_closure_kind(self, def_id)
-                {
-                    ExprKind::Closure(Box::new(ClosureExpr {
-                        closure_id: def_id,
-                        args,
-                        upvars,
-                        movability,
-                        fake_reads,
-                    }))
-                } else if self.verus_ctxt.skip_closure(def_id) {
+                let kind = if self.verus_ctxt.skip_closure(def_id) {
                     crate::verus::erase_tree_kind(self, expr, expr.hir_id, crate::verus::TreeErase::IncludeBasicChecks)
                 } else {
                 // leave unindented for easier merging
@@ -837,13 +827,15 @@ impl<'tcx> ThirBuildCx<'tcx> {
                     None => Vec::new(),
                 };
 
-                ExprKind::Closure(Box::new(ClosureExpr {
+                let kind = ExprKind::Closure(Box::new(ClosureExpr {
                     closure_id: def_id,
                     args,
                     upvars,
                     movability,
                     fake_reads,
-                }))
+                }));
+                // (Verus) shadow uses for the closure's spec captures
+                crate::verus::closure_shadow_uses(self, expr, def_id, kind)
 
                 }; // end of unindented region
                 kind

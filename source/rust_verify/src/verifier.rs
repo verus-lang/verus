@@ -349,6 +349,8 @@ pub struct Verifier {
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
     pub(crate) compile: bool,
+    /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
+    pub allow_hand_written_internal_attrs: bool,
 
     // If we've already created the log directory, this is the path to it:
     created_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
@@ -545,6 +547,7 @@ impl Verifier {
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
             compile,
+            allow_hand_written_internal_attrs: false,
 
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
             created_solver_log_dir: Arc::new(std::sync::Mutex::new(None)),
@@ -595,6 +598,7 @@ impl Verifier {
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
             compile: self.compile,
+            allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
             created_log_dir: self.created_log_dir.clone(),
             created_solver_log_dir: self.created_solver_log_dir.clone(),
@@ -1423,10 +1427,6 @@ impl Verifier {
             ),
             CommandBatch::new("Trait-Bounds", vir::traits::trait_bound_axioms(ctx, &krate.traits)),
             CommandBatch::new(
-                "Trait-Extension-Blanket-Impls",
-                vir::traits::external_trait_blanket_impls_to_air(ctx, &krate.trait_impls),
-            ),
-            CommandBatch::new(
                 "Associated-Type-Impls",
                 vir::assoc_types_to_air::assoc_type_impls_to_air(ctx, &krate.assoc_type_impls),
             ),
@@ -2077,6 +2077,17 @@ impl Verifier {
             None
         };
 
+        // This must run before eliminate_trait_extensions, which removes the TSpecImpl impls.
+        // vstd's own specs for std are trusted, including when embedded in core.
+        if !matches!(self.args.vstd, crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore) {
+            vir::traits::check_assume_external_impls(
+                &krate,
+                self.crate_id.as_ref().expect("crate_id"),
+            )?;
+        }
+        let mut warning_ctx = (*self.warning_ctx.clone().expect("warning_ctx")).clone();
+        let krate = vir::trait_extensions::eliminate_trait_extensions(&krate, &mut warning_ctx)?;
+        self.warning_ctx = Some(Arc::new(warning_ctx));
         let mut global_ctx = vir::context::GlobalCtx::new(
             &krate,
             self.crate_id.clone().expect("crate_id"),
@@ -2758,6 +2769,13 @@ impl Verifier {
         let map_errors_query_diagnostics =
             |(es, err)| (es, ctxt_diagnostics.borrow_mut().drain(..).collect(), err);
 
+        if !self.allow_hand_written_internal_attrs
+            && !matches!(self.args.vstd, crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore)
+        {
+            crate::attributes::check_no_hand_written_internal_attrs(ctxtx.tcx)
+                .map_err(map_errs_diagnostics)?;
+        }
+
         let crate_items = crate::external::get_crate_items(&ctxtx).map_err(map_errs_diagnostics)?;
 
         check_no_opaque_types_in_trait(ctxtx.tcx, &crate_items).map_err(map_err_diagnostics)?;
@@ -3085,6 +3103,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 providers.queries.check_mod_deathness = |_, _| {};
 
                 rustc_hir_analysis_verus::provide(&mut providers.queries);
+                rustc_hir_typeck_verus::provide(&mut providers.queries);
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
                 providers.queries.mir_borrowck =
@@ -3109,6 +3128,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 providers.queries.check_mod_deathness = |_, _| {};
 
                 rustc_hir_analysis_verus::provide(&mut providers.queries);
+                rustc_hir_typeck_verus::provide(&mut providers.queries);
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
                 rustc_mir_build_verus::verus_provide(providers);
