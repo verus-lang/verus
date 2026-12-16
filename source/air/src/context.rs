@@ -4,7 +4,7 @@ use crate::ast::{
 use crate::closure::ClosureTerm;
 use crate::emitter::Emitter;
 use crate::messages::{ArcDynMessage, Diagnostics};
-use crate::model::Model;
+use crate::model::{Model, Observation};
 use crate::node;
 use crate::printer::{macro_push_node, str_to_node};
 
@@ -150,8 +150,10 @@ pub struct Context {
     pub(crate) check_valid_used: bool,
     pub(crate) solver: SmtSolver,
     pub(crate) smt_encoding: SmtEncoding,
-    /// Expressions to evaluate in the model of the next failing query (see `Model::observed`)
-    pub(crate) observations: Vec<(String, crate::ast::Expr)>,
+    /// What to report about the model of a failing query (see `Model::observed`)
+    pub(crate) observations: Vec<Observation>,
+    /// The current setting of Z3's `smt.mbqi` (Z3's default is on)
+    pub(crate) mbqi: bool,
 }
 
 impl Context {
@@ -231,6 +233,7 @@ impl Context {
             solver,
             smt_encoding,
             observations: Vec::new(),
+            mbqi: true,
         };
         context.axiom_infos.push_scope(false);
         context.array_map.push_scope(false);
@@ -386,6 +389,9 @@ impl Context {
         value: bool,
         write_to_logs: bool,
     ) {
+        if option == "smt.mbqi" {
+            self.mbqi = value;
+        }
         if option == "air_recommended_options" && value {
             if matches!(self.smt_encoding, SmtEncoding::Cvc5) {
                 self.smt_log.log_node(&node!((set-logic {str_to_node("ALL")})));
@@ -555,6 +561,10 @@ impl Context {
             Ok(query) => query,
             Err(err) => return ValidityResult::TypeError(err),
         };
+        if !self.observations.is_empty() {
+            self.observations =
+                crate::var_to_const::observations_at_entry(&query, &self.observations);
+        }
         let (query, snapshots, local_vars) = {
             // Scope the borrow so it is released before `on_query_lowered` below
             // (both use the same shared observer handle — no reentrant borrow).
@@ -623,8 +633,9 @@ impl Context {
         }
     }
 
-    /// Expressions whose values the model of the next failed query should report.
-    pub fn set_observations(&mut self, obs: Vec<(String, crate::ast::Expr)>) {
+    /// What to report about the model of the next failed query. Variables of the observed
+    /// expressions refer to the values at the entry of the query.
+    pub fn set_observations(&mut self, obs: Vec<Observation>) {
         self.observations = obs;
     }
 

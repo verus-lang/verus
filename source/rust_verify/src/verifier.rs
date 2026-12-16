@@ -13,6 +13,7 @@ use air::ast::AssertId;
 use air::ast::{Command, CommandX, Commands};
 use air::context::{QueryContext, SmtSolver, ValidityResult};
 use air::messages::{ArcDynMessage, Diagnostics as _};
+use air::model::{Observation, ParamKind};
 use air::profiler::Profiler;
 use rustc_driver::Compilation;
 use rustc_errors::Diag;
@@ -783,7 +784,6 @@ impl Verifier {
         context: &CommandContext,
         prover_choice: vir::def::ProverChoice,
         default_prover_failed_assert_ids: &mut Vec<AssertId>,
-        _observations: &Vec<(String, air::ast::Expr)>,
     ) -> RunCommandQueriesResult {
         let is_singular = prover_choice == vir::def::ProverChoice::Singular;
         let message_interface = Arc::new(vir::messages::VirMessageInterface {});
@@ -973,33 +973,30 @@ impl Verifier {
                         }
                     }
 
-                    if self.args.counterexample && !air_model.observed.is_empty() {
+                    if self.args.counterexample && !air_model.observed.meta.is_empty() {
                         // The model of this failed query: the function's inputs.
-                        let small = air_model.observed.iter().any(|(n, _)| n == "@small");
+                        let observed = &air_model.observed;
+                        let small = observed.small;
                         // a short container is printed as one value; elements past its
                         // length are not part of the input
                         let mut lens: HashMap<String, usize> = HashMap::new();
-                        for (name, v) in air_model.observed.iter() {
+                        for (name, v) in observed.values.iter() {
                             if let Some(base) = name.strip_suffix(".len()") {
-                                if let Ok(n) = counterexample_value(v).parse::<usize>() {
+                                if let Ok(n) = v.parse::<usize>() {
                                     lens.insert(base.to_string(), n);
                                 }
                             }
                         }
-                        let observed_value: HashMap<&str, String> = air_model
-                            .observed
-                            .iter()
-                            .map(|(n, v)| (n.as_str(), counterexample_value(v)))
-                            .collect();
+                        let observed_value: HashMap<&str, &String> =
+                            observed.values.iter().map(|(n, v)| (n.as_str(), v)).collect();
                         // the fields of an enum's variants other than the model's are not part
                         // of the input (`e is A = false`: skip `e.A.*`)
-                        let inactive: Vec<String> = air_model
-                            .observed
+                        let inactive: Vec<String> = observed
+                            .values
                             .iter()
                             .filter_map(|(n, v)| {
                                 let (base, variant) = n.rsplit_once(" is ")?;
-                                (counterexample_value(v) == "false")
-                                    .then(|| format!("{base}.{variant}."))
+                                (v == "false").then(|| format!("{base}.{variant}."))
                             })
                             .collect();
                         let not_input = |name: &str| -> bool {
@@ -1010,23 +1007,23 @@ impl Verifier {
                         };
                         let mut lines: Vec<String> = vec![];
                         let mut elems: HashMap<String, Vec<String>> = HashMap::new();
-                        let mut params: Vec<(String, String)> = vec![];
-                        for (name, v) in air_model.observed.iter() {
-                            if let Some(pk) = name.strip_prefix("@param:") {
-                                if let Some((pn, k)) = pk.rsplit_once(':') {
-                                    params.push((pn.to_string(), k.to_string()));
+                        let params: Vec<(&String, ParamKind, bool)> = observed
+                            .meta
+                            .iter()
+                            .filter_map(|o| match o {
+                                Observation::Param { name, kind, mut_ref } => {
+                                    Some((name, *kind, *mut_ref))
                                 }
-                                continue;
-                            }
-                            if name.starts_with('@') {
-                                continue;
-                            }
+                                _ => None,
+                            })
+                            .collect();
+                        for (name, v) in observed.values.iter() {
                             // the selector is shown only where the model gives it a different
                             // value than the declared accessor (see observe_value)
                             if not_input(name) {
                                 continue;
                             }
-                            if name.contains(" is ") && counterexample_value(v) == "false" {
+                            if name.contains(" is ") && v == "false" {
                                 continue; // the variant that is the model's is shown
                             }
                             if let Some((base, rest)) = name.split_once('[') {
@@ -1034,10 +1031,7 @@ impl Verifier {
                                     (lens.get(base), rest.trim_end_matches(']').parse::<usize>())
                                 {
                                     if k < *n {
-                                        elems
-                                            .entry(base.to_string())
-                                            .or_default()
-                                            .push(counterexample_value(v));
+                                        elems.entry(base.to_string()).or_default().push(v.clone());
                                     }
                                     continue;
                                 }
@@ -1047,7 +1041,7 @@ impl Verifier {
                                     continue; // printed as the elements below
                                 }
                             }
-                            lines.push(format!("  {name} = {}", counterexample_value(v)));
+                            lines.push(format!("  {name} = {v}"));
                         }
                         let mut bases: Vec<&String> = elems.keys().collect();
                         bases.sort();
@@ -1072,11 +1066,7 @@ impl Verifier {
                             );
                         }
                         // the replay of these inputs in the solver (see smt_get_model)
-                        let replay = air_model
-                            .observed
-                            .iter()
-                            .find(|(n, _)| n == "@replay")
-                            .map(|(_, v)| v.clone());
+                        let replay = observed.replay.clone();
                         match replay.as_deref() {
                             Some("unsat") => lines.push(
                                 "  (spurious: with these inputs the solver proves the check; the \
@@ -1091,31 +1081,36 @@ impl Verifier {
                             ),
                         }
                         // the call, when every input is known: for replaying the run
-                        let scalars: HashMap<&String, String> = air_model
-                            .observed
+                        let scalars: HashMap<&String, &String> = observed
+                            .values
                             .iter()
-                            .filter(|(n, _)| {
-                                !n.starts_with('@') && !n.contains('[') && !n.ends_with(".len()")
-                            })
-                            .map(|(n, v)| (n, counterexample_value(v)))
+                            .filter(|(n, _)| !n.contains('[') && !n.ends_with(".len()"))
+                            .map(|(n, v)| (n, v))
                             .collect();
                         let args: Option<Vec<String>> = params
                             .iter()
-                            .map(|(pn, k)| match k.as_str() {
-                                "scalar" => scalars.get(pn).cloned(),
-                                "mutref" => scalars.get(pn).map(|v| format!("&mut {v}")),
-                                "slice" | "array" | "array_ref" => {
-                                    let n = *lens.get(pn)?;
+                            .map(|(pn, k, _)| match k {
+                                ParamKind::Scalar => scalars.get(pn).map(|v| v.to_string()),
+                                ParamKind::Char => scalars
+                                    .get(pn)
+                                    .and_then(|v| v.parse::<u32>().ok())
+                                    .and_then(char::from_u32)
+                                    .map(|c| format!("{c:?}")),
+                                ParamKind::MutRef => scalars.get(pn).map(|v| format!("&mut {v}")),
+                                ParamKind::Slice | ParamKind::Array | ParamKind::ArrayRef => {
+                                    let n = *lens.get(*pn)?;
                                     if n > 16 {
                                         return None;
                                     }
-                                    let es = elems.get(pn).cloned().unwrap_or_default().join(", ");
-                                    Some(match k.as_str() {
-                                        "slice" | "array_ref" => format!("&[{es}]"),
+                                    let es = elems.get(*pn).cloned().unwrap_or_default().join(", ");
+                                    Some(match k {
+                                        ParamKind::Slice | ParamKind::ArrayRef => {
+                                            format!("&[{es}]")
+                                        }
                                         _ => format!("[{es}]"),
                                     })
                                 }
-                                _ => None,
+                                ParamKind::Value => None,
                             })
                             .collect();
                         if let Some(args) = args {
@@ -1132,56 +1127,50 @@ impl Verifier {
                             let mut types = serde_json::Map::new();
                             let mut views = serde_json::Map::new();
                             let mut values = serde_json::Map::new();
-                            for (name, v) in air_model.observed.iter() {
-                                if let Some(tv) = name.strip_prefix("@type:") {
-                                    if let Some((p, t)) =
-                                        tv.rsplit_once('=').filter(|(p, _)| !not_input(p))
-                                    {
+                            for o in observed.meta.iter() {
+                                match o {
+                                    Observation::Type { path, typ } if !not_input(path) => {
                                         types.insert(
-                                            p.to_string(),
-                                            serde_json::Value::String(t.to_string()),
+                                            path.clone(),
+                                            serde_json::Value::String(typ.clone()),
                                         );
                                     }
-                                } else if let Some(tv) = name.strip_prefix("@view:") {
-                                    if let Some((p, f)) = tv.rsplit_once('=') {
+                                    Observation::View { path, func } => {
                                         views.insert(
-                                            p.to_string(),
-                                            serde_json::Value::String(f.to_string()),
+                                            path.clone(),
+                                            serde_json::Value::String(func.clone()),
                                         );
                                     }
-                                } else if !name.starts_with('@') && !not_input(name) {
-                                    // elements past a container's length are not part of the
-                                    // input (the readable lines drop them too)
-                                    if let Some((base, rest)) = name.split_once('[') {
-                                        if let (Some(n), Ok(k)) = (
-                                            lens.get(base),
-                                            rest.trim_end_matches(']').parse::<usize>(),
-                                        ) {
-                                            if k >= *n {
-                                                continue;
-                                            }
+                                    _ => {}
+                                }
+                            }
+                            for (name, v) in observed.values.iter() {
+                                if not_input(name) {
+                                    continue;
+                                }
+                                // elements past a container's length are not part of the
+                                // input (the readable lines drop them too)
+                                if let Some((base, rest)) = name.split_once('[') {
+                                    if let (Some(n), Ok(k)) = (
+                                        lens.get(base),
+                                        rest.trim_end_matches(']').parse::<usize>(),
+                                    ) {
+                                        if k >= *n {
+                                            continue;
                                         }
                                     }
-                                    values.insert(
-                                        name.clone(),
-                                        serde_json::Value::String(counterexample_value(v)),
-                                    );
                                 }
+                                values.insert(name.clone(), serde_json::Value::String(v.clone()));
                             }
                             let ps: Vec<serde_json::Value> = params
                                 .iter()
-                                .map(|(n, k)| {
+                                .map(|(n, k, mut_ref)| {
                                     // `ref: "mut"`: the call passes a mutable reference (a
                                     // structured one has kind `value`, read at its current value)
-                                    let mut_ref = k == "mutref"
-                                        || air_model
-                                            .observed
-                                            .iter()
-                                            .any(|(o, _)| o == &format!("@mutref:{n}"));
-                                    if mut_ref {
-                                        serde_json::json!({"name": n, "kind": k, "ref": "mut"})
+                                    if *mut_ref {
+                                        serde_json::json!({"name": n, "kind": k.as_str(), "ref": "mut"})
                                     } else {
-                                        serde_json::json!({"name": n, "kind": k})
+                                        serde_json::json!({"name": n, "kind": k.as_str()})
                                     }
                                 })
                                 .collect();
@@ -1357,7 +1346,6 @@ impl Verifier {
                     &context,
                     *prover_choice,
                     default_prover_failed_assert_ids,
-                    observations,
                 );
         }
 
@@ -3686,29 +3674,4 @@ impl VerifierCallbacksEraseMacro {
             );
         }
     }
-}
-
-/// The value in a `get-value` response `((e v))`: `v`, with SMT negative numbers
-/// `(- 5)` as `-5`.
-fn counterexample_value(resp: &str) -> String {
-    let r = resp.trim();
-    let r = r.strip_prefix("((").and_then(|r| r.strip_suffix("))")).unwrap_or(r);
-    // the value is the last top-level s-expression of `e v`
-    let bytes: Vec<char> = r.chars().collect();
-    let mut depth = 0i32;
-    let mut start = 0usize;
-    for (i, c) in bytes.iter().enumerate() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ' ' if depth == 0 => start = i + 1,
-            _ => {}
-        }
-    }
-    let v: String = bytes[start..].iter().collect();
-    let v = v.trim().to_string();
-    if let Some(n) = v.strip_prefix("(- ").and_then(|x| x.strip_suffix(")")) {
-        return format!("-{n}");
-    }
-    v
 }

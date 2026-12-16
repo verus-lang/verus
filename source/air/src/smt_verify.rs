@@ -6,6 +6,7 @@ use crate::ast_util::{ident_var, mk_and, mk_not};
 use crate::context::{AssertionInfo, AxiomInfo, Context, ContextState, SmtSolver, ValidityResult};
 use crate::def::{GLOBAL_PREFIX_LABEL, PREFIX_LABEL};
 use crate::messages::{ArcDynMessage, Diagnostics};
+use crate::model::Observation;
 pub use crate::model::{Model, ModelDef};
 use crate::printer::str_to_node;
 use sise::TreeNode as Node;
@@ -548,56 +549,51 @@ fn check_sat_limited(context: &mut Context) -> String {
 
 /// Can a value the solver gave for an observation be asserted back? Model-internal constants
 /// (Z3's `Poly!val!3`, cvc5's `@a0`) and array values are not terms of the query.
-fn is_replayable_value(v: &str) -> bool {
-    !v.is_empty()
-        && !v.contains('!')
-        && !v.contains('@')
-        && !v.contains("as-array")
-        && !v.contains("lambda")
-        && v.chars().filter(|c| *c == '(').count() == v.chars().filter(|c| *c == ')').count()
+fn is_replayable_value(v: &Node) -> bool {
+    match v {
+        Node::Atom(a) => {
+            !a.is_empty()
+                && !a.contains('!')
+                && !a.contains('@')
+                && a != "as-array"
+                && a != "lambda"
+        }
+        Node::List(l) => l.iter().all(is_replayable_value),
+    }
 }
 
-/// The value of an observation (`--counterexample`) in the current model. A parameter the body
-/// assigns is versioned in the query (`x@0` at entry, var_to_const): when the solver does not know
-/// a variable, the entry version is tried.
-/// Also returns the expression evaluated (with entry versions substituted).
-fn eval_observation(
-    context: &mut Context,
-    printer: &crate::printer::Printer,
-    e: &crate::ast::Expr,
-) -> Result<(String, crate::ast::Expr), String> {
-    let mut e = e.clone();
-    for _ in 0..4 {
-        match context.try_eval_expr(printer.expr_to_node(&e)) {
-            Ok(v) => return Ok((v, e)),
-            Err(msg) => {
-                let Some(name) = msg.split("unknown constant ").nth(1).map(|r| {
-                    r.split(|c: char| c.is_whitespace() || c == ')' || c == '"')
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                }) else {
-                    return Err(msg);
-                };
-                if name.is_empty() || name.contains('@') {
-                    return Err(msg);
-                }
-                let renamed = Arc::new(crate::var_to_const::rename_var(&name, 0));
-                let mut changed = false;
-                e = crate::visitor::map_expr_visitor(&e, &mut |x: &crate::ast::Expr| match &**x {
-                    crate::ast::ExprX::Var(v) if **v == name => {
-                        changed = true;
-                        Arc::new(crate::ast::ExprX::Var(renamed.clone()))
-                    }
-                    _ => x.clone(),
-                });
-                if !changed {
-                    return Err(msg);
-                }
-            }
-        }
+/// A value of the solver as text, with SMT negative numbers `(- 5)` as `-5`
+fn value_to_string(v: &Node) -> String {
+    match v {
+        Node::Atom(a) => a.clone(),
+        Node::List(l) => match &l[..] {
+            [Node::Atom(minus), Node::Atom(n)] if minus == "-" => format!("-{n}"),
+            _ => format!("({})", l.iter().map(value_to_string).collect::<Vec<_>>().join(" ")),
+        },
     }
-    Err("observation not evaluated".to_string())
+}
+
+/// The values of the `Observation::Value` items in the current model: `(name, expression, value)`.
+/// An expression the solver cannot evaluate is left out.
+fn eval_observations(
+    context: &mut Context,
+    obs: &Vec<Observation>,
+) -> Vec<(String, crate::ast::Expr, Node)> {
+    let printer = crate::printer::Printer::new(
+        context.message_interface.clone(),
+        true,
+        context.solver.clone(),
+    );
+    let mut values = vec![];
+    for o in obs.iter() {
+        let Observation::Value(name, e) = o else { continue };
+        let Ok(resp) = context.try_eval_expr(printer.expr_to_node(e)) else { continue };
+        // the response of `eval` is the value
+        let mut parser = sise::Parser::new(resp.as_str());
+        let Ok(value) = sise::parse_tree(&mut parser) else { continue };
+        values.push((name.clone(), e.clone(), value));
+    }
+    values
 }
 
 fn smt_get_model(
@@ -627,27 +623,17 @@ fn smt_get_model(
         model_defs.insert(def.name.clone(), def.clone());
     }
     // observations: evaluate now, before any further check-sat replaces this model
-    air_model.observed.clear();
-    // the expression each observed value is the value of (see `eval_observation`)
-    let mut evaluated: HashMap<String, crate::ast::Expr> = HashMap::new();
+    let mut evaluated: Vec<(String, crate::ast::Expr, Node)> = vec![];
     if !context.observations.is_empty() {
         let obs = std::mem::take(&mut context.observations);
-        let printer = crate::printer::Printer::new(
-            context.message_interface.clone(),
-            true,
-            context.solver.clone(),
-        );
-        for (name, e) in obs.iter().filter(|(n, _)| n != "@bound") {
-            if name.starts_with("@param:")
-                || name.starts_with("@type:")
-                || name.starts_with("@view:")
-            {
-                air_model.observed.push((name.clone(), String::new()));
-            } else if let Ok((v, used)) = eval_observation(context, &printer, e) {
-                air_model.observed.push((name.clone(), v));
-                evaluated.insert(name.clone(), used);
-            }
-        }
+        evaluated = eval_observations(context, &obs);
+        air_model.observed.meta = obs
+            .iter()
+            .filter(|o| !matches!(o, Observation::Value(..) | Observation::Bound(..)))
+            .cloned()
+            .collect();
+        air_model.observed.values =
+            evaluated.iter().map(|(n, _, v)| (n.clone(), value_to_string(v))).collect();
         context.observations = obs;
     }
     // Each assertion A_i is encoded as (label_i => A_i), so a violated assertion has
@@ -703,7 +689,7 @@ fn smt_get_model(
     let mut axiom_infos: Vec<Arc<AxiomInfo>> =
         context.axiom_infos.map().values().cloned().collect();
     axiom_infos.sort_by_key(|info| info.label.clone());
-    // observations: look for a model of the same failure with small inputs (`@bound`
+    // observations: look for a model of the same failure with small inputs (`Bound`
     // observations, e.g. `len <= 16`), so that the reported inputs can be written down and
     // replayed; then replay the reported inputs. Only for reporting: under push/pop, after
     // the verdict is fixed. Both replace the solver's model (see `model_replaced`).
@@ -711,38 +697,26 @@ fn smt_get_model(
     if !context.observations.is_empty() {
         let chosen = discovered_info_index.expect("discovered error index");
         let obs = std::mem::take(&mut context.observations);
-        if obs.iter().any(|(n, _)| n == "@bound") {
+        let bounds: Vec<&crate::ast::Expr> = obs
+            .iter()
+            .filter_map(|o| if let Observation::Bound(b) = o { Some(b) } else { None })
+            .collect();
+        if !bounds.is_empty() {
             model_replaced = true;
             context.smt_log.log_push();
             assert_only_failure(context, &infos, chosen);
-            for (_, b) in obs.iter().filter(|(n, _)| n == "@bound") {
+            for b in bounds {
                 context.smt_log.log_assert(&None, b);
             }
             // `unknown` (quantifiers, nonlinear arithmetic) still leaves a model, as for the
             // query itself; whether that model is a real failure is decided by the replay
             if !matches!(check_sat_limited(context).as_str(), "unsat") {
-                let printer = crate::printer::Printer::new(
-                    context.message_interface.clone(),
-                    true,
-                    context.solver.clone(),
-                );
-                let mut small = vec![];
-                let mut small_evaluated: HashMap<String, crate::ast::Expr> = HashMap::new();
-                for (name, e) in obs.iter().filter(|(n, _)| n != "@bound") {
-                    if name.starts_with("@param:")
-                        || name.starts_with("@type:")
-                        || name.starts_with("@view:")
-                    {
-                        small.push((name.clone(), String::new()));
-                    } else if let Ok((v, used)) = eval_observation(context, &printer, e) {
-                        small.push((name.clone(), v));
-                        small_evaluated.insert(name.clone(), used);
-                    }
-                }
+                let small = eval_observations(context, &obs);
                 if !small.is_empty() {
-                    air_model.observed = small;
-                    evaluated = small_evaluated;
-                    air_model.observed.push(("@small".to_string(), "true".to_string()));
+                    air_model.observed.values =
+                        small.iter().map(|(n, _, v)| (n.clone(), value_to_string(v))).collect();
+                    air_model.observed.small = true;
+                    evaluated = small;
                 }
             }
             context.smt_log.log_pop();
@@ -758,18 +732,16 @@ fn smt_get_model(
             true,
             context.solver.clone(),
         );
-        let mut fixed: Vec<Node> = vec![];
-        for (name, v) in air_model.observed.iter() {
-            if name.starts_with('@') || !is_replayable_value(v) {
-                continue;
-            }
-            let Some(e) = evaluated.get(name) else { continue };
-            let value = crate::parser::parse_sexpression(&vec![v.clone()]);
-            fixed.push(Node::List(vec![
-                str_to_node("assert"),
-                Node::List(vec![str_to_node("="), printer.expr_to_node(e), value]),
-            ]));
-        }
+        let fixed: Vec<Node> = evaluated
+            .iter()
+            .filter(|(_, _, v)| is_replayable_value(v))
+            .map(|(_, e, v)| {
+                Node::List(vec![
+                    str_to_node("assert"),
+                    Node::List(vec![str_to_node("="), printer.expr_to_node(e), v.clone()]),
+                ])
+            })
+            .collect();
         if !fixed.is_empty() {
             model_replaced = true;
             context.smt_log.log_push();
@@ -780,17 +752,18 @@ fn smt_get_model(
             // with the inputs fixed, model-based quantifier instantiation can often build a
             // model of the quantified axioms, which the query itself (without it) cannot
             let z3 = matches!(context.solver, SmtSolver::Z3);
+            let mbqi = context.mbqi;
             if z3 {
                 context.smt_log.log_set_option("smt.mbqi", "true");
             }
             let result = check_sat_limited(context);
             if z3 {
-                context.smt_log.log_set_option("smt.mbqi", "false");
+                context.smt_log.log_set_option("smt.mbqi", if mbqi { "true" } else { "false" });
             }
             context.smt_log.log_pop();
             let smt_data = context.smt_log.take_pipe_data();
             let _ = context.get_smt_process().send_commands(smt_data);
-            air_model.observed.push(("@replay".to_string(), result));
+            air_model.observed.replay = Some(result);
         }
         context.observations = obs;
     }

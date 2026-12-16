@@ -37,6 +37,7 @@ use air::ast_util::{
     mk_eq, mk_exists, mk_implies, mk_ite, mk_nat, mk_not, mk_or, mk_sub, mk_unnamed_axiom, mk_xor,
     str_apply, str_ident, str_typ, str_var, string_var,
 };
+use air::model::{Observation, ParamKind};
 use num_bigint::BigInt;
 use std::mem::swap;
 use std::sync::Arc;
@@ -3156,6 +3157,7 @@ pub(crate) fn body_stm_to_air(
     }
 
     let assertion = one_stmt(stmts);
+    let mut body_command = None;
 
     if !is_integer_ring {
         for param in params.iter() {
@@ -3233,6 +3235,7 @@ pub(crate) fn body_stm_to_air(
     } else {
         let query = Arc::new(QueryX { local: Arc::new(local), assertion });
         let commands = vec![Arc::new(CommandX::CheckValid(query))];
+        body_command = Some(state.commands.len());
         state.commands.push(CommandsWithContextX::new(
             ctx.fun.as_ref().expect("function expected here").current_fun.clone(),
             func_span.clone(),
@@ -3254,11 +3257,13 @@ pub(crate) fn body_stm_to_air(
     }
     ctx.notify(|obs| obs.on_function_lowered());
     if ctx.global.counterexamples {
-        // every query of the body (the body itself and each loop) has the parameters as
-        // constants
+        // the body query and the loop queries, which have the function's parameters, and not
+        // the queries of by(nonlinear_arith) and by(bit_vector), which are separate from them
         let obs = Arc::new(counterexample_observations(ctx, func_span, params));
-        for command in &mut state.commands {
-            Arc::make_mut(command).observations = obs.clone();
+        for (i, command) in state.commands.iter_mut().enumerate() {
+            if Some(i) == body_command || command.prover_choice == ProverChoice::DefaultProver {
+                Arc::make_mut(command).observations = obs.clone();
+            }
         }
     }
     Ok(state.commands)
@@ -3268,7 +3273,7 @@ pub(crate) fn body_stm_to_air(
 /// model describe the inputs of the failing run: integer, bool and char parameters, and for
 /// slice and array parameters of those, the length and the first elements. They are only
 /// evaluated (`get-value`), never asserted.
-fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(String, Expr)> {
+fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<Observation> {
     const MAX_ELEMS: u64 = 16;
     let mut out = vec![];
     let ectx = ExprCtxt::new();
@@ -3281,16 +3286,23 @@ fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(St
             TypX::Boxed(x) => undecorate_typ(x),
             _ => t,
         };
-        let marker = |kind: &str| -> (String, Expr) {
-            (format!("@param:{name}:{kind}"), air::ast_util::mk_true())
+        let param = |kind: ParamKind, mut_ref: bool| Observation::Param {
+            name: name.clone(),
+            kind,
+            mut_ref,
         };
         match &*t {
             TypX::Int(_) | TypX::Bool => {
-                out.push(marker("scalar"));
+                let kind = if matches!(&*t, TypX::Int(IntRange::Char)) {
+                    ParamKind::Char
+                } else {
+                    ParamKind::Scalar
+                };
+                out.push(param(kind, false));
                 if let Ok(e) = exp_to_expr(ctx, &var, &ectx) {
                     let boxed = matches!(&*undecorate_typ(&p.x.typ), TypX::Boxed(_));
                     let e = if boxed { try_unbox(ctx, e.clone(), &t).unwrap_or(e) } else { e };
-                    out.push((name, e));
+                    out.push(Observation::Value(name, e));
                 }
             }
             TypX::Primitive(prim @ (Primitive::Slice | Primitive::Array), targs)
@@ -3300,11 +3312,14 @@ fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(St
                     if *prim == Primitive::Slice { ArrayKind::Slice } else { ArrayKind::Array };
                 let is_ref =
                     matches!(&*p.x.typ, TypX::Decorate(crate::ast::TypDecoration::Ref, _, _));
-                out.push(marker(match (kind, is_ref) {
-                    (ArrayKind::Slice, _) => "slice",
-                    (ArrayKind::Array, true) => "array_ref",
-                    (ArrayKind::Array, false) => "array",
-                }));
+                out.push(param(
+                    match (kind, is_ref) {
+                        (ArrayKind::Slice, _) => ParamKind::Slice,
+                        (ArrayKind::Array, true) => ParamKind::ArrayRef,
+                        (ArrayKind::Array, false) => ParamKind::Array,
+                    },
+                    false,
+                ));
                 // post-poly SST: the container is boxed
                 let var = if matches!(&*undecorate_typ(&p.x.typ), TypX::Boxed(_)) {
                     var.clone()
@@ -3322,16 +3337,13 @@ fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(St
                     ExpX::Unary(UnaryOp::Length(kind), var.clone()),
                 );
                 if let Ok(e) = exp_to_expr(ctx, &len, &ectx) {
-                    out.push((format!("{name}.len()"), e.clone()));
+                    out.push(Observation::Value(format!("{name}.len()"), e.clone()));
                     // prefer a model with a short container (see `smt_get_model`)
-                    out.push((
-                        "@bound".to_string(),
-                        Arc::new(air::ast::ExprX::Binary(
-                            air::ast::BinaryOp::Le,
-                            e.clone(),
-                            air::ast_util::mk_nat(MAX_ELEMS as usize),
-                        )),
-                    ));
+                    out.push(Observation::Bound(Arc::new(air::ast::ExprX::Binary(
+                        air::ast::BinaryOp::Le,
+                        e.clone(),
+                        air::ast_util::mk_nat(MAX_ELEMS as usize),
+                    ))));
                 }
                 let elem = &targs[0];
                 for k in 0..MAX_ELEMS {
@@ -3354,54 +3366,16 @@ fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(St
                         let e = try_unbox(ctx, e.clone(), elem).unwrap_or(e);
                         // the element is a value of its type (the model need not say so
                         // for elements the query does not constrain)
-                        if let TypX::Int(r) = &*undecorate_typ(elem) {
-                            let (lo, hi) = int_range_bounds(ctx, *r);
-                            for (b, is_lo) in [(lo, true), (hi, false)] {
-                                if let Some(b) = b {
-                                    let c = air::ast_util::mk_nat(0usize);
-                                    let _ = c;
-                                    let bn = Arc::new(air::ast::ExprX::Const(
-                                        air::ast::Constant::Nat(Arc::new(b.to_string())),
-                                    ));
-                                    let bn = if b < 0 {
-                                        Arc::new(air::ast::ExprX::Multi(
-                                            air::ast::MultiOp::Sub,
-                                            Arc::new(vec![
-                                                air::ast_util::mk_nat(0usize),
-                                                Arc::new(air::ast::ExprX::Const(
-                                                    air::ast::Constant::Nat(Arc::new(
-                                                        (-b).to_string(),
-                                                    )),
-                                                )),
-                                            ]),
-                                        ))
-                                    } else {
-                                        bn
-                                    };
-                                    let cmp = if is_lo {
-                                        air::ast::ExprX::Binary(
-                                            air::ast::BinaryOp::Le,
-                                            bn,
-                                            e.clone(),
-                                        )
-                                    } else {
-                                        air::ast::ExprX::Binary(
-                                            air::ast::BinaryOp::Le,
-                                            e.clone(),
-                                            bn,
-                                        )
-                                    };
-                                    out.push(("@bound".to_string(), Arc::new(cmp)));
-                                }
-                            }
+                        if let Some(inv) = typ_invariant(ctx, elem, &e) {
+                            out.push(Observation::Bound(inv));
                         }
-                        out.push((format!("{name}[{k}]"), e));
+                        out.push(Observation::Value(format!("{name}[{k}]"), e));
                     }
                 }
             }
             TypX::MutRef(inner) if scalar(inner) => {
                 // `&mut x`: the referent's value at entry
-                out.push(marker("mutref"));
+                out.push(param(ParamKind::MutRef, true));
                 let cur = SpannedTyped::new(
                     span,
                     &Arc::new(TypX::Boxed(inner.clone())),
@@ -3409,18 +3383,15 @@ fn counterexample_observations(ctx: &Ctx, span: &Span, params: &Pars) -> Vec<(St
                 );
                 if let Ok(e) = exp_to_expr(ctx, &cur, &ectx) {
                     let e = try_unbox(ctx, e.clone(), inner).unwrap_or(e);
-                    out.push((name, e));
+                    out.push(Observation::Value(name, e));
                 }
             }
             _ => {
                 // structured inputs: datatypes field by field, views of strings and vectors, and the
                 // uninterpreted spec views of opaque types (`mant(d)`)
-                out.push(marker("value"));
-                if matches!(&*p.x.typ, TypX::MutRef(_)) {
-                    // a structured `&mut` parameter: read at its current value, like a value
-                    // parameter, but the call has to pass a mutable reference
-                    out.push((format!("@mutref:{name}"), air::ast_util::mk_true()));
-                }
+                // a structured `&mut` parameter is read at its current value, like a value
+                // parameter, but the call has to pass a mutable reference
+                out.push(param(ParamKind::Value, matches!(&*p.x.typ, TypX::MutRef(_))));
                 if let Ok(e) = exp_to_expr(ctx, &var, &ectx) {
                     let native = match &*p.x.typ {
                         // `&mut x`: the referent at entry, which the encoding keeps boxed
@@ -3461,31 +3432,39 @@ fn cx_native(ctx: &Ctx, e: Expr, typ: &Typ, poly: bool) -> Option<(Expr, Typ)> {
             if typ_is_poly(ctx, &t) {
                 None
             } else {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    try_unbox(ctx, e.clone(), &t)
-                }))
-                .ok()
-                .flatten()
-                .map(|e| (e, t.clone()))
+                try_unbox(ctx, e, &t).map(|e| (e, t.clone()))
             }
         }
         _ => Some((e, t)),
     }
 }
 
-/// Strings, `str` and vectors: values read through their `Seq` view.
+/// Strings, `str` and vectors: values read through their `Seq` view. The `alloc` crate is
+/// identified by its lang item (`CrateId::Alloc`).
 fn cx_is_seq_like(t: &Typ) -> bool {
     match &**t {
         TypX::Primitive(Primitive::StrSlice, _) => true,
         TypX::Datatype(Dt::Path(p), _, _) => {
-            let n = crate::ast_util::path_as_friendly_rust_name(p);
-            n == "alloc::string::String"
-                || n == "alloc::vec::Vec"
-                || n == "std::string::String"
-                || n == "std::vec::Vec"
+            *p == crate::path!(crate::ast::CrateId::Alloc => "string", "String")
+                || *p == crate::path!(crate::ast::CrateId::Alloc => "vec", "Vec")
         }
         _ => false,
     }
+}
+
+/// `try_box` of a value of type `t`, None if `t` has no boxed form. (`try_box` panics for a
+/// datatype or primitive type that is neither transparent nor monomorphic.)
+fn cx_try_box(ctx: &Ctx, e: Expr, t: &Typ) -> Option<Expr> {
+    let ok = match &**t {
+        TypX::Datatype(dt, _, _) => {
+            ctx.datatype_is_transparent.get(dt).copied().unwrap_or(false)
+                || typ_as_mono(t).is_some()
+        }
+        TypX::Primitive(Primitive::Array, _) => true,
+        TypX::Primitive(..) => typ_as_mono(t).is_some(),
+        _ => true,
+    };
+    if ok { try_box(ctx, e, t) } else { None }
 }
 
 /// A call of the vstd function `fun` (built with `crate::fun!`)
@@ -3504,7 +3483,7 @@ fn observe_value(
     typ: &Typ,
     depth: usize,
     budget: &mut usize,
-    out: &mut Vec<(String, Expr)>,
+    out: &mut Vec<Observation>,
 ) {
     const MAX_ELEMS: usize = 16;
     if *budget == 0 || depth > 4 {
@@ -3513,8 +3492,8 @@ fn observe_value(
     *budget -= 1;
     let t = undecorate_typ(typ);
     let ty_str = crate::ast_util::typ_to_diagnostic_str(&t);
-    out.push((format!("@type:{path}={ty_str}"), air::ast_util::mk_true()));
-    let bound = |out: &mut Vec<(String, Expr)>, e: &Expr, lo: i128, hi: i128| {
+    out.push(Observation::Type { path: path.to_string(), typ: ty_str });
+    let bound = |out: &mut Vec<Observation>, e: &Expr, lo: i128, hi: i128| {
         let num = |v: i128| -> Expr {
             let n = Arc::new(air::ast::ExprX::Const(air::ast::Constant::Nat(Arc::new(
                 v.abs().to_string(),
@@ -3528,17 +3507,19 @@ fn observe_value(
                 n
             }
         };
-        out.push((
-            "@bound".to_string(),
-            Arc::new(air::ast::ExprX::Binary(air::ast::BinaryOp::Le, num(lo), e.clone())),
-        ));
-        out.push((
-            "@bound".to_string(),
-            Arc::new(air::ast::ExprX::Binary(air::ast::BinaryOp::Le, e.clone(), num(hi))),
-        ));
+        out.push(Observation::Bound(Arc::new(air::ast::ExprX::Binary(
+            air::ast::BinaryOp::Le,
+            num(lo),
+            e.clone(),
+        ))));
+        out.push(Observation::Bound(Arc::new(air::ast::ExprX::Binary(
+            air::ast::BinaryOp::Le,
+            e.clone(),
+            num(hi),
+        ))));
     };
     match &*t {
-        TypX::Int(_) | TypX::Bool => out.push((path.to_string(), e)),
+        TypX::Int(_) | TypX::Bool => out.push(Observation::Value(path.to_string(), e)),
         TypX::Datatype(dt @ Dt::Path(_), targs, _)
         | TypX::Datatype(dt @ Dt::Tuple(_), targs, _)
             if ctx.datatype_is_transparent.get(dt).copied().unwrap_or(false)
@@ -3549,20 +3530,15 @@ fn observe_value(
             // the re-check for a small model also asks that the value agrees with its boxed round trip, as the
             // theory's axioms say (a model of a query with quantifiers need not satisfy them): the query often
             // reads a field through `unbox(box(x))`, and the model's value for it is then the reported one
-            if let Some(b) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                try_box(ctx, e.clone(), &t)
-            }))
-            .ok()
-            .flatten()
-            {
+            if let Some(b) = try_box(ctx, e.clone(), &t) {
                 if let Some(ub) = try_unbox(ctx, b, &t) {
-                    out.push(("@bound".to_string(), mk_eq(&ub, &e)));
+                    out.push(Observation::Bound(mk_eq(&ub, &e)));
                 }
             }
             for v in d.x.variants.iter() {
                 if many {
                     let name = ctx.name_ctxt.is_variant_ident(dt, &v.name);
-                    out.push((
+                    out.push(Observation::Value(
                         format!("{path} is {}", v.name),
                         Arc::new(ExprX::Apply(name, Arc::new(vec![e.clone()]))),
                     ));
@@ -3582,7 +3558,7 @@ fn observe_value(
                         format!("{path}.{}", f.name)
                     };
                     let fty = crate::ast_util::typ_to_diagnostic_str(&undecorate_typ(&actual));
-                    out.push((format!("@type:{fpath}={fty}"), air::ast_util::mk_true()));
+                    out.push(Observation::Type { path: fpath, typ: fty });
                 }
             }
             // scalar fields first: a large compound field must not use up the budget before them
@@ -3625,21 +3601,18 @@ fn observe_value(
                         let se = cx_native(ctx, fe, &actual, typ_is_poly(ctx, ftyp)).map(|x| x.0);
                         if let (Some(ae), Some(se)) = (&ae, &se) {
                             // the accessor's axiom, for the small model (see above)
-                            out.push(("@bound".to_string(), mk_eq(ae, se)));
+                            out.push(Observation::Bound(mk_eq(ae, se)));
                         }
                         if let Some(ae) = ae {
-                            out.push((fpath.clone(), ae));
+                            out.push(Observation::Value(fpath.clone(), ae));
                         }
                         if let Some(se) = se {
-                            out.push((format!("{fpath}~sel"), se));
+                            out.push(Observation::Value(format!("{fpath}~sel"), se));
                         }
-                        out.push((
-                            format!(
-                                "@type:{fpath}={}",
-                                crate::ast_util::typ_to_diagnostic_str(&undecorate_typ(&actual))
-                            ),
-                            air::ast_util::mk_true(),
-                        ));
+                        out.push(Observation::Type {
+                            path: fpath,
+                            typ: crate::ast_util::typ_to_diagnostic_str(&undecorate_typ(&actual)),
+                        });
                         *budget = budget.saturating_sub(1);
                     } else if let Some((fe, ft)) =
                         cx_native(ctx, fe, &actual, typ_is_poly(ctx, ftyp))
@@ -3657,13 +3630,7 @@ fn observe_value(
                 TypX::Datatype(_, _, _) if !targs.is_empty() => targs[0].clone(),
                 _ => Arc::new(TypX::Int(IntRange::Char)),
             };
-            let Some(boxed) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                try_box(ctx, e.clone(), &t)
-            }))
-            .ok()
-            .flatten() else {
-                return;
-            };
+            let Some(boxed) = cx_try_box(ctx, e.clone(), &t) else { return };
             let mut vargs = typ_to_ids(ctx, &t);
             vargs.push(boxed);
             let view = cx_vstd_apply(
@@ -3678,11 +3645,12 @@ fn observe_value(
                 crate::fun!(crate::ast::CrateId::Vstd => "seq", "Seq"; "len"),
                 largs,
             );
-            out.push((format!("{path}@.len()"), len.clone()));
-            out.push((
-                "@bound".to_string(),
-                Arc::new(air::ast::ExprX::Binary(air::ast::BinaryOp::Le, len, mk_nat(MAX_ELEMS))),
-            ));
+            out.push(Observation::Value(format!("{path}@.len()"), len.clone()));
+            out.push(Observation::Bound(Arc::new(air::ast::ExprX::Binary(
+                air::ast::BinaryOp::Le,
+                len,
+                mk_nat(MAX_ELEMS),
+            ))));
             let scalar = matches!(&*undecorate_typ(&elem), TypX::Int(_) | TypX::Bool);
             // elements that are themselves structured: the first few only
             let n_elems = if scalar { MAX_ELEMS } else { 3 };
@@ -3714,7 +3682,7 @@ fn observe_value(
                             bound(out, &ue, lo, hi);
                         }
                     }
-                    out.push((ipath, ue));
+                    out.push(Observation::Value(ipath, ue));
                 } else if let Some((ue, et)) = cx_native(ctx, ie, &elem, true) {
                     observe_value(ctx, &ipath, ue, &et, depth + 1, budget, out);
                 }
@@ -3741,20 +3709,17 @@ fn observe_value(
                 .collect();
             views.sort_by_key(|f| crate::ast_util::fun_as_friendly_rust_name(&f.x.name));
             // a spec function takes its arguments boxed
-            let Some(arg) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                try_box(ctx, e.clone(), &t)
-            }))
-            .ok()
-            .flatten() else {
-                return;
-            };
+            let Some(arg) = cx_try_box(ctx, e.clone(), &t) else { return };
             for f in views.into_iter().take(6) {
                 let name = suffix_global_id(&fun_to_air_ident(&ctx.name_ctxt, &f.x.name));
                 let short =
                     f.x.name.path.segments.last().map(|s| s.to_string()).unwrap_or_default();
                 let full = crate::ast_util::fun_as_friendly_rust_name(&f.x.name);
-                out.push((format!("@view:{path}.{short}()={full}"), air::ast_util::mk_true()));
-                out.push((format!("{path}.{short}()"), ident_apply(&name, &vec![arg.clone()])));
+                out.push(Observation::View { path: format!("{path}.{short}()"), func: full });
+                out.push(Observation::Value(
+                    format!("{path}.{short}()"),
+                    ident_apply(&name, &vec![arg.clone()]),
+                ));
             }
         }
         _ => {}
@@ -3771,7 +3736,6 @@ fn int_range_bounds(ctx: &Ctx, r: IntRange) -> (Option<i128>, Option<i128>) {
     match r {
         IntRange::Int => (None, None),
         IntRange::Nat => (Some(0), None),
-        IntRange::Char => (Some(0), Some(0x10FFFF)),
         IntRange::U(b) if b < 127 => (Some(0), Some((1i128 << b) - 1)),
         IntRange::I(b) if b < 127 => (Some(-(1i128 << (b - 1))), Some((1i128 << (b - 1)) - 1)),
         IntRange::USize => (Some(0), Some((1i128 << w) - 1)),

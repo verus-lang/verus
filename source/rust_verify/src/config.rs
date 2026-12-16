@@ -393,7 +393,7 @@ pub struct VerusCli {
     #[arg(long)]
     pub no_cheating: bool,
 
-    /// On a failed function body check, print the values the solver's model gives the function's inputs (integer, bool and char parameters; length and first elements of slice and array parameters)
+    /// On a failed function body check, print the values the solver's model gives the function's inputs: scalar (integer, bool, char) and `&mut` scalar parameters, the length and first elements of slices, arrays, `Vec` and `String`, the fields of datatypes, and the values of the uninterpreted spec functions of opaque types (up to 6 per value, chosen by name). Also prints a `call:` line and a `json:` line, and checks in the solver whether the inputs fail the check (`unsat`: the model is spurious)
     #[arg(long)]
     pub counterexample: bool,
 
