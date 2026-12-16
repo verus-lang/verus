@@ -13,7 +13,7 @@ pub(crate) struct State {
     pub(crate) trait_impls: Vec<TraitImpl>,
     /// Traits the generated program declares. A bound on any other trait (one Verus has no
     /// declaration for, e.g. a supertrait from an unverified dependency) is dropped.
-    pub(crate) known_traits: Option<std::collections::HashSet<Path>>,
+    pub(crate) known_traits: std::collections::HashSet<Path>,
 }
 
 impl State {
@@ -27,7 +27,7 @@ impl State {
             trait_decls: Vec::new(),
             datatype_decls: Vec::new(),
             trait_impls: Vec::new(),
-            known_traits: None,
+            known_traits: std::collections::HashSet::new(),
         }
     }
 

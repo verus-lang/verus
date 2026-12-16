@@ -217,8 +217,7 @@ fn gen_generics(
         match &**b {
             GenericBoundX::Trait(TraitId::Path(path), _)
             | GenericBoundX::TypEquality(path, _, _, _)
-                if path != &tuple_trait_path
-                    && state.known_traits.as_ref().is_some_and(|k| !k.contains(path)) =>
+                if path != &tuple_trait_path && !state.known_traits.contains(path) =>
             {
                 // The checked program has no declaration for this trait. Dropping the bound
                 // lets impls apply to more types, so it can only expose more overlaps.
@@ -298,7 +297,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
     vir_crate: &vir::ast::Krate,
     state: &mut State,
 ) {
-    state.known_traits = Some(vir_crate.traits.iter().map(|t| t.x.name.clone()).collect());
+    state.known_traits = vir_crate.traits.iter().map(|t| t.x.name.clone()).collect();
     for d in &vir_crate.datatypes {
         let Dt::Path(path) = &d.x.name else {
             panic!("Verus internal error: gen_check_trait_impl_conflicts expects Dt::Path");

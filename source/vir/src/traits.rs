@@ -2297,7 +2297,7 @@ fn compute_dyn_compatibility(
         // matters if such a `dyn` type is used, and then it is an error.
         return Arc::new(DynCompatible::Reject {
             reason: format!(
-                "trait {} is not known to Verus",
+                "trait {} is not declared to Verus",
                 crate::ast_util::path_as_friendly_rust_name(tr_path)
             ),
         });

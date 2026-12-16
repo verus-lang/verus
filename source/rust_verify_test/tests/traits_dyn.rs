@@ -737,7 +737,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     // a trait whose supertrait Verus does not know (declared outside verus!, as for a
-    // dependency like serde) used to crash dyn-compatibility checking; it is the error of #3438
+    // dependency like serde) gives the #3438 bound error, not a crash
     #[test] test_unknown_supertrait_no_dyn code! {
         use vstd::prelude::*;
         pub trait Ser { fn ser(&self) -> u8; }
@@ -761,7 +761,23 @@ test_verify_one_file! {
             }
             fn g(r: &dyn Request) {}
         }
-    } => Err(err) => assert_vir_error_msg(err, "is not known to Verus")
+    } => Err(err) => assert_vir_error_msg(err, "is not declared to Verus")
+}
+
+test_verify_one_file! {
+    // a trait without methods passes the bound check, so the trait-conflict check sees the
+    // undeclared supertrait
+    #[test] test_unknown_supertrait_no_methods code! {
+        use vstd::prelude::*;
+        pub trait Ser { fn ser(&self) -> u8; }
+        verus! {
+            pub struct S;
+            pub trait Request: Ser {}
+            impl Request for S {}
+            fn f() {}
+        }
+        impl Ser for S { fn ser(&self) -> u8 { 0 } }
+    } => Ok(())
 }
 
 test_verify_one_file! {
