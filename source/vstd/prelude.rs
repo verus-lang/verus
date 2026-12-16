@@ -24,7 +24,9 @@ pub use verus_builtin_macros::verus_exec_expr_erase_ghost;
 pub use verus_builtin_macros::verus_exec_expr_keep_ghost;
 pub use verus_builtin_macros::verus_exec_inv_macro_exprs;
 pub use verus_builtin_macros::verus_exec_macro_exprs;
+pub use verus_builtin_macros::verus_exec_open_au_macro_exprs;
 pub use verus_builtin_macros::verus_ghost_inv_macro_exprs;
+pub use verus_builtin_macros::verus_ghost_open_au_macro_exprs;
 pub use verus_builtin_macros::verus_impl;
 pub use verus_builtin_macros::verus_keep_ghost;
 pub use verus_builtin_macros::verus_proof_expr;
@@ -42,7 +44,10 @@ pub use super::set::{Set, set};
 pub use super::view::*;
 
 #[cfg(verus_keep_ghost)]
-pub use super::pervasive::{affirm, arbitrary, cloned, proof_from_false, spec_affirm, unreached};
+pub use super::pervasive::{
+    affirm, arbitrary, cloned, cloned_from, proof_from_false, spec_affirm, strictly_cloned_from,
+    unreached,
+};
 
 pub use super::array::ArrayAdditionalExecFns;
 pub use super::array::ArrayAdditionalSpecFns;

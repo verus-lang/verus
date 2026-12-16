@@ -2473,7 +2473,7 @@ test_verify_one_file_with_options! {
         struct X { a: u64 }
 
         fn test() {
-            let x = Ghost(Opt::Some(X { a: 5 }));
+            let x: Ghost<Opt<X>> = Ghost(Opt::Some(X { a: 5 }));
             match x.borrow_mut() {
                 Opt::Some(X { a: a }) => {
                 }
@@ -2489,7 +2489,7 @@ test_verify_one_file_with_options! {
         struct X { a: u64 }
 
         fn test(Tracked(x): Tracked<X>) {
-            let x = Tracked(Opt::Some(x));
+            let x: Tracked<Opt<X>> = Tracked(Opt::Some(x));
             match x.borrow_mut() {
                 Opt::Some(X { a: a }) => {
                 }

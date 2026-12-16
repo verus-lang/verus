@@ -1,0 +1,20 @@
+[package]
+name = "rustc_hir_typeck"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+# tidy-alphabetical-start
+identify_ghost_code = { path = "../identify_ghost_code" } # verus
+itertools = "0.15"
+tracing = "0.1"
+# tidy-alphabetical-end
+
+# verus: the rustc_* dependencies are provided by `extern crate` lines in lib.rs
+
+[lints.clippy]
+# rustc_hir_typeck is forked from other code, we don't want lints here
+# we generally avoid to change this dir directly so as not to cause merge conflicts
+all = "allow"
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bootstrap)'] }

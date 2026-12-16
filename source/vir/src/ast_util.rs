@@ -360,6 +360,15 @@ pub fn undecorate_typ(typ: &Typ) -> Typ {
     if let TypX::Decorate(_, _, t) = &**typ { undecorate_typ(t) } else { typ.clone() }
 }
 
+/// A trait object's type without its auto-trait bounds (`dyn T + Send` to `dyn T`)
+pub fn undecorate_auto_traits(typ: &Typ) -> Typ {
+    if let TypX::Decorate(TypDecoration::AutoTrait(_), _, t) = &**typ {
+        undecorate_auto_traits(t)
+    } else {
+        typ.clone()
+    }
+}
+
 pub fn allowed_bitvector_type(typ: &Typ) -> Option<Typ> {
     let u = undecorate_typ(typ);
     match &*u {
@@ -522,6 +531,9 @@ pub fn path_as_friendly_rust_name(path: &Path) -> String {
 }
 
 pub fn path_as_vstd_name(path: &Path) -> Option<String> {
+    if !path.is_vstd_path() {
+        return None;
+    }
     crate::def::name_as_vstd_name(&path_as_friendly_rust_name(path))
 }
 
@@ -1105,6 +1117,9 @@ pub fn typ_to_diagnostic_str(typ: &Typ) -> String {
         ),
         TypX::Decorate(TypDecoration::Ref, _, typ) => {
             format!("&{}", typ_to_diagnostic_str(typ))
+        }
+        TypX::Decorate(TypDecoration::AutoTrait(a), _, typ) => {
+            format!("{} + {:?}", typ_to_diagnostic_str(typ), a)
         }
         TypX::Decorate(TypDecoration::ConstPtr, _, typ) => match &**typ {
             TypX::Primitive(crate::ast::Primitive::Ptr, typs) => {
@@ -1708,5 +1723,15 @@ impl fmt::Display for LoopSource {
             LoopSource::Loop => write!(f, "loop"),
             LoopSource::BreakableBlock => write!(f, "breakable block"),
         }
+    }
+}
+
+/// The user-facing name of the builtin function corresponding to a BuiltinSpecFun
+pub fn builtin_spec_fun_name(f: &BuiltinSpecFun) -> &'static str {
+    match f {
+        BuiltinSpecFun::ClosureReq => "call_requires",
+        BuiltinSpecFun::ClosureEns => "call_ensures",
+        BuiltinSpecFun::ClosureOpensInvariants => "call_opens_invariants",
+        BuiltinSpecFun::DefaultEns => "default_ensures",
     }
 }

@@ -17,7 +17,50 @@ test_verify_one_file! {
             let err_result = Result::<Vec<u8>, Vec<bool>>::Err(error);
             assert(err_result.deep_view() == Result::<Seq<u8>, Seq<bool>>::Err(error.deep_view()));
         }
+
+        fn clone_from_transitions() {
+            let mut dest: Result<u64, u8> = Ok(1);
+            dest.clone_from(&Ok(7));
+            assert(dest == Ok::<u64, u8>(7));
+            dest.clone_from(&Err(3));
+            assert(dest == Err::<u64, u8>(3));
+            dest.clone_from(&Err(4));
+            assert(dest == Err::<u64, u8>(4));
+            dest.clone_from(&Ok(9));
+            assert(dest == Ok::<u64, u8>(9));
+        }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_result_clone verus_code! {
+        use vstd::prelude::*;
+
+        fn clone_primitives() {
+            let ok: Result<u64, u8> = Ok(7);
+            let c = ok.clone();
+            assert(c == ok);
+            let err: Result<u64, u8> = Err(3);
+            let c = err.clone();
+            assert(c == err);
+        }
+
+        pub struct X { pub i: u64 }
+        impl Clone for X {
+            fn clone(&self) -> (res: Self)
+                ensures res.i == 0,
+            {
+                X { i: 0 }
+            }
+        }
+
+        fn clone_custom() {
+            let r: Result<X, u8> = Ok(X { i: 5 });
+            let c = r.clone();
+            assert(c->Ok_0.i == 0 || c->Ok_0.i == 5);
+            assert(c->Ok_0.i == 5); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file! {

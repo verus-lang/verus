@@ -41,6 +41,9 @@ use vir::context::{WarningConfig, WarningCtx};
 pub(crate) struct State {
     pub(crate) external_info: ExternalInfo,
     pub(crate) fun_warn_configs: HashMap<Fun, WarningConfig>,
+    /// For each `TrivialClone` impl: (span of the `TrivialClone` impl, DefId of the
+    /// corresponding `Clone` impl)
+    pub(crate) trivial_clone_impls: Vec<(rustc_span::Span, DefId)>,
 }
 
 impl State {
@@ -186,7 +189,17 @@ fn check_item<'tcx>(
             no_erasure_needed.push(def_id);
             return Ok(());
         }
-        if vattrs.structural_const_wrapper {
+        // An anonymous `const _: T = { ... };` cannot be referred to, so only the items declared in its
+        // block matter. verus! marks a hand-written one `structural_const_wrapper`; one that another
+        // macro produces (serde's derives, a `macro_rules!`) carries no Verus attribute, and its block
+        // of item statements is not a pure expression ("expected pure mathematical expression"). Both
+        // are ignored the same way: the items inside are visited, and verified, rejected or external,
+        // as at module level.
+        let anonymous_const = matches!(
+            item.kind,
+            ItemKind::Const(ident, ..) if ident.name == rustc_span::symbol::kw::Underscore
+        );
+        if vattrs.structural_const_wrapper || anonymous_const {
             no_erasure_needed.push(def_id);
             return Ok(());
         }
@@ -506,13 +519,25 @@ pub(crate) fn get_root_module_path<'tcx>(ctxt: &ContextX<'tcx>) -> Path {
 /// The code emitted by the Verus macros refers to these crates by absolute paths
 /// (e.g., `::core::cfg!`, `::vstd::prelude`), so an `extern crate` item must not
 /// make these names refer to a different crate.
+/// The exception is `extern crate self as core;` in the actual core crate
+/// (identified by its lang items, see `mk_crate_id`),
+/// where `core` still refers to core.
 const RESERVED_EXTERN_CRATE_NAMES: &[&str] =
     &["core", "vstd", "verus_builtin", "verus_builtin_macros"];
 
-fn check_extern_crate_alias<'tcx>(item: &'tcx Item<'tcx>) -> Result<(), VirErr> {
+fn check_extern_crate_alias<'tcx>(
+    ctxt: &ContextX<'tcx>,
+    item: &'tcx Item<'tcx>,
+) -> Result<(), VirErr> {
     if let ItemKind::ExternCrate(Some(orig_name), ident) = &item.kind {
         let alias = ident.name.as_str();
-        if RESERVED_EXTERN_CRATE_NAMES.contains(&alias) && orig_name.as_str() != alias {
+        let is_core_self = ctxt.crate_name == vir::ast::CrateId::Core
+            && alias == "core"
+            && orig_name.as_str() == "self";
+        if RESERVED_EXTERN_CRATE_NAMES.contains(&alias)
+            && orig_name.as_str() != alias
+            && !is_core_self
+        {
             return err_span(
                 item.span,
                 format!(
@@ -558,13 +583,13 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
         .insert(tcx.get_diagnostic_item(rustc_span::sym::Send).expect("send"));
 
     let fun_warn_configs = HashMap::new();
-    let mut state = State { external_info, fun_warn_configs };
+    let mut state = State { external_info, fun_warn_configs, trivial_clone_impls: Vec::new() };
 
     let mut errors = vec![];
 
     let mut typs_sizes_set: HashMap<TypIgnoreImplPaths, u128> = HashMap::new();
     for item in crate::util::iter_crate_free_items(tcx) {
-        if let Err(err) = check_extern_crate_alias(item) {
+        if let Err(err) = check_extern_crate_alias(&ctxtx, item) {
             errors.push(err);
         }
         if let Err(err) =
@@ -582,6 +607,10 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     ctxtx.arch_word_bits = Some(arch_word_bits);
     vir.arch.word_bits = arch_word_bits;
     let ctxt = Rc::new(ctxtx);
+
+    if ctxt.cmd_line_args.no_cheating {
+        errors.extend(crate::no_cheating::check_trust(&ctxt));
+    }
 
     // Find all modules that contain at least 1 item of interest
     let mut used_modules = HashSet::<Path>::new();
@@ -738,6 +767,14 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
 
     vir.path_as_rust_names = vir::ast_util::get_path_as_rust_names_for_krate(&CrateId::Vstd);
 
+    crate::rust_to_vir_impl::set_trivial_clone_attrs(
+        &ctxt,
+        &vir,
+        &mut infos,
+        &state.trivial_clone_impls,
+    )
+    .map_err(|e| (vec![e], None))?;
+
     let anon_consts = collect_anon_consts(&ctxt, &mut state, crate_items);
 
     let function_stubs = infos.iter().flat_map(|info| info.iter_stubs()).cloned().collect();
@@ -777,8 +814,10 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     for info in infos.iter() {
         match &**info {
             FunctionOrConstInfo::Function(info) => {
+                // For a trait method declaration, the body is the VERUS_SPEC__ method's
+                let body_def_id = info.spec_def_id.unwrap_or(info.def_id);
                 let f = def_id_to_fun_name_for_erasure
-                    .insert(info.def_id, Some(info.function.x.name.clone()));
+                    .insert(body_def_id, Some(info.function.x.name.clone()));
                 assert!(f.is_none());
             }
             FunctionOrConstInfo::Const(info) => {

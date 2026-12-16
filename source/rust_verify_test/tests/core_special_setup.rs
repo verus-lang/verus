@@ -14,7 +14,7 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(atomic_internals))]
         #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
         #![cfg_attr(verus_keep_ghost, feature(core_intrinsics))]
-        #![cfg_attr(verus_keep_ghost, feature(allocator_api))]
+        #![cfg_attr(verus_keep_ghost, feature(allocator_ext))]
         #![cfg_attr(verus_keep_ghost, feature(step_trait))]
         #![cfg_attr(verus_keep_ghost, feature(ptr_metadata))]
 
@@ -29,8 +29,10 @@ test_verify_one_file_with_options! {
         #![feature(hint_must_use)]
         #![cfg_attr(verus_keep_ghost, feature(fmt_internals))]
         #![cfg_attr(verus_keep_ghost, feature(fmt_arguments_from_str))]
+        #![cfg_attr(verus_keep_ghost, feature(fmt_helpers_for_derive))]
         #![cfg_attr(verus_keep_ghost, feature(panic_internals))]
         #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
+        #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
         #![cfg_attr(
             verus_keep_ghost,
             feature(fn_traits),
@@ -43,6 +45,20 @@ test_verify_one_file_with_options! {
 
         #[path="../../../../vstd/vstd.rs"]
         mod vstd;
+
+        // In --is-core mode, verus_builtin leaves Tracked's Deref impls to core.
+        impl<A: ?Sized> core::ops::Deref for verus_builtin::Tracked<A> {
+            type Target = A;
+            fn deref(&self) -> &A {
+                unimplemented!();
+            }
+        }
+
+        impl<A: ?Sized> core::ops::DerefMut for verus_builtin::Tracked<A> {
+            fn deref_mut(&mut self) -> &mut A {
+                unimplemented!();
+            }
+        }
 
         mod test {
             use crate::vstd::set::*;

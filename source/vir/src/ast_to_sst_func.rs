@@ -9,7 +9,7 @@ use crate::ast_to_sst::{
     expr_to_pure_exp_check_with_typ_substs, expr_to_pure_exp_skip_checks, expr_to_stm_opt,
     expr_to_stm_or_error, stms_to_one_stm,
 };
-use crate::ast_util::{is_body_visible_to, unit_typ};
+use crate::ast_util::{conjoin, is_body_visible_to, mk_implies, unit_typ};
 use crate::context::{Ctx, FunctionCtx};
 use crate::def::{Spanned, unique_local};
 use crate::inv_masks::MaskSet;
@@ -214,7 +214,7 @@ fn func_body_to_sst(
         let termination_check = FuncCheckSst {
             return_opaque_type_eqs: Arc::new(vec![]),
             post_condition: Arc::new(crate::sst::PostConditionSst {
-                dest: None,
+                dest: vec![],
                 kind: if function.x.decrease_by.is_some() {
                     PostConditionKind::DecreasesBy
                 } else {
@@ -428,9 +428,18 @@ pub fn func_decl_to_sst(
             .fndef_axioms
             .as_ref()
             .expect("expected FnDef axioms to have been generated in ast_simplify");
+        let bounds =
+            crate::traits::trait_bounds_to_ast(ctx, &function.span, &function.x.typ_bounds);
         for fndef_axiom in fndef_axioms.iter() {
+            let fndef_axiom = match &fndef_axiom.x {
+                ExprX::Quant(q, bs, body) if bounds.len() > 0 => {
+                    let body = mk_implies(&body.span, &conjoin(&body.span, &bounds), body);
+                    fndef_axiom.new_x(ExprX::Quant(*q, bs.clone(), body))
+                }
+                _ => fndef_axiom.clone(),
+            };
             let mut state = State::new(diagnostics);
-            let exp = expr_to_pure_exp_skip_checks(ctx, &mut state, fndef_axiom)?;
+            let exp = expr_to_pure_exp_skip_checks(ctx, &mut state, &fndef_axiom)?;
             let exp = state.finalize_exp(ctx, &exp)?;
             state.finalize()?;
 
@@ -777,9 +786,9 @@ pub fn func_def_to_sst(
         let ParamX { name, typ, .. } = &function.x.inner_ret.x;
         ens_params.push(function.x.inner_ret.clone());
         state.declare_imm_var_stm(name, typ, LocalDeclKind::Return, false);
-        Some(unique_local(name))
+        vec![unique_local(name)]
     } else {
-        None
+        vec![]
     };
     let ens_params = Arc::new(ens_params);
     let ens_pars = params_to_pars(&ens_params);
@@ -1025,7 +1034,14 @@ pub fn func_def_to_sst(
         return_opaque_type_eqs: if check_api_safety {
             Arc::new(vec![])
         } else {
-            function.x.return_opaque_type_eqs.clone()
+            Arc::new(
+                function
+                    .x
+                    .return_opaque_type_eqs
+                    .iter()
+                    .map(|eq| (eq.opaque.clone(), eq.hidden.clone()))
+                    .collect(),
+            )
         },
         post_condition: Arc::new(PostConditionSst {
             dest,
@@ -1124,9 +1140,10 @@ pub fn function_to_sst(
         opaqueness: function.x.opaqueness.clone(),
         typ_params: function.x.typ_params.clone(),
         typ_bounds: function.x.typ_bounds.clone(),
+        n_orig_params: function.x.params.len(),
         pars: params_to_pars(&function.x.params),
-        outer_ret: param_to_par(&function.x.outer_ret),
-        inner_ret: param_to_par(&function.x.inner_ret),
+        outer_ret: Arc::new(vec![param_to_par(&function.x.outer_ret)]),
+        inner_ret: Arc::new(vec![param_to_par(&function.x.inner_ret)]),
         ens_has_return: ens_has_return,
         item_kind: function.x.item_kind,
         attrs: function.x.attrs.clone(),

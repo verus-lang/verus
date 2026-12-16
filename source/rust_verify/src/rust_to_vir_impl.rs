@@ -10,7 +10,7 @@ use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hir::{ConstItemRhs, ImplItemKind, Item, QPath, Safety, TraitImplHeader, TraitRef};
-use rustc_middle::ty::{AssocKind, GenericArgKind, PseudoCanonicalInput, RegionExt, TypingEnv};
+use rustc_middle::ty::{AssocKind, GenericArgKind, PseudoCanonicalInput, TypingEnv};
 use rustc_span::def_id::DefId;
 use rustc_span::hygiene::MacroKind;
 use rustc_span::{ExpnKind, Span, sym};
@@ -75,6 +75,50 @@ impl ExternalInfo {
     }
 }
 
+const ASSUME_EXTERNAL_IMPL_NOT_EXTENSION: &str = "`#[verifier::assume_external_impl]` is only allowed on impls of external trait extensions (e.g. `PartialEqSpecImpl`)";
+
+/// Returns VIR function identifiers for trait defaults this impl inherits.
+/// Includes an item only when rustc selects the trait's own default definition
+/// and marks the selection final (specialization cannot replace it).
+/// Definitions supplied by an impl, including `default fn` methods, are excluded.
+fn find_inherited_default_methods<'tcx>(
+    ctxt: &Context<'tcx>,
+    impl_def_id: DefId,
+    trait_def_id: DefId,
+    trait_path: &Path,
+) -> Arc<Vec<Fun>> {
+    let tcx = ctxt.tcx;
+    let mut default_item_ids: Vec<DefId> = Vec::new();
+    for assoc_item in tcx.associated_items(trait_def_id).in_definition_order() {
+        // VIR also represents associated constants as functions.
+        if matches!(assoc_item.kind, AssocKind::Fn { .. } | AssocKind::Const { .. })
+            && assoc_item.defaultness(tcx).has_value()
+        {
+            default_item_ids.push(assoc_item.def_id);
+        }
+    }
+    if default_item_ids.is_empty() {
+        return Arc::new(vec![]);
+    }
+    let trait_def = tcx.trait_def(trait_def_id);
+    let Ok(ancestors) = trait_def.ancestors(tcx, impl_def_id) else {
+        return Arc::new(vec![]);
+    };
+    let mut inherited_methods = Vec::new();
+    for trait_item_id in default_item_ids {
+        let Some(leaf_def) = ancestors.leaf_def(tcx, trait_item_id) else {
+            continue;
+        };
+        // Use the same specialization graph as direct trait calls.
+        if leaf_def.item.def_id == trait_item_id && leaf_def.is_final() {
+            // An explicit TSpecImpl impl is represented in VIR as an impl of TSpec.
+            let name = ctxt.def_id_to_vir_path(trait_item_id).last_segment();
+            inherited_methods.push(Arc::new(FunX { path: trait_path.push_segment(name) }));
+        }
+    }
+    Arc::new(inherited_methods)
+}
+
 fn trait_impl_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
     span: rustc_span::Span,
@@ -85,6 +129,10 @@ fn trait_impl_to_vir<'tcx>(
     module_path: Path,
     auto_imported: bool,
     external_trait_blanket: bool,
+    is_external: bool,
+    assume_external_impl: bool,
+    is_unsafe: bool,
+    auto_derived: bool,
 ) -> Result<Option<(Path, Typs, TraitImpl)>, VirErr> {
     let trait_polarity = ctxt.tcx.impl_polarity(impl_def_id);
     if trait_polarity == rustc_middle::ty::ImplPolarity::Negative {
@@ -97,6 +145,12 @@ fn trait_impl_to_vir<'tcx>(
         // Currently, we ignore negative impls;
         // trait_conflicts.rs should protect us from any overlap caused by ignoring negative impls
         // TODO: better handling of negative impls
+        return Ok(None);
+    }
+    if ctxt.tcx.defaultness(impl_def_id).is_default() {
+        if hir_generics.is_some() {
+            return err_span(span, "Verus does not support `default impl` (specialization)");
+        }
         return Ok(None);
     }
 
@@ -132,6 +186,18 @@ fn trait_impl_to_vir<'tcx>(
     let mut trait_path = ctxt.def_id_to_vir_path(trait_did);
     if let Some(spec) = external_info.external_trait_extension_impl_map.get(&trait_path) {
         trait_path = spec.clone();
+    } else if assume_external_impl {
+        return err_span(span, ASSUME_EXTERNAL_IMPL_NOT_EXTENSION);
+    }
+    if assume_external_impl {
+        let assumptions_allowed = !ctxt.cmd_line_args.no_cheating
+            || crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions();
+        if !assumptions_allowed {
+            return err_span(
+                span,
+                "`#[verifier::assume_external_impl]` not allowed with `--no-cheating`",
+            );
+        }
     }
     let (typ_params, typ_bounds) = crate::rust_to_vir_base::check_generics_bounds_no_polarity(
         ctxt.tcx,
@@ -142,6 +208,8 @@ fn trait_impl_to_vir<'tcx>(
         Some(&mut *ctxt.diagnostics.borrow_mut()),
     )?;
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
+    let inherited_default_methods =
+        find_inherited_default_methods(ctxt, impl_def_id, trait_did, &trait_path);
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,
@@ -151,7 +219,12 @@ fn trait_impl_to_vir<'tcx>(
         trait_typ_arg_impls: ctxt.spanned_new(path_span, impl_paths),
         owning_module: Some(module_path),
         auto_imported,
+        inherited_default_methods,
         external_trait_blanket,
+        is_external,
+        assume_external_impl,
+        is_unsafe: is_unsafe,
+        auto_derived,
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))
@@ -280,6 +353,92 @@ fn check_verus_spec_with_overrides<'tcx>(
     Ok(())
 }
 
+/// Given an impl `impl TrivialClone for T`, use Rust's trait selection to find
+/// the (unique) impl of `Clone for T`.
+fn get_clone_impl_for_trivial_clone<'tcx>(
+    ctxt: &Context<'tcx>,
+    trivial_clone_impl_id: DefId,
+    span: Span,
+) -> Result<DefId, VirErr> {
+    let tcx = ctxt.tcx;
+    let Some(clone_trait_id) = tcx.lang_items().clone_trait() else {
+        crate::internal_err!(span, "could not find `Clone` trait");
+    };
+    let trivial_clone_ref = tcx.impl_trait_ref(trivial_clone_impl_id).instantiate_identity();
+    let typing_env = TypingEnv::non_body_analysis(tcx, trivial_clone_impl_id);
+    let trivial_clone_ref = tcx.normalize_erasing_regions(typing_env, trivial_clone_ref);
+    if !tcx.type_is_copy_modulo_regions(typing_env, trivial_clone_ref.self_ty()) {
+        return err_span(
+            span,
+            "Verus does not currently support implementing TrivialClone on non-Copy types",
+        );
+    }
+    let clone_ref = rustc_middle::ty::TraitRef::new(tcx, clone_trait_id, trivial_clone_ref.args);
+    match tcx.codegen_select_candidate(typing_env.as_query_input(clone_ref)) {
+        Ok(rustc_middle::traits::ImplSource::UserDefined(u)) => Ok(u.impl_def_id),
+        _ => err_span(
+            span,
+            "Verus could not find a unique `Clone` impl corresponding to this `TrivialClone` impl",
+        ),
+    }
+}
+
+/// For each `TrivialClone` impl, find the corresponding `Clone::clone` function
+/// and mark it `has_trivial_clone`.
+/// This must happen before the FunctionStubs are finalized.
+pub(crate) fn set_trivial_clone_attrs<'tcx>(
+    ctxt: &Context<'tcx>,
+    vir: &KrateX,
+    infos: &mut Vec<FunctionOrConstInfo<'tcx>>,
+    trivial_clone_impls: &[(Span, DefId)],
+) -> Result<(), VirErr> {
+    let tcx = ctxt.tcx;
+    for (span, clone_impl_id) in trivial_clone_impls.iter() {
+        let clone_impl_path = ctxt.def_id_to_vir_path(*clone_impl_id);
+        let not_known = || {
+            err_span(
+                *span,
+                format!(
+                    "the `Clone` impl corresponding to this `TrivialClone` impl is not known to Verus (`{}`)",
+                    vir::ast_util::path_as_friendly_rust_name(&clone_impl_path)
+                ),
+            )
+        };
+        if !clone_impl_id.is_local()
+            || !vir.trait_impls.iter().any(|ti| ti.x.impl_path == clone_impl_path)
+        {
+            return not_known();
+        }
+
+        let clone_fn_id = tcx.associated_items(*clone_impl_id).in_definition_order().find(|ai| {
+            ai.trait_item_def_id().is_some_and(|t| {
+                matches!(verus_items::get_rust_item(tcx, t), Some(RustItem::CloneClone))
+            })
+        });
+        let Some(clone_fn_id) = clone_fn_id.map(|ai| ai.def_id) else {
+            return not_known();
+        };
+
+        let mut found = false;
+        for info in infos.iter_mut() {
+            if let FunctionOrConstInfo::Function(f) = info
+                && f.def_id == clone_fn_id
+            {
+                let mut attrs = (*f.function.x.attrs).clone();
+                attrs.has_trivial_clone = true;
+                let mut functionx = f.function.x.clone();
+                functionx.attrs = Arc::new(attrs);
+                f.function = f.function.new_x(functionx);
+                found = true;
+            }
+        }
+        if !found {
+            return not_known();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn translate_impl<'tcx>(
     ctxt: &Context<'tcx>,
     state: &mut State,
@@ -314,11 +473,29 @@ pub(crate) fn translate_impl<'tcx>(
 
         if *safety != Safety::Safe {
             if matches!(rust_item, Some(RustItem::Send)) {
-                return err_span_vec(item.span, "unsafe impl for `Send` is not allowed");
+                return err_span_vec(
+                    item.span,
+                    "Verus does not currently support `unsafe impl` for `Send`",
+                );
             }
             if matches!(rust_item, Some(RustItem::Sync)) {
-                return err_span_vec(item.span, "unsafe impl for `Sync` is not allowed");
+                return err_span_vec(
+                    item.span,
+                    "Verus does not currently support `unsafe impl` for `Sync`",
+                );
             }
+            if matches!(rust_item, Some(RustItem::Drop)) {
+                return err_span_vec(
+                    item.span,
+                    "Verus does not currently support `unsafe impl` for `Drop`",
+                );
+            }
+        }
+
+        if matches!(rust_item, Some(RustItem::TrivialClone)) {
+            let clone_impl_id = get_clone_impl_for_trivial_clone(ctxt, impl_def_id, item.span)
+                .map_err(|e| vec![e])?;
+            state.trivial_clone_impls.push((item.span, clone_impl_id));
         }
 
         let ignore = if let Some(VerusItem::Marker(MarkerItem::Structural)) = verus_item {
@@ -434,7 +611,7 @@ pub(crate) fn translate_impl<'tcx>(
             }
             return Ok(());
         } else {
-            /* sealed, `unsafe` */
+            /* sealed */
             // Verus attributes are `Unparsed` where get_all_attrs is acceptable per its
             // deprecation message.
             #[allow(deprecated)]
@@ -453,7 +630,9 @@ pub(crate) fn translate_impl<'tcx>(
 
     let vattrs = ctxt.get_verifier_attrs(attrs).map_err(|e| vec![e])?;
     let trait_path_typ_args =
-        if let Some(TraitImplHeader { trait_ref: TraitRef { path, .. }, .. }) = &impll.of_trait {
+        if let Some(TraitImplHeader { trait_ref: TraitRef { path, .. }, safety, .. }) =
+            &impll.of_trait
+        {
             let impl_def_id = item.owner_id.to_def_id();
             state.external_info.internal_trait_impls.insert(impl_def_id);
             let path_span = path.span.to(impll.self_ty.span);
@@ -467,6 +646,10 @@ pub(crate) fn translate_impl<'tcx>(
                 module_path.clone(),
                 false,
                 vattrs.external_trait_blanket,
+                false,
+                vattrs.assume_external_impl,
+                *safety != Safety::Safe,
+                is_automatically_derived(attrs),
             )
             .map_err(|e| vec![e])?
             {
@@ -477,6 +660,9 @@ pub(crate) fn translate_impl<'tcx>(
                 _ => None,
             }
         } else {
+            if vattrs.assume_external_impl {
+                return err_span_vec(item.span, ASSUME_EXTERNAL_IMPL_NOT_EXTENSION);
+            }
             None
         };
 
@@ -555,6 +741,10 @@ pub(crate) fn translate_impl_item<'tcx>(
         return Ok(());
     }
     let assoc_item = ctxt.tcx.associated_item(impl_item_id.hir_id().owner.to_def_id());
+    if assoc_item.defaultness(ctxt.tcx).is_default() {
+        // Specialization can replace this item with a definition Verus has not checked.
+        return err_span(impl_item.span, "Verus does not support `default` items (specialization)");
+    }
     let mk_trait_function_kind = || -> FunctionKind {
         if let Some((trait_path, trait_typ_args)) = trait_path_typ_args.clone() {
             let ident = impl_item.ident.to_string();
@@ -632,7 +822,7 @@ pub(crate) fn translate_impl_item<'tcx>(
                 unsupported_err!(item.span, "this kind of item in an impl", impl_item_id);
             }
         }
-        AssocKind::Const { name: _name, is_type_const: _ } => {
+        AssocKind::Const { name: _name } => {
             if let ImplItemKind::Const(_ty, ConstItemRhs::Body(body_id)) = &impl_item.kind {
                 let def_id = body_id.hir_id.owner.to_def_id();
                 let mid_ty = ctxt.tcx.type_of(def_id).skip_binder();
@@ -813,6 +1003,10 @@ pub(crate) fn collect_external_trait_impls<'tcx>(
             module_path,
             true,
             false,
+            true,
+            false,
+            tcx.trait_def(trait_ref.def_id()).safety != Safety::Safe,
+            false,
         );
         if let Ok(Some((trait_path, trait_typ_args, trait_impl))) = t_impl_opt {
             let mut assoc_type_impls: Vec<AssocTypeImpl> = Vec::new();
@@ -955,6 +1149,10 @@ pub(crate) fn collect_external_trait_impls<'tcx>(
             external_info,
             module_path,
             false,
+            false,
+            true,
+            false,
+            tcx.trait_def(trait_did).safety != Safety::Safe,
             false,
         )? {
             krate.trait_impls.push(trait_impl);

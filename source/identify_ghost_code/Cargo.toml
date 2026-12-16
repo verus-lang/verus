@@ -1,0 +1,15 @@
+[package]
+name = "identify_ghost_code"
+version = "0.1.0"
+edition = "2024"
+
+# Syntactic identification of ghost code in the HIR, shared by the
+# rustc_hir_typeck and rustc_mir_build forks.
+# The rustc dependencies are provided by `extern crate` lines in lib.rs.
+[dependencies]
+
+[package.metadata.rust-analyzer]
+rustc_private = true
+
+[lints]
+workspace = true

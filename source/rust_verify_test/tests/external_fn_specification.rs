@@ -1496,8 +1496,8 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "`assume_specification` for a provided method")
 }
 
-test_verify_one_file! {
-    #[test] module_external code! {
+test_verify_one_file_with_options! {
+    #[test] module_external ["--allow-hand-written-internal-attrs"] => code! {
         #[verifier::external]
         mod moo {
             #[verus::internal(verify)]
@@ -1712,9 +1712,37 @@ test_verify_one_file! {
             let y: u8 = if C { 1 } else { 2 };
             g(y)
         }
-    } => Ok(err) => {
-        assert_eq!(err.errors.len(), 0);
-        assert_eq!(err.warnings.len(), 2);
-        assert!(err.warnings[0].message.contains("`#[verifier(verifier::verify)]` is deprecated"));
-    }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
+}
+
+test_verify_one_file! {
+    // The proxy that `assume_specification` makes is an `unsafe fn` with an `unsafe` block; they
+    // have the macro's syntax context, so `forbid(unsafe_code)` does not report them (before:
+    // "declaration of an `unsafe` function"; `#[allow(unsafe_code)]` cannot lower a `forbid`)
+    #[test] assume_specification_under_forbid_unsafe_code code! {
+        use vstd::prelude::*;
+
+        #[verifier::external]
+        pub unsafe fn ext_unsafe(x: u8) -> u8 { x }
+
+        #[forbid(unsafe_code)]
+        pub mod m {
+            use vstd::prelude::*;
+
+            #[verifier::external]
+            pub fn ext(x: u8) -> u8 { x }
+
+            verus! {
+                pub assume_specification[ ext ](x: u8) -> (r: u8)
+                    ensures r == x;
+
+                pub assume_specification[ super::ext_unsafe ](x: u8) -> u8;
+
+                fn test() {
+                    let y = ext(3);
+                    assert(y == 3);
+                }
+            }
+        }
+    } => Ok(())
 }

@@ -230,6 +230,25 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_proof_note_on_ensures_usable_by_caller verus_code! {
+        fn example(x: u64) -> (z: u64)
+            requires
+                x < 100,
+            ensures
+                #![verifier::proof_note("Property 732")]
+                z == x + 1,
+        {
+            x + 1
+        }
+
+        fn caller() {
+            let z = example(1);
+            assert(z == 2); // the noted postcondition is available to the caller
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_proof_note_on_assert verus_code! {
         fn caller() {
             #[verifier::proof_note("Statement known to be false")]
@@ -825,13 +844,14 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] destructuring_assignment_unsupported verus_code! {
+    #[test] destructuring_assignment_basic verus_code! {
         fn test() {
             let mut a = 0;
             let mut b = 0;
             (a, b) = (1, 2);
+            assert(a == 1 && b == 2);
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support destructuring assignment")
+    } => Ok(())
 }
 
 test_verify_one_file! {

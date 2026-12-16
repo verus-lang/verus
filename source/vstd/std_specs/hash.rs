@@ -37,6 +37,7 @@
 //! `vstd::std_specs::hash::group_hash_axioms`.
 use super::super::laws_eq::{obeys_concrete_eq, obeys_deep_eq};
 use super::super::map::{assert_maps_equal, assert_maps_equal_internal};
+use super::super::pervasive::obeys_clone_eq;
 use super::super::prelude::*;
 use super::borrow::BorrowSpec;
 use super::cmp::PartialEqSpec;
@@ -110,14 +111,19 @@ pub assume_specification[ DefaultHasher::finish ](state: &DefaultHasher) -> (res
 /// `<Key as PartialEqSpec>::obeys_eq_spec()` is true and executable
 /// equality is reflexive, symmetric, and transitive; (2) the hash
 /// function is deterministic; (3) executable-equal keys have equal
-/// hashes; and (4) if `Key` implements `Clone`, cloning produces a
-/// result structurally identical and executable-equal to its input.
-/// `Key` need not implement `Clone`. Requirement (2) isn't satisfied
-/// by having `Key` implement `Hash`, since this trait doesn't mandate
-/// determinism.
+/// hashes; (4) if `Key` implements `Clone`, cloning produces a
+/// result structurally identical and executable-equal to its input;
+/// and (5) if `Key` is `Sized`, `Hash::hash_slice` is deterministic and
+/// executable-equal slices (same length, elementwise executable-equal)
+/// have equal hashes. `Key` need not implement `Clone`. Requirement (2)
+/// isn't satisfied by having `Key` implement `Hash`, since this trait
+/// doesn't mandate determinism. Requirement (5) holds if `Key` doesn't
+/// override `hash_slice`, whose default hashes each element in order; it
+/// matters because the `Hash` impls of slices and `Vec`s call `hash_slice`.
 ///
 /// The standard library has axioms that all primitive types, `String`, `str`,
-/// and `Box`es of primitive types obey this model. If you want to use some other key
+/// and `Box`es of primitive types obey this model, as do `Vec`s, `Option`s and
+/// tuples (of arity 1-4) of types that obey it. If you want to use some other key
 /// type `MyKey`, you need to explicitly state your assumption that it
 /// does so with
 /// `assume(vstd::std_specs::hash::obeys_key_model::<MyKey>())`.
@@ -300,6 +306,79 @@ pub broadcast proof fn axiom_box_integer_type_obeys_hash_table_key_model<Key: In
     admit();
 }
 
+pub broadcast axiom fn axiom_char_obeys_hash_table_key_model()
+    ensures
+        #[trigger] obeys_key_model::<char>(),
+;
+
+// `Vec`'s `Hash` writes the length and then calls `T::hash_slice` on the elements, and
+// its `==` compares lengths and then elements in order. So equal vectors of a key-model
+// element type hash identically, by requirement (5) of `obeys_key_model::<T>`.
+// Restricted to the `Global` allocator: requirement (4) asks a clone to be structurally
+// identical to the original, and a custom allocator's `Clone` need not preserve that.
+pub broadcast axiom fn axiom_vec_obeys_hash_table_key_model<T: Hash + Eq>()
+    requires
+        obeys_key_model::<T>(),
+    ensures
+        #[trigger] obeys_key_model::<Vec<T>>(),
+;
+
+// `Option`'s derived `Hash` hashes the discriminant and then the payload,
+// and its derived `==` compares discriminants and then payloads.
+pub broadcast axiom fn axiom_option_obeys_hash_table_key_model<T: Hash + Eq>()
+    requires
+        obeys_key_model::<T>(),
+    ensures
+        #[trigger] obeys_key_model::<Option<T>>(),
+;
+
+// A tuple's `Hash` hashes each element in order, and its `==` compares elements in order.
+// (Arities 1-4, matching the tuple impls in `contrib::exec_spec`.)
+// Skipped by verusfmt, which rewrites the 1-tuple type `(T0,)` to `(T0)`.
+#[verusfmt::skip]
+pub broadcast axiom fn axiom_tuple1_obeys_hash_table_key_model<T0: Hash + Eq>()
+    requires
+        obeys_key_model::<T0>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0,)>(),
+;
+
+pub broadcast axiom fn axiom_tuple2_obeys_hash_table_key_model<T0: Hash + Eq, T1: Hash + Eq>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1)>(),
+;
+
+pub broadcast axiom fn axiom_tuple3_obeys_hash_table_key_model<
+    T0: Hash + Eq,
+    T1: Hash + Eq,
+    T2: Hash + Eq,
+>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+        obeys_key_model::<T2>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1, T2)>(),
+;
+
+pub broadcast axiom fn axiom_tuple4_obeys_hash_table_key_model<
+    T0: Hash + Eq,
+    T1: Hash + Eq,
+    T2: Hash + Eq,
+    T3: Hash + Eq,
+>()
+    requires
+        obeys_key_model::<T0>(),
+        obeys_key_model::<T1>(),
+        obeys_key_model::<T2>(),
+        obeys_key_model::<T3>(),
+    ensures
+        #[trigger] obeys_key_model::<(T0, T1, T2, T3)>(),
+;
+
 // Our model for the external trait `BuildHasher` is that for any two
 // `Hasher`s it builds, if they're both given the same write sequence
 // then their states will match and they'll produce the same digest
@@ -460,7 +539,7 @@ pub assume_specification<'a, Key, Value, S, A: Allocator>[ HashMap::<Key, Value,
     m: &'a HashMap<Key, Value, S, A>,
 ) -> (iter: hash_map::Iter<'a, Key, Value>)
     ensures
-        obeys_key_model::<Key>() && builds_valid_hashers::<S>() ==> {
+        obeys_key_model::<Key>() && builds_valid_hashers::<S>() && hash_map_wf(m) ==> {
             // `m.len()` is mentioned so callers learn that the length fits in a `usize`
             // (needed, e.g., by `enumerate` and `position`)
             &&& IteratorSpec::remaining(&iter).len() == m@.dom().len()
@@ -520,10 +599,10 @@ pub assume_specification<Key, Value, S, A: Allocator>[ HashMap::<Key, Value, S, 
     m: HashMap<Key, Value, S, A>,
 ) -> (iter: hash_map::IntoIter<Key, Value, A>)
     ensures
-        obeys_key_model::<Key>() && builds_valid_hashers::<S>() ==> IteratorSpec::remaining(
-            &iter,
-        ).to_set() == m@.kv_pairs(),
-        iter.remaining().no_duplicates(),
+        obeys_key_model::<Key>() && builds_valid_hashers::<S>() && hash_map_wf(&m) ==> {
+            &&& IteratorSpec::remaining(&iter).to_set() == m@.kv_pairs()
+            &&& iter.remaining().no_duplicates()
+        },
         into_iter_entries(iter) == IteratorSpec::remaining(&iter),
         IteratorSpec::decrease(&iter) is Some,
 ;
@@ -709,10 +788,16 @@ pub assume_specification<K: Clone, V: Clone, S: Clone, A: Allocator + Clone>[ <H
     A,
 > as Clone>::clone ](this: &HashMap<K, V, S, A>) -> (other: HashMap<K, V, S, A>)
     ensures
-        other@.dom() == this@.dom(),
-        forall|key|
-            #![trigger other@.dom().contains(key)]
-            other@.dom().contains(key) ==> cloned(this@[key], #[trigger] other@[key]),
+// The keys are cloned too, and stay in the buckets of the originals; only keys that
+// clone to equal values leave them unchanged (and the copy well formed).
+
+        obeys_clone_eq::<K>() ==> {
+            &&& other@.dom() == this@.dom()
+            &&& forall|key|
+                #![trigger other@.dom().contains(key)]
+                other@.dom().contains(key) ==> cloned(this@[key], #[trigger] other@[key])
+        },
+        obeys_clone_eq::<K>() && hash_map_wf(this) ==> hash_map_wf(&other),
 ;
 
 pub assume_specification<Key, Value>[ HashMap::<Key, Value>::new ]() -> (m: HashMap<
@@ -722,6 +807,7 @@ pub assume_specification<Key, Value>[ HashMap::<Key, Value>::new ]() -> (m: Hash
 >)
     ensures
         m@ == Map::<Key, Value>::empty(),
+        hash_map_wf(&m),
 ;
 
 pub assume_specification<K, V, S: core::default::Default>[ <HashMap<
@@ -731,12 +817,14 @@ pub assume_specification<K, V, S: core::default::Default>[ <HashMap<
 > as core::default::Default>::default ]() -> (m: HashMap<K, V, S>)
     ensures
         m@ == Map::<K, V>::empty(),
+        hash_map_wf(&m),
 ;
 
 pub assume_specification<Key, Value>[ HashMap::<Key, Value>::with_capacity ](capacity: usize) -> (m:
     HashMap<Key, Value, RandomState>)
     ensures
         m@ == Map::<Key, Value>::empty(),
+        hash_map_wf(&m),
 ;
 
 pub assume_specification<Key, Value, S>[ HashMap::<Key, Value, S>::with_hasher ](
@@ -744,6 +832,7 @@ pub assume_specification<Key, Value, S>[ HashMap::<Key, Value, S>::with_hasher ]
 ) -> (m: HashMap<Key, Value, S>)
     ensures
         m@ == Map::<Key, Value>::empty(),
+        hash_map_wf(&m),
 ;
 
 pub assume_specification<Key: Eq + Hash, Value, S: BuildHasher, A: Allocator>[ HashMap::<
@@ -754,12 +843,27 @@ pub assume_specification<Key: Eq + Hash, Value, S: BuildHasher, A: Allocator>[ H
 >::reserve ](m: &mut HashMap<Key, Value, S, A>, additional: usize)
     ensures
         final(m)@ == old(m)@,
+        hash_map_wf(old(m)) ==> hash_map_wf(final(m)),
 ;
+
+/// Whether each of the map's entries is stored where its key's hash says, so that the map's
+/// view describes what its operations do. The specified operations build well-formed maps,
+/// and keep a map well formed. Safe code can build malformed maps, though: for example by
+/// cloning a map whose key type's `Clone` changes the key (see [`obeys_clone_eq`]; the copy
+/// keeps each changed key in the original's bucket). So a map from unverified code is not
+/// known to be well formed.
+///
+/// This depends on the map value, not only its view: a malformed copy can have the same view
+/// as the well-formed original.
+pub uninterp spec fn hash_map_wf<Key, Value, S, A: Allocator>(
+    m: &HashMap<Key, Value, S, A>,
+) -> bool;
 
 pub open spec fn hash_map_inv<Key: Eq + Hash, Value, S, A: Allocator>(
     m: &HashMap<Key, Value, S, A>,
 ) -> bool {
-    forall|k1: Key, k2: Key|
+    &&& hash_map_wf(m)
+    &&& forall|k1: Key, k2: Key|
         {
             &&& #[trigger] m@.contains_key(k1)
             &&& #[trigger] m@.contains_key(k2)
@@ -804,6 +908,7 @@ pub assume_specification<Key: Eq + Hash, Value, S: BuildHasher, A: Allocator>[ H
     A,
 >::insert ](m: &mut HashMap<Key, Value, S, A>, k: Key, v: Value) -> (result: Option<Value>)
     ensures
+        hash_map_wf(old(m)) ==> hash_map_wf(final(m)),
         hash_map_insert_ensures(old(m), final(m), k, v, result),
 ;
 
@@ -1162,6 +1267,7 @@ pub assume_specification<
     requires
         borrowed_key_hashing_matches::<Key, Q>(),
     ensures
+        hash_map_wf(old(m)) ==> hash_map_wf(final(m)),
         hash_map_remove_ensures(old(m), final(m), k, result),
 ;
 
@@ -1284,13 +1390,14 @@ pub assume_specification<Key, Value, S, A: Allocator>[ HashMap::<Key, Value, S, 
 )
     ensures
         final(m)@ == Map::<Key, Value>::empty(),
+        hash_map_wf(final(m)),
 ;
 
 pub assume_specification<'a, Key, Value, S, A: Allocator>[ HashMap::<Key, Value, S, A>::keys ](
     m: &'a HashMap<Key, Value, S, A>,
 ) -> (keys: Keys<'a, Key, Value>)
     ensures
-        obeys_key_model::<Key>() && builds_valid_hashers::<S>() ==> {
+        obeys_key_model::<Key>() && builds_valid_hashers::<S>() && hash_map_wf(m) ==> {
             &&& IteratorSpec::remaining(&keys).unref().to_set() == m@.dom()
             &&& IteratorSpec::remaining(&keys).no_duplicates()
             &&& IteratorSpec::remaining(&keys).len() == m@.dom().len()
@@ -1304,7 +1411,7 @@ pub assume_specification<'a, Key, Value, S, A: Allocator>[ HashMap::<Key, Value,
     m: &'a HashMap<Key, Value, S, A>,
 ) -> (values: Values<'a, Key, Value>)
     ensures
-        obeys_key_model::<Key>() && builds_valid_hashers::<S>() ==> {
+        obeys_key_model::<Key>() && builds_valid_hashers::<S>() && hash_map_wf(m) ==> {
             &&& IteratorSpec::remaining(&values).unref().to_set() == m@.values()
             &&& IteratorSpec::remaining(&values).len() == m@.dom().len()
             &&& IteratorSpec::remaining(&values).len() == m.len()
@@ -1400,6 +1507,7 @@ pub assume_specification<Key, S, A: Allocator>[ HashSet::<Key, S, A>::is_empty ]
 pub assume_specification<Key>[ HashSet::<Key>::new ]() -> (m: HashSet<Key, RandomState>)
     ensures
         m@ == Set::<Key>::empty(),
+        hash_set_wf(&m),
 ;
 
 pub assume_specification<T, S: core::default::Default>[ <HashSet<
@@ -1408,6 +1516,7 @@ pub assume_specification<T, S: core::default::Default>[ <HashSet<
 > as core::default::Default>::default ]() -> (m: HashSet<T, S>)
     ensures
         m@ == Set::<T>::empty(),
+        hash_set_wf(&m),
 ;
 
 pub assume_specification<Key>[ HashSet::<Key>::with_capacity ](capacity: usize) -> (m: HashSet<
@@ -1416,6 +1525,7 @@ pub assume_specification<Key>[ HashSet::<Key>::with_capacity ](capacity: usize) 
 >)
     ensures
         m@ == Set::<Key>::empty(),
+        hash_set_wf(&m),
 ;
 
 pub assume_specification<Key, S>[ HashSet::<Key, S>::with_hasher ](hash_builder: S) -> (m: HashSet<
@@ -1424,6 +1534,7 @@ pub assume_specification<Key, S>[ HashSet::<Key, S>::with_hasher ](hash_builder:
 >)
     ensures
         m@ == Set::<Key>::empty(),
+        hash_set_wf(&m),
 ;
 
 pub assume_specification<Key, S>[ HashSet::<Key, S>::with_capacity_and_hasher ](
@@ -1432,6 +1543,7 @@ pub assume_specification<Key, S>[ HashSet::<Key, S>::with_capacity_and_hasher ](
 ) -> (m: HashSet<Key, S>)
     ensures
         m@ == Set::<Key>::empty(),
+        hash_set_wf(&m),
 ;
 
 pub assume_specification<Key: Eq + Hash, S: BuildHasher, A: Allocator>[ HashSet::<
@@ -1441,10 +1553,16 @@ pub assume_specification<Key: Eq + Hash, S: BuildHasher, A: Allocator>[ HashSet:
 >::reserve ](m: &mut HashSet<Key, S, A>, additional: usize)
     ensures
         final(m)@ == old(m)@,
+        hash_set_wf(old(m)) ==> hash_set_wf(final(m)),
 ;
 
+/// Whether each of the set's elements is stored where its hash says; see [`hash_map_wf`].
+/// Verified code can still get a malformed set by cloning one through a generic `T: Clone`.
+pub uninterp spec fn hash_set_wf<Key, S, A: Allocator>(m: &HashSet<Key, S, A>) -> bool;
+
 pub open spec fn hash_set_inv<Key: Eq + Hash, S, A: Allocator>(m: &HashSet<Key, S, A>) -> bool {
-    forall|k1: Key, k2: Key|
+    &&& hash_set_wf(m)
+    &&& forall|k1: Key, k2: Key|
         {
             &&& #[trigger] m@.contains(k1)
             &&& #[trigger] m@.contains(k2)
@@ -1482,6 +1600,7 @@ pub assume_specification<Key: Eq + Hash, S: BuildHasher, A: Allocator>[ HashSet:
     A,
 >::insert ](m: &mut HashSet<Key, S, A>, k: Key) -> (result: bool)
     ensures
+        hash_set_wf(old(m)) ==> hash_set_wf(final(m)),
         hash_set_insert_ensures(old(m), final(m), k, result),
 ;
 
@@ -1760,6 +1879,7 @@ pub assume_specification<
     requires
         borrowed_key_hashing_matches::<Key, Q>(),
     ensures
+        hash_set_wf(old(m)) ==> hash_set_wf(final(m)),
         hash_set_remove_ensures(old(m), final(m), k, result),
 ;
 
@@ -1846,13 +1966,14 @@ pub assume_specification<Key, S, A: Allocator>[ HashSet::<Key, S, A>::clear ](
 )
     ensures
         final(m)@ == Set::<Key>::empty(),
+        hash_set_wf(final(m)),
 ;
 
 pub assume_specification<'a, Key, S, A: Allocator>[ HashSet::<Key, S, A>::iter ](
     m: &'a HashSet<Key, S, A>,
 ) -> (hash_keys: hash_set::Iter<'a, Key>)
     ensures
-        obeys_key_model::<Key>() && builds_valid_hashers::<S>() ==> {
+        obeys_key_model::<Key>() && builds_valid_hashers::<S>() && hash_set_wf(m) ==> {
             &&& IteratorSpec::remaining(&hash_keys).unref().to_set() == m@
             &&& IteratorSpec::remaining(&hash_keys).no_duplicates()
             &&& IteratorSpec::remaining(&hash_keys).len() == m@.len()
@@ -2029,6 +2150,7 @@ pub assume_specification<'a, Key: Hash + Eq, Value, S: BuildHasher, A: Allocator
     A,
 >::entry ](m: &'a mut HashMap<Key, Value, S, A>, key: Key) -> (entry: Entry<'a, Key, Value, A>)
     ensures
+        hash_map_wf(old(m)) ==> hash_map_wf(final(m)),
         hash_map_entry_ensures(old(m), final(m), key, entry),
 ;
 
@@ -2047,6 +2169,7 @@ pub broadcast proof fn lemma_hash_map_entry_ensures_if_obeys_concrete_eq<
         obeys_key_model::<Key>(),
         builds_valid_hashers::<S>(),
         obeys_concrete_eq::<Key>(),
+        hash_map_inv(old_m),
         #[trigger] hash_map_entry_ensures(old_m, final_m, key, entry),
     ensures
         entry.spec_key() == key,
@@ -2327,6 +2450,13 @@ pub broadcast group group_hash_axioms {
     axiom_isize_obeys_hash_table_key_model,
     axiom_box_bool_obeys_hash_table_key_model,
     axiom_box_integer_type_obeys_hash_table_key_model,
+    axiom_char_obeys_hash_table_key_model,
+    axiom_vec_obeys_hash_table_key_model,
+    axiom_option_obeys_hash_table_key_model,
+    axiom_tuple1_obeys_hash_table_key_model,
+    axiom_tuple2_obeys_hash_table_key_model,
+    axiom_tuple3_obeys_hash_table_key_model,
+    axiom_tuple4_obeys_hash_table_key_model,
     axiom_random_state_builds_valid_hashers,
     axiom_spec_hash_map_len,
     axiom_spec_hash_set_len,

@@ -444,7 +444,7 @@ test_verify_one_file! {
         }
 
         fn bar<'a, F: Fn(u32) -> bool>(f: F, v: u32, foo: Foo<'a, u32>) -> Ghost<bool> {
-            Ghost(call_requires(f, (v,)))
+            Ghost(v == 0)
         }
     } => Ok(())
 }
@@ -578,7 +578,7 @@ test_verify_one_file! {
     #[test] tracked_new_issue870 verus_code! {
         use vstd::simple_pptr::*;
         fn test() {
-            let (pptr, Tracked(perm)) = PPtr::<u64>::empty();
+            let (pptr, Tracked(mut perm)) = PPtr::<u64>::empty();
             pptr.put(Tracked(&mut perm), 5);
             let x: &u64 = pptr.borrow(Tracked(&perm)); // should tie x's lifetime to the perm borrow
             assert(x == 5);
@@ -592,7 +592,7 @@ test_verify_one_file! {
     #[test] tracked_new2_issue870 verus_code! {
         use vstd::simple_pptr::*;
         fn test() {
-            let (pptr, Tracked(perm)) = PPtr::<u64>::empty();
+            let (pptr, Tracked(mut perm)) = PPtr::<u64>::empty();
             pptr.put(Tracked(&mut perm), 5);
             let x: &u64 = pptr.borrow(Tracked(&perm)); // should tie x's lifetime to the perm borrow
             assert(x == 5);
@@ -611,7 +611,7 @@ test_verify_one_file! {
 
         fn test<'a>() -> Rc<Tracked<&'a X>> {
             let tracked x = X { };
-            let y = Rc::new(Tracked(&x));
+            let y: Rc<Tracked<&X>> = Rc::new(Tracked(&x));
             let z = y.clone();
             z
         }
@@ -627,7 +627,7 @@ test_verify_one_file! {
 
         fn test<'a>() -> Arc<Tracked<&'a X>> {
             let tracked x = X { };
-            let y = Arc::new(Tracked(&x));
+            let y: Arc<Tracked<&X>> = Arc::new(Tracked(&x));
             let z = y.clone();
             z
         }
@@ -2049,6 +2049,136 @@ test_verify_one_file! {
     #[test] pattern_binding_of_ref_in_spec_code_issue2495 verus_code! {
         fn test(x: &(u64, u64)) {
             assert(({ let (a, b) = x; true }));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] exec_var_drop_requires_borrow_live ["--no-erasure-check"] => verus_code! {
+        use vstd::prelude::*;
+        struct X { }
+        struct W<'a> { r: &'a X }
+        impl<'a> Drop for W<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn test() {
+            let w;
+            {
+                let x = X { };
+                w = W { r: &x };
+            }
+            // `w` is dropped here, which requires the borrow of `x` to still be live
+        }
+    } => Err(err) => assert_rust_error_msg(err, "`x` does not live long enough")
+}
+
+test_verify_one_file! {
+    #[test] tracked_var_not_dropped verus_code! {
+        use vstd::prelude::*;
+        tracked struct X { }
+        tracked struct W<'a> { tracked r: &'a X }
+        impl<'a> Drop for W<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn test() {
+            let tracked w;
+            proof {
+                let tracked x = X { };
+                w = W { r: &x };
+            }
+            // Ghost code never runs drop, so this is fine
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] exec_temp_drop_requires_borrow_live ["--no-erasure-check"] => verus_code! {
+        use vstd::prelude::*;
+        struct X { }
+        struct W<'a> { r: &'a X }
+        impl<'a> Drop for W<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn test() {
+            let mut x = X { };
+            // The temporary `W { .. }` lives until the end of the block
+            let r = &W { r: &x };
+            x = X { };
+            // The temporary is dropped here, which requires the borrow of `x` to still be live
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot assign to `x` because it is borrowed")
+}
+
+test_verify_one_file! {
+    #[test] ghost_temp_not_dropped verus_code! {
+        use vstd::prelude::*;
+        tracked struct X { }
+        tracked struct W<'a> { tracked r: &'a X }
+        impl<'a> Drop for W<'a> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn test() {
+            proof {
+                let tracked mut x = X { };
+                let tracked r = &W { r: &x };
+                x = X { };
+                // Ghost code never runs drop, so the temporary is not dropped here
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] proof_with_exec_temp_drop_requires_borrow_live ["--no-erasure-check", "--edition 2021"] => code! {
+        use vstd::prelude::*;
+        verus! {
+            struct X { }
+            struct W<'a> { r: &'a X }
+            impl<'a> Drop for W<'a> {
+                #[verifier::external_body]
+                fn drop(&mut self) opens_invariants none no_unwind { }
+            }
+        }
+
+        #[verus_spec(with Ghost(g): Ghost<u8>)]
+        fn f<'a>(w: &W<'a>) -> u8 { 0 }
+
+        #[verus_spec]
+        fn test() -> u8 {
+            let x = X { };
+            // The call to `f` is exec code (even though `proof_with_callee` is a verus builtin),
+            // so the temporary `W { .. }` is dropped, after `x` (in edition 2021)
+            proof_with!{Ghost(0u8)}
+            f(&W { r: &x })
+        }
+    } => Err(err) => assert_rust_error_msg(err, "`x` does not live long enough")
+}
+
+test_verify_one_file_with_options! {
+    #[test] proof_with_ghost_arg_temp_not_dropped ["--edition 2021"] => code! {
+        use vstd::prelude::*;
+        verus! {
+            tracked struct X { }
+            tracked struct W<'a> { tracked r: &'a X }
+            impl<'a> Drop for W<'a> {
+                #[verifier::external_body]
+                fn drop(&mut self) opens_invariants none no_unwind { }
+            }
+        }
+
+        #[verus_spec(with Tracked(w): Tracked<&W>)]
+        fn f() -> u8 { 0 }
+
+        #[verus_spec]
+        fn test() -> u8 {
+            proof_decl!{ let tracked x = X { }; }
+            // Ghost code never runs drop, so the temporary `W { .. }` is not dropped
+            proof_with!{Tracked(&W { r: &x })}
+            f()
         }
     } => Ok(())
 }

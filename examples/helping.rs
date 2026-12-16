@@ -71,6 +71,7 @@ impl InvariantPredicate<K, V> for FlagInv {
                 &&& pend_perm.value() == 1
                 &&& gv@ is Some
                 &&& gv@->0 == au@
+                &&& exists|f: &Flag| #[trigger] au@.pred().args(f) && f.token_id() == state_id
             },
             Accepted(done) => {
                 &&& pend_perm.value() == 2
@@ -108,11 +109,11 @@ impl Flag {
         self.inv@.constant().2
     }
 
-    pub fn new(init: bool) -> (out: (Self, Tracked<FlagToken>))
+    pub fn new(init: bool) -> ((flag, token): (Self, Tracked<FlagToken>))
         ensures
-            out.0.wf(),
-            out.0.token_id() == out.1@.id(),
-            out.1@.value@ == init,
+            flag.wf(),
+            flag.token_id() == token@.id(),
+            token@.value@ == init,
     {
         let (value, Tracked(value_perm)) = PAtomicBool::new(init);
         let (pending, Tracked(pending_perm)) = PAtomicU32::new(0);

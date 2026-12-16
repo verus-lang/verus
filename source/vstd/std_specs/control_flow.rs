@@ -1,4 +1,5 @@
 use super::super::prelude::*;
+use super::convert::FromSpec;
 use core::convert::Infallible;
 use core::ops::ControlFlow;
 use core::ops::FromResidual;
@@ -10,10 +11,6 @@ verus! {
 #[verifier::accept_recursive_types(B)]
 #[verifier::reject_recursive_types_in_ground_variants(C)]
 pub struct ExControlFlow<B, C>(ControlFlow<B, C>);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExInfallible(Infallible);
 
 #[verifier::external_trait_specification]
 pub trait ExResidual<O>: Sized {
@@ -61,6 +58,7 @@ pub trait ExFromResidual<R> {
 }
 
 /// We can provide stronger guarantees for types that obey these laws
+#[verifier::prophetic]
 pub open spec fn try_laws<R: Try>() -> bool {
     &&& R::branch_model_is_valid()
     &&& forall|output: R::Output, result: R| #[trigger]
@@ -236,6 +234,12 @@ pub broadcast axiom fn spec_from_blanket_identity<T>(t: T, s: T)
         #[trigger] spec_from::<T, T>(t, s) ==> t == s,
 ;
 
+pub broadcast axiom fn spec_from_from_spec<S: FromSpec<T>, T>(t: T, s: S)
+    ensures
+        #[trigger] spec_from::<S, T>(t, s) && <S as FromSpec<T>>::obeys_from_spec()
+            ==> <S as FromSpec<T>>::from_spec(t) == s,
+;
+
 pub assume_specification<T, E, F: From<E>>[ Result::<T, F>::from_residual ](
     result: Result<Infallible, E>,
 ) -> (result2: Result<T, F>)
@@ -248,6 +252,7 @@ pub assume_specification<T, E, F: From<E>>[ Result::<T, F>::from_residual ](
 
 pub broadcast group group_control_flow_axioms {
     spec_from_blanket_identity,
+    spec_from_from_spec,
     lemma_option_try_laws,
     lemma_result_try_laws,
     lemma_control_flow_try_laws,

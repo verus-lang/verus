@@ -1015,6 +1015,30 @@ fn expr_get_call(
                     return Ok(None);
                 }
 
+                let func_is_atomic = function.x.atomic_update.is_some();
+                let call_is_atomic = args.last().is_some_and(|expr| {
+                    // atomically block was replaced by init dummy
+                    matches!(expr.x, ExprX::AtomicUpdateInitDummy)
+                });
+
+                match (func_is_atomic, call_is_atomic) {
+                    (true, false) => {
+                        return Err(error_with_label(
+                            &expr.span,
+                            "invalid call to logically atomic function",
+                            "expected atomic function call here",
+                        ));
+                    }
+                    (false, true) => {
+                        return Err(error_with_label(
+                            &expr.span,
+                            "invalid atomic function call",
+                            "unexpected atomic function call here",
+                        ));
+                    }
+                    _ => {}
+                }
+
                 let (stms, all_obligations, exps, body) = get_call_args(
                     ctx,
                     state,
@@ -1352,7 +1376,7 @@ pub(crate) fn expr_to_one_stm_with_post(
                 expr.span.clone(),
                 StmX::Return {
                     base_error,
-                    ret_exp: Some(exp),
+                    ret_exp: Arc::new(vec![exp]),
                     inside_body: false,
                     assert_id: state.next_assert_id(),
                 },
@@ -1450,7 +1474,7 @@ fn stm_call(
     is_trait_default: Option<bool>,
     typs: Typs,
     args: Exps,
-    dest: Option<Dest>,
+    dest: Vec<Dest>,
     body: Option<Stm>,
 ) -> Result<Stm, VirErr> {
     let fun = get_function(ctx, span, &name)?;
@@ -1498,7 +1522,7 @@ fn stm_call(
         typ_args: typs,
         args: small_args.clone(),
         split: None,
-        dest,
+        dest: Arc::new(dest),
         assert_id: state.next_assert_id(),
         body,
     };
@@ -1815,7 +1839,7 @@ pub(crate) fn expr_to_stm_opt(
                             is_trait_default,
                             typs.clone(),
                             args.clone(),
-                            Some(dest),
+                            vec![dest],
                             body,
                         )?);
                         // REVIEW: this emits a StmX::Assign to set the value of the destination when,
@@ -1855,7 +1879,7 @@ pub(crate) fn expr_to_stm_opt(
                             is_trait_default,
                             typs.clone(),
                             args,
-                            None,
+                            vec![],
                             body,
                         )?);
                         let ti = if may_unwind { TypInv::UnwindError } else { TypInv::Call(x) };
@@ -1895,7 +1919,7 @@ pub(crate) fn expr_to_stm_opt(
                 typ_args: Arc::new(vec![]),
                 args: Arc::new(exps),
                 split: None,
-                dest: Some(dest),
+                dest: Arc::new(vec![dest]),
                 assert_id: None,
                 body,
             };
@@ -3690,7 +3714,7 @@ pub(crate) fn expr_to_stm_opt(
                         expr.span.clone(),
                         StmX::Return {
                             base_error,
-                            ret_exp: Some(ret_exp),
+                            ret_exp: Arc::new(vec![ret_exp]),
                             inside_body: true,
                             assert_id: state.next_assert_id(),
                         },
@@ -3897,7 +3921,7 @@ pub(crate) fn expr_to_stm_opt(
             Ok((stms, Maybe::Some(Value::Exp(exp1))))
         }
         ExprX::Old(e) => expr_to_stm_opt(ctx, state, e),
-        ExprX::ProphecyDisallowed(_, e) => expr_to_stm_opt(ctx, state, e),
+        ExprX::ForcePureAndNonProphetic(_, e) => expr_to_stm_opt(ctx, state, e),
         ExprX::MatchGuardFreeze(scrutinee, body) => {
             let (stms, e) = expr_to_stm_opt(ctx, state, body)?;
             let (stms0, scrutinee) = place_to_exp_pair(ctx, state, scrutinee)?;
@@ -4737,7 +4761,7 @@ fn stmt_to_stm(
                             is_trait_default,
                             typs,
                             args,
-                            Some(dest),
+                            vec![dest],
                             body,
                         )?);
                         // REVIEW: for a similar case in `ExprX::Call` we emit a StmX::Assign to set the

@@ -351,7 +351,7 @@ test_verify_one_file! {
         {
             match n {
                 Nat::Zero => 0,
-                Nat::Succ(box m) => height(m),
+                Nat::Succ(deref!(m)) => height(m),
             }
         }
     } => Ok(())
@@ -1360,6 +1360,8 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] derive_regression_1575 verus_code! {
+        use vstd::prelude::*;
+
         #[derive(Clone, Copy)]
         enum A { A, }
 
@@ -1561,4 +1563,46 @@ test_verify_one_file! {
             let x = m::g();
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot use function `test_crate::m::g` which is ignored because it is either declared outside the verus! macro or it is marked as `external`")
+}
+
+test_verify_one_file! {
+    #[test] hand_written_internal_attrs_issue3216 code! {
+        #[verus::internal(verify)]
+        fn outside() {}
+
+        verus! {
+            #[verus::internal(spec)]
+            fn f() -> int { 3 }
+
+            #[cfg_attr(verus_keep_ghost, verus::internal(spec))]
+            fn g() -> int { 3 }
+
+            fn h() {
+                #[verus::internal(proof)]
+                let x = 3;
+            }
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "`#[verus::internal(...)]` attributes must not be used directly",
+        "`#[verus::internal(...)]` attributes must not be used directly",
+        "`#[verus::internal(...)]` attributes must not be used directly",
+        "`#[verus::internal(...)]` attributes must not be used directly",
+    ])
+}
+
+test_verify_one_file! {
+    #[test] hand_written_internal_attrs_macro_rules_issue3216 code! {
+        macro_rules! spec_fn_by_macro {
+            ($name:ident) => {
+                #[verus::internal(spec)]
+                fn $name() -> int { 3 }
+            };
+        }
+
+        verus! {
+            spec_fn_by_macro!(k);
+        }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "`#[verus::internal(...)]` attributes must not be used directly",
+    ])
 }

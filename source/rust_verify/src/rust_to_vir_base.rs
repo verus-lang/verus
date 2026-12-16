@@ -11,11 +11,11 @@ use rustc_hir::{GenericParam, GenericParamKind, Generics, HirId, LifetimeParamKi
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{
     AdtDef, AliasTyKind, BoundVarIndexKind, BoundVarReplacerDelegate, Clause, ClauseKind,
-    ConstKind, GenericArg, GenericArgKind, GenericParamDefKind, IsRigid, RegionExt, TermKind,
-    TyCtxt, TyKind, TypeFoldable, TypeFolder, TypeSuperFoldable, TypeVisitableExt, TypingMode,
-    ValTreeKind, Value, Visibility,
+    ConstKind, GenericArg, GenericArgKind, GenericParamDefKind, IsRigid, TermKind, TyCtxt, TyKind,
+    TypeFoldable, TypeFolder, TypeSuperFoldable, TypeVisitableExt, TypingMode, ValTreeKind, Value,
+    Visibility,
 };
-use rustc_middle::ty::{TraitPredicate, TypingEnv};
+use rustc_middle::ty::{TraitClause, TypingEnv};
 use rustc_span::Span;
 use rustc_span::def_id::DefId;
 use rustc_span::symbol::{Ident, kw};
@@ -211,10 +211,7 @@ where
         }
     }
 
-    fn fold_predicate(
-        &mut self,
-        p: rustc_middle::ty::Predicate<'tcx>,
-    ) -> rustc_middle::ty::Predicate<'tcx> {
+    fn fold_predicate<P: rustc_type_ir::PredicateProxy<TyCtxt<'tcx>>>(&mut self, p: P) -> P {
         if p.has_vars_bound_at_or_above(self.current_index) { p.super_fold_with(self) } else { p }
     }
 }
@@ -276,7 +273,7 @@ fn instantiate_pred_clauses<'tcx>(
                 .skip_norm_wip();
             let is_self_trait_bound = *span == rustc_span::DUMMY_SP;
             if is_self_trait_bound {
-                if let ClauseKind::Trait(TraitPredicate { trait_ref, .. }) =
+                if let ClauseKind::Trait(TraitClause { trait_ref, .. }) =
                     clause.kind().skip_binder()
                 {
                     assert!(trait_ref.def_id == *def_id);
@@ -286,7 +283,7 @@ fn instantiate_pred_clauses<'tcx>(
                         _ => panic!("expected Self: Trait bound to have args[0] = Self"),
                     }
                 } else {
-                    panic!("expected Self: Trait bound to be TraitPredicate");
+                    panic!("expected Self: Trait bound to be TraitClause");
                 }
             }
             let clause_from = ClauseFrom {
@@ -412,14 +409,14 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                 }
                 Ok(rustc_middle::traits::ImplSource::Builtin(_, _)) => {
                     match inst_pred_kind {
-                        ClauseKind::Trait(TraitPredicate {
+                        ClauseKind::Trait(TraitClause {
                             trait_ref:
                                 rustc_middle::ty::TraitRef {
                                     def_id: trait_def_id,
                                     args: trait_args,
                                     ..
                                 },
-                            polarity: rustc_middle::ty::PredicatePolarity::Positive,
+                            polarity: rustc_middle::ty::ClausePolarity::Positive,
                         }) => {
                             if Some(trait_def_id) == tcx.lang_items().fn_trait()
                                 || Some(trait_def_id) == tcx.lang_items().fn_mut_trait()
@@ -451,6 +448,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                     _ => {}
                                 }
                             } else if Some(trait_def_id) == tcx.lang_items().sized_trait()
+                                || Some(trait_def_id) == tcx.lang_items().unpin_trait()
                                 || Some(trait_def_id) == tcx.lang_items().meta_sized_trait()
                                 || Some(trait_def_id) == tcx.lang_items().copy_trait()
                                 || Some(trait_def_id) == tcx.lang_items().tuple_trait()
@@ -478,9 +476,9 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                             use crate::rustc_type_ir::Upcast;
                                             use rustc_middle::ty::Binder;
                                             let polarity =
-                                                rustc_middle::ty::PredicatePolarity::Positive;
+                                                rustc_middle::ty::ClausePolarity::Positive;
                                             let clause =
-                                                Binder::dummy(ClauseKind::Trait(TraitPredicate {
+                                                Binder::dummy(ClauseKind::Trait(TraitClause {
                                                     trait_ref: rustc_middle::ty::TraitRef::new(
                                                         tcx,
                                                         trait_def_id,
@@ -784,12 +782,7 @@ pub(crate) fn mid_ty_filter_for_external_impls<'tcx>(
         TyKind::FnDef(..) => true,
         TyKind::Str => true,
 
-        // HACK for now:
-        // See https://github.com/rust-lang/rust/issues/64715
-        // See https://github.com/rust-lang/rust/blob/master/library/core/src/convert/mod.rs
-        // The "impl<T> From<!> for T" causes a real conflict with "impl<T> From<T> for T",
-        // so don't auto-import ! for now.
-        TyKind::Never => false,
+        TyKind::Never => true,
         TyKind::Alias(_, t) => match t.kind {
             AliasTyKind::Opaque { .. } | AliasTyKind::Free { .. } => false,
             AliasTyKind::Projection { def_id } | AliasTyKind::Inherent { def_id } => {
@@ -869,12 +862,17 @@ pub(crate) fn mid_generics_filter_for_external_impls<'tcx>(
     for (predicate, _span) in predicates.clauses.iter() {
         match predicate.kind().skip_binder() {
             ClauseKind::RegionOutlives(_) | ClauseKind::TypeOutlives(_) => {}
-            ClauseKind::Trait(TraitPredicate {
+            ClauseKind::Trait(TraitClause {
                 trait_ref,
-                polarity: rustc_middle::ty::PredicatePolarity::Positive,
+                polarity: rustc_middle::ty::ClausePolarity::Positive,
             }) => {
                 let trait_def_id = trait_ref.def_id;
-                if !external_info.trait_id_set.contains(&trait_def_id) {
+                // Outside of const contexts, every type implements `Destruct`,
+                // so we don't require it to be declared to Verus.
+                // (Since Rust 1.100, e.g., `impl Iterator for Range<A>` requires `A: [const] Destruct`)
+                if Some(trait_def_id) != tcx.lang_items().destruct_trait()
+                    && !external_info.trait_id_set.contains(&trait_def_id)
+                {
                     return false;
                 }
                 for arg in trait_ref.args.types() {
@@ -904,6 +902,25 @@ pub(crate) fn mid_generics_filter_for_external_impls<'tcx>(
         }
     }
     true
+}
+
+/// The auto trait (of the standard library) that `def_id` is, if it is one
+fn auto_trait_of<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option<vir::ast::AutoTrait> {
+    use vir::ast::AutoTrait;
+    let is = |d: Option<DefId>| d == Some(def_id);
+    if is(tcx.get_diagnostic_item(rustc_span::sym::Send)) {
+        Some(AutoTrait::Send)
+    } else if is(tcx.lang_items().sync_trait()) {
+        Some(AutoTrait::Sync)
+    } else if is(tcx.lang_items().unpin_trait()) {
+        Some(AutoTrait::Unpin)
+    } else if is(tcx.get_diagnostic_item(rustc_span::sym::unwind_safe_trait)) {
+        Some(AutoTrait::UnwindSafe)
+    } else if is(tcx.get_diagnostic_item(rustc_span::sym::ref_unwind_safe_trait)) {
+        Some(AutoTrait::RefUnwindSafe)
+    } else {
+        None
+    }
 }
 
 // returns VIR Typ and whether Ghost/Tracked was erased from around the outside of the VIR Typ
@@ -1153,7 +1170,7 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                     // where-clause bound normalizes to a bare `?0`. Resolve
                     // what we can; if anything is still unresolved, fall
                     // through to the projection representation below.
-                    let norm_value = infcx.resolve_vars_if_possible(norm.value);
+                    let norm_value = infcx.deeply_resolve_ignoring_regions(norm.value);
                     let has_infer = norm_value.walk().into_iter().any(|arg| {
                         if let Some(t) = arg.as_type() {
                             matches!(t.kind(), TyKind::Infer(..))
@@ -1308,10 +1325,29 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
         }
         TyKind::Dynamic(preds, _) => {
             use rustc_middle::ty::ExistentialPredicate;
-            if preds.len() != 1 {
+            // Auto-trait bounds are part of the type: `dyn Trait + Send` is `dyn Trait` with
+            // the decoration `AutoTrait(Send)` (see `TypDecoration::AutoTrait`), so the two
+            // have different type ids, as they are different types in Rust. Verus does not
+            // otherwise reason about auto traits (as for the auto-trait bounds of generics,
+            // which `check_generic_bound` drops).
+            let mut auto_traits: Vec<vir::ast::AutoTrait> = Vec::new();
+            let mut non_auto = Vec::new();
+            for pred in preds.iter() {
+                match pred.skip_binder() {
+                    ExistentialPredicate::AutoTrait(def_id) => match auto_trait_of(tcx, def_id) {
+                        Some(a) => auto_traits.push(a),
+                        None => unsupported_err!(span, "dyn with this auto trait"),
+                    },
+                    _ => non_auto.push(pred),
+                }
+            }
+            if non_auto.is_empty() {
+                unsupported_err!(span, "dyn without a principal trait");
+            }
+            if non_auto.len() != 1 {
                 unsupported_err!(span, "dyn with more than one trait");
             }
-            match preds[0].skip_binder() {
+            let dyn_typ = match non_auto[0].skip_binder() {
                 ExistentialPredicate::Trait(trait_ref) => {
                     let trait_did = trait_ref.def_id;
                     let args = trait_ref.args;
@@ -1332,16 +1368,21 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                         None,
                         span,
                     )?;
-                    let typx = TypX::Dyn(trait_path, Arc::new(typ_args), impl_paths);
-                    (Arc::new(typx), false)
+                    Arc::new(TypX::Dyn(trait_path, Arc::new(typ_args), impl_paths))
                 }
                 ExistentialPredicate::Projection(_) => {
                     unsupported_err!(span, "dyn with projections");
                 }
-                ExistentialPredicate::AutoTrait(_def_id) => {
-                    unsupported_err!(span, "dyn with auto-traits");
-                }
+                ExistentialPredicate::AutoTrait(_) => unreachable!(),
+            };
+            // in the order of `AutoTrait`, so that the order in the source does not matter
+            auto_traits.sort();
+            auto_traits.dedup();
+            let mut typ = dyn_typ;
+            for a in auto_traits {
+                typ = Arc::new(TypX::Decorate(TypDecoration::AutoTrait(a), None, typ));
             }
+            (typ, false)
         }
         TyKind::Foreign(..) => unsupported_err!(span, "foreign types"),
         TyKind::FnPtr(..) => unsupported_err!(span, "function pointer types"),
@@ -1383,6 +1424,19 @@ pub(crate) fn mid_ty_to_vir<'tcx>(
     .0)
 }
 
+/// The `DefId` of the item an alias constant refers to
+/// (replacement for `AliasConstKind::opt_def_id`, which was removed in rustc 1.100).
+pub(crate) fn alias_const_def_id<'tcx>(kind: rustc_middle::ty::AliasConstKind<'tcx>) -> DefId {
+    use rustc_middle::ty::AliasConstKind;
+    match kind {
+        AliasConstKind::Projection { def_id }
+        | AliasConstKind::InherentSelf { def_id }
+        | AliasConstKind::InherentImpl { def_id }
+        | AliasConstKind::Free { def_id }
+        | AliasConstKind::Anon { def_id } => def_id,
+    }
+}
+
 pub(crate) fn mid_ty_const_to_vir<'tcx>(
     tcx: TyCtxt<'tcx>,
     span: Option<Span>,
@@ -1391,7 +1445,7 @@ pub(crate) fn mid_ty_const_to_vir<'tcx>(
     let normalized;
     let cnst = match cnst.kind() {
         ConstKind::Alias(IsRigid::No, alias) => {
-            let def_id = alias.kind.opt_def_id().expect("alias constants have a definition");
+            let def_id = alias_const_def_id(alias.kind);
             let typing_env = TypingEnv::post_analysis(tcx, def_id);
             normalized = tcx.normalize_erasing_regions(
                 typing_env,
@@ -1791,9 +1845,9 @@ where
             ClauseKind::RegionOutlives(_) | ClauseKind::TypeOutlives(_) => {
                 // can ignore lifetime bounds
             }
-            ClauseKind::Trait(TraitPredicate {
+            ClauseKind::Trait(TraitClause {
                 trait_ref,
-                polarity: rustc_middle::ty::PredicatePolarity::Positive,
+                polarity: rustc_middle::ty::ClausePolarity::Positive,
             }) => {
                 let substs = trait_ref.args;
 
@@ -2269,7 +2323,7 @@ pub(crate) fn check_fn_opaque_ty<'tcx>(
     span: Span,
     assume_specification_def_id: Option<&DefId>,
     collect_hidden_type_eqs: bool,
-) -> Result<(HashMap<Path, Path>, Vec<(Typ, Typ)>), VirErr> {
+) -> Result<(HashMap<Path, Path>, Vec<vir::ast::ReturnOpaqueTypeEq>), VirErr> {
     let mut assume_specification_opaque_type_map = HashMap::new();
     let mut hidden_type_eqs = Vec::new();
     if !ctxt.tcx.def_kind(*fn_def_id).is_fn_like() {
@@ -2307,7 +2361,7 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
     is_assume_specification_ty: bool,
     assume_specification_opaque_type_map: &mut HashMap<Path, Path>,
     collect_hidden_type_eqs: bool,
-    hidden_type_eqs: &mut Vec<(Typ, Typ)>,
+    hidden_type_eqs: &mut Vec<vir::ast::ReturnOpaqueTypeEq>,
 ) -> Result<Option<OpaqueType>, VirErr> {
     let unmatch_err_msg = "`impl Trait` return type of `assume_specification` does not match the `impl Trait` return type of the original function";
     let unmatch_err = || crate::internal_err!(span, unmatch_err_msg);
@@ -2399,9 +2453,9 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
 
             for i in 0..instantiated_bounds.len() {
                 match instantiated_bounds[i].kind().skip_binder() {
-                    ClauseKind::Trait(TraitPredicate {
+                    ClauseKind::Trait(TraitClause {
                         trait_ref,
-                        polarity: rustc_middle::ty::PredicatePolarity::Positive,
+                        polarity: rustc_middle::ty::ClausePolarity::Positive,
                     }) => {
                         let substs = trait_ref.args;
                         let trait_def_id = trait_ref.def_id;
@@ -2582,7 +2636,35 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                         def_path: opaque_type_path.clone(),
                         args: opaque_ty_vir.x.typ_params.clone(),
                     });
-                    hidden_type_eqs.push((opaque_typ, hidden_typ));
+                    // For each bound opaque: B, find the impls that hidden_ty uses for B
+                    use crate::rustc_type_ir::Upcast;
+                    let mut clauses = Vec::new();
+                    for bound in instantiated_bounds.iter() {
+                        let Some(tp) = bound.as_trait_clause() else { continue };
+                        match tp.skip_binder().self_ty().kind() {
+                            TyKind::Alias(_, self_al_ty)
+                                if self_al_ty.kind.try_to_opaque() == Some(alias_def_id) => {}
+                            _ => continue,
+                        }
+                        let tp = tp.map_bound(|tp| tp.with_replaced_self_ty(ctxt.tcx, hidden_ty));
+                        let clause: Clause<'tcx> = tp.upcast(ctxt.tcx);
+                        clauses.push((None, clause));
+                    }
+                    // Only used for call-graph ordering, so selection errors are ignored
+                    let impl_paths = get_impl_paths_for_clauses(
+                        ctxt.tcx,
+                        &ctxt.verus_items,
+                        *fn_def_id,
+                        clauses,
+                        None,
+                        span,
+                    )
+                    .unwrap_or_else(|_| Arc::new(vec![]));
+                    hidden_type_eqs.push(vir::ast::ReturnOpaqueTypeEq {
+                        opaque: opaque_typ,
+                        hidden: hidden_typ,
+                        impl_paths,
+                    });
                 }
             }
             if let Some(assume_specification_opaque_ty_vir) = &assume_specification_opaque_ty_vir {
@@ -2848,7 +2930,7 @@ pub(crate) fn hack_fix_no_lifetime_opaque_ty_issue2541<'tcx>(
     // params are used covariantly
     rustc_middle::ty::fold_regions(tcx, ty, |region, _debruijn| {
         if matches!(region.kind(), rustc_middle::ty::ReErased) {
-            rustc_middle::ty::Region::new_from_kind(tcx, rustc_middle::ty::ReStatic)
+            tcx.lifetimes.re_static
         } else {
             region
         }

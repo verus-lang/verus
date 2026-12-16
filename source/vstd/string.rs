@@ -191,8 +191,6 @@ pub broadcast proof fn to_string_from_display_ensures_for_str(t: &str, res: Stri
 pub assume_specification<T: core::fmt::Display + ?Sized>[ <T as ToString>::to_string ](
     t: &T,
 ) -> (res: String)
-    requires
-        forall|f: &core::fmt::Formatter<'_>| t.fmt_req(f),
     ensures
         to_string_from_display_ensures::<T>(t, res),
 ;
@@ -405,6 +403,12 @@ pub assume_specification<'a>[ <String as core::ops::Deref>::deref ](s: &'a Strin
 pub assume_specification[ <String as Clone>::clone ](s: &String) -> (res: String)
     ensures
         res == s,
+;
+
+#[cfg(all(feature = "alloc", not(verus_verify_core)))]
+pub assume_specification[ <String as Clone>::clone_from ](dest: &mut String, source: &String)
+    ensures
+        final(dest)@ == source@,
 ;
 
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]

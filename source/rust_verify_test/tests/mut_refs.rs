@@ -150,7 +150,7 @@ test_verify_one_file_with_options! {
             let mut x = 0;
             let x_ref = &mut x;
 
-            let y = Ghost(after_borrow(x));
+            let y: Ghost<i32> = Ghost(after_borrow(x));
 
             *x_ref = 20;
         }
@@ -5351,4 +5351,16 @@ test_verify_one_file_with_options! {
             x
         }
     } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[test] try_to_resolve_ghost_field_issue3488 [] => verus_code! {
+        use vstd::prelude::*;
+        pub tracked struct S { pub a: Vec<u8>, pub ghost g: &'static mut u64 }
+
+        proof fn f(tracked s: S) {
+            let tracked v = s.a;
+            assert(has_resolved(s.g)); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
 }

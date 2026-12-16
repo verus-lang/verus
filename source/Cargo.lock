@@ -44,7 +44,7 @@ dependencies = [
 name = "air"
 version = "0.1.0"
 dependencies = [
- "getopts",
+ "clap",
  "indexmap 2.14.0",
  "petgraph 0.6.5",
  "serde",
@@ -422,6 +422,7 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+ "terminal_size",
 ]
 
 [[package]]
@@ -1226,6 +1227,10 @@ dependencies = [
  "zerotrie",
  "zerovec",
 ]
+
+[[package]]
+name = "identify_ghost_code"
+version = "0.1.0"
 
 [[package]]
 name = "idna"
@@ -2328,9 +2333,10 @@ dependencies = [
  "air",
  "bincode-next",
  "cargo-verus-toolchains",
+ "clap",
  "console",
- "getopts",
  "hex",
+ "identify_ghost_code",
  "indexmap 2.14.0",
  "indicatif",
  "internals_interface",
@@ -2338,8 +2344,10 @@ dependencies = [
  "num-format",
  "regex",
  "rust_verify_test_macros",
+ "rustc-dep-info",
  "rustc_const_eval",
  "rustc_hir_analysis",
+ "rustc_hir_typeck",
  "rustc_mir_build",
  "serde",
  "serde_json",
@@ -2374,6 +2382,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-dep-info"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce0ec3182a008d7f87cb6a5dd0bb55cd5fa179cc18041feafe3d3adbdcbf8fba"
+dependencies = [
+ "hex",
+ "indexmap 2.14.0",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "rustc_const_eval"
 version = "0.0.0"
 dependencies = [
@@ -2390,9 +2409,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc_hir_typeck"
+version = "0.0.0"
+dependencies = [
+ "identify_ghost_code",
+ "itertools",
+ "tracing",
+]
+
+[[package]]
 name = "rustc_mir_build"
 version = "0.0.0"
 dependencies = [
+ "identify_ghost_code",
  "itertools",
  "tracing",
 ]
@@ -2886,6 +2915,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "testing_table"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3243,7 +3282,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "verus"
 version = "0.1.0"
 dependencies = [
- "cargo-verus-toolchains",
  "chrono",
  "git2",
  "is-terminal",
@@ -3258,11 +3296,11 @@ dependencies = [
 
 [[package]]
 name = "verus_builtin"
-version = "0.0.0-2026-11-15-0327"
+version = "0.0.0-2026-12-13-1030"
 
 [[package]]
 name = "verus_builtin_macros"
-version = "0.0.0-2026-11-15-0327"
+version = "0.0.0-2026-12-13-1030"
 dependencies = [
  "convert_case",
  "proc-macro2",
@@ -3275,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "verus_prettyplease"
-version = "0.0.0-2026-11-01-0251"
+version = "0.0.0-2026-12-06-0432"
 dependencies = [
  "proc-macro2",
  "verus_syn",
@@ -3283,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "verus_state_machines_macros"
-version = "0.0.0-2026-11-15-0327"
+version = "0.0.0-2026-12-06-0432"
 dependencies = [
  "indexmap 2.14.0",
  "proc-macro2",
@@ -3293,7 +3331,7 @@ dependencies = [
 
 [[package]]
 name = "verus_syn"
-version = "0.0.0-2026-11-01-0251"
+version = "0.0.0-2026-12-06-0432"
 dependencies = [
  "proc-macro2",
  "quote",
