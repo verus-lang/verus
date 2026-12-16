@@ -797,19 +797,17 @@ impl TraitX {
 /// private to that module. Such datatypes are pruned entirely, so the impl cannot be encoded;
 /// leaving it out only drops an axiom (code in this module cannot name `Private` anyway).
 fn assoc_type_impl_mentions_only_known_types(ctxt: &Ctxt, assoc_impl: &AssocTypeImpl) -> bool {
+    // `map_assoc_type_impl_visitor_env` calls `ft` on every sub-type, but its error type is
+    // `VirErr`, so the result is recorded in `all_known`.
     let ft = |all_known: &mut bool, t: &Typ| {
-        let known = crate::ast_visitor::typ_visitor_check(t, &mut |t: &Typ| match &**t {
-            TypX::Datatype(dt @ Dt::Path(_), _, _) if !ctxt.datatype_map.contains_key(dt) => {
-                Err(())
-            }
-            _ => Ok(()),
-        });
-        *all_known &= known.is_ok();
+        if let TypX::Datatype(dt @ Dt::Path(_), ..) = &**t {
+            *all_known &= ctxt.datatype_map.contains_key(dt);
+        }
         Ok(t.clone())
     };
     let mut all_known = true;
-    crate::ast_visitor::map_assoc_type_impl_visitor_env(assoc_impl, &mut all_known, &ft).is_ok()
-        && all_known
+    crate::ast_visitor::map_assoc_type_impl_visitor_env(assoc_impl, &mut all_known, &ft).unwrap();
+    all_known
 }
 
 impl AssocTypeImplX {

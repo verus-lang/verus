@@ -1045,7 +1045,8 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] assoc_type_impl_mentions_private_datatype verus_code! {
         // `impl TryFrom<Priv> for Pub` is reached from module `b` through `Pub` and
-        // `TryFrom::Error`, but `Priv` is not visible there (used to panic in sst_to_air)
+        // `TryFrom::Error`. `Priv` is not visible in `b`, so the impl is left out of `b`'s
+        // pruned krate.
         use vstd::prelude::*;
         mod a {
             pub struct Pub { pub x: u8 }
