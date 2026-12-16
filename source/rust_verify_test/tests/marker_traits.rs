@@ -504,5 +504,9 @@ test_verify_one_file! {
         {
             f()
         }
+        fn uses() {
+            takes(&P);
+            let y = takes2(|| 1u8);
+        }
     } => Ok(())
 }
