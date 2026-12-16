@@ -7,12 +7,10 @@
 //! crate's source files with rustc's lexer (comments and string literals do not count; raw
 //! identifiers and NFC normalization are compared as rustc does).
 //!
-//! Assumption: an identifier in a user's cfg comes from the source text, from a `macro_rules!`
-//! copy of source tokens, or from a proc macro (outside Verus's guarantees). The unstable feature
-//! `macro_metavar_expr_concat` can build an identifier in a `macro_rules!` body, so `findings`
-//! rejects crates that enable it. The feature check is narrower than rejecting every `#![feature]`
-//! because Verus enables features of its own, and the guarantees leave unstable features outside
-//! their scope.
+//! Assumption: an identifier in a cfg of the crate comes from the local crate's source text,
+//! from a `macro_rules!` copy of its tokens, or from a proc macro (outside Verus's guarantees).
+//! Macros of other crates are not covered. The unstable feature `macro_metavar_expr_concat` can
+//! build an identifier in a `macro_rules!` body, so `findings` reports crates that enable it.
 //!
 //! The allowed form (`allowed_ghost_field`) is the one of the attribute syntax for ghost fields:
 //! `#[cfg(verus_keep_ghost_body)]` on a named struct field, outside macro invocations and
@@ -132,19 +130,26 @@ fn tokens(src: &str, start: usize) -> Vec<Tok> {
     out
 }
 
-/// The spans in the crate that the module comment rejects, each with a description: the
-/// identifiers `verus_keep_ghost_body` in the crate's own source files that are not in the allowed
-/// form, source files that cannot be scanned, and the feature `macro_metavar_expr_concat`
-pub(crate) fn findings<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    verus_items: &VerusItems,
-) -> Vec<(Span, &'static str)> {
-    const CFG: &str = "`verus_keep_ghost_body`";
+/// What `findings` reports
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Finding {
+    /// The identifier `verus_keep_ghost_body`, not in the allowed form
+    Cfg,
+    /// A source file without source text, which cannot be scanned
+    UnreadableFile,
+    /// The feature `macro_metavar_expr_concat`
+    ConcatFeature,
+}
+
+/// The spans in the crate that the module comment rejects: the identifiers
+/// `verus_keep_ghost_body` in the crate's own source files that are not in the allowed form,
+/// source files that cannot be scanned, and the feature `macro_metavar_expr_concat`
+pub(crate) fn findings<'tcx>(tcx: TyCtxt<'tcx>, verus_items: &VerusItems) -> Vec<(Span, Finding)> {
     let mut spans = vec![];
     let concat = rustc_span::Symbol::intern("macro_metavar_expr_concat");
     for (feature, span) in tcx.features().enabled_features_iter_stable_order() {
         if feature == concat {
-            spans.push((span, "feature `macro_metavar_expr_concat`"));
+            spans.push((span, Finding::ConcatFeature));
         }
     }
     let name = rustc_span::Symbol::intern("verus_keep_ghost_body");
@@ -165,10 +170,7 @@ pub(crate) fn findings<'tcx>(
         .collect();
     for sf in files.iter() {
         let Some(src) = &sf.src else {
-            spans.push((
-                Span::with_root_ctxt(sf.start_pos, sf.start_pos),
-                "an unreadable source file",
-            ));
+            spans.push((Span::with_root_ctxt(sf.start_pos, sf.start_pos), Finding::UnreadableFile));
             continue;
         };
         let start = rustc_lexer::strip_shebang(src).unwrap_or(0);
@@ -193,7 +195,7 @@ pub(crate) fn findings<'tcx>(
                 .and_then(|f| fields.get(&(span_of(&toks[f]).lo(), span_of(&toks[f]).hi())))
                 .is_some_and(|field| allowed_ghost_field(tcx, verus_items, *field));
             if !allowed {
-                spans.push((span_of(t), CFG));
+                spans.push((span_of(t), Finding::Cfg));
             }
         }
     }

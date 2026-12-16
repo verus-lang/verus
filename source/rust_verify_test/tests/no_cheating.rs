@@ -386,6 +386,27 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, GHOST_BODY_CONCAT)
 }
 
+// Without `--no-cheating`, the feature alone gets no warning
+test_verify_one_file_with_options! {
+    #[test] test_ghost_body_cfg_concat_no_warning ["no-auto-import-verus_builtin"] => code! {
+        #![feature(macro_metavar_expr_concat)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        use vstd::prelude::*;
+        macro_rules! named {
+            ($n:ident) => {
+                verus! {
+                    fn ${concat($n, _one)}() -> (r: u8) ensures r == 1 { 1 }
+                }
+            };
+        }
+        named!(f);
+        verus! {
+            pub fn g() -> (r: u8) ensures r == 1 { f_one() }
+        }
+    } => Ok(())
+}
+
 // With `--no-vstd`, the cfg `verus_no_vstd` is set in both passes, so `g` is verified with the
 // `f` that the binary runs. Without it in the verification pass, this verifies and the binary
 // runs the other `f`.
