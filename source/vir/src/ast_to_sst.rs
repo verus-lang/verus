@@ -3924,15 +3924,8 @@ pub(crate) fn expr_to_stm_opt(
         ExprX::ForcePureAndNonProphetic(_, e) => expr_to_stm_opt(ctx, state, e),
         ExprX::MatchGuardFreeze(scrutinee, body) => {
             let (stms, e) = expr_to_stm_opt(ctx, state, body)?;
-            // Only the scrutinee's location is needed here, to find assignments to it in the
-            // guard. Its statements (the well-formedness checks of an index place, as for
-            // `match v[i]` with `v: &mut [T]`) were already emitted where the scrutinee was
-            // evaluated, before the guard, so they are not emitted again.
-            let (_stms0, scrutinee) = place_to_exp_pair(ctx, state, scrutinee)?;
-            let loc = match scrutinee {
-                Maybe::Some((s, _, _)) => s,
-                Maybe::Never => panic!("Verus Internal Error: MatchGuardFreeze failed"),
-            };
+            // Only the scrutinee's location is needed here, to find assignments to it in the guard
+            let loc = pure_place_to_loc(ctx, state, scrutinee)?;
             for stm in stms.iter() {
                 if let Some(span) = crate::sst_vars::find_overlapping_assignment(stm, &loc) {
                     return Err(error(
@@ -4686,6 +4679,34 @@ fn place_to_exp_pair_rec(
             Ok((stms, exps))
         }
     }
+}
+
+/// The location (l-value) of a place built by `ast_simplify::place_to_pure_place`.
+/// Such a place needs no statements: its index expressions are local variables.
+fn pure_place_to_loc(ctx: &Ctx, state: &mut State, place: &Place) -> Result<Exp, VirErr> {
+    let mk_exp = |expx: ExpX| SpannedTyped::new(&place.span, &place.typ, expx);
+    Ok(match &place.x {
+        PlaceX::Local(x) => mk_exp(ExpX::VarLoc(state.get_var_unique_id(x))),
+        PlaceX::ModeUnwrap(p, _) => pure_place_to_loc(ctx, state, p)?,
+        PlaceX::DerefMut(p) => {
+            mk_exp(ExpX::Unary(UnaryOp::MutRefCurrent, pure_place_to_loc(ctx, state, p)?))
+        }
+        PlaceX::Field(field_opr, p) => {
+            let field_opr = FieldOpr { check: VariantCheck::None, ..field_opr.clone() };
+            mk_exp(ExpX::UnaryOpr(UnaryOpr::Field(field_opr), pure_place_to_loc(ctx, state, p)?))
+        }
+        PlaceX::Index(p, idx, kind, BoundsCheck::Allow) => {
+            let e = pure_place_to_loc(ctx, state, p)?;
+            let idx = expr_to_pure_exp_skip_checks(ctx, state, idx)?;
+            mk_exp(ExpX::Binary(sst::BinaryOp::Index(*kind), e, idx))
+        }
+        PlaceX::Index(..)
+        | PlaceX::Temporary(_)
+        | PlaceX::WithExpr(..)
+        | PlaceX::UserDefinedTypInvariantObligation(..) => {
+            return Err(internal_error(&place.span, "MatchGuardFreeze expects a pure place"));
+        }
+    })
 }
 
 /// In the case that this stmt is a Decl, we also return the following information:
