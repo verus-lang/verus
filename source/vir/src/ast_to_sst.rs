@@ -1708,9 +1708,26 @@ pub(crate) fn expr_to_stm_opt(
             ));
 
             let (mut stms, e_r, e_l) = sequr.into_stms_exps_expect_2(state)?;
-            let (mut stms3, bin) =
+            let (mut stms3, mut bin) =
                 binary_op_exp(ctx, state, &expr.span, &place.typ, *binary_op, &e_l, &e_r);
             stms.append(&mut stms3);
+            // As for `x / y` and `x % y` (rust_to_vir clips those), the result of `x /= y` and
+            // `x %= y` is in the type's range; the clip lets the solver see that.
+            let is_div = matches!(
+                binary_op,
+                BinaryOp::Arith(
+                    ArithOp::EuclideanDiv(..)
+                        | ArithOp::EuclideanMod(..)
+                        | ArithOp::TruncatingDiv(..)
+                        | ArithOp::TruncatingMod(..)
+                )
+            );
+            if let (true, TypX::Int(range)) = (is_div, &*undecorate_typ(&place.typ)) {
+                if !matches!(range, IntRange::Int) {
+                    let clip = UnaryOp::Clip { truncate: true, range: *range };
+                    bin = SpannedTyped::new(&expr.span, &place.typ, ExpX::Unary(clip, bin));
+                }
+            }
 
             let assign = StmX::Assign { lhs: Dest { dest: lhs_exp, is_init: false }, rhs: bin };
             stms.push(Spanned::new(expr.span.clone(), assign));
