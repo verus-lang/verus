@@ -75,6 +75,12 @@ impl State {
         Self::id(&mut self.rename_count, &mut self.typ_param_to_name, IdKind::TypParam, &key, f)
     }
 
+    /// A type parameter that is different from every other, whatever their names
+    pub(crate) fn fresh_typ_param(&mut self, raw_id: &str) -> Id {
+        self.rename_count += 1;
+        Id::new(IdKind::TypParam, self.rename_count, raw_id.to_string())
+    }
+
     pub(crate) fn trait_name<'tcx>(&mut self, path: &Path) -> Id {
         // the raw id becomes part of a generated Rust identifier, so drop the t% prefix
         let f = || path.segments.last().expect("path").friendly_name();

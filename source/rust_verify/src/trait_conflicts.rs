@@ -426,7 +426,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
     //   impl<A: TA, ...X: TX, ..., B> T<A, ...>
     //     for C<Binders, (Box<Dyn<n_T, (Box<A>, ..., Box<X>, ...)>>, Box<B>)> { type X = X; ... }
     // This works around https://github.com/rust-lang/rust/issues/57893 .
-    // This (and vir::traits::get_dyn_traits) can be removed when that issue is fixed.
+    // This (and vir::traits::get_dyn_traits and get_higher_ranked_dyn_traits) can be removed when that issue is fixed.
     let dyn_traits: HashSet<Path> = vir::traits::get_dyn_traits(vir_crate);
     let higher_ranked_dyn_traits: HashSet<Path> =
         vir::traits::get_higher_ranked_dyn_traits(vir_crate);
@@ -468,10 +468,8 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         ));
         let trait_as_datatype = Box::new(TypX::Datatype(name, Vec::new(), t_args));
         let trait_polarity = rustc_middle::ty::ImplPolarity::Positive;
-        let binders_param = GenericParam {
-            name: state.typ_param("BindersCode".to_string(), None),
-            const_typ: None,
-        };
+        let binders_param =
+            GenericParam { name: state.fresh_typ_param("BindersCode"), const_typ: None };
         let binders_self_typ = gen_num_typ(
             TypNum::Binders,
             vec![self_typ.clone(), Box::new(TypX::TypParam(binders_param.name.clone()))],

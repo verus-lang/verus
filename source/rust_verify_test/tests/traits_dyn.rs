@@ -1357,8 +1357,8 @@ test_verify_one_file_with_options! {
     // Higher-ranked lifetimes are part of a trait object type: `dyn for<'a> L<&'a u8>` and
     // `dyn L<&'static u8>` are different types, which may have different impls (rustc accepts
     // both, with the `coherence_leak_check` warning), as are `dyn for<'a, 'b> L2<&'a u8, &'b u8>`
-    // and `dyn for<'a> L2<&'a u8, &'a u8>`. With the binders dropped, Verus took the impls it
-    // does not see to be the ones it sees and proved both assertions.
+    // and `dyn for<'a> L2<&'a u8, &'a u8>`. Without the binders these would be one VIR type, so
+    // Verus would take the impl it sees for the one it does not see.
     #[test] dyn_higher_ranked_unseen_impl ["--no-cheating"] => code! {
         use vstd::prelude::*;
         verus! {
@@ -1480,4 +1480,75 @@ test_verify_one_file! {
             assert(<dyn for<'b> L<&'b u8> as Tr>::v() == 2); // FAILS
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // The code of the binders is computed once, for the type as written. A type parameter
+    // substituted later changes the lifetime positions: `dyn for<'a> L2<T, &'a u8>` with
+    // T = `&'static u8` is `dyn for<'a> L2<&'static u8, &'a u8>`, not
+    // `dyn for<'a> L2<&'a u8, &'static u8>`. So a used binder with a type parameter is rejected.
+    #[test] dyn_higher_ranked_type_param_unsupported ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L2<&'a u8, &'static u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn g<T: 'static>() -> (r: usize)
+            where dyn for<'a> L2<T, &'a u8>: Tr
+            ensures r == vstd::layout::size_of::<<dyn for<'a> L2<T, &'a u8> as Tr>::X>()
+        {
+            sz::<dyn for<'a> L2<T, &'a u8>>()
+        }
+        fn main() {
+            let r = g::<&'static u8>();
+            assert(r == 1);
+        }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'static u8, &'a u8> { type X = u16; }
+    } => Err(err) => assert_vir_error_msg(err, "higher-ranked trait object")
+}
+
+test_verify_one_file_with_options! {
+    // The code of the binders is computed on the type as written, but the VIR type is
+    // normalized: `dyn for<'a> L<<&'a u8 as Id6>::Out>` is `dyn L<&'static u8>`. So a used
+    // binder with an associated type is rejected.
+    #[test] dyn_higher_ranked_projection_unsupported ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        pub trait Id6 { type Out; }
+        impl<X: ?Sized> Id6 for X { type Out = &'static u8; }
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        pub open spec fn szx<T: Tr + ?Sized>() -> nat { vstd::layout::size_of::<T::X>() }
+        proof fn k()
+            where dyn for<'a> L<<&'a u8 as Id6>::Out>: Tr<X = u16>
+            ensures false
+        {
+            assert(szx::<dyn for<'a> L<&'a u8>>() == 1);
+            assert(vstd::layout::size_of::<u16>() == 2);
+            assert(szx::<dyn for<'a> L<<&'a u8 as Id6>::Out>>() == 2);
+        }
+        proof fn use_k() ensures false { k(); }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> { type X = u16; }
+    } => Err(err) => assert_vir_error_msg(err, "higher-ranked trait object")
+}
+
+test_verify_one_file! {
+    // a trait object whose binders bind no used lifetime is accepted with type parameters and
+    // associated types
+    #[test] dyn_unused_binder_with_type_param verus_code! {
+        pub trait L<A> {}
+        pub trait Id6 { type Out; }
+        impl<X: ?Sized> Id6 for X { type Out = u8; }
+        fn f<T>(x: &dyn for<'a> L<T>, y: &dyn for<'a> L<<T as Id6>::Out>) {}
+    } => Ok(())
 }
