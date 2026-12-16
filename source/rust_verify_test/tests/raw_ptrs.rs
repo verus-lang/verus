@@ -950,3 +950,19 @@ test_verify_one_file! {
         fn ok() { let s = sender_no_pointer(); }
     } => Err(err) => assert_handover_at(err, &["let s = atomic()", "let s = arc()", "let s = sender()", "let s = sync_sender()"])
 }
+
+test_verify_one_file! {
+    // vstd's `spawn` and `join` claim `writes_no_tracked_memory`: a closure that holds a raw pointer
+    // (in a `Send` wrapper) may be spawned
+    #[test] raw_ptr_handover_thread_spawn verus_code! {
+        use vstd::prelude::*;
+        pub struct SendPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for SendPtr {}
+        fn test(p: *mut u8) {
+            let s = SendPtr { p };
+            let h = vstd::thread::spawn(move || { let q = s; });
+            let r = h.join();
+        }
+    } => Ok(())
+}
