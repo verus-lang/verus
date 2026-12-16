@@ -3885,7 +3885,7 @@ test_verify_one_file! {
 
 // `Ghost` and `Tracked` implement `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` (and `Ghost`
 // `Debug`, `Default`) as an absent field would: std's derives then compile for a struct with a
-// ghost field (before: "`Ghost<int>` doesn't implement `Debug`").
+// ghost field.
 test_verify_one_file_with_options! {
     #[test] ghost_tracked_fields_in_derives ["--no-cheating"] => verus_code! {
         use vstd::prelude::*;
@@ -3973,6 +3973,22 @@ test_verify_one_file! {
             assert(!b); // FAILS
         }
     } => Err(err) => assert_fails(err, 8)
+}
+
+test_verify_one_file! {
+    // vstd's specifications state that `Ghost` and `Tracked` obey no comparison specification
+    #[test] ghost_tracked_obey_no_comparison_specs verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialEqSpec, PartialOrdSpec, OrdSpec};
+        proof fn p() {
+            assert(!<Ghost<int> as PartialEqSpec>::obeys_eq_spec());
+            assert(!<Ghost<int> as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<Ghost<int> as OrdSpec>::obeys_cmp_spec());
+            assert(!<Tracked<int> as PartialEqSpec>::obeys_eq_spec());
+            assert(!<Tracked<int> as PartialOrdSpec>::obeys_partial_cmp_spec());
+            assert(!<Tracked<int> as OrdSpec>::obeys_cmp_spec());
+        }
+    } => Ok(())
 }
 
 test_verify_one_file! {

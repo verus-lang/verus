@@ -1615,7 +1615,7 @@ pub(crate) fn ty_has_smt_equality<'tcx>(
 /// Is `typ`, under its decorations (references, `Box`, ...), a `Ghost` or `Tracked` value? In
 /// executable code, `==` and `<` on such values are calls of their `PartialEq`/`PartialOrd`
 /// impls, which treat all values as equal (they hold no data at run time): they must not be
-/// lowered to the spec equality or order of what the values hold
+/// lowered to the spec equality or order of what the values hold.
 fn exec_ghost_or_tracked(bctx: &BodyCtxt, typ: &Typ) -> bool {
     let mut t = typ;
     while let TypX::Decorate(d, _, inner) = &**t {
