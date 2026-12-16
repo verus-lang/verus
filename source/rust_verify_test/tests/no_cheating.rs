@@ -181,7 +181,7 @@ test_verify_one_file! {
 // Verus takes an impl that it does not verify (outside `verus!`, or `#[verifier::external]`) to
 // meet its trait's specification; with `--no-cheating`, relying on that is rejected.
 test_verify_one_file_with_options! {
-    // without the check, Verus would prove `a == b`, and the program prints `a = 0, b = 1`
+    // without the check, Verus would prove `a == b`, and the program would print `a = 0, b = 1`
     #[test] test_no_cheating_unverified_impl_generic_call ["--no-cheating"] => code! {
         use vstd::prelude::*;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -267,9 +267,8 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
-    // accepted: a trusted unverified impl, a verified impl, an unverified impl of a trait
-    // without specifications that callers assume, an unverified impl that inherits the
-    // trait's specified (verified) default method, and std's derives
+    // accepted: a trusted unverified impl, a verified impl, an unverified impl that inherits
+    // the trait's only method, a specified (verified) default, and std's derives
     #[test] test_no_cheating_unverified_impl_allowed ["--no-cheating"] => code! {
         use vstd::prelude::*;
         verus! {
@@ -284,11 +283,8 @@ test_verify_one_file_with_options! {
             open spec fn sv() -> u32 { 7 }
             fn v() -> (r: u32) { 7 }
         }
-        pub trait Marker { fn m(&self) -> u8; }
-        fn call_m<T: Marker>(t: &T) -> u8 { t.m() }
         pub trait WithDefault {
             fn d(&self) -> (r: u8) ensures r == 1 { 1 }
-            fn plain(&self) -> u8;
         }
         fn call_d<T: WithDefault>(t: &T) -> (r: u8) ensures r == 1 { t.d() }
         #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
@@ -297,7 +293,6 @@ test_verify_one_file_with_options! {
             let a = get::<u32>();
             assert(a == 7);
             let b = get::<u16>();
-            let c = call_m(&5u8);
             let d = call_d(&5u8);
             assert(d == 1);
             let mut m: std::collections::HashMap<K, u8> = std::collections::HashMap::new();
@@ -309,8 +304,7 @@ test_verify_one_file_with_options! {
             fn sv() -> u32 { 0 }
             fn v() -> u32 { 0 }
         }
-        impl Marker for u8 { fn m(&self) -> u8 { 3 } }
-        impl WithDefault for u8 { fn plain(&self) -> u8 { 2 } }
+        impl WithDefault for u8 {}
     } => Ok(())
 }
 
@@ -618,9 +612,10 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "Clone` that Verus does not verify")
 }
 
-// accepted: the types that the trait's methods return hold no type invariant
+// every exec method of a used unverified impl counts, also if its signature holds no type
+// invariant (the impl is rejected, not only the use)
 test_verify_one_file_with_options! {
-    #[test] test_no_cheating_unverified_impl_no_type_invariant_ok ["--no-cheating"] => code! {
+    #[test] test_no_cheating_unverified_impl_no_type_invariant ["--no-cheating"] => code! {
         use vstd::prelude::*;
         verus! {
         pub struct P { x: u8 }
@@ -631,5 +626,162 @@ test_verify_one_file_with_options! {
         }
         }
         impl Clone for P { fn clone(&self) -> P { P { x: 1 } } }
+    } => Err(err) => assert_vir_error_msg(err, "Clone` that Verus does not verify")
+}
+
+// the impl meets the `requires` of what it calls, without any type invariant or `&mut`
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_breaks_requires_of_callee ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use vstd::cell::invcell::InvCell;
+        verus! {
+        pub trait Poke { fn poke(c: &InvCell<u8, spec_fn(u8) -> bool>); }
+        pub struct O;
+        fn generic<T: Poke>() -> (r: u8) ensures r == 0 {
+            let c = InvCell::<u8, spec_fn(u8) -> bool>::new(0, Ghost(|v: u8| v == 0));
+            T::poke(&c);
+            c.get()
+        }
+        fn use_it() -> (r: u8) ensures r == 0 { generic::<O>() }
+        }
+        impl Poke for O {
+            fn poke(c: &InvCell<u8, FnSpec<(u8,), bool>>) { c.set(1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Poke` that Verus does not verify")
+}
+
+// a `&mut` inside a tuple parameter
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_nested_mut_param ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn new() -> Self { S { x: 0 } }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Fill { fn fill(p: (&mut S, u8)); }
+        pub struct O;
+        fn generic<T: Fill>() -> (r: u8) ensures r == 0 {
+            let mut s = S::new();
+            T::fill((&mut s, 0));
+            s.get()
+        }
+        fn use_it() -> (r: u8) ensures r == 0 { generic::<O>() }
+        }
+        impl Fill for O { fn fill(p: (&mut S, u8)) { p.0.x = 1; } }
+    } => Err(err) => assert_vir_error_msg(err, "Fill` that Verus does not verify")
+}
+
+// a shared reference to a cell with interior mutability
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_shared_ref_interior_mutability ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use vstd::cell::invcell::InvCell;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn new() -> Self { S { x: 0 } }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Poke { fn poke(c: &InvCell<S, spec_fn(S) -> bool>); }
+        pub struct O;
+        fn generic<T: Poke>() -> (r: u8) ensures r == 0 {
+            let c = InvCell::<S, spec_fn(S) -> bool>::new(S::new(), Ghost(|s: S| true));
+            T::poke(&c);
+            let s = c.replace(S::new());
+            s.get()
+        }
+        fn use_it() -> (r: u8) ensures r == 0 { generic::<O>() }
+        }
+        impl Poke for O {
+            fn poke(c: &InvCell<S, FnSpec<(S,), bool>>) { c.replace(S { x: 1 }); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Poke` that Verus does not verify")
+}
+
+// two impls of one trait that differ in the trait arguments: the unverified one is found
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_trait_args_differ ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 0 }
+            fn get(&self) -> (r: u8) ensures r == 0 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Tr<X> {
+            type A;
+            fn mk() -> <Self as Tr<u8>>::A where Self: Tr<u8>;
+        }
+        pub struct O;
+        impl Tr<u8> for O {
+            type A = S;
+            fn mk() -> S { S { x: 0 } }
+        }
+        fn generic<T: Tr<u16> + Tr<u8, A = S>>() -> (r: u8) ensures r == 0 {
+            let s = <T as Tr<u16>>::mk();
+            s.get()
+        }
+        fn use_it() -> (r: u8) ensures r == 0 { generic::<O>() }
+        }
+        impl Tr<u16> for O {
+            type A = u8;
+            fn mk() -> S { S { x: 1 } }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
+}
+
+// derive output builds a value without maintaining the type invariant
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_derive_default_type_invariant ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        #[verifier::external_derive(Default)]
+        #[derive(Default)]
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 1 }
+            fn get(&self) -> (r: u8) ensures r == 1 { proof { use_type_invariant(self); } self.x }
+        }
+        fn mk<T: Default>() -> T { T::default() }
+        fn test() -> (r: u8) ensures r == 1 { let s: S = mk::<S>(); s.get() }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Default` that Verus does not verify")
+}
+
+// derived code calls the impls of the field types, which are uses of the derived impl
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_derive_clone_unverified_field_impl ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct F { x: u8 }
+        #[verifier::external_derive(Clone)]
+        #[derive(Clone)]
+        pub struct W { f: F }
+        fn dup<T: Clone>(t: &T) -> T { t.clone() }
+        fn use_it(w: &W) { let _ = dup(w); }
+        }
+        impl Clone for F { fn clone(&self) -> F { F { x: 1 } } }
+    } => Err(err) => assert_vir_error_msg(err, "Clone` that Verus does not verify")
+}
+
+// accepted: derived code for a type without a type invariant, whose field impls are in core
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_derive_clone_plain_type_ok ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        #[verifier::external_derive(Clone)]
+        #[derive(Clone)]
+        pub struct W { f: u8 }
+        fn dup<T: Clone>(t: &T) -> T { t.clone() }
+        fn use_it(w: &W) { let _ = dup(w); }
+        }
     } => Ok(())
 }
