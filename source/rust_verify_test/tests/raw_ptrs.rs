@@ -859,3 +859,19 @@ test_verify_one_file! {
         fn outer<V>(h: &H2, v: V) { via(h, v); } // FAILS
     } => Err(err) => assert_handover_at(err, &["via(h, v)"])
 }
+
+test_verify_one_file! {
+    // the drop of a future runs the `Drop` impls of the values that it holds
+    #[test] raw_ptr_handover_async_drop verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        impl Drop for Holder {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { unsafe { *self.p = 7; } }
+        }
+        fn consume<U>(u: U) {}
+        async fn f(h: Holder) {} // FAILS
+        fn drops(p: *mut u8) { let _fut = f(Holder { p }); } // FAILS
+        fn passes(p: *mut u8) { consume(f(Holder { p })); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["async fn f(h: Holder)", "let _fut = f(", "consume(f("])
+}

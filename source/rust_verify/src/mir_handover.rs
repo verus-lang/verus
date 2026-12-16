@@ -1007,9 +1007,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let holds = |t: Ty<'tcx>| self.holds(t, Unknown::Yes, &mut HashSet::new());
         let mut any_raw = false;
         for t in gargs.types() {
+            // (the drop glue of every type argument: a future's state holds no raw pointer by its
+            // `Output`)
+            self.check_drop_glue(t)?;
             if holds(t) {
                 any_raw = true;
-                self.check_drop_glue(t)?;
             }
         }
         for clause in tcx.param_env(g).caller_bounds().into_iter() {
@@ -1229,7 +1231,19 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let mut glue = vec![];
         crate::mir_drops::drop_glue_of(tcx, self.typing_env(), ty, &mut HashSet::new(), &mut glue);
         for g in glue {
-            // (unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
+            // A future's state: its captures and the values it keeps across `await` points,
+            // which dropping it drops
+            if let crate::mir_drops::DropGlue::Unknown(t) = g
+                && let TyKind::Coroutine(def, cargs) = t.kind()
+            {
+                let saved = tcx.coroutine_hidden_types(*def).instantiate(tcx, *cargs);
+                let saved = tcx.instantiate_bound_regions_with_erased(saved.skip_norm_wip());
+                for u in cargs.as_coroutine().upvar_tys().iter().chain(saved.types.iter()) {
+                    self.check_drop_glue(u)?;
+                }
+                continue;
+            }
+            // (other unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
             // value's, checked where verified code made the value)
             if let crate::mir_drops::DropGlue::Impl(t, drop_fn) = g {
                 if is_std_or_builtin(tcx, drop_fn)
@@ -1389,10 +1403,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     report(span, r);
                 }
                 TerminatorKind::Drop { place, .. } => {
-                    let ty = place.ty(body, tcx).ty;
-                    if self.holds(ty, Unknown::Yes, &mut HashSet::new()) {
-                        report(span, self.check_drop_glue(ty));
-                    }
+                    report(span, self.check_drop_glue(place.ty(body, tcx).ty));
                 }
                 _ => {}
             }
