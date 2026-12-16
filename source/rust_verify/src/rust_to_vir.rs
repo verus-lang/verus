@@ -540,9 +540,10 @@ fn check_extern_crate_alias<'tcx>(
         // can be compiled with `--crate-name std`).
         let std_as_core = alias == "core"
             && orig_name.as_str() == "std"
-            && ctxt.tcx.extern_mod_stmt_cnum(item.owner_id.def_id).is_some_and(|cnum| {
-                ctxt.tcx.lang_items().termination().map(|d| d.krate) == Some(cnum)
-            });
+            && ctxt
+                .tcx
+                .extern_mod_stmt_cnum(item.owner_id.def_id)
+                .is_some_and(|cnum| crate::rust_to_vir_path::is_std_crate(ctxt.tcx, cnum));
         if RESERVED_EXTERN_CRATE_NAMES.contains(&alias)
             && orig_name.as_str() != alias
             && !is_core_self
