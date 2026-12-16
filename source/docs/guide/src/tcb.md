@@ -77,7 +77,7 @@ fn test(p: *mut u8) {
 ```
 
 A value hands a raw pointer if its type holds one (in a field, a type argument, a tuple, an
-array, behind a reference, as a `NonNull` or `AtomicPtr`; a closure by its captures; a future by
+array, behind a reference, as a `NonNull`; a closure by its captures; a future by
 its `Output`; a `dyn` value by its traits' type arguments and associated types and by the
 signatures of the methods that can be called on it), or if it can be called with one in its
 signature. Verus checks this wherever such a value passes to code that it does not verify:
@@ -110,7 +110,8 @@ of std functions that take raw pointers and write through none (`<*mut T>::addr`
 This leaves an assumption about code that Verus does not verify: through raw pointers that it
 makes itself (from a reference, an address, or memory that it reaches), and, when it calls
 verified code, through raw pointers that the verified code returns to it, it writes no memory
-that a permission tracks.
+that a permission tracks. For example, vstd's `expose_provenance` carries the claim, so verified
+code may hand the address that it returns to such code, which may make a pointer from it.
 
 ## No-cheating mode
 

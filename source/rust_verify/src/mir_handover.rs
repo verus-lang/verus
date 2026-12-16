@@ -27,7 +27,7 @@
 //! no memory that a permission tracks, and it hands them to no other such code).
 //!
 //! A value hands a raw pointer if its type holds one: in a field, a type argument, a tuple, an
-//! array, behind a reference, as a std `NonNull` or `AtomicPtr`; a closure by its captures; a
+//! array, behind a reference, as a std `NonNull`; a closure by its captures; a
 //! future by its `Output`; a `dyn` value by its traits' type arguments and associated types and by
 //! the signatures of the methods that can be called on it (code that gets the value can call
 //! them, and the hidden type's impl may return a raw pointer); and a callable value (a function
@@ -160,11 +160,8 @@ struct Cx<'a, 'tcx> {
     path_of: &'a dyn Fn(DefId) -> Path,
     /// the body being checked (a function, or a closure or async block in one)
     body_id: DefId,
-}
-
-thread_local! {
     /// How many `dyn` types' method signatures `holds` is inside (to bound the walk)
-    static DYN_METHOD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    dyn_method_depth: std::cell::Cell<u32>,
 }
 
 /// Is `did` std's (of `core`, `alloc` or `std`, or of a crate that they depend on, such as
@@ -209,22 +206,36 @@ fn std_impl_for_raw_ptr<'tcx>(tcx: TyCtxt<'tcx>, g: DefId) -> bool {
     };
     match tcx.type_of(imp).instantiate_identity().skip_norm_wip().kind() {
         TyKind::RawPtr(..) => true,
-        TyKind::Adt(adt, _) => {
-            is_std_or_builtin(tcx, adt.did()) && tcx.item_name(adt.did()).as_str() == "NonNull"
-        }
+        TyKind::Adt(adt, _) => is_non_null(tcx, adt.did()),
         _ => false,
     }
+}
+
+/// Is `did` core's `NonNull` (a raw pointer that verified code makes from a raw pointer)?
+fn is_non_null<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
+    matches!(crate::rust_to_vir_path::mk_crate_id(tcx, did.krate), vir::ast::CrateId::Core)
+        && crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref()
+            == Some("core::ptr::non_null::NonNull")
+}
+
+/// Is `did` the std item with the diagnostic item `name`?
+fn is_diag_item<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, name: &str) -> bool {
+    tcx.is_diagnostic_item(rustc_span::Symbol::intern(name), did)
+}
+
+/// Is `did` std's `mpsc::Sender` or `SyncSender` (which have no diagnostic item)?
+fn is_mpsc_sender<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
+    is_std_or_builtin(tcx, did)
+        && matches!(
+            crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref(),
+            Some("std::sync::mpsc::Sender" | "std::sync::mpsc::SyncSender")
+        )
 }
 
 /// Is `tr` std's `Any` or `Error` (whose `dyn` values can be downcast), or a trait with one of
 /// them as a supertrait?
 fn is_downcast_trait<'tcx>(tcx: TyCtxt<'tcx>, tr: DefId) -> bool {
-    let is_any_or_error = |d: DefId| {
-        is_std_or_builtin(tcx, d) && {
-            let p = tcx.def_path_str(d);
-            p.ends_with("any::Any") || p.ends_with("error::Error")
-        }
-    };
+    let is_any_or_error = |d: DefId| is_diag_item(tcx, d, "Any") || is_diag_item(tcx, d, "Error");
     is_any_or_error(tr)
         || tcx
             .param_env(tr)
@@ -324,7 +335,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if !matches!(tcx.def_kind(g), DefKind::Fn | DefKind::AssocFn) {
             return false;
         }
-        // (by its mode and opaqueness: vstd is `core` in its build as `core`)
+        // (a datatype that is not executable and is `external_body`: identified by these
+        // attributes, not by the crate that declares it, since vstd is named `core` in one build)
         let is_permission = |t: Ty<'tcx>| match t.kind() {
             TyKind::Adt(adt, _) => {
                 #[allow(deprecated)]
@@ -423,7 +435,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     /// Does a value of type `ty` hold a raw pointer that verified code may have put there?
     /// A std datatype counts by its type arguments, and by its own raw pointers only where
-    /// verified code chooses them: `NonNull` and `AtomicPtr` (by name), which verified code makes
+    /// verified code chooses them: `NonNull`, which verified code makes
     /// from a raw pointer (std sets its other ones itself, such as `Vec`'s buffer, or takes them
     /// from a raw pointer argument of a function that this pass checks). A future counts by its
     /// `Output`. `unknown` says how types that this pass cannot inspect count.
@@ -446,7 +458,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return false;
                 }
                 if is_std_or_builtin(tcx, did) {
-                    if matches!(tcx.item_name(did).as_str(), "NonNull" | "AtomicPtr") {
+                    if is_non_null(tcx, did) {
                         return true;
                     }
                     return args.types().any(|t| self.holds(t, unknown, visited));
@@ -543,16 +555,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         if erased != ty && !visited.insert(erased) {
                             return false;
                         }
-                        let depth = DYN_METHOD_DEPTH.get();
+                        let depth = self.dyn_method_depth.get();
                         if depth >= 4 {
                             return true;
                         }
-                        DYN_METHOD_DEPTH.set(depth + 1);
+                        self.dyn_method_depth.set(depth + 1);
                         let tr = tcx
                             .instantiate_bound_regions_with_erased(principal)
                             .with_self_ty(tcx, erased);
                         let r = self.trait_methods_mention_raw_ptr(tr, visited);
-                        DYN_METHOD_DEPTH.set(depth);
+                        self.dyn_method_depth.set(depth);
                         r
                     })
             }
@@ -636,8 +648,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// May a value of type `ty`, which code that Verus does not verify returns to verified code,
     /// let verified code write a raw pointer where that code may read it later: a mutable
     /// reference to a value whose type holds a raw pointer (`&mut *mut u8`), or a shared reference
-    /// to, or an `Rc`/`Arc` of, such a value with interior mutability (`&AtomicPtr<u8>`,
-    /// `Arc<Mutex<*mut u8>>`)? (`dyn` values count as holding one; behind such a reference, type
+    /// to, or an `Rc`/`Arc` (or their `Weak`) of, such a value with interior mutability
+    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one?  (`dyn` values count as holding one; behind such a reference, type
     /// parameters, projections and opaque types do if `unknown_lends`, and projections and opaque
     /// types also elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
@@ -663,12 +675,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return false;
                 }
                 if is_std_or_builtin(tcx, adt.did()) {
-                    let shared = matches!(
-                        crate::verus_items::get_rust_item(tcx, adt.did()),
-                        Some(crate::verus_items::RustItem::Rc | crate::verus_items::RustItem::Arc)
-                    );
+                    // (shared ownership, with interior mutability behind it; a channel whose
+                    // receiver may be code that Verus does not verify)
+                    let did = adt.did();
+                    let shared = ["Rc", "Arc", "RcWeak", "ArcWeak"]
+                        .iter()
+                        .any(|n| is_diag_item(tcx, did, n));
+                    let channel = is_mpsc_sender(tcx, did);
                     return args.types().any(|t| {
-                        (shared && holds_shared(t)) || self.lends(t, unknown_lends, visited)
+                        (shared && holds_shared(t))
+                            || (channel && holds(t))
+                            || self.lends(t, unknown_lends, visited)
                     });
                 }
                 adt.all_fields()
@@ -1002,7 +1019,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     fn check_instantiation(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> R {
         let tcx = self.tcx;
         if gargs.len() != tcx.generics_of(g).count() {
-            return Ok(());
+            return err(
+                "a call whose generic arguments Verus does not match to the callee's parameters",
+            );
         }
         let holds = |t: Ty<'tcx>| self.holds(t, Unknown::Yes, &mut HashSet::new());
         let mut any_raw = false;
@@ -1436,6 +1455,7 @@ pub(crate) fn check_handover<'tcx>(
         funs,
         path_of: &def_id_to_vir_path,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
+        dyn_method_depth: std::cell::Cell::new(0),
     };
     let mut findings = vec![];
     for local in tcx.hir_body_owners() {

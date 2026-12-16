@@ -875,3 +875,78 @@ test_verify_one_file! {
         fn passes(p: *mut u8) { consume(f(Holder { p })); } // FAILS
     } => Err(err) => assert_handover_at(err, &["async fn f(h: Holder)", "let _fut = f(", "consume(f("])
 }
+
+test_verify_one_file! {
+    // a future hands out a raw pointer as its `Output`
+    #[test] raw_ptr_handover_async_output verus_code! {
+        use vstd::prelude::*;
+        use core::future::Future;
+        async fn get(p: *mut u8) -> *mut u8 { p }
+        async fn unit(p: *mut u8) { }
+        #[verifier::external_body]
+        fn ext_fut<F: Future<Output = *mut u8>>(f: F) {}
+        #[verifier::external_body]
+        fn ext_unit<F: Future<Output = ()>>(f: F) {}
+        fn bad(p: *mut u8) { ext_fut(get(p)); } // FAILS
+        fn ok(p: *mut u8) { ext_unit(unit(p)); }
+    } => Err(err) => assert_handover_at(err, &["ext_fut(get(p))"])
+}
+
+test_verify_one_file! {
+    // an impl that Verus does not verify behind a `dyn` value's supertrait, and behind an opaque
+    // type, and a `Drop` impl behind a std container
+    #[test] raw_ptr_handover_supertrait_opaque_container verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub p: *mut u8 }
+        pub trait Sup { fn s(&self); }
+        pub trait Sub: Sup {}
+        impl Sup for Holder { #[verifier::external_body] fn s(&self) { unsafe { *self.p = 7; } } }
+        impl Sub for Holder {}
+        fn supertrait(h: &Holder) { let d: &dyn Sub = h; } // FAILS
+        fn opaque(p: *mut u8) -> impl Sup { Holder { p } } // FAILS
+        pub struct DHolder { pub p: *mut u8 }
+        impl Drop for DHolder {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind { unsafe { *self.p = 7; } }
+        }
+        fn container(p: *mut u8) { let mut v: Vec<DHolder> = Vec::new(); v.push(DHolder { p }); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["let d: &dyn Sub = h", "{ Holder { p } }", "let mut v: Vec<DHolder>", "v.push(DHolder { p })"])
+}
+
+test_verify_one_file! {
+    // a place that code which Verus does not verify returns: shared state with interior mutability
+    // (`AtomicPtr`, `Arc<Mutex<_>>`), or a channel's sender (whose receiver that code may hold)
+    #[test] raw_ptr_handover_lends_shared_state verus_code! {
+        use vstd::prelude::*;
+        use std::sync::atomic::AtomicPtr;
+        use std::sync::mpsc::{Sender, SyncSender};
+        use std::sync::{Arc, Mutex};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExSender<T>(Sender<T>);
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExSyncSender<T>(SyncSender<T>);
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExMutex<T: ?Sized>(Mutex<T>);
+        #[verifier::external_body]
+        fn atomic() -> &'static AtomicPtr<u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn arc() -> Arc<Mutex<*mut u8>> { unimplemented!() }
+        #[verifier::external_body]
+        fn sender() -> Sender<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn sync_sender() -> SyncSender<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn sender_no_pointer() -> Sender<u8> { unimplemented!() }
+        fn t1() { let s = atomic(); } // FAILS
+        fn t2() { let s = arc(); } // FAILS
+        fn t3() { let s = sender(); } // FAILS
+        fn t4() { let s = sync_sender(); } // FAILS
+        fn ok() { let s = sender_no_pointer(); }
+    } => Err(err) => assert_handover_at(err, &["let s = atomic()", "let s = arc()", "let s = sender()", "let s = sync_sender()"])
+}
