@@ -25,16 +25,20 @@ pub trait ExFuture {
     #[verifier::prophetic]
     spec fn view(&self) -> Self::Output;
 
+    /// Whether this future will be awaited, i.e., polled until it returns `Ready`.
+    #[verifier::prophetic]
+    spec fn awaited(&self) -> bool;
+
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> (r: Poll<Self::Output>)
         ensures
             ({
                 let m = self.mut_ref();
                 &&& m.future.value().obeys_future_laws() == m.current.obeys_future_laws()
                 &&& m.current.obeys_future_laws() ==> match r {
-                    Poll::Ready(v) => v == m.current.view() && future_awaited(m.current),
+                    Poll::Ready(v) => v == m.current.view() && m.current.awaited(),
                     Poll::Pending => {
                         &&& m.future.value().view() == m.current.view()
-                        &&& future_awaited(m.future.value()) ==> future_awaited(m.current)
+                        &&& m.future.value().awaited() ==> m.current.awaited()
                     },
                 }
             }),
@@ -58,24 +62,6 @@ pub assume_specification<F: Future>[ <F as IntoFuture>::into_future ](f: F) -> (
         r == f,
 ;
 
-pub trait FutureAdditionalSpecFns<T>: Future<Output = T> {
-    #[verifier::prophetic]
-    spec fn awaited(&self) -> bool;
-}
-
-impl<V, T: Future<Output = V>> FutureAdditionalSpecFns<V> for T {
-    #[verifier::prophetic]
-    open spec fn awaited(&self) -> bool {
-        future_awaited(self)
-    }
-}
-
-/// The definition of `FutureAdditionalSpecFns::awaited`. This has no `Future` bound,
-/// so that it can be used in the specification of `Future::poll` above.
-#[doc(hidden)]
-#[verifier::prophetic]
-pub uninterp spec fn future_awaited<F: ?Sized>(f: &F) -> bool;
-
 /// Loop invariant for the `loop` in the desugaring of `.await`,
 /// where `init` is the future being awaited and `cur` is its current state.
 /// Do not use this directly.
@@ -85,7 +71,7 @@ pub open spec fn await_loop_invariant<F: Future>(init: F, cur: F) -> bool {
     &&& cur.obeys_future_laws() == init.obeys_future_laws()
     &&& init.obeys_future_laws() ==> {
         &&& cur@ == init@
-        &&& future_awaited(&cur) ==> future_awaited(&init)
+        &&& cur.awaited() ==> init.awaited()
     }
 }
 

@@ -511,7 +511,7 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                 reach_function(
                     ctxt,
                     state,
-                    &crate::fun!(CrateId::Vstd => "future", "FutureAdditionalSpecFns"; "awaited"),
+                    &crate::fun!(CrateId::Vstd => "future", "FutureSpec"; "awaited"),
                 );
                 reach_function(ctxt, state, &crate::fun!(CrateId::Vstd => "future"; "exec_yield"));
             }
