@@ -1518,10 +1518,23 @@ pub(crate) fn dyn_auto_trait_spec_fn_axioms(
     //       (T.f.? d          (DYN%T. A1..Am) A1..Am C1..Cj self! x1..xk)
     //      )
     //   )))
-    // The dyn types are (d, DYN%T. A1..Am) with d = $dyn decorated by sorted auto traits,
-    // and these are the only types that Verus encodes with a decoration of the form (AUTO_X d).
-    // Other types with DYN%T. A1..Am (such as &dyn T) do not have the form (AUTO_X d),
-    // so the axiom says nothing about their impls (which may be user impls).
+    // The same holds for the binders of a higher-ranked trait object (see
+    // TypDecoration::Binders): `dyn for<'a> T<&'a u8>` and `dyn T<&'static u8>` have the same
+    // vtable for T (the first is a subtype of the second, and Rust inserts no coercion), and
+    // E0371 rejects user impls of T for either, whatever T's arguments, so:
+    //   (axiom (forall (d c A1..Am C1..Cj (self! Poly) x1..xk) (!
+    //      (=
+    //       (T.f.? (BINDERS d c) (DYN%T. A1..Am) A1..Am C1..Cj self! x1..xk)
+    //       (T.f.? d             (DYN%T. A1..Am) A1..Am C1..Cj self! x1..xk)
+    //      )
+    //   )))
+    // With these, the impl axioms of `dyn_spec_fn_axiom`, stated for the undecorated dyn type,
+    // reach the decorated ones too.
+    // The dyn types are (d, DYN%T. A1..Am) with d = $dyn decorated by a BINDERS decoration and
+    // sorted auto traits, and these are the only types that Verus encodes with a decoration of
+    // the form (AUTO_X d) or (BINDERS d c).
+    // Other types with DYN%T. A1..Am (such as &dyn T) do not have these forms,
+    // so the axioms say nothing about their impls (which may be user impls).
     // Note: we don't need anything for exec/proof functions,
     // because dyn T just uses T's requires/ensures.
     use crate::ast::AutoTrait;
@@ -1589,6 +1602,28 @@ pub(crate) fn dyn_auto_trait_spec_fn_axioms(
         let bind = Arc::new(BindX::Quant(
             Quant::Forall,
             binders.clone(),
+            Arc::new(vec![Arc::new(vec![lhs])]),
+            qid,
+        ));
+        let e_forall = mk_bind_expr(&bind, &f_eq);
+        decl_commands.push(Arc::new(CommandX::Global(mk_unnamed_axiom(e_forall))));
+    }
+    {
+        let c_name = Arc::new("binders_code!".to_string());
+        let c = ident_var(&c_name);
+        let mut binders_c = (*binders).clone();
+        binders_c.insert(1, ident_binder(&c_name, &air::ast_util::int_typ()));
+        let dx = str_apply(crate::def::DECORATE_BINDERS, &vec![d.clone(), c]);
+        let lhs = app(dx);
+        let rhs = app(d.clone());
+        let f_eq = Arc::new(air::ast::ExprX::Binary(air::ast::BinaryOp::Eq, lhs.clone(), rhs));
+        let qid = crate::def::new_internal_qid(
+            ctx,
+            format!("{name}_dyn_{}", crate::def::DECORATE_BINDERS),
+        );
+        let bind = Arc::new(BindX::Quant(
+            Quant::Forall,
+            Arc::new(binders_c),
             Arc::new(vec![Arc::new(vec![lhs])]),
             qid,
         ));
@@ -2127,6 +2162,24 @@ fn is_unsized_blanket_impl(ti: &TraitImpl) -> bool {
 }
 
 // TODO: delete this when https://github.com/rust-lang/rust/issues/57893 is fixed
+/// The traits T of the higher-ranked trait objects `dyn for<'a> T<..>` in the crate (the
+/// `dyn` types with a `TypDecoration::Binders` decoration)
+pub fn get_higher_ranked_dyn_traits(krate: &Krate) -> HashSet<Path> {
+    use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
+    let mut dyn_traits: HashSet<Path> = HashSet::new();
+    let ft = &|dyn_traits: &mut HashSet<Path>, typ: &Typ| {
+        if let TypX::Decorate(crate::ast::TypDecoration::Binders(_), _, t) = &**typ {
+            if let TypX::Dyn(trait_path, _, _) = &**t {
+                dyn_traits.insert(trait_path.clone());
+            }
+        }
+        Ok(())
+    };
+    let mut visitor = WalkTypVisitorEnv { env: &mut dyn_traits, ft };
+    visitor.visit_krate(krate).unwrap();
+    dyn_traits
+}
+
 pub fn get_dyn_traits(krate: &Krate) -> HashSet<Path> {
     use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
     let mut dyn_traits: HashSet<Path> = HashSet::new();

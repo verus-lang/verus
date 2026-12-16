@@ -1418,3 +1418,66 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // the spec methods of a trait reach the concrete impl through a higher-ranked trait object,
+    // agree with those of the trait object without binders that it is a subtype of, and are
+    // kept when a coercion drops an auto trait together with the binders
+    #[test] dyn_higher_ranked_spec_methods verus_code! {
+        use vstd::prelude::*;
+        pub trait G<A> {
+            spec fn sf(&self) -> u8;
+        }
+        pub struct S;
+        impl<'a> G<&'a u8> for S {
+            open spec fn sf(&self) -> u8 {
+                1
+            }
+        }
+        fn to_impl(s: &S) {
+            let d: &dyn for<'a> G<&'a u8> = s;
+            assert(d.sf() == 1);
+        }
+        fn subtype(x: &dyn for<'a> G<&'a u8>) {
+            let y: &dyn G<&'static u8> = x;
+            assert(x.sf() == y.sf());
+        }
+        fn drop_auto_trait(x: &(dyn for<'a> G<&'a u8> + Send)) {
+            let y: &dyn G<&'static u8> = x;
+            assert(x.sf() == y.sf());
+        }
+        fn wrong(s: &S) {
+            let d: &dyn for<'a> G<&'a u8> = s;
+            assert(d.sf() == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // impls for both `dyn for<'a> L<&'a u8>` and `dyn L<&'static u8>`, both visible to Verus,
+    // do not conflict (rustc accepts them, with the `coherence_leak_check` warning), and each
+    // type gets its own impl
+    #[test] dyn_higher_ranked_impls_both_visible verus_code! {
+        use vstd::prelude::*;
+        pub trait L<A> {}
+        pub trait Tr {
+            spec fn v() -> int;
+        }
+        impl Tr for dyn for<'a> L<&'a u8> {
+            open spec fn v() -> int {
+                1
+            }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> {
+            open spec fn v() -> int {
+                2
+            }
+        }
+        proof fn test() {
+            assert(<dyn for<'a> L<&'a u8> as Tr>::v() == 1);
+            assert(<dyn L<&'static u8> as Tr>::v() == 2);
+            assert(<dyn for<'b> L<&'b u8> as Tr>::v() == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}

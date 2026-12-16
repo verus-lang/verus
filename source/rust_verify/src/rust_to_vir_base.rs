@@ -970,9 +970,20 @@ impl<'tcx> rustc_type_ir::TypeVisitor<TyCtxt<'tcx>> for BinderPattern {
 /// different Rust types, which may have different trait impls (rustc accepts both impls, with
 /// the future-compatibility warning `coherence_leak_check`).
 /// The code is the patterns of the binders, one after the other, read as the digits of a number
-/// in base n + 1 (n the number of lifetime positions; each digit is at most n). Two types with
-/// the same VIR type without the decoration have the same lifetime positions, so the same n;
-/// their codes are equal exactly when their patterns are.
+/// in base n + 1 (n the number of lifetime positions; each digit is at most n), the first
+/// position as the lowest digit. Two types with the same VIR type without the decoration have
+/// the same lifetime positions, so the same n; their codes are equal exactly when their
+/// patterns are. Examples (`BinderPattern` lists the lifetimes in the order the visitor meets
+/// them):
+/// - `dyn for<'a, 'b> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 1 + 2 * 4 + 1 * 16 = 25
+/// - `dyn for<'a> T<&'a u8, &'a u8, &'static u16>`: pattern [1, 1, 0], code 1 + 1 * 4 = 5
+/// - `dyn for<'b, 'a> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 25 (alpha-equivalent
+///   to the first)
+/// - `dyn for<'a> T<&'a dyn for<'b> U<&'b u8>>`: pattern [1, 0, 1] (the reference's `'a`, then
+///   `'b`, which the inner binder binds, then the inner trait object's default lifetime bound
+///   `'a`), code 1 + 1 * 16 = 17; the inner `dyn for<'b> U<&'b u8>` has its own decoration
+///   (pattern [1], code 1)
+/// - `dyn T<&'static u8>` and `dyn for<'a> T<&'static u8>`: pattern [0], no decoration
 fn binders_code<'tcx, T: rustc_type_ir::TypeVisitable<TyCtxt<'tcx>>>(
     binders: impl Iterator<Item = rustc_middle::ty::Binder<'tcx, T>>,
     span: Span,

@@ -360,10 +360,11 @@ pub fn undecorate_typ(typ: &Typ) -> Typ {
     if let TypX::Decorate(_, _, t) = &**typ { undecorate_typ(t) } else { typ.clone() }
 }
 
-/// A trait object's type without its auto-trait bounds (`dyn T + Send` to `dyn T`)
-pub fn undecorate_auto_traits(typ: &Typ) -> Typ {
-    if let TypX::Decorate(TypDecoration::AutoTrait(_), _, t) = &**typ {
-        undecorate_auto_traits(t)
+/// A trait object's type without its auto-trait bounds and its binders
+/// (`dyn for<'a> T<&'a u8> + Send` to `dyn T<&u8>`)
+pub fn undecorate_dyn_decorations(typ: &Typ) -> Typ {
+    if let TypX::Decorate(TypDecoration::AutoTrait(_) | TypDecoration::Binders(_), _, t) = &**typ {
+        undecorate_dyn_decorations(t)
     } else {
         typ.clone()
     }
