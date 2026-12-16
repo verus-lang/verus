@@ -15,6 +15,23 @@ Here's an example, calling the `vec_map` function we defined in the
 {{#include ../../../../examples/guide/higher_order_fns.rs:vec_map_example_with_closure}}
 ```
 
+A closure with `requires` or `ensures` needs a block body, and a named result needs a return
+type, as in `|x: u32| -> (y: u32) requires x < 1000 ensures y == x + 1 { x + 1 }`.
+To keep a closure's executable syntax as it is, put the specification in a
+[`#[verus_spec]`](./exec_attr.md) attribute instead, also inside `verus!`:
+
+```rust
+let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x| x + 1;
+```
+
+The attribute takes `requires` and `ensures`, and for `proof_fn` closures also
+`opens_invariants`. The type in `y: u32 =>`
+is used only for the specification: the closure does not get it as its return type, since the
+compiled program does not have the attribute, and Verus checks that it is the closure's return
+type. The compiled program has the closure as written, `|x| x + 1`. As with the closure's own
+`requires`, a closure whose specification names no result needs no return type inside
+`verus!`; outside `verus!`, the attribute needs one (`#[verus_spec(r: () => requires ..)]`).
+
 ## Closure capturing
 
 One of the most challenging aspects of closures, in general, is that closures
