@@ -12,7 +12,6 @@ use crate::ast_util::{
 };
 use crate::context::WarningConfig;
 use crate::def::user_local_name;
-use crate::early_exit_cf::assert_no_early_exit_in_inv_block;
 use crate::internal_err;
 use crate::messages::{Message, Span, WarningAllow, error, error_with_label};
 use crate::traits::{DemoteTraitLookup, MergedTraits, method_if_not_demoted};
@@ -654,6 +653,9 @@ fn check_one_expr(
                 emit,
             )?;
         }
+        ExprX::Block(stmts, tail) => {
+            crate::early_exit_cf::assert_no_early_exit_in_open_invariants(stmts, tail)?;
+        }
         ExprX::Multi(MultiOp::Chained(ops), _) => {
             if ops.len() < 1 {
                 return Err(error(
@@ -661,9 +663,6 @@ fn check_one_expr(
                     "chained inequalities must have at least one inequality",
                 ));
             }
-        }
-        ExprX::OpenInvariant(_credit, _inv, _binder, body, _atomicity) => {
-            assert_no_early_exit_in_inv_block(&body.span, body)?;
         }
         ExprX::AssertQuery { requires, ensures, proof, mode: _ } => {
             if function.x.attrs.nonlinear {

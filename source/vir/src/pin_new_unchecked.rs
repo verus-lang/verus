@@ -276,7 +276,8 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
             | ExprX::AssertCompute(..)
             | ExprX::If(..)
             | ExprX::Loop { .. }
-            | ExprX::OpenInvariant(..)
+            | ExprX::OpenInvariantBegin(..)
+            | ExprX::OpenInvariantEnd(..)
             | ExprX::TryOpenAtomicUpdate(..)
             | ExprX::AtomicUpdateInitDummy
             | ExprX::Atomically(..)

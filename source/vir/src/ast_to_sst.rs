@@ -73,6 +73,19 @@ pub(crate) struct PreLocalDecl {
     pub kind: PreLocalDeclKind,
 }
 
+/// An invariant opened by an OpenInvariantBegin that has not yet been closed
+/// by the matching OpenInvariantEnd
+struct OpenInvState {
+    /// Unique id (used by the enclosing Block to identify the invariants it opens)
+    id: u64,
+    /// Temporary variable holding the invariant (constant for the entire block)
+    inv_tmp: Exp,
+    typ_args: Typs,
+    atomicity: InvAtomicity,
+    /// The mask before the invariant was opened
+    outer_mask: Option<MaskSet>,
+}
+
 pub(crate) struct State<'a> {
     // View exec/proof code as spec
     // (used for is_const functions, which are viewable both as spec and exec)
@@ -117,6 +130,10 @@ pub(crate) struct State<'a> {
     loop_result_dests: HashMap<Label, VarIdent>,
 
     pub mask: Option<MaskSet>,
+
+    /// Invariants that are currently open (see ExprX::OpenInvariantBegin)
+    open_invariants: Vec<OpenInvState>,
+    open_invariant_counter: u64,
 
     /// Function arguments to be used in the construction of the update
     /// predicate for the atomic update by the atomic function call.
@@ -263,6 +280,8 @@ impl<'a> State<'a> {
             loop_id_counter: 0,
             loop_result_dests: HashMap::new(),
             mask: None,
+            open_invariants: Vec::new(),
+            open_invariant_counter: 0,
             au_pred_args: Vec::new(),
             au_var_exp_to_resolve: None,
             au_var_exp: None,
@@ -2959,50 +2978,48 @@ pub(crate) fn expr_to_stm_opt(
                 Ok((stms, Maybe::Never))
             }
         }
-        ExprX::OpenInvariant(credit, inv, binder, body, atomicity) => {
+        ExprX::OpenInvariantBegin(credit, inv, atomicity) => {
             // credit;
             // let inv_tmp = inv;
-            // OpenInvariantBlock(inv_tmp.namespace(), {
-            //   let mut inner = inner_tmp;
-            //   assume(inv_tmp.inv(inner));
+            // let guard_tmp, inner_tmp = arbitrary;
+            // assert(inv_tmp.namespace() in mask);
+            // assume(inv_tmp.inv(inner_tmp));
+            // (guard_tmp, inner_tmp)
             //
-            //   ...
-            //
-            //   assert(inv_tmp.inv(inner));
-            // });
+            // and then, until the matching OpenInvariantEnd, the mask has the namespace removed.
+            // The enclosing Block wraps the statements until the OpenInvariantEnd
+            // into a StmX::OpenInvariant (see `update_open_regions`).
+            // (modes.rs checks that the begin and end are properly paired and nested.)
 
-            let (mut stms0, credit_exp) = expr_to_stm_opt(ctx, state, credit)?;
-            let _credit_exp = to_exp_or_return_never!(credit_exp, stms0);
+            let (mut stms, credit_exp) = expr_to_stm_opt(ctx, state, credit)?;
+            let _credit_exp = to_exp_or_return_never!(credit_exp, stms);
 
             // Evaluate `inv`
             let (stms_inv, big_inv_exp) = expr_to_stm_opt(ctx, state, inv)?;
-            stms0.extend(stms_inv);
-            let big_inv_exp = to_exp_or_return_never!(big_inv_exp, stms0);
+            stms.extend(stms_inv);
+            let big_inv_exp = to_exp_or_return_never!(big_inv_exp, stms);
 
             // Assign it to a constant tmp variable to ensure it is constant
             // across the entire block. sst_to_air also relies on this.
             let (inv_tmp_id, inv_tmp_var) = state.declare_temp_assign(&big_inv_exp.span, &inv.typ);
-            stms0.push(init_var(&big_inv_exp.span, &inv_tmp_id, &big_inv_exp));
+            stms.push(init_var(&big_inv_exp.span, &inv_tmp_id, &big_inv_exp));
 
-            // Declare the inner_tmp variable
-            let mut stms1 = vec![];
-            let inner_typ = &binder.a;
-            let (arb_id, arb_exp) = state.declare_temp_var_stm(
-                &big_inv_exp.span,
-                &inner_typ,
-                PreLocalDeclKind::Immutable(Immutable(LocalDeclKind::OpenInvariantInnerTemp)),
-            );
-            stms1.push(assume_has_typ(&arb_id, &inner_typ, &expr.span));
+            let TypX::Datatype(Dt::Tuple(2), tup_typs, _) = &*expr.typ else {
+                return Err(internal_error(&expr.span, "expected tuple type for open invariant"));
+            };
 
-            // Assign to the bound variable
-            let ident = state.get_var_unique_id(&binder.name);
-            state.pre_local_decls.push(PreLocalDecl {
-                ident: ident.clone(),
-                typ: inner_typ.clone(),
-                kind: PreLocalDeclKind::StmtLet,
-            });
-            stms1.push(init_var(&expr.span, &ident, &arb_exp));
-            let inner_var = SpannedTyped::new(&expr.span, &inner_typ, ExpX::Var(ident));
+            // Declare the guard and inner_tmp variables
+            let mut tmps = vec![];
+            for typ in tup_typs.iter() {
+                let (arb_id, arb_exp) = state.declare_temp_var_stm(
+                    &big_inv_exp.span,
+                    typ,
+                    PreLocalDeclKind::Immutable(Immutable(LocalDeclKind::OpenInvariantInnerTemp)),
+                );
+                stms.push(assume_has_typ(&arb_id, typ, &expr.span));
+                tmps.push(arb_exp);
+            }
+            let inner_var = tmps[1].clone();
 
             // Check that the invariant namespace is not already opened
             let typ_args = get_inv_typ_args(&big_inv_exp.typ);
@@ -3015,51 +3032,62 @@ pub(crate) fn expr_to_stm_opt(
                     &expr.span,
                     MaskQueryKind::OpenInvariant,
                 ) {
-                    stms1.push(Spanned::new(
+                    stms.push(Spanned::new(
                         expr.span.clone(),
                         StmX::Assert(state.next_assert_id(), Some(assertion.err), assertion.cond),
                     ))
                 }
             }
 
-            let mut inner_mask = Some(state.mask.as_ref().unwrap().remove(&ns_exp));
-
             // Assume the invariant
             let main_inv = call_inv(ctx, &inv_tmp_var, &inner_var, &typ_args, *atomicity);
-            stms1.push(Spanned::new(expr.span.clone(), StmX::Assume(main_inv.clone())));
+            stms.push(Spanned::new(expr.span.clone(), StmX::Assume(main_inv)));
 
-            // Process the body
-            state.push_scope();
-            std::mem::swap(&mut state.mask, &mut inner_mask);
-            let (body_stms, body_e) = expr_to_stm_opt(ctx, state, body)?;
-            std::mem::swap(&mut state.mask, &mut inner_mask);
-            state.pop_scope();
+            // Remove the namespace from the mask until the invariant is closed
+            let inner_mask = Some(state.mask.as_ref().unwrap().remove(&ns_exp));
+            let outer_mask = std::mem::replace(&mut state.mask, inner_mask);
+            let id = state.open_invariant_counter;
+            state.open_invariant_counter += 1;
+            state.open_invariants.push(OpenInvState {
+                id,
+                inv_tmp: inv_tmp_var,
+                typ_args,
+                atomicity: *atomicity,
+                outer_mask,
+            });
 
-            let body_stm = stms_to_one_stm(&expr.span, body_stms);
-            stms1.push(body_stm);
+            let tup = crate::sst_util::sst_tuple(&expr.span, &Arc::new(tmps));
+            return Ok((stms, Maybe::Some(Value::Exp(tup))));
+        }
+        ExprX::OpenInvariantEnd(guard, value) => {
+            // guard;
+            // assert(inv_tmp.inv(value));
+            // and then restore the mask from before the invariant was opened
 
-            // Assert the invariant at the end
-            match body_e.to_maybe_exp() {
-                Maybe::Some(_e) => {
-                    if !ctx.checking_spec_preconditions() {
-                        let error =
-                            error(&expr.span, "cannot show invariant holds at end of block");
-                        // Note, we re-use the `main_inv` exp here, but it contains a mutable
-                        stms1.push(Spanned::new(
-                            expr.span.clone(),
-                            StmX::Assert(state.next_assert_id(), Some(error), main_inv),
-                        ));
-                    }
-                }
-                Maybe::Never => {
-                    // It might be impossible to reach the end of the block
-                    stms1.push(assume_false(&expr.span));
-                }
+            let (mut stms, guard_exp) = expr_to_stm_opt(ctx, state, guard)?;
+            let _guard_exp = to_exp_or_return_never!(guard_exp, stms);
+            let (stms_value, value_exp) = expr_to_stm_opt(ctx, state, value)?;
+            stms.extend(stms_value);
+            let value_exp = to_exp_or_return_never!(value_exp, stms);
+
+            let Some(open) = state.open_invariants.pop() else {
+                return Err(internal_error(
+                    &expr.span,
+                    "OpenInvariantEnd without OpenInvariantBegin",
+                ));
+            };
+            state.mask = open.outer_mask;
+
+            if !ctx.checking_spec_preconditions() {
+                let main_inv =
+                    call_inv(ctx, &open.inv_tmp, &value_exp, &open.typ_args, open.atomicity);
+                let error = error(&expr.span, "cannot show invariant holds at end of block");
+                stms.push(Spanned::new(
+                    expr.span.clone(),
+                    StmX::Assert(state.next_assert_id(), Some(error), main_inv),
+                ));
             }
-
-            let block_stm = stms_to_one_stm(&expr.span, stms1);
-            stms0.push(Spanned::new(expr.span.clone(), StmX::OpenInvariant(block_stm)));
-            return Ok((stms0, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
+            return Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
         }
         ExprX::TryOpenAtomicUpdate(au_expr, x_bind, body) => {
             // This is roughtly what the generated SST looks like:
@@ -3771,8 +3799,12 @@ pub(crate) fn expr_to_stm_opt(
             let mut binds: Vec<Bnd> = Vec::new();
             let mut is_pure_exp = true;
             let mut never_return = false;
+            // Invariants opened by statements of this block, along with the statements
+            // that precede the opening
+            let mut open_regions: Vec<(u64, Vec<Stm>)> = Vec::new();
             state.push_scope();
             for stmt in stmts.iter() {
+                let counter_before = state.open_invariant_counter;
                 let (mut stms0, e0, decl_bnd_opt) = stmt_to_stm(ctx, state, stmt)?;
                 match decl_bnd_opt {
                     Some((name, decl, bnd)) => {
@@ -3796,6 +3828,13 @@ pub(crate) fn expr_to_stm_opt(
                     }
                 }
                 stms.append(&mut stms0);
+                update_open_regions(
+                    state,
+                    &stmt.span,
+                    counter_before,
+                    &mut open_regions,
+                    &mut stms,
+                );
                 match e0 {
                     Maybe::Never => {
                         is_pure_exp = false;
@@ -3808,16 +3847,43 @@ pub(crate) fn expr_to_stm_opt(
             }
             let exp = if never_return {
                 Maybe::Never
-            } else if let Some(expr) = body_opt {
-                let (mut stms1, exp) = expr_to_stm_opt(ctx, state, expr)?;
+            } else if let Some(body) = body_opt {
+                let counter_before = state.open_invariant_counter;
+                let (mut stms1, exp) = expr_to_stm_opt(ctx, state, body)?;
                 if stms1.len() > 0 {
                     is_pure_exp = false;
                 }
                 stms.append(&mut stms1);
+                update_open_regions(
+                    state,
+                    &body.span,
+                    counter_before,
+                    &mut open_regions,
+                    &mut stms,
+                );
                 exp
             } else {
                 Maybe::Some(Value::ImplicitUnit(expr.span.clone()))
             };
+            if matches!(exp, Maybe::Never) {
+                // We never reach the ends of the invariants opened in this block
+                while let Some((id, outer_stms)) = open_regions.pop() {
+                    let open = state.open_invariants.pop().expect("open_invariants");
+                    assert!(open.id == id);
+                    state.mask = open.outer_mask;
+                    let inner_stms = std::mem::replace(&mut stms, outer_stms);
+                    let inner = stms_to_one_stm(&expr.span, inner_stms);
+                    stms.push(Spanned::new(expr.span.clone(), StmX::OpenInvariant(inner)));
+                }
+            } else {
+                // Any invariants still open here must belong to an enclosing block
+                // (e.g., if an OpenInvariantBegin was nested inside a block expression
+                // in a `let` initializer); let the enclosing block handle them.
+                for (_, outer_stms) in open_regions.drain(..).rev() {
+                    let inner_stms = std::mem::replace(&mut stms, outer_stms);
+                    stms.extend(inner_stms);
+                }
+            }
             for _ in pre_local_decls.iter() {
                 state.pop_scope();
             }
@@ -4695,6 +4761,36 @@ fn place_to_exp_pair_rec(
 /// expression or LocalDecls to construct an impure one.
 /// (Note: a declaration by itself being marked 'mutable' doesn't matter for determining
 /// purity; it only matters if there are assignments later.)
+/// After processing a statement (or the tail expression) of a block,
+/// update the regions of the block that have invariants open:
+///  - If the statement closed invariants opened in this block,
+///    wrap their regions into StmX::OpenInvariant.
+///  - If the statement opened an invariant, start a new region.
+/// `stms` holds the statements for the innermost region (or the block, if there is no region).
+fn update_open_regions(
+    state: &mut State,
+    span: &Span,
+    counter_before: u64,
+    open_regions: &mut Vec<(u64, Vec<Stm>)>,
+    stms: &mut Vec<Stm>,
+) {
+    // Close regions
+    while let Some((id, _)) = open_regions.last()
+        && !state.open_invariants.iter().any(|o| o.id == *id)
+    {
+        let (_, outer_stms) = open_regions.pop().unwrap();
+        let inner_stms = std::mem::replace(stms, outer_stms);
+        let inner = stms_to_one_stm(span, inner_stms);
+        stms.push(Spanned::new(span.clone(), StmX::OpenInvariant(inner)));
+    }
+    // Open new regions
+    for o in state.open_invariants.iter() {
+        if o.id >= counter_before && !open_regions.iter().any(|(id, _)| *id == o.id) {
+            open_regions.push((o.id, std::mem::take(stms)));
+        }
+    }
+}
+
 fn stmt_to_stm(
     ctx: &Ctx,
     state: &mut State,

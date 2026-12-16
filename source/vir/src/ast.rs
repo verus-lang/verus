@@ -1310,8 +1310,22 @@ pub enum ExprX {
         known_no_back_edge: bool,
         source: LoopSource,
     },
-    /// Open invariant
-    OpenInvariant(Expr, Expr, VarBinder<Typ>, Expr, InvAtomicity),
+    /// Open an invariant: `open_atomic_invariant_begin(credit, inv)` or
+    /// `open_local_invariant_begin(credit, inv)`.
+    /// The arguments are the credit and the invariant;
+    /// the result is a tuple `(guard, value)`.
+    /// This may only appear as the initializer of a statement `let (guard, pat) = ...;`
+    /// in a block, and it must be paired with a matching `OpenInvariantEnd` for `guard`
+    /// later in the same block (checked by modes.rs).
+    /// ast_to_sst turns the statements between the begin and end into a StmX::OpenInvariant.
+    OpenInvariantBegin(Expr, Expr, InvAtomicity),
+    /// Close an invariant: `open_invariant_end(guard, value)`.
+    /// The arguments are the guard (a variable bound by the matching `OpenInvariantBegin`)
+    /// and the value to put back into the invariant.
+    /// This may only appear as a statement of the block containing the
+    /// matching `OpenInvariantBegin`, or as a statement of a `proof { ... }` block
+    /// that is itself a statement of that block (checked by modes.rs).
+    OpenInvariantEnd(Expr, Expr),
     /// Open Atomic Update
     TryOpenAtomicUpdate(Expr, VarBinder<Typ>, Expr),
     /// Placeholder expression for the atomic update argument in the atomic function call

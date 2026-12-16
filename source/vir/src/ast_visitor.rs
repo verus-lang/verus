@@ -618,29 +618,15 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                     })
                 })
             }
-            ExprX::OpenInvariant(ce, e, b, body, ato) => {
+            ExprX::OpenInvariantBegin(ce, e, ato) => {
                 let ce = self.visit_expr(ce)?;
                 let e = self.visit_expr(e)?;
-
-                let binder = self.visit_binder_typ(b)?;
-
-                self.push_scope();
-                let b = R::get_or(&binder, b);
-                self.insert_binding(&b.name, ScopeEntry::new(&b.a, Some(true), true));
-
-                let body = self.visit_expr(body)?;
-
-                self.pop_scope();
-
-                R::ret(|| {
-                    expr_new(ExprX::OpenInvariant(
-                        R::get(ce),
-                        R::get(e),
-                        R::get(binder),
-                        R::get(body),
-                        *ato,
-                    ))
-                })
+                R::ret(|| expr_new(ExprX::OpenInvariantBegin(R::get(ce), R::get(e), *ato)))
+            }
+            ExprX::OpenInvariantEnd(g, e) => {
+                let g = self.visit_expr(g)?;
+                let e = self.visit_expr(e)?;
+                R::ret(|| expr_new(ExprX::OpenInvariantEnd(R::get(g), R::get(e))))
             }
             ExprX::TryOpenAtomicUpdate(e, b, body) => {
                 let e = self.visit_expr(e)?;

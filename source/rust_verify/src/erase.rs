@@ -426,10 +426,14 @@ pub(crate) fn setup_verus_ctxt_for_thir_erasure<'tcx>(
         bodies.insert(*hir_id, *c);
     }
 
-    let mut local_invariant_bodies = HashMap::new();
+    let mut local_invariant_begins = HashMap::new();
+    let mut local_invariant_ends: HashMap<HirId, Vec<_>> = HashMap::new();
     for l in erasure_hints.local_invariant_bodies.iter() {
-        let found = local_invariant_bodies.insert(l.inner_block_hir_id, l.clone());
+        let found = local_invariant_begins.insert(l.begin_stmt_hir_id, l.clone());
         assert!(found.is_none());
+        if let Some(end) = l.end_hir_id {
+            local_invariant_ends.entry(end).or_default().push(l.clone());
+        }
     }
 
     let verus_erasure_ctxt = VerusErasureCtxt {
@@ -438,7 +442,8 @@ pub(crate) fn setup_verus_ctxt_for_thir_erasure<'tcx>(
         calls,
         bodies,
         loop_erasure,
-        local_invariant_bodies,
+        local_invariant_begins,
+        local_invariant_ends,
         no_drop_vars: Arc::new(no_drop_vars),
 
         erased_ghost_value_fn_def_id: *verus_items

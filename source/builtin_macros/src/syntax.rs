@@ -2044,12 +2044,39 @@ impl VisitMut for ExecGhostPatVisitor {
     }
 }
 
+/// Is this a call `open_atomic_invariant_begin(...)` or `open_local_invariant_begin(...)`
+/// (possibly with a qualified path)?
+fn is_open_invariant_begin_call(expr: &Expr) -> bool {
+    let Expr::Call(call) = expr else { return false };
+    let Expr::Path(path) = &*call.func else { return false };
+    if path.qself.is_some() {
+        return false;
+    }
+    match path.path.segments.last() {
+        Some(last) => {
+            last.ident == "open_atomic_invariant_begin"
+                || last.ident == "open_local_invariant_begin"
+        }
+        None => false,
+    }
+}
+
 impl Visitor {
     fn visit_local_extend(&mut self, local: &mut Local) -> (bool, Vec<Stmt>) {
         if self.erase_ghost.erase() && (local.tracked.is_some() || local.ghost.is_some()) {
             return (true, vec![]);
         }
         if local.init.is_none() {
+            return (false, vec![]);
+        }
+        if self.inside_ghost == 0
+            && local.tracked.is_some()
+            && is_open_invariant_begin_call(&local.init.as_ref().unwrap().expr)
+        {
+            // `let tracked (guard, x) = open_atomic_invariant_begin(credit, inv);`
+            // (or `open_local_invariant_begin`) is a primitive statement that Verus interprets
+            // directly, so we keep it as a single `let` statement
+            // (`visit_local_mut` turns `tracked` into an attribute).
             return (false, vec![]);
         }
 

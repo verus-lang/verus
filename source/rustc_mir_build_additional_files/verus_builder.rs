@@ -12,22 +12,28 @@ Thus, we inject our own check before the builder deletes the edge.
 
 ### Emitting constraints for LocalInvariant
 
-An open_local_invariant block looks like this in the macro-expanded source:
+A LocalInvariant is opened and closed by statements of a block like this
+(e.g., in the expansion of the open_local_invariant! macro):
 
 ```rust
-let (guard, mut i) = vstd::invariant::open_atomic_invariant_begin(inv);
-{ body ... }
-vstd::invariant::open_atomic_invariant_end(guard, i);
+let (guard, mut i) = vstd::invariant::open_local_invariant_begin(credit, inv);
+stmt1;
+...
+stmtn;
+proof { vstd::invariant::open_invariant_end(guard, i); }
 ```
 
-where `guard: InvariantBlockGuard<'a>`.
+where `guard: InvariantBlockGuard<'a, V>`.
+(The `open_invariant_end` may also be a statement directly in the block, without the
+`proof` block.)
 
-We need to keep 'a alive through the entire block. Initially, it seems the easiest
-way to do this is just add a constraint that 'a is alive at the
-`open_atomic_invariant_end` call (and indeed we do have such a constraint); the problem
+We need to keep 'a alive through all the statements stmt1 ... stmtn. Initially, it seems
+the easiest way to do this is just add a constraint that 'a is alive at the
+`open_invariant_end` call (and indeed we do have such a constraint); the problem
 is this call might not be reached in the event of nontermination.
 Therefore, we need to inject this `'a alive` constraint at enough points in the invariant
-body so that some constraint is always reachable.
+body (stmt1 ... stmtn) so that some constraint is always reachable.
+(See `LocalInvariantBody`.)
 */
 
 use crate::builder::{BasicBlock, BorrowKind, Builder, PlaceBuilder, Rvalue, TerminatorKind, Ty};

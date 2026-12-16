@@ -1180,11 +1180,12 @@ impl<'a> Builder<'a> {
 
                 Maybe::Some(post_bb)
             }
-            ExprX::OpenInvariant(_, arg, binder, body, _)
-            | ExprX::TryOpenAtomicUpdate(arg, binder, body) => {
-                if let ExprX::OpenInvariant(credit, ..) = &expr.x {
-                    bb = unwrap!(self.build(credit, bb));
-                }
+            ExprX::OpenInvariantBegin(e1, e2, _) | ExprX::OpenInvariantEnd(e1, e2) => {
+                bb = unwrap!(self.build(e1, bb));
+                bb = unwrap!(self.build(e2, bb));
+                Maybe::Some(bb)
+            }
+            ExprX::TryOpenAtomicUpdate(arg, binder, body) => {
                 bb = unwrap!(self.build(arg, bb));
 
                 let local = FlattenedPlaceTyped {

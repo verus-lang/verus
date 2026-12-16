@@ -272,9 +272,21 @@ macro_rules! declare_invariant_impl {
 declare_invariant_impl!(AtomicInvariant => self => opens_invariants [ self.namespace() ] );
 declare_invariant_impl!(LocalInvariant => self => );
 
-#[doc(hidden)]
-#[cfg_attr(verus_keep_ghost, verifier::proof)]
-pub struct InvariantBlockGuard<'a>(core::marker::PhantomData<&'a ()>);
+verus! {
+
+/// A guard obtained from [`open_atomic_invariant_begin`] or [`open_local_invariant_begin`],
+/// which witnesses that an invariant is currently open.
+/// It must be passed to [`open_invariant_end`] to close the invariant again.
+///
+/// The lifetime `'a` is tied to the borrow of the invariant (for a `LocalInvariant`),
+/// and the type `V` is the type of the value stored in the invariant.
+#[verifier::external_body]
+#[verifier::reject_recursive_types(V)]
+pub tracked struct InvariantBlockGuard<'a, V> {
+    _dummy: core::marker::PhantomData<(&'a (), V)>,
+}
+
+} // verus!
 
 // In the "Logical Paradoxes" section of the Iris 4.1 Reference
 // (`https://plv.mpi-sws.org/iris/appendix-4.1.pdf`), they show that
@@ -343,51 +355,70 @@ pub struct OpenInvariantCredit;
 pub axiom fn create_open_invariant_credit() -> (tracked c: OpenInvariantCredit);
 
 } // verus!
-// NOTE: These 3 methods are removed in the conversion to VIR; they are only used
-// for encoding and borrow-checking.
-// In the VIR these are all replaced by the OpenInvariant block.
-// This means that the bodies, preconditions, and even their modes are not important.
+// These 3 functions are primitives that Verus interprets directly
+// (their bodies, preconditions, and modes are not important).
 //
-// An example usage of the macro is like
+// The `open_atomic_invariant!` and `open_local_invariant!` macros expand into
+// uses of these functions, but they may also be used directly:
 //
-//   i: AtomicInvariant<X>
+//   let tracked (guard, mut inner) = open_atomic_invariant_begin(credit, &inv);
+//   // `inner` is now available, and `inv.inv(inner)` may be assumed
+//   ...
+//   proof { open_invariant_end(guard, inner); }
+//   // `inv.inv(inner)` must hold at the end
 //
-//   open_invariant!(&i => inner => {
-//      { modify `inner` here }
-//   });
-//
-//  where `inner` will have type `X`.
+// The `open_invariant_end` statement must appear in the same block as the
+// `open_*_invariant_begin` statement (or in a `proof { ... }` block that is a statement
+// of that block), and the begin/end pairs must be properly nested.
 //
 // Why does this use the 'static type param for the InvariantBlockGuard? This is because
 // AtomicInvariant doesn't need the lifetime-checking like LocalInvariant does. See the explanation
 // over `into_inner`.
+
+/// Open an [`AtomicInvariant`], obtaining the value `v` stored inside, together with
+/// a guard that must later be passed to [`open_invariant_end`] to close the invariant.
+/// Verus assumes `inv.inv(v)` holds.
+///
+/// Usage: `let tracked (guard, mut v) = open_atomic_invariant_begin(credit, &inv);`
+///
+/// Usually, it is more convenient to use the [`open_atomic_invariant!`] macro.
 #[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::vstd::invariant::open_atomic_invariant_begin"]
-#[doc(hidden)]
 #[verifier::external] /* vattr */
 pub fn open_atomic_invariant_begin<'a, K, V, Pred: InvariantPredicate<K, V>>(
     _credit: OpenInvariantCredit,
     _inv: &'a AtomicInvariant<K, V, Pred>,
-) -> (InvariantBlockGuard<'static>, V) {
+) -> (InvariantBlockGuard<'static, V>, V) {
     unimplemented!();
 }
 
+/// Open a [`LocalInvariant`], obtaining the value `v` stored inside, together with
+/// a guard that must later be passed to [`open_invariant_end`] to close the invariant.
+/// Verus assumes `inv.inv(v)` holds.
+///
+/// Usage: `let tracked (guard, mut v) = open_local_invariant_begin(credit, &inv);`
+///
+/// Usually, it is more convenient to use the [`open_local_invariant!`] macro.
 #[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::vstd::invariant::open_local_invariant_begin"]
-#[doc(hidden)]
 #[verifier::external] /* vattr */
 pub fn open_local_invariant_begin<'a, K, V, Pred: InvariantPredicate<K, V>>(
     _credit: OpenInvariantCredit,
     _inv: &'a LocalInvariant<K, V, Pred>,
-) -> (InvariantBlockGuard<'a>, V) {
+) -> (InvariantBlockGuard<'a, V>, V) {
     unimplemented!();
 }
 
+/// Close an invariant opened with [`open_atomic_invariant_begin`] or
+/// [`open_local_invariant_begin`], returning the value `v` to the invariant.
+/// Verus checks that `inv.inv(v)` holds.
+///
+/// This must be a statement in the same block as the corresponding begin statement,
+/// or in a `proof { ... }` block that is a statement of that block.
 #[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::vstd::invariant::open_invariant_end"]
-#[doc(hidden)]
 #[verifier::external] /* vattr */
-pub fn open_invariant_end<V>(_guard: InvariantBlockGuard, _v: V) {
+pub fn open_invariant_end<V>(_guard: InvariantBlockGuard<'_, V>, _v: V) {
     unimplemented!();
 }
 
@@ -462,7 +493,7 @@ macro_rules! open_atomic_invariant_in_proof {
 #[macro_export]
 macro_rules! open_atomic_invariant_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
-        #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
+        {
             #[cfg(verus_keep_ghost_body)]
             #[allow(unused_mut)] let (guard, mut $iident) =
                 $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
@@ -476,7 +507,7 @@ macro_rules! open_atomic_invariant_internal {
 #[macro_export]
 macro_rules! open_atomic_invariant_in_proof_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
-        #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
+        {
             #[cfg(verus_keep_ghost_body)]
             #[allow(unused_mut)] let (guard, mut $iident) =
                 $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
@@ -608,7 +639,7 @@ macro_rules! open_local_invariant_in_proof {
 #[macro_export]
 macro_rules! open_local_invariant_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
-        #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
+        {
             #[cfg(verus_keep_ghost_body)]
             #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock
@@ -621,7 +652,7 @@ macro_rules! open_local_invariant_internal {
 #[macro_export]
 macro_rules! open_local_invariant_in_proof_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
-        #[cfg_attr(verus_keep_ghost, verifier::invariant_block)] /* vattr */ {
+        {
             #[cfg(verus_keep_ghost_body)]
             #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock

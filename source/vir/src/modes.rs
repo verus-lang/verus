@@ -303,7 +303,9 @@ fn outer_reason_by_expr_kind(e: &Expr) -> Option<OuterProphReason> {
             LoopSource::Loop => Some(OuterProphReason::Loop),
             LoopSource::BreakableBlock => Some(OuterProphReason::BreakableBlock),
         },
-        ExprX::OpenInvariant { .. } => Some(OuterProphReason::OpenInvariant),
+        ExprX::OpenInvariantBegin(..) | ExprX::OpenInvariantEnd(..) => {
+            Some(OuterProphReason::OpenInvariant)
+        }
         ExprX::Return(..) => Some(OuterProphReason::Return),
         ExprX::BreakOrContinue { is_break: true, .. } => Some(OuterProphReason::Break),
         ExprX::BreakOrContinue { is_break: false, .. } => Some(OuterProphReason::Continue),
@@ -577,6 +579,9 @@ struct State {
     pub(crate) atomic_insts: Option<AtomicInstCollector>,
     pub(crate) loops: HashMap<Label, Loop>,
     pub(crate) unbounded_ghost_context: Option<(UnboundedGhostContext, Span)>,
+    // OpenInvariantBegin/OpenInvariantEnd expressions that are in an allowed position
+    // (see `check_block`); any others are an error
+    pub(crate) allowed_open_inv_ops: Vec<Expr>,
 }
 
 mod typing {
@@ -811,6 +816,37 @@ mod typing {
 
         pub(super) fn update_atomic_insts<'a>(&'a mut self) -> &'a mut Option<AtomicInstCollector> {
             &mut self.internal_state.atomic_insts
+        }
+
+        /// Add to the allowed_open_inv_ops (restoring the old ones afterwards)
+        #[must_use]
+        pub(super) fn push_allowed_open_inv_ops<'a>(
+            &'a mut self,
+            allowed: Vec<Expr>,
+        ) -> Typing<'a> {
+            let mut old = self.internal_state.allowed_open_inv_ops.clone();
+            self.internal_state.allowed_open_inv_ops.extend(allowed);
+            Typing {
+                internal_state: self.internal_state,
+                internal_undo: Some(Box::new(move |state| {
+                    swap(&mut old, &mut state.allowed_open_inv_ops);
+                })),
+            }
+        }
+
+        pub(super) fn is_allowed_open_inv_op(&self, expr: &Expr) -> bool {
+            self.internal_state.allowed_open_inv_ops.iter().any(|e| Arc::ptr_eq(e, expr))
+        }
+
+        /// If `expr` is one of the allowed_open_inv_ops, remove it and return true
+        pub(super) fn take_allowed_open_inv_op(&mut self, expr: &Expr) -> bool {
+            let allowed = &mut self.internal_state.allowed_open_inv_ops;
+            if let Some(i) = allowed.iter().position(|e| Arc::ptr_eq(e, expr)) {
+                allowed.remove(i);
+                true
+            } else {
+                false
+            }
         }
 
         pub(super) fn get_loop(&self, label: &Label) -> &Loop {
@@ -3314,25 +3350,19 @@ fn check_expr(
             return check_expr(ctxt, record, typing, outer_mode, expect, e1, outer_proph);
         }
         ExprX::Block(ss, e1) => {
-            let mut typing = typing.push_var_multi_scope();
-            for stmt in ss.iter() {
-                typing.add_var_multi_scope();
-                check_stmt(ctxt, record, &mut typing, outer_mode, stmt, outer_proph)?;
-            }
-            let mode = match e1 {
-                None => (outer_mode, Proph::No),
-                Some(expr) => {
-                    check_expr(ctxt, record, &mut typing, outer_mode, expect, expr, outer_proph)?
-                }
-            };
-            Ok(mode)
+            check_block(ctxt, record, typing, outer_mode, expect, ss, e1, outer_proph)
         }
-        ExprX::OpenInvariant(credit, inv, binder, body, atomicity) => {
+        ExprX::OpenInvariantBegin(credit, inv, _atomicity) => {
+            if !typing.take_allowed_open_inv_op(expr) {
+                return Err(error(
+                    &expr.span,
+                    "the result of opening an invariant must be bound directly \
+                    by a statement of the form `let tracked (guard, x) = ...;`",
+                ));
+            }
             if outer_mode == Mode::Spec {
                 return Err(error(&expr.span, "cannot open invariant in spec mode"));
             }
-
-            record.var_modes.insert(binder.name.clone(), Mode::Proof);
 
             let mut ghost_typing = typing.push_block_ghostness(Ghost::Ghost);
             let (mode0, proph0) = check_expr(
@@ -3363,47 +3393,49 @@ fn check_expr(
             if mode1 != Mode::Proof {
                 return Err(error(&inv.span, "invariant must be proof mode"));
             }
-            let mut typing = typing.push_var_scope();
-
-            typing.insert(&binder.name, Mode::Proof, Some(ProphVar::No));
-
-            if *atomicity == InvAtomicity::NonAtomic
-                || typing.atomic_insts.is_some()
-                || outer_mode != Mode::Exec
-            {
-                // If we're a nested atomic block, we don't need to create a new
-                // AtomicInstCollector. We just rely on the outer one.
-                // Also, if we're already in Proof mode, then we just recurse in Proof
-                // mode, and we don't need to do the atomicity check at all.
-                // And of course, we don't do atomicity checks for the 'NonAtomic'
-                // invariant type.
-                let _ = check_expr(
-                    ctxt,
-                    record,
-                    &mut typing,
-                    outer_mode,
-                    Expect::none(),
-                    body,
-                    outer_proph,
-                )?;
-            } else {
-                let mut typing = typing.push_atomic_insts(Some(AtomicInstCollector::new()));
-                let _ = check_expr(
-                    ctxt,
-                    record,
-                    &mut typing,
-                    outer_mode,
-                    Expect::none(),
-                    body,
-                    outer_proph,
-                )?;
-                typing
-                    .atomic_insts
-                    .as_ref()
-                    .expect("my_atomic_insts")
-                    .validate(&body.span, ValidateCtx::OpenAtomicInvariant)?;
+            Ok((Mode::Proof, Proph::No))
+        }
+        ExprX::OpenInvariantEnd(guard, value) => {
+            if !typing.take_allowed_open_inv_op(expr) {
+                return Err(error(
+                    &expr.span,
+                    "`open_invariant_end` must be a statement in the same block as the \
+                    statement that opened the invariant \
+                    (or in a `proof` block that is a statement of that block)",
+                ));
+            }
+            if outer_mode == Mode::Spec {
+                return Err(error(&expr.span, "cannot close invariant in spec mode"));
             }
 
+            let mut ghost_typing = typing.push_block_ghostness(Ghost::Ghost);
+            let (mode0, _proph0) = check_expr(
+                ctxt,
+                record,
+                &mut ghost_typing,
+                outer_mode,
+                Expect(Mode::Proof),
+                guard,
+                outer_proph,
+            )?;
+            let (mode1, proph1) = check_expr(
+                ctxt,
+                record,
+                &mut ghost_typing,
+                outer_mode,
+                Expect(Mode::Proof),
+                value,
+                outer_proph,
+            )?;
+            proph1.check(&value.span, NoProphReason::OpenInvariantArg)?;
+            drop(ghost_typing);
+
+            if mode0 != Mode::Proof {
+                return Err(error(&guard.span, "invariant guard must be proof mode"));
+            }
+            if mode1 != Mode::Proof {
+                return Err(error(&value.span, "value returned to invariant must be proof mode"));
+            }
             Ok((Mode::Exec, Proph::No))
         }
         ExprX::TryOpenAtomicUpdate(au, x_bind, body) => {
@@ -3862,6 +3894,254 @@ fn unwrap_mut_ref_tracked_typ(span: &Span, typ: &Typ) -> Result<Typ, VirErr> {
             "`mut_ref_tracked` should be `&mut Tracked<T>`",
         )),
     }
+}
+
+/// An invariant opened by a statement in the current block, which has not been closed yet
+struct OpenInvFrame {
+    /// The guard variable bound by the begin statement
+    guard: VarIdent,
+    /// Span of the begin statement
+    span: Span,
+    /// If we installed a new AtomicInstCollector for an atomic invariant,
+    /// this holds the previous one (to be restored when the invariant is closed)
+    saved_atomic_insts: Option<Option<AtomicInstCollector>>,
+}
+
+/// If `stmt` has the form `let (guard, pat) = OpenInvariantBegin(...);`,
+/// return the guard variable, the OpenInvariantBegin expression, and the atomicity.
+/// Return an error if the statement uses OpenInvariantBegin as the initializer
+/// but does not have this form.
+fn stmt_as_open_invariant_begin(
+    stmt: &Stmt,
+    outer_mode: Mode,
+) -> Result<Option<(VarIdent, Expr, InvAtomicity)>, VirErr> {
+    let StmtX::Decl { pattern, mode, init: Some(init), els, assert_irrefutable: _ } = &stmt.x
+    else {
+        return Ok(None);
+    };
+    let PlaceX::Temporary(e) = &init.x else {
+        return Ok(None);
+    };
+    let ExprX::OpenInvariantBegin(_, _, atomicity) = &e.x else {
+        return Ok(None);
+    };
+    if outer_mode == Mode::Spec {
+        return Err(error(&e.span, "cannot open invariant in spec mode"));
+    }
+    let err = || {
+        Err(error(
+            &stmt.span,
+            "opening an invariant must be done with a statement of the form \
+            `let tracked (guard, x) = ...;` where `guard` is a non-`mut` variable",
+        ))
+    };
+    if els.is_some() {
+        return err();
+    }
+    if !matches!(mode, Some((Mode::Proof, _))) {
+        return Err(error(
+            &stmt.span,
+            "the guard and value obtained by opening an invariant must be `tracked`",
+        ));
+    }
+    let PatternX::Constructor(Dt::Tuple(2), _, binders) = &pattern.x else {
+        return err();
+    };
+    let Some(guard_binder) =
+        binders.iter().find(|b| b.name == crate::def::positional_field_ident(0))
+    else {
+        return err();
+    };
+    let PatternX::Var(PatternBinding {
+        name, by_ref: ByRef::No, user_mut: None | Some(false), ..
+    }) = &guard_binder.a.x
+    else {
+        return err();
+    };
+    Ok(Some((name.clone(), e.clone(), *atomicity)))
+}
+
+/// If `e` is an OpenInvariantEnd expression, return its guard variable
+fn expr_as_open_invariant_end(e: &Expr) -> Result<Option<VarIdent>, VirErr> {
+    let ExprX::OpenInvariantEnd(guard, _) = &e.x else {
+        return Ok(None);
+    };
+    let x = match &guard.x {
+        ExprX::Var(x) => Some(x),
+        ExprX::ReadPlace(p, _) => match &p.x {
+            PlaceX::Local(x) => Some(x),
+            _ => None,
+        },
+        _ => None,
+    };
+    match x {
+        Some(x) => Ok(Some(x.clone())),
+        None => Err(error(
+            &guard.span,
+            "the first argument to `open_invariant_end` must be the guard variable \
+            obtained when opening the invariant",
+        )),
+    }
+}
+
+/// Find the OpenInvariantEnd expressions that close invariants opened in the enclosing block,
+/// for a statement (or tail expression) `e` of that block.
+/// These may be `e` itself, or statements (or the tail) of a proof block `e`.
+/// In the latter case, we only include the ends for the guards in `opens`
+/// (the others are for invariants opened inside the proof block itself).
+fn open_invariant_ends(
+    typing: &Typing,
+    opens: &Vec<OpenInvFrame>,
+    e: &Expr,
+) -> Result<Vec<(Expr, VarIdent)>, VirErr> {
+    if typing.is_allowed_open_inv_op(e) {
+        // This end belongs to the block enclosing our proof block
+        return Ok(vec![]);
+    }
+    if let Some(x) = expr_as_open_invariant_end(e)? {
+        return Ok(vec![(e.clone(), x)]);
+    }
+    let mut ends = vec![];
+    if let ExprX::Ghost { alloc_wrapper: false, tracked: false, expr: body } = &e.x
+        && let ExprX::Block(ss, tail) = &body.x
+    {
+        for s in ss.iter() {
+            if let StmtX::Expr(e) = &s.x
+                && let Some(x) = expr_as_open_invariant_end(e)?
+            {
+                ends.push((e.clone(), x));
+            }
+        }
+        if let Some(e) = tail
+            && let Some(x) = expr_as_open_invariant_end(e)?
+        {
+            ends.push((e.clone(), x));
+        }
+    }
+    ends.retain(|(_, x)| opens.iter().any(|f| &f.guard == x));
+    Ok(ends)
+}
+
+/// Check a block, including the pairing of the statements that open and close invariants.
+///
+/// An invariant is opened by a statement `let tracked (guard, x) = open_*_invariant_begin(..);`
+/// and closed by `open_invariant_end(guard, y);`. We require:
+///  - the end statement is a statement (or the tail) of the same block as the begin statement,
+///    or is a statement (or the tail) of a `proof { ... }` block that is itself a statement
+///    (or the tail) of the same block as the begin statement;
+///  - the begin/end pairs are properly nested
+///    (each end closes the most recently opened invariant that is still open);
+///  - every invariant opened in a block is closed in that block;
+///  (well_formed.rs checks that the code between the begin and end does not exit early.)
+///  - for an atomic invariant, the code between the begin and end satisfies the
+///    atomicity constraint.
+/// (ast_to_sst relies on these properties.)
+fn check_block(
+    ctxt: &Ctxt,
+    record: &mut Record,
+    typing: &mut Typing,
+    outer_mode: Mode,
+    expect: Expect,
+    ss: &Arc<Vec<Stmt>>,
+    e1: &Option<Expr>,
+    outer_proph: &Proph,
+) -> Result<(Mode, Proph), VirErr> {
+    let mut typing = typing.push_var_multi_scope();
+    let mut opens: Vec<OpenInvFrame> = Vec::new();
+
+    fn close_invariants(
+        typing: &mut Typing,
+        opens: &mut Vec<OpenInvFrame>,
+        ends: Vec<(Expr, VarIdent)>,
+    ) -> Result<(), VirErr> {
+        for (end, guard) in ends.into_iter() {
+            let Some(frame) = opens.pop() else {
+                return Err(error(
+                    &end.span,
+                    "`open_invariant_end` has no matching statement opening the invariant \
+                    in the same block",
+                ));
+            };
+            if frame.guard != guard {
+                return Err(error(
+                    &end.span,
+                    "`open_invariant_end` does not close the most recently opened invariant; \
+                    invariants must be closed in the reverse order that they were opened",
+                )
+                .secondary_label(&frame.span, "most recently opened invariant"));
+            }
+            if let Some(mut saved) = frame.saved_atomic_insts {
+                swap(&mut saved, typing.update_atomic_insts());
+                saved
+                    .expect("saved_atomic_insts")
+                    .validate(&frame.span, ValidateCtx::OpenAtomicInvariant)?;
+            }
+        }
+        Ok(())
+    }
+
+    for stmt in ss.iter() {
+        typing.add_var_multi_scope();
+        if let Some((guard, begin, atomicity)) = stmt_as_open_invariant_begin(stmt, outer_mode)? {
+            {
+                // The begin statement is ghost code (like a proof block),
+                // even though it doesn't appear inside a proof block
+                let mut typing = typing.push_allowed_open_inv_ops(vec![begin]);
+                let mut typing = typing.push_block_ghostness(Ghost::Ghost);
+                let ghost_mode = if outer_mode == Mode::Exec { Mode::Proof } else { outer_mode };
+                check_stmt(ctxt, record, &mut typing, ghost_mode, stmt, outer_proph)?;
+            }
+            let saved_atomic_insts = if atomicity == InvAtomicity::Atomic
+                && typing.atomic_insts.is_none()
+                && outer_mode == Mode::Exec
+            {
+                // If we're a nested atomic block, we don't need to create a new
+                // AtomicInstCollector. We just rely on the outer one.
+                // Also, if we're already in Proof mode, then we don't need to do the
+                // atomicity check at all.
+                // And of course, we don't do atomicity checks for the 'NonAtomic'
+                // invariant type.
+                let mut a = Some(AtomicInstCollector::new());
+                swap(&mut a, typing.update_atomic_insts());
+                Some(a)
+            } else {
+                None
+            };
+            opens.push(OpenInvFrame { guard, span: stmt.span.clone(), saved_atomic_insts });
+            continue;
+        }
+        let ends = match &stmt.x {
+            StmtX::Expr(e) => open_invariant_ends(&typing, &opens, e)?,
+            StmtX::Decl { .. } => vec![],
+        };
+        {
+            let allowed = ends.iter().map(|(e, _)| e.clone()).collect();
+            let mut typing = typing.push_allowed_open_inv_ops(allowed);
+            check_stmt(ctxt, record, &mut typing, outer_mode, stmt, outer_proph)?;
+        }
+        close_invariants(&mut typing, &mut opens, ends)?;
+    }
+    let mode = match e1 {
+        None => (outer_mode, Proph::No),
+        Some(expr) => {
+            let ends = open_invariant_ends(&typing, &opens, expr)?;
+            let allowed = ends.iter().map(|(e, _)| e.clone()).collect();
+            let mode = {
+                let mut typing = typing.push_allowed_open_inv_ops(allowed);
+                check_expr(ctxt, record, &mut typing, outer_mode, expect, expr, outer_proph)?
+            };
+            close_invariants(&mut typing, &mut opens, ends)?;
+            mode
+        }
+    };
+    if let Some(frame) = opens.last() {
+        return Err(error(
+            &frame.span,
+            "invariant opened here is not closed in the same block \
+            (use `open_invariant_end` to close it)",
+        ));
+    }
+    Ok(mode)
 }
 
 fn check_stmt(
@@ -4404,6 +4684,7 @@ pub fn check_function(
         in_assert_query: None,
         loops: HashMap::new(),
         unbounded_ghost_context: None,
+        allowed_open_inv_ops: Vec::new(),
     };
     let mut typing = Typing::new(&mut state);
     let mut function = function.clone();

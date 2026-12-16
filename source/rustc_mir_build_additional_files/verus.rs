@@ -91,10 +91,15 @@ pub struct LoopErasure {
     pub specs: Vec<(HirId, LoopSpecEvaluationLocation)>,
 }
 
-/// Information about a LocalInvariant open block
+/// Information about the statements of a block during which a LocalInvariant is open:
+/// the statements after `let (guard, x) = open_local_invariant_begin(...);`
+/// and before the statement (or tail expression) containing the matching
+/// `open_invariant_end(guard, y)` (or until the end of the block, if `end_hir_id` is None).
 #[derive(Debug, Clone)]
 pub struct LocalInvariantBody {
-    pub inner_block_hir_id: HirId,
+    pub block_hir_id: HirId,
+    pub begin_stmt_hir_id: HirId,
+    pub end_hir_id: Option<HirId>,
     pub span: rustc_span::Span,
     pub guard_var: LocalVarId,
 }
@@ -123,7 +128,10 @@ pub struct VerusErasureCtxt {
 
     pub bodies: HashMap<LocalDefId, BodyErasure>,
 
-    pub local_invariant_bodies: HashMap<HirId, LocalInvariantBody>,
+    /// LocalInvariant bodies, keyed by the begin statement
+    pub local_invariant_begins: HashMap<HirId, LocalInvariantBody>,
+    /// LocalInvariant bodies, keyed by the end statement (or tail expression)
+    pub local_invariant_ends: HashMap<HirId, Vec<LocalInvariantBody>>,
 
     /// Binders of variables that are not exec (i.e., spec or proof).
     /// The MIR builder does not emit drops for these.
@@ -352,7 +360,9 @@ pub(crate) struct VerusThirBuildCtxt {
     pub(crate) ctxt: Option<Arc<VerusErasureCtxt>>,
     pub(crate) do_time_travel_prevention: bool,
     pub(crate) guard_pattern_vars: Vec<Vec<LocalVarId>>,
-    pub(crate) local_invariants: Vec<usize>,
+    /// The LocalInvariant bodies we're currently in, with the index of the first ExprId
+    /// in each body
+    pub(crate) local_invariants: Vec<(usize, LocalInvariantBody)>,
     pub(crate) extra_thir: ExtraThir,
     pub(crate) local_def_id: LocalDefId,
     /// If this is set, we are building the THIR in full-erasure mode,

@@ -9,7 +9,6 @@ use crate::thir::cx::ThirBuildCx;
 impl<'tcx> ThirBuildCx<'tcx> {
     pub(crate) fn mirror_block(&mut self, block: &'tcx hir::Block<'tcx>) -> BlockId {
         let hir_block = block;
-        let did_enter = crate::verus_expr::enter_block(self, hir_block);
 
         // We have to eagerly lower the "spine" of the statements
         // in order to get the lexical scoping correctly.
@@ -22,7 +21,10 @@ impl<'tcx> ThirBuildCx<'tcx> {
             },
             span: block.span,
             stmts,
-            expr: block.expr.map(|expr| self.mirror_expr(expr)),
+            expr: block.expr.map(|expr| {
+                crate::verus_expr::before_tail_expr(self, expr);
+                self.mirror_expr(expr)
+            }),
             safety_mode: match block.rules {
                 hir::BlockCheckMode::DefaultBlock => BlockSafety::Safe,
                 hir::BlockCheckMode::UnsafeBlock(hir::UnsafeSource::CompilerGenerated) => {
@@ -34,9 +36,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
             },
         };
 
-        if did_enter {
-            crate::verus_expr::exit_block(self, hir_block);
-        }
+        crate::verus_expr::exit_block(self, hir_block);
 
         self.thir.blocks.push(block)
     }
@@ -51,6 +51,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
             .enumerate()
             .filter_map(|(index, stmt)| {
                 let hir_id = stmt.hir_id;
+                crate::verus_expr::before_stmt(self, stmt);
                 let verus_ghost = crate::verus::ghost_enter_stmt(self, stmt);
                 let thir_stmt = match stmt.kind {
                     hir::StmtKind::Expr(expr) | hir::StmtKind::Semi(expr) => {
@@ -127,6 +128,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
                     )),
                 };
                 crate::verus::ghost_exit(self, verus_ghost);
+                crate::verus_expr::after_stmt(self, stmt);
                 thir_stmts
             })
             .flatten()

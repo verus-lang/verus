@@ -15,8 +15,9 @@ use crate::rust_to_vir_expr::{
 use crate::util::{err_span, vec_map, vec_map_result, vir_err_span_str};
 use crate::verus_items::{
     self, ArithItem, AssertItem, BinaryOpItem, BuiltinDerefItem, BuiltinFunctionItem, ChainedItem,
-    CompilableOprItem, DirectiveItem, EqualityItem, ExprItem, QuantItem, RustItem, SpecArithItem,
-    SpecGhostTrackedItem, SpecItem, SpecLiteralItem, SpecOrdItem, UnaryOpItem, VerusItem,
+    CompilableOprItem, DirectiveItem, EqualityItem, ExprItem, OpenInvariantBlockItem, QuantItem,
+    RustItem, SpecArithItem, SpecGhostTrackedItem, SpecItem, SpecLiteralItem, SpecOrdItem,
+    UnaryOpItem, VerusItem,
 };
 use crate::{err_unless, internal_err_unless, unsupported_err};
 use air::ast_util::str_ident;
@@ -33,9 +34,9 @@ use vir::ast::{
     ArithOp, ArrayKind, AssertQueryMode, AtomicallyKind, AutospecUsage, BinaryOp, BitshiftBehavior,
     BitwiseOp, BoundsCheck, BuiltinSpecFun, CallTarget, ChainedOp, ComputeMode, Constant, CrateId,
     Div0Behavior, ExprX, FieldOpr, FunX, HeaderExpr, HeaderExprX, InequalityOp, IntRange,
-    IntegerTypeBoundKind, LogicalOp, MaskSpec, Mode, ModeCoercion, ModeWrapperMode, MultiOp,
-    OverflowBehavior, Place, PlaceX, Quant, Typ, TypDecoration, TypX, UnaryOp, UnaryOpr, VarBinder,
-    VarBinderX, VarIdent, VariantCheck, VirErr,
+    IntegerTypeBoundKind, InvAtomicity, LogicalOp, MaskSpec, Mode, ModeCoercion, ModeWrapperMode,
+    MultiOp, OverflowBehavior, Place, PlaceX, Quant, Typ, TypDecoration, TypX, UnaryOp, UnaryOpr,
+    VarBinder, VarBinderX, VarIdent, VariantCheck, VirErr,
 };
 use vir::ast_util::{
     const_int_from_string, mk_tuple_typ, mk_tuple_x, typ_to_diagnostic_str, types_equal,
@@ -567,13 +568,29 @@ fn verus_item_to_vir<'tcx, 'a>(
     let mk_expr = |x: ExprX| Ok(bctx.spanned_typed_new(expr.span, &expr_typ()?, x));
     let mk_expr_span = |span: Span, x: ExprX| Ok(bctx.spanned_typed_new(span, &expr_typ()?, x));
     match verus_item {
-        VerusItem::OpenInvariantBlock(_) => err_span(
-            expr.span,
-            format!(
-                "{} should never be used except through `open_atomic_invariant` or `open_local_invariant` macro",
-                f_name
-            ),
-        ),
+        VerusItem::OpenInvariantBlock(item) => {
+            // The positions where these may appear are checked in modes.rs
+            assert!(args.len() == 2);
+            let ghost_bctx = &BodyCtxt { in_ghost: true, ..bctx.clone() };
+            let arg0 = expr_to_vir_consume(ghost_bctx, &args[0])?;
+            let arg1 = if *item == OpenInvariantBlockItem::OpenInvariantEnd {
+                // If the value is a mutable reference, Rust inserts an implicit reborrow;
+                // instead, we treat the value as moved into the invariant.
+                crate::rust_to_vir_expr::expr_to_vir_consume_no_reborrow(ghost_bctx, &args[1])?
+            } else {
+                expr_to_vir_consume(ghost_bctx, &args[1])?
+            };
+            let x = match item {
+                OpenInvariantBlockItem::OpenAtomicInvariantBegin => {
+                    ExprX::OpenInvariantBegin(arg0, arg1, InvAtomicity::Atomic)
+                }
+                OpenInvariantBlockItem::OpenLocalInvariantBegin => {
+                    ExprX::OpenInvariantBegin(arg0, arg1, InvAtomicity::NonAtomic)
+                }
+                OpenInvariantBlockItem::OpenInvariantEnd => ExprX::OpenInvariantEnd(arg0, arg1),
+            };
+            mk_expr(x)
+        }
         VerusItem::OpenAtomicUpdate(_) => err_span(
             expr.span,
             format!("{f_name} should never be used except through `open_atomic_update` macro"),
@@ -2492,6 +2509,7 @@ fn uncompilable_verus_fn(verus_item: &VerusItem) -> bool {
         )) => false,
         VerusItem::Quant(_) => false,
         VerusItem::Assert(_) => false,
+        VerusItem::OpenInvariantBlock(_) => false,
         VerusItem::Expr(
             ExprItem::Choose
             | ExprItem::ChooseTuple
@@ -2513,7 +2531,6 @@ fn uncompilable_verus_fn(verus_item: &VerusItem) -> bool {
         | VerusItem::Chained(_)
         | VerusItem::UseTypeInvariant
         | VerusItem::WithTriggers
-        | VerusItem::OpenInvariantBlock(_)
         | VerusItem::OpenAtomicUpdate(_)
         | VerusItem::BuiltinFunction(_)
         | VerusItem::HasResolved
