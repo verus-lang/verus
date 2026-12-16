@@ -111,6 +111,16 @@ the rest are for later.
     Also: §1's to-checks (inserted panics proven unreachable; drop glue never calls code with an unchecked precondition).
     What `--no-cheating` with `--is-core` trusts, including the remaining gaps, is in `IS_CORE_NO_CHEATING.md` §4
     (the guide doesn't cover `--is-core`).
+24. **Trait methods inherit only `trusted(spec)` under `--is-core`** (`IS_CORE_NO_CHEATING.md` §4, Decisions; not implemented):
+    in `no_cheating.rs`, a method of a `#[verus::trusted]` trait with no trust attribute of its own gets `TrustedSpec`,
+    so the trait's interface is trusted but its default bodies aren't walked and can't make assumptions.
+    Only methods with a default body (exec or proof) are affected;
+    a spec fn's default body is visible to users, so it should stay fully trusted.
+    Until then, rustlib does this by hand (rustlib item 27):
+    in each trusted core trait (`Iterator`, `DoubleEndedIterator`, `ExactSizeIterator`, `Extend`, `TrustedRandomAccessNoCoerce`),
+    every method with a default body is marked `#[verus::trusted(spec)]`,
+    so a default method added later without a label would be fully trusted.
+    Once implemented, those per-method labels can be removed.
 
 ### Later: cleanup
 
@@ -195,6 +205,8 @@ the rest are for later.
     (list in `IS_CORE_NO_CHEATING.md` §4; verus item 15 decides later which get annotations).
     Goes with the no-cheating PR (7c, verus item 15).
 27. **`#[verus::trusted(spec)]` on every `pub fn`** (follow-up PR, not specific to `--is-core`).
+    Done on rustlib branch `trusted-spec-labels` (worktree `.claude/worktrees/trusted-spec-labels`), awaiting review.
+    Trusted traits label every method with a default body `trusted(spec)` by hand until verus item 24.
 
 ### Comprehensive review (not part of the version port)
 
@@ -202,7 +214,11 @@ the rest are for later.
     go through `diff -r library-1.100.0 verified-1.100.0`
     and undo changes that aren't needed (code that can match upstream again,
     workarounds Verus no longer needs, comments that describe version history instead of a difference from the library).
-14. **Reorganize `specs/` and `proofs/`**: trusted items in `specs/`, helper proofs in `proofs/`.
+- **Rerun the paper table** (`tools/verified_fns_table.py`, lower priority) after the `specs/` / `proofs/` reorganization
+  (`specs/` = trusted, `proofs/` = verified, enforced by `#[verus::trusted]` / `#[verus::untrusted]` on the modules in `core/src/lib.rs`).
+  Needs a `line_count` built from Verus main (see the script's docstring).
+  Expected: only "Memory lib." changes, with `specs/ptr.rs`'s lines that had no per-item marker now counted as Trusted
+  (the script marks each `specs/` file trusted for `line_count`, which doesn't see the module attribute).
 
 ### CI check
 
