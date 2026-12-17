@@ -194,7 +194,7 @@ pub fn verify_files_vstd_all_diags(
 
     let files: Vec<(String, String)> = files.into_iter().collect();
 
-    let target_dir = target_profile_dir();
+    let target_dir = verus_target_profile_dir();
 
     let (test_binary, test_name) = {
         let mut args = std::env::args();
