@@ -1411,3 +1411,52 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a verified `Drop` impl whose parameters are in another order than the datatype's: its
+    // summary applies to the impl's arguments
+    #[test] raw_ptr_handover_summaries_drop_impl_param_order verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<T>(t: &T) opens_invariants none no_unwind {}
+        pub struct S<A, B> { pub a: A, pub b: B }
+        impl<B, A> Drop for S<A, B> {
+            fn drop(&mut self) opens_invariants none no_unwind { log(&self.a); }
+        }
+        fn bad(p: *mut u8) { let _w = S { a: p, b: 0u8 }; } // FAILS
+        fn ok(p: *mut u8) { let _w = S { a: 0u8, b: p }; }
+    } => Err(err) => assert_handover_at(err, &["let _w = S { a: p, b: 0u8 }"])
+}
+
+test_verify_one_file! {
+    // a raw associated type of a bound with a concrete self type counts for the type parameters
+    // in the bound's trait arguments
+    #[test] raw_ptr_handover_summaries_assoc_type_concrete_self verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) {}
+        pub trait Conv<T> { type Out; }
+        pub struct H { pub x: u8 }
+        impl Conv<H> for u8 { type Out = *mut u8; }
+        impl Conv<u8> for u8 { type Out = u8; }
+        fn via<T>(x: <u8 as Conv<T>>::Out) where u8: Conv<T> { log(x); }
+        fn bad(p: *mut u8) { via::<H>(p); } // FAILS
+        fn ok() { via::<u8>(5u8); }
+    } => Err(err) => assert_handover_at(err, &["via::<H>(p)"])
+}
+
+test_verify_one_file! {
+    // a type argument counts by what the callee's callers could do with it, a function item by
+    // its signature, as for a direct call
+    #[test] raw_ptr_handover_summaries_function_item_type_argument verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<X>(x: X) {}
+        fn g<F>(f: F) { log(f); }
+        fn get() -> *mut u8 { core::ptr::null_mut() }
+        fn num() -> u8 { 0 }
+        fn direct() { log(get); } // FAILS
+        fn via_generic() { g(get); } // FAILS
+        fn ok() { g(num); }
+    } => Err(err) => assert_handover_at(err, &["fn direct()", "fn via_generic()"])
+}

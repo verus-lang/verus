@@ -994,8 +994,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 break;
             }
             if let Some(t) = a.as_type() {
-                let raw = self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
-                    || raw_assoc.contains(&(j as u32));
+                let raw = self.hands(t, Unknown::ExceptParams) || raw_assoc.contains(&(j as u32));
                 let ps = self.mentioned_params(t);
                 if raw || !ps.is_empty() {
                     args.push((j as u32, raw, t.to_string(), ps));
@@ -1449,7 +1448,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 continue;
             };
             let identity = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
-            let ps = self.mentioned_params(identity.self_ty());
+            let mut ps = BTreeSet::new();
+            for a in identity.args.types() {
+                ps.extend(self.mentioned_params(a));
+            }
             if ps.is_empty() {
                 continue;
             }
@@ -1577,8 +1579,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let trait_refs = self.with_item_bounds(trait_refs)?;
         // (a raw pointer that a type argument supplies through an associated type)
         any_raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr, Unknown::Yes));
-        let mut inst = self
-            .inst_of(gargs.types(), |t| self.holds(t, Unknown::ExceptParams, &mut HashSet::new()));
+        let mut inst = self.inst_of(gargs.types(), |t| self.hands(t, Unknown::ExceptParams));
         inst.raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr, Unknown::ExceptParams));
         for trait_ref in trait_refs {
             // (with any type argument that holds a raw pointer, every bound counts: `g` may hand
@@ -1602,9 +1603,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         // (the trait reference's own arguments and associated types select the impl too:
         // `H: Sink<*mut u8>` hands `*mut u8` to `put(&self, u: U)`)
         let inst = &{
-            let own = self.inst_of(trait_ref.args.types(), |t| {
-                self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
-            });
+            let own =
+                self.inst_of(trait_ref.args.types(), |t| self.hands(t, Unknown::ExceptParams));
             let mut inst = inst.clone();
             inst.raw |= own.raw || self.assoc_types_hold(trait_ref, Unknown::ExceptParams);
             inst.params.extend(own.params);
@@ -2021,9 +2021,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 continue;
             }
             self.span.set(hidden.span);
-            let inst = self.inst_of(std::iter::once(ty), |t| {
-                self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
-            });
+            let inst = self.inst_of(std::iter::once(ty), |t| self.hands(t, Unknown::ExceptParams));
             let mut r = self.check_drop_glue(ty, 0);
             if r.is_ok() {
                 for clause in tcx.item_bounds(def_id).instantiate_identity().skip_norm_wip().iter()
