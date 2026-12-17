@@ -463,12 +463,12 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
         self.value_subrange(0, self.len() as int)
     }
 
-    /// The pointer-level `ptrs_len_same`,
+    /// The pointer-level `ptr_and_len_match`,
     /// which ensures `old` and `new` have the same pointer and length
-    /// and that `P::ptrs_len_same` holds on each element of `old` and `new`,
+    /// and that `P::ptr_and_len_match` holds on each element of `old` and `new`,
     /// plus each element's validity constraints (`valid_value`).
-    pub open spec fn ptrs_len_same_valid_value(old: Self, new: Self) -> bool {
-        &&& Self::ptrs_len_same(old, new)
+    pub open spec fn ptr_and_len_match_valid_value(old: Self, new: Self) -> bool {
+        &&& Self::ptr_and_len_match(old, new)
         &&& forall|i| #![trigger new[i]] 0 <= i < new.len() ==> new[i].valid_value()
     }
 
@@ -477,7 +477,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
     pub proof fn stays_wf(old: Self, new: Self)
         requires
             old.wf(),
-            Self::ptrs_len_same_valid_value(old, new),
+            Self::ptr_and_len_match_valid_value(old, new),
         ensures
             new.wf(),
     {
@@ -491,21 +491,21 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
     /// satisfies its validity constraints.
     /// Having the same pointer means the length is the same (the pointer carries it),
     /// so there is no separate length precondition.
-    pub broadcast proof fn lemma_ptrs_len_same_valid_value(old: Self, new: Self)
+    pub broadcast proof fn lemma_ptr_and_len_match_valid_value(old: Self, new: Self)
         requires
             old.wf(),
             new.wf(),
             new.ptr() == old.ptr(),
         ensures
-            #[trigger] Self::ptrs_len_same_valid_value(old, new),
+            #[trigger] Self::ptr_and_len_match_valid_value(old, new),
     {
         assert forall|i: int| #![trigger new[i]] 0 <= i < new.len() implies {
             &&& new[i].valid_value()
-            &&& PointsTo::<T>::ptrs_len_same(old[i], new[i])
+            &&& PointsTo::<T>::ptr_and_len_match(old[i], new[i])
             &&& new[i].ptr() == old[i].ptr()
         } by {
             assert(new[i].ptr()@.addr == old[i].ptr()@.addr);
-            PointsTo::<T>::lemma_ptrs_len_same_valid_value(old[i], new[i]);
+            PointsTo::<T>::lemma_ptr_and_len_match_valid_value(old[i], new[i]);
         }
     }
 
@@ -893,7 +893,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
     /// `self` keeps its pointer,
     /// with the sub-sequence of permissions replaced by the final sub-permission's.
     /// Provided that the sub-permission keeps its pointers and length,
-    /// with each element still satisfying its validity constraints (`ptrs_len_same_valid_value`),
+    /// with each element still satisfying its validity constraints (`ptr_and_len_match_valid_value`),
     /// `self` is also still well-formed.
     pub proof fn subrange_mut(tracked &mut self, i: nat, j: nat) -> (tracked subperm: &mut Self)
         requires
@@ -917,7 +917,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
                 old(self).len() as int,
             ),
             // Criteria necessary for re-establishing invariants
-            Self::ptrs_len_same_valid_value(*subperm, *final(subperm)) ==> final(self).wf(),
+            Self::ptr_and_len_match_valid_value(*subperm, *final(subperm)) ==> final(self).wf(),
     {
         let old_self = *self;
         let self_ref = self;
@@ -931,7 +931,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
 
         // Final values
         let new_self = *final(self_ref);
-        if Self::ptrs_len_same_valid_value(*subperm_ref, *final(subperm_ref)) {
+        if Self::ptr_and_len_match_valid_value(*subperm_ref, *final(subperm_ref)) {
             assert forall|k: int| 0 <= k < new_self.len() implies {
                 &&& #[trigger] new_self[k].wf()
                 &&& new_self[k].ptr() == old_self[k].ptr()
@@ -1775,7 +1775,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             pt_untyped.wf(),
             final(perms).len() == old(perms).len(),
             forall|i: int| 0 <= i < final(perms).len() ==> #[trigger] final(perms)[i].is_empty(),
-            PointsToUntyped::ptrs_len_same(*pt_untyped, *final(pt_untyped)) ==> {
+            PointsToUntyped::ptr_and_len_match(*pt_untyped, *final(pt_untyped)) ==> {
                 &&& forall|i: int|
                     #![trigger final(perms)[i]]
                     0 <= i < final(perms).len() ==> {
@@ -1831,7 +1831,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             let joined_ref = joined;
 
             // Final values
-            if PointsToUntyped::ptrs_len_same(*joined_ref, *final(joined_ref)) {
+            if PointsToUntyped::ptr_and_len_match(*joined_ref, *final(joined_ref)) {
                 assert((*final(perms_ref)).drop_last() =~= *final(init_ref));
             }
             joined
@@ -1860,7 +1860,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             final(self).len() == old(self).len(),
             final(self).is_fully_empty(),
             // Criteria necessary for re-establishing invariants
-            PointsToUntyped::ptrs_len_same(*pt_untyped, *final(pt_untyped)) ==> ({
+            PointsToUntyped::ptr_and_len_match(*pt_untyped, *final(pt_untyped)) ==> ({
                 &&& final(self).bytes() == final(pt_untyped).bytes()
                 &&& final(self).wf()
             }),
@@ -1972,7 +1972,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
                     &&& *typed_values[i] == old(perms)[i].typed_value()
                     &&& final(perms)[i].typed_value() == *final(typed_values[i])
                 },
-            PointsToUntyped::ptrs_len_same(*pt_untyped, *final(pt_untyped)) ==> {
+            PointsToUntyped::ptr_and_len_match(*pt_untyped, *final(pt_untyped)) ==> {
                 &&& Self::bytes_inner(*final(perms)) == final(pt_untyped).bytes()
                 &&& forall|i: int|
                     #![trigger final(perms)[i]]
@@ -2037,7 +2037,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             typed_values.tracked_push(typed_value);
 
             // Final values
-            assert(PointsToUntyped::ptrs_len_same(*joined_ref, *final(joined_ref)) ==> {
+            assert(PointsToUntyped::ptr_and_len_match(*joined_ref, *final(joined_ref)) ==> {
                 &&& Self::bytes_inner(*final(perms_ref)) == final(joined_ref).bytes()
                 &&& forall|i: int|
                     #![trigger final(perms_ref)[i]]
@@ -2050,7 +2050,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
                         &&& final(perms_ref)[i].valid_value() ==> final(perms_ref)[i].wf()
                     }
             }) by {
-                if PointsToUntyped::ptrs_len_same(*joined_ref, *final(joined_ref)) {
+                if PointsToUntyped::ptr_and_len_match(*joined_ref, *final(joined_ref)) {
                     assert((*final(perms_ref)).drop_last() =~= *final(init_ref));
                     assert forall|i: int| 0 <= i < final(perms_ref).len() implies {
                         &&& #[trigger] final(perms_ref)[i].ptr() == old_perms[i].ptr()
@@ -2081,7 +2081,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
     /// otherwise every element ends empty
     /// (the values of any valid elements are dropped).
     /// If the slice permission keeps its pointers and length,
-    /// with its value still satisfying its validity constraints (`ptrs_len_same_valid_value`),
+    /// with its value still satisfying its validity constraints (`ptr_and_len_match_valid_value`),
     /// the sequence holds its bytes and is well-formed.
     pub proof fn as_slice_pt_mut(tracked &mut self) -> (tracked out: &mut PointsTo<[T]>)
         requires
@@ -2104,8 +2104,8 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
             !(final(out).typed_value().is_valid() && final(out).value().len() == old(self).len())
                 ==> final(self).is_fully_empty(),
             // Criteria necessary for re-establishing invariants
-            // (the bytes too, since `join_mut` ties them back only under `ptrs_len_same`).
-            <PointsTo<[T]> as PTTypedValue>::ptrs_len_same_valid_value(*out, *final(out)) ==> {
+            // (the bytes too, since `join_mut` ties them back only under `ptr_and_len_match`).
+            <PointsTo<[T]> as PTTypedValue>::ptr_and_len_match_valid_value(*out, *final(out)) ==> {
                 &&& final(self).bytes() == final(out).bytes()
                 &&& final(self).wf()
             },
@@ -2161,7 +2161,10 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
         if final(out_ref).typed_value().is_valid() && final(out_ref).value().len() == n {
             assert(new_self.seq_value() =~= final(out_ref).value());
         }
-        if <PointsTo<[T]> as PTTypedValue>::ptrs_len_same_valid_value(*out_ref, *final(out_ref)) {
+        if <PointsTo<[T]> as PTTypedValue>::ptr_and_len_match_valid_value(
+            *out_ref,
+            *final(out_ref),
+        ) {
             let final_unaligned = final(out_ref).pt_unaligned();
             final_unaligned.bytes_decode();
             assert forall|i: int| #![trigger new_self[i]] 0 <= i < n implies new_self[i].wf()
@@ -2182,7 +2185,7 @@ impl<T> SeqPointsTo<T, PointsTo<T>> {
 // Not in `group_vstd_default`:
 // code that needs these lemmas needs an explicit `broadcast use`.
 pub broadcast group group_points_to_collections_lemmas {
-    SeqPointsTo::lemma_ptrs_len_same_valid_value,
+    SeqPointsTo::lemma_ptr_and_len_match_valid_value,
 }
 
 } // verus!

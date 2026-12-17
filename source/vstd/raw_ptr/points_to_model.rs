@@ -49,14 +49,14 @@ pub trait PTPhys: Sized + PTPhysSealed {
     /// to the same region of memory and that `wf_basic` carries over from `old`:
     /// `new` must keep `old`'s pointers and length.
     /// Each implementation defines what this means for its permission type.
-    spec fn ptrs_len_same(old: Self, new: Self) -> bool;
+    spec fn ptr_and_len_match(old: Self, new: Self) -> bool;
 
-    /// If `old` satisfies `wf_basic` and `new` satisfies `ptrs_len_same` with respect to it,
+    /// If `old` satisfies `wf_basic` and `new` satisfies `ptr_and_len_match` with respect to it,
     /// then `new` satisfies `wf_basic`.
     proof fn stays_wf_basic(old: Self, new: Self)
         requires
             old.wf_basic(),
-            Self::ptrs_len_same(old, new),
+            Self::ptr_and_len_match(old, new),
         ensures
             new.wf_basic(),
     ;
@@ -203,7 +203,7 @@ impl PTPhys for PointsToByte {
     }
 
     /// If the pointer stays the same, `old` and `new` are permissions to the same memory.
-    open spec fn ptrs_len_same(old: Self, new: Self) -> bool {
+    open spec fn ptr_and_len_match(old: Self, new: Self) -> bool {
         new.ptr() == old.ptr()
     }
 
@@ -322,13 +322,14 @@ impl<T, P: PTProperties<A = T>> PTPhys for SeqPointsTo<T, P> {
     }
 
     /// `new` has the same pointer and length as `old`, and each element of `new` keeps the
-    /// corresponding element of `old`'s pointer and satisfies its `ptrs_len_same`.
-    open spec fn ptrs_len_same(old: Self, new: Self) -> bool {
+    /// corresponding element of `old`'s pointer and satisfies its `ptr_and_len_match`.
+    open spec fn ptr_and_len_match(old: Self, new: Self) -> bool {
         &&& new.ptr() == old.ptr()
         &&& new.len() == old.len()
         &&& forall|i: int|
             #![trigger new[i]]
-            0 <= i < new.len() ==> P::ptrs_len_same(old[i], new[i]) && new[i].ptr() == old[i].ptr()
+            0 <= i < new.len() ==> P::ptr_and_len_match(old[i], new[i]) && new[i].ptr()
+                == old[i].ptr()
     }
 
     proof fn stays_wf_basic(old: Self, new: Self) {
@@ -390,13 +391,13 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
             *ret == old(self).seq_pt(),
             final(self).seq_pt() == *final(ret),
             final(self).ptr() == old(self).ptr(),
-            old(self).wf_basic() && Self::ptrs_len_same(*old(self), *final(self))
+            old(self).wf_basic() && Self::ptr_and_len_match(*old(self), *final(self))
                 ==> final(self).wf_basic(),
     {
         let old_self = *self;
         let self_ref = self;
         let tracked ret = &mut self.seq_pt;
-        if old_self.wf_basic() && Self::ptrs_len_same(old_self, *final(self_ref)) {
+        if old_self.wf_basic() && Self::ptr_and_len_match(old_self, *final(self_ref)) {
             Self::stays_wf_basic(old_self, *final(self_ref));
         }
         ret

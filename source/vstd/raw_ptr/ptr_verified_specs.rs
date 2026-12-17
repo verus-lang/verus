@@ -173,7 +173,7 @@ pub fn ptr_mut_write<T>(ptr: *mut T, Tracked(perm): Tracked<&mut PointsTo<T>>, v
     let tracked pt_untyped = perm.as_untyped_mut();
     let Tracked(val) = unsafe { ptr_write_untyped(ptr, v, Tracked(pt_untyped)) };
     proof {
-        broadcast use SeqPointsTo::lemma_ptrs_len_same_untyped;
+        broadcast use SeqPointsTo::lemma_ptr_and_len_match_untyped;
 
         encode_decode_inverse(&val);
         perm.put(val);

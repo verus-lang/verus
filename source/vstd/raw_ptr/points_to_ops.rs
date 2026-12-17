@@ -92,27 +92,27 @@ pub trait PTTypedValue: PTPhys {
     ;
 
     /// Invariants which must hold between `old` and `new` to preserve well-formedness (see `stays_wf`).
-    open spec fn ptrs_len_same_valid_value(old: Self, new: Self) -> bool {
-        &&& Self::ptrs_len_same(old, new)
+    open spec fn ptr_and_len_match_valid_value(old: Self, new: Self) -> bool {
+        &&& Self::ptr_and_len_match(old, new)
         &&& new.valid_value()
     }
 
-    /// Two well-formed permissions with the same pointer satisfy `ptrs_len_same_valid_value`.
-    broadcast proof fn lemma_ptrs_len_same_valid_value(old: Self, new: Self)
+    /// Two well-formed permissions with the same pointer satisfy `ptr_and_len_match_valid_value`.
+    broadcast proof fn lemma_ptr_and_len_match_valid_value(old: Self, new: Self)
         requires
             old.wf(),
             new.wf(),
             new.ptr() == old.ptr(),
         ensures
-            #[trigger] Self::ptrs_len_same_valid_value(old, new),
+            #[trigger] Self::ptr_and_len_match_valid_value(old, new),
     ;
 
-    /// If `old` is well-formed and `new` satisfies `ptrs_len_same_valid_value`,
+    /// If `old` is well-formed and `new` satisfies `ptr_and_len_match_valid_value`,
     /// then `new` is well-formed.
     proof fn stays_wf(old: Self, new: Self)
         requires
             old.wf(),
-            Self::ptrs_len_same_valid_value(old, new),
+            Self::ptr_and_len_match_valid_value(old, new),
         ensures
             new.wf(),
     ;
@@ -322,7 +322,8 @@ pub trait PTValueOps: PTTypedValue + PTProperties {
             ),
             final(self).bytes() == final(pt_untyped).bytes(),
             final(self).typed_value().is_empty(),
-            PointsToUntyped::ptrs_len_same(*pt_untyped, *final(pt_untyped)) ==> final(self).wf(),
+            PointsToUntyped::ptr_and_len_match(*pt_untyped, *final(pt_untyped))
+                ==> final(self).wf(),
     ;
 
     /// Creates an empty permission to `pt_untyped`'s bytes, with the given pointer metadata.
@@ -567,13 +568,13 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
             *ret == old(self)[i],
             final(self).seq_pt() == old(self).seq_pt().update(i, *final(ret)),
             final(self).ptr() == old(self).ptr(),
-            old(self).wf_basic() && P::ptrs_len_same(*ret, *final(ret)) && final(ret).ptr()
+            old(self).wf_basic() && P::ptr_and_len_match(*ret, *final(ret)) && final(ret).ptr()
                 == ret.ptr() ==> final(self).wf_basic(),
     {
         let old_self = *self;
         let tracked ret = self.tracked_seq_pt_mut().tracked_borrow_mut(i);
         let ret_ref = ret;
-        if old_self.wf_basic() && P::ptrs_len_same(*ret_ref, *final(ret_ref))
+        if old_self.wf_basic() && P::ptr_and_len_match(*ret_ref, *final(ret_ref))
             && final(ret_ref).ptr() == ret_ref.ptr() {
             P::stays_wf_basic(*ret_ref, *final(ret_ref));
         }
@@ -856,12 +857,12 @@ impl<T, P: PTProperties<A = T>> SeqPointsTo<T, P> {
 
 impl PointsToUntyped {
     /// If `old` is well-formed
-    /// and `new` has the same pointers and length (`ptrs_len_same`),
+    /// and `new` has the same pointers and length (`ptr_and_len_match`),
     /// then `new` is well-formed.
     pub proof fn stays_wf(old: Self, new: Self)
         requires
             old.wf(),
-            Self::ptrs_len_same(old, new),
+            Self::ptr_and_len_match(old, new),
         ensures
             new.wf(),
     {
@@ -870,13 +871,13 @@ impl PointsToUntyped {
 
     /// If `old` and `new` are both well-formed with the same pointer,
     /// then `new` keeps `old`'s pointers and length.
-    pub broadcast proof fn lemma_ptrs_len_same_untyped(old: Self, new: Self)
+    pub broadcast proof fn lemma_ptr_and_len_match_untyped(old: Self, new: Self)
         requires
             old.wf(),
             new.wf(),
             new.ptr() == old.ptr(),
         ensures
-            #[trigger] Self::ptrs_len_same(old, new),
+            #[trigger] Self::ptr_and_len_match(old, new),
     {
         assert forall|j: int| 0 <= j < new.len() implies #[trigger] new[j].ptr()
             == old[j].ptr() by {
@@ -1001,7 +1002,7 @@ impl PointsToUntyped {
     /// The final pointer stays the same,
     /// and `self`'s final bytes and `seq_pt` are the concatenation
     /// of `first` and `second`'s final bytes and `seq_pt`.
-    /// If both halves keep their pointers and lengths (`ptrs_len_same`),
+    /// If both halves keep their pointers and lengths (`ptr_and_len_match`),
     /// then `final(self)` is also still well-formed.
     pub proof fn split_mut(tracked &mut self, mid: nat) -> (tracked (first, second): (
         &mut Self,
@@ -1037,7 +1038,7 @@ impl PointsToUntyped {
             final(self).seq_pt() == final(first).seq_pt() + final(second).seq_pt(),
             final(self).bytes() == final(first).bytes() + final(second).bytes(),
             // Criteria necessary for re-establishing invariants
-            Self::ptrs_len_same(*first, *final(first)) && Self::ptrs_len_same(
+            Self::ptr_and_len_match(*first, *final(first)) && Self::ptr_and_len_match(
                 *second,
                 *final(second),
             ) ==> final(self).wf(),
@@ -1155,7 +1156,7 @@ impl PointsToUntyped {
                 },
             ),
             joined.wf(),
-            Self::ptrs_len_same(*joined, *final(joined)) ==> {
+            Self::ptr_and_len_match(*joined, *final(joined)) ==> {
                 &&& final(self).ptr() == old(self).ptr()
                 &&& final(other).ptr() == old(other).ptr()
                 &&& final(self).wf()
@@ -1250,9 +1251,9 @@ impl<T> PTPhys for PointsToUnaligned<T> {
 
     /// `new` has the same pointer
     /// and the same underlying `PointsToUntyped` pointers and length as `old`.
-    open spec fn ptrs_len_same(old: Self, new: Self) -> bool {
+    open spec fn ptr_and_len_match(old: Self, new: Self) -> bool {
         &&& new.ptr() == old.ptr()
-        &&& PointsToUntyped::ptrs_len_same(old.pt_untyped(), new.pt_untyped())
+        &&& PointsToUntyped::ptr_and_len_match(old.pt_untyped(), new.pt_untyped())
     }
 
     proof fn stays_wf_basic(old: Self, new: Self) {
@@ -1294,9 +1295,9 @@ impl<T> PTPhys for PointsToUnaligned<[T]> {
 
     /// `new` has the same pointer
     /// and the same underlying `PointsToUntyped` pointers and length as `old`.
-    open spec fn ptrs_len_same(old: Self, new: Self) -> bool {
+    open spec fn ptr_and_len_match(old: Self, new: Self) -> bool {
         &&& new.ptr() == old.ptr()
-        &&& PointsToUntyped::ptrs_len_same(old.pt_untyped(), new.pt_untyped())
+        &&& PointsToUntyped::ptr_and_len_match(old.pt_untyped(), new.pt_untyped())
     }
 
     proof fn stays_wf_basic(old: Self, new: Self) {
@@ -1340,12 +1341,12 @@ impl<T> PTTypedValue for PointsToUnaligned<T> {
     proof fn lemma_wf_basic(&self) {
     }
 
-    // ptrs_len_same_valid_value: the trait's default body.
-    /// From `PointsToUntyped::lemma_ptrs_len_same_untyped` on the underlying permissions.
-    proof fn lemma_ptrs_len_same_valid_value(old: Self, new: Self) {
-        PointsToUntyped::lemma_ptrs_len_same_untyped(old.pt_untyped(), new.pt_untyped());
-        // As in `bytes_decode`, this assert unfolds the default `ptrs_len_same_valid_value`.
-        assert(Self::ptrs_len_same_valid_value(old, new));
+    // ptr_and_len_match_valid_value: the trait's default body.
+    /// From `PointsToUntyped::lemma_ptr_and_len_match_untyped` on the underlying permissions.
+    proof fn lemma_ptr_and_len_match_valid_value(old: Self, new: Self) {
+        PointsToUntyped::lemma_ptr_and_len_match_untyped(old.pt_untyped(), new.pt_untyped());
+        // As in `bytes_decode`, this assert unfolds the default `ptr_and_len_match_valid_value`.
+        assert(Self::ptr_and_len_match_valid_value(old, new));
     }
 
     /// From `PointsToUntyped::stays_wf` on the underlying permissions.
@@ -1387,12 +1388,12 @@ impl<T> PTTypedValue for PointsToUnaligned<[T]> {
     proof fn lemma_wf_basic(&self) {
     }
 
-    // ptrs_len_same_valid_value: the trait's default body.
-    /// From `PointsToUntyped::lemma_ptrs_len_same_untyped` on the underlying permissions.
-    proof fn lemma_ptrs_len_same_valid_value(old: Self, new: Self) {
-        PointsToUntyped::lemma_ptrs_len_same_untyped(old.pt_untyped(), new.pt_untyped());
-        // As in `bytes_decode`, this assert unfolds the default `ptrs_len_same_valid_value`.
-        assert(Self::ptrs_len_same_valid_value(old, new));
+    // ptr_and_len_match_valid_value: the trait's default body.
+    /// From `PointsToUntyped::lemma_ptr_and_len_match_untyped` on the underlying permissions.
+    proof fn lemma_ptr_and_len_match_valid_value(old: Self, new: Self) {
+        PointsToUntyped::lemma_ptr_and_len_match_untyped(old.pt_untyped(), new.pt_untyped());
+        // As in `bytes_decode`, this assert unfolds the default `ptr_and_len_match_valid_value`.
+        assert(Self::ptr_and_len_match_valid_value(old, new));
     }
 
     /// From `PointsToUntyped::stays_wf` on the underlying permissions.
@@ -1688,9 +1689,12 @@ impl<T: ?Sized> PTPhys for PointsTo<T> where PointsToUnaligned<T>: PTValueOps<A 
     /// `new` has the same pointer as `old`,
     /// and they satisfy the `PointsToUnaligned` requirements
     /// for preserving pointer-level well-formed-ness.
-    open spec fn ptrs_len_same(old: Self, new: Self) -> bool {
+    open spec fn ptr_and_len_match(old: Self, new: Self) -> bool {
         &&& new.ptr() == old.ptr()
-        &&& <PointsToUnaligned<T> as PTPhys>::ptrs_len_same(old.pt_unaligned(), new.pt_unaligned())
+        &&& <PointsToUnaligned<T> as PTPhys>::ptr_and_len_match(
+            old.pt_unaligned(),
+            new.pt_unaligned(),
+        )
     }
 
     /// Delegates to `PointsToUnaligned`'s `stays_wf_basic`.
@@ -1769,17 +1773,17 @@ impl<T: ?Sized> PTTypedValue for PointsTo<T> where PointsToUnaligned<T>: PTValue
     /// `new` has the same pointer as `old`,
     /// and they satisfy the `PointsToUnaligned` requirements
     /// for preserving well-formed-ness.
-    open spec fn ptrs_len_same_valid_value(old: Self, new: Self) -> bool {
+    open spec fn ptr_and_len_match_valid_value(old: Self, new: Self) -> bool {
         &&& new.ptr() == old.ptr()
-        &&& <PointsToUnaligned<T> as PTTypedValue>::ptrs_len_same_valid_value(
+        &&& <PointsToUnaligned<T> as PTTypedValue>::ptr_and_len_match_valid_value(
             old.pt_unaligned(),
             new.pt_unaligned(),
         )
     }
 
     /// Delegates to the underlying `PointsToUnaligned`.
-    proof fn lemma_ptrs_len_same_valid_value(old: Self, new: Self) {
-        <PointsToUnaligned<T> as PTTypedValue>::lemma_ptrs_len_same_valid_value(
+    proof fn lemma_ptr_and_len_match_valid_value(old: Self, new: Self) {
+        <PointsToUnaligned<T> as PTTypedValue>::lemma_ptr_and_len_match_valid_value(
             old.pt_unaligned(),
             new.pt_unaligned(),
         );
@@ -2066,7 +2070,7 @@ impl<T: ?Sized> PointsToUnaligned<T> where PointsToUnaligned<T>: PTValueOps<A = 
 
     /// Mutably borrows as a `PointsTo<T>`, given that the address is aligned.
     /// `final(self)` is the final `PointsTo<T>`'s underlying `PointsToUnaligned<T>`.
-    /// If the final `PointsTo<T>` satisfies `ptrs_len_same_valid_value` with the original,
+    /// If the final `PointsTo<T>` satisfies `ptr_and_len_match_valid_value` with the original,
     /// `self` is well-formed afterwards.
     pub proof fn as_aligned_mut(tracked &mut self) -> (tracked out: &mut PointsTo<T>)
         requires
@@ -2076,12 +2080,12 @@ impl<T: ?Sized> PointsToUnaligned<T> where PointsToUnaligned<T>: PTValueOps<A = 
             out.pt_unaligned() == *old(self),
             out.wf(),
             *final(self) == final(out).pt_unaligned(),
-            <PointsTo<T> as PTTypedValue>::ptrs_len_same_valid_value(*out, *final(out))
+            <PointsTo<T> as PTTypedValue>::ptr_and_len_match_valid_value(*out, *final(out))
                 ==> final(self).wf(),
     {
         let tracked out = PointsTo::from_raw_parts_mut(self);
         let out_ref = out;
-        if <PointsTo<T> as PTTypedValue>::ptrs_len_same_valid_value(*out_ref, *final(out_ref)) {
+        if <PointsTo<T> as PTTypedValue>::ptr_and_len_match_valid_value(*out_ref, *final(out_ref)) {
             <PointsToUnaligned<T> as PTTypedValue>::stays_wf(
                 out_ref.pt_unaligned(),
                 final(out_ref).pt_unaligned(),
@@ -2117,7 +2121,7 @@ impl<T: ?Sized> PointsTo<T> where PointsToUnaligned<T>: PTValueOps<A = T> {
     /// Mutably borrows the underlying `PointsToUnaligned<T>`.
     /// `final(self)` holds the final `PointsToUnaligned<T>`.
     /// If the final unaligned permission preserves the pointer
-    /// and satisfies `ptrs_len_same_valid_value` with it,
+    /// and satisfies `ptr_and_len_match_valid_value` with it,
     /// `self` is well-formed afterwards.
     pub proof fn as_unaligned_mut(tracked &mut self) -> (tracked out: &mut PointsToUnaligned<T>)
         requires
@@ -2126,14 +2130,14 @@ impl<T: ?Sized> PointsTo<T> where PointsToUnaligned<T>: PTValueOps<A = T> {
             *out == old(self).pt_unaligned(),
             out.wf(),
             final(self).pt_unaligned() == *final(out),
-            final(out).ptr() == out.ptr() && PointsToUnaligned::<T>::ptrs_len_same_valid_value(
+            final(out).ptr() == out.ptr() && PointsToUnaligned::<T>::ptr_and_len_match_valid_value(
                 *out,
                 *final(out),
             ) ==> final(self).wf(),
     {
         let tracked out = self.as_raw_parts_mut();
         let out_ref = out;
-        if PointsToUnaligned::<T>::ptrs_len_same_valid_value(*out_ref, *final(out_ref)) {
+        if PointsToUnaligned::<T>::ptr_and_len_match_valid_value(*out_ref, *final(out_ref)) {
             PointsToUnaligned::<T>::stays_wf(*out_ref, *final(out_ref));
         }
         out
@@ -2582,8 +2586,8 @@ impl<T> PointsTo<[T]> {
 }
 
 pub broadcast group group_points_to_lemmas {
-    SeqPointsTo::lemma_ptrs_len_same_untyped,
-    PTTypedValue::lemma_ptrs_len_same_valid_value,
+    SeqPointsTo::lemma_ptr_and_len_match_untyped,
+    PTTypedValue::lemma_ptr_and_len_match_valid_value,
 }
 
 } // verus!
