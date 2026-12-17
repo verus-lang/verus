@@ -119,6 +119,7 @@ const EXTENDED_CVC5_SMTLIB: &str = "cvc5-smtlib";
 const EXTENDED_ALLOW_INLINE_AIR: &str = "allow-inline-air";
 const EXTENDED_USE_CRATE_NAME: &str = "use-crate-name";
 const EXTENDED_AXIOM_USAGE_INFO: &str = "axiom-usage-info";
+const EXTENDED_DERIVE_LAYOUT: &str = "derive-layout";
 const EXTENDED_CHECK_API_SAFETY: &str = "check-api-safety";
 const EXTENDED_NO_BV_SIMPLIFY: &str = "no-bv-simplify";
 const EXTENDED_OBSERVER: &str = "observer";
@@ -141,6 +142,10 @@ const EXTENDED_KEYS: &[(&str, &str)] = &[
         "Use the crate name in paths (useful when verifying vstd without --export)",
     ),
     (EXTENDED_AXIOM_USAGE_INFO, "Print usage info for broadcasted axioms, lemmas, and groups"),
+    (
+        EXTENDED_DERIVE_LAYOUT,
+        "Derive `size_of` and `align_of` facts for concrete types from rustc's layout. The facts hold only if the program is compiled by the same rustc for the same target and flags. Experimental.",
+    ),
     (
         EXTENDED_CHECK_API_SAFETY,
         "Check that the API is memory-safe when called from unverified, safe Rust code. Experimental.",
@@ -201,6 +206,7 @@ pub struct ArgsX {
     pub no_erasure_check: bool,
     pub no_auto_recommends_check: bool,
     pub no_cheating: bool,
+    pub derive_layout: bool,
     pub check_drops: bool,
     pub time: bool,
     pub time_expanded: bool,
@@ -252,6 +258,7 @@ impl ArgsX {
             no_erasure_check: Default::default(),
             no_auto_recommends_check: Default::default(),
             no_cheating: Default::default(),
+            derive_layout: Default::default(),
             check_drops: true,
             time: Default::default(),
             time_expanded: Default::default(),
@@ -790,6 +797,7 @@ pub fn parse_args_with_imports(
         no_erasure_check: cli.no_erasure_check,
         no_auto_recommends_check: cli.no_auto_recommends_check,
         no_cheating: cli.no_cheating,
+        derive_layout: extended.contains_key(EXTENDED_DERIVE_LAYOUT),
         check_drops: !cli.no_check_drops,
         time: cli.time || cli.time_expanded,
         time_expanded: cli.time_expanded,

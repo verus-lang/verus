@@ -19,8 +19,10 @@ pub open spec fn valid_layout(size: usize, align: usize) -> bool {
 #[cfg_attr(not(verus_verify_core), deprecated = "is_sized is now defunct; lemmas that require V to be sized should now use the trait bound `V: Sized` instead of is_sized<V>")]
 pub uninterp spec fn is_sized<V: ?Sized>() -> bool;
 
+#[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::layout::size_of")]
 pub uninterp spec fn size_of<V>() -> nat;
 
+#[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::layout::align_of")]
 pub uninterp spec fn align_of<V>() -> nat;
 
 // compiler wants &V instead of V -- complains about V not being Sized

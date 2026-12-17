@@ -566,7 +566,11 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
         external_fns: Vec::new(),
         external_types: Vec::new(),
         path_as_rust_names: Vec::new(),
-        arch: vir::ast::Arch { word_bits: vir::ast::ArchWordBits::Either32Or64 },
+        arch: vir::ast::Arch {
+            word_bits: vir::ast::ArchWordBits::Either32Or64,
+            derived_layout_target: None,
+            layout_declared_typs: Vec::new(),
+        },
     };
     let mut infos: Vec<FunctionOrConstInfo> = Vec::new();
 
@@ -601,6 +605,12 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
 
     if errors.len() > 0 {
         return Err((errors, None));
+    }
+
+    ctxtx.explicit_layout_typs = typs_sizes_set.keys().map(|k| k.0.clone()).collect();
+    vir.arch.layout_declared_typs = ctxtx.explicit_layout_typs.clone();
+    for other in imported {
+        ctxtx.explicit_layout_typs.extend(other.arch.layout_declared_typs.iter().cloned());
     }
 
     let arch_word_bits = ctxtx.arch_word_bits.unwrap_or(vir::ast::ArchWordBits::Either32Or64);

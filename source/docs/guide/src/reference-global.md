@@ -25,14 +25,46 @@ The global directive both:
  * Exports one or both of the axioms `size_of::<T>() == n` and `align_of::<T>() == m` for use in Verus proofs, in every module of the crate
  * Creates a "static" check ensuring the given values are actually correct when compiled.
 
-Note that the second check _only_ happens when codegen is run; an "ordinary" verification pass will
-not perform this check. This ensures that the check is always performed on the correct
-platform, but it may cause surprises if you spend time on verification without running codegen.
+The second check happens when Verus compiles the erased program with rustc.
+That is the case when codegen is run, and also in an ordinary verification run,
+unless the lifetime or erasure checks are disabled.
+The check is evaluated on the platform that compiles the program.
 
 In order to keep the layout stable, it is recommended to use Rust attributes
 like [`#[repr(C)]`](https://doc.rust-lang.org/reference/type-layout.html#reprc-structs).
 Keep in mind that the Verus verifier gets no information from these attributes.
 Layout information can only be provided to Verus via the `global` directive.
+
+## Derived layout
+
+With the option `-V derive-layout`, Verus uses the size and alignment that rustc computes for the
+compilation target for concrete types (types without type parameters) that the crate mentions and
+that have no `global` directive.
+It is as if `global layout T is size == n, align == m` had been written.
+For example, `size_of::<S>() == 16` can be proved for `struct S { a: u64, b: u32 }`
+without a directive.
+The size and alignment of a type parameter remain unknown.
+A type with a `global` directive gets no derived fact in this crate.
+The facts that an imported crate derived for such a type are not used either, if the directive is
+in this crate or in a crate that this crate imports.
+A crate that does not import the crate with the directive may use the derived facts of its
+imports.
+Without the option, derived facts exported by imported crates are not used either.
+
+By using the option, you assume that the verified program is compiled by the same rustc,
+for the same target and with the same flags as the verification.
+The facts are those of that target.
+They are not portable to other targets, whatever width `global layout usize` declares:
+for example, `align_of::<u64>()` is 8 on `x86_64` and 4 on `i686`.
+Unlike a `global` directive, a derived fact is not checked when the erased program is compiled.
+The layout of a `repr(Rust)` type is not specified and may change between versions of rustc.
+The crate records its target, and crates with derived facts for different targets cannot be
+combined.
+
+Layouts that contain `usize`, `isize`, or a pointer are derived only if the crate declares the
+width of `usize` to be that of the target (`global layout usize is size == 8` on a 64-bit target).
+`&mut T`, `Box<T>`, `Rc<T>` and `Arc<T>` get a fact only if their layout equals that of `&T`.
+`-V axiom-usage-info` lists the facts that a function uses.
 
 ## With `usize` and `isize`
 
