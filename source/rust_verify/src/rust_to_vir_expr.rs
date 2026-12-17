@@ -1168,28 +1168,6 @@ pub(crate) fn block_expr_to_vir_inner<'tcx>(
     }
 }
 
-/// If `stmt` is `let (guard, ..) = open_*_invariant_begin(..);`,
-/// return the HirId of `guard` and the atomicity
-fn open_invariant_begin_stmt<'tcx>(
-    bctx: &BodyCtxt<'tcx>,
-    stmt: &Stmt<'tcx>,
-) -> Option<(HirId, InvAtomicity)> {
-    let StmtKind::Let(LetStmt { pat, init: Some(init), .. }) = &stmt.kind else {
-        return None;
-    };
-    let atomicity = match open_invariant_call(bctx, init)? {
-        OpenInvariantBlockItem::OpenAtomicInvariantBegin => InvAtomicity::Atomic,
-        OpenInvariantBlockItem::OpenLocalInvariantBegin => InvAtomicity::NonAtomic,
-        OpenInvariantBlockItem::OpenInvariantEnd => return None,
-    };
-    let PatKind::Tuple([Pat { kind: PatKind::Binding(_, guard_hir_id, _, None), .. }, _], _) =
-        &pat.kind
-    else {
-        return None;
-    };
-    Some((*guard_hir_id, atomicity))
-}
-
 /// If `expr` is a call to one of the open invariant functions, return which one
 fn open_invariant_call<'tcx>(
     bctx: &BodyCtxt<'tcx>,
@@ -1210,71 +1188,129 @@ fn open_invariant_call<'tcx>(
     }
 }
 
-/// If `expr` is `open_invariant_end(guard, ..)`, return the HirId of the `guard` variable
-fn open_invariant_end_guard<'tcx>(bctx: &BodyCtxt<'tcx>, expr: &Expr<'tcx>) -> Option<HirId> {
-    let Some(OpenInvariantBlockItem::OpenInvariantEnd) = open_invariant_call(bctx, expr) else {
-        return None;
-    };
-    let ExprKind::Call(_, [guard, _]) = &expr.kind else {
-        return None;
-    };
-    let ExprKind::Path(QPath::Resolved(None, rustc_hir::Path { res: Res::Local(x), .. })) =
-        &guard.kind
-    else {
-        return None;
-    };
-    Some(*x)
+/// An operation in a statement of a block that opens or closes an invariant
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvOp {
+    Begin(InvAtomicity),
+    End,
 }
 
-/// Does the statement (or tail expression) `expr` of a block close the invariant with
-/// the given guard? This is the case if `expr` is `open_invariant_end(guard, ..)`
-/// or a proof block containing it as a statement.
-fn closes_open_invariant<'tcx>(bctx: &BodyCtxt<'tcx>, expr: &Expr<'tcx>, guard: HirId) -> bool {
-    if open_invariant_end_guard(bctx, expr) == Some(guard) {
-        return true;
+fn inv_op_of_call<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Option<InvOp> {
+    match open_invariant_call(bctx, e)? {
+        OpenInvariantBlockItem::OpenAtomicInvariantBegin => {
+            Some(InvOp::Begin(InvAtomicity::Atomic))
+        }
+        OpenInvariantBlockItem::OpenLocalInvariantBegin => {
+            Some(InvOp::Begin(InvAtomicity::NonAtomic))
+        }
+        OpenInvariantBlockItem::OpenInvariantEnd => Some(InvOp::End),
     }
-    if let ExprKind::Block(block, None) = &expr.kind {
-        let stmt_exprs = block.stmts.iter().filter_map(|s| match &s.kind {
-            StmtKind::Expr(e) | StmtKind::Semi(e) => Some(*e),
-            _ => None,
-        });
-        for e in stmt_exprs.chain(block.expr) {
-            if open_invariant_end_guard(bctx, e) == Some(guard) {
-                return true;
+}
+
+/// The InvOp of an expression statement (or tail expression):
+/// `open_invariant_end(..)` or `x = open_*_invariant_begin(..)`
+fn inv_op_of_expr<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Option<InvOp> {
+    match &e.kind {
+        ExprKind::Assign(_, rhs, _) => match inv_op_of_call(bctx, rhs)? {
+            op @ InvOp::Begin(_) => Some(op),
+            InvOp::End => None,
+        },
+        _ => match inv_op_of_call(bctx, e)? {
+            InvOp::End => Some(InvOp::End),
+            InvOp::Begin(_) => None,
+        },
+    }
+}
+
+/// The InvOp of a statement: `let pat = open_*_invariant_begin(..);`, or an expression statement
+fn inv_op_of_stmt<'tcx>(bctx: &BodyCtxt<'tcx>, stmt: &Stmt<'tcx>) -> Option<InvOp> {
+    match &stmt.kind {
+        StmtKind::Let(LetStmt { init: Some(init), .. }) => match inv_op_of_call(bctx, init)? {
+            op @ InvOp::Begin(_) => Some(op),
+            InvOp::End => None,
+        },
+        StmtKind::Expr(e) | StmtKind::Semi(e) => inv_op_of_expr(bctx, e),
+        _ => None,
+    }
+}
+
+/// The InvOps of a statement (or tail expression) `e` of a block:
+/// those of `e` itself, or, if `e` is a block (e.g., a proof block),
+/// those of the statements and tail of the block.
+fn inv_ops_of_expr<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Vec<InvOp> {
+    if let ExprKind::Block(block, None) = &e.kind {
+        let mut ops: Vec<InvOp> =
+            block.stmts.iter().filter_map(|s| inv_op_of_stmt(bctx, s)).collect();
+        ops.extend(block.expr.and_then(|e| inv_op_of_expr(bctx, e)));
+        ops
+    } else {
+        inv_op_of_expr(bctx, e).into_iter().collect()
+    }
+}
+
+/// Find the statements of the block between each `open_local_invariant_begin` and the
+/// matching `open_invariant_end`, and record them for lifetime checking
+/// (see `LocalInvariantBody`).
+/// (Note: the begin/end pairing is checked by modes.rs; here, we just use the nesting
+/// of the begins and ends to collect the information for the lifetime checking.)
+fn record_local_invariant_bodies<'tcx>(bctx: &BodyCtxt<'tcx>, block: &Block<'tcx>) {
+    struct Open {
+        atomicity: InvAtomicity,
+        begin_stmt_hir_id: HirId,
+        begin_call_index: usize,
+        span: Span,
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut bodies = vec![];
+    let mut process = |hir_id: HirId, span: Span, ops: Vec<InvOp>| {
+        let mut local_begins = 0;
+        for op in ops {
+            match op {
+                InvOp::Begin(atomicity) => {
+                    open.push(Open {
+                        atomicity,
+                        begin_stmt_hir_id: hir_id,
+                        begin_call_index: local_begins,
+                        span,
+                    });
+                    if atomicity == InvAtomicity::NonAtomic {
+                        local_begins += 1;
+                    }
+                }
+                InvOp::End => {
+                    let Some(o) = open.pop() else { continue };
+                    if o.atomicity == InvAtomicity::NonAtomic && o.begin_stmt_hir_id != hir_id {
+                        bodies.push((o, Some(hir_id)));
+                    }
+                }
             }
         }
-    }
-    false
-}
-
-/// For each `let (guard, x) = open_local_invariant_begin(..);` statement in the block,
-/// find the matching end statement, and record the statements in between
-/// for lifetime checking (see `LocalInvariantBody`).
-/// (Note: the begin/end pairing is checked by modes.rs;
-/// this just collects the information for the lifetime checking.)
-fn record_local_invariant_bodies<'tcx>(bctx: &BodyCtxt<'tcx>, block: &Block<'tcx>) {
-    for (i, stmt) in block.stmts.iter().enumerate() {
-        let Some((guard, InvAtomicity::NonAtomic)) = open_invariant_begin_stmt(bctx, stmt) else {
-            continue;
+    };
+    for stmt in block.stmts.iter() {
+        let ops = match &stmt.kind {
+            StmtKind::Expr(e) | StmtKind::Semi(e) => inv_ops_of_expr(bctx, e),
+            _ => inv_op_of_stmt(bctx, stmt).into_iter().collect(),
         };
-        let end_stmt_hir_id = block.stmts[i + 1..]
-            .iter()
-            .find(|s| match &s.kind {
-                StmtKind::Expr(e) | StmtKind::Semi(e) => closes_open_invariant(bctx, e, guard),
-                _ => false,
-            })
-            .map(|s| s.hir_id);
-        let end_hir_id = end_stmt_hir_id.or_else(|| {
-            block.expr.filter(|e| closes_open_invariant(bctx, e, guard)).map(|e| e.hir_id)
-        });
-        let mut erasure_info = bctx.erasure_info.borrow_mut();
+        process(stmt.hir_id, stmt.span, ops);
+    }
+    if let Some(e) = block.expr {
+        process(e.hir_id, e.span, inv_ops_of_expr(bctx, e));
+    }
+    // Invariants that aren't closed (this is an error, reported by modes.rs)
+    for o in open.into_iter() {
+        if o.atomicity == InvAtomicity::NonAtomic {
+            bodies.push((o, None));
+        }
+    }
+    let mut erasure_info = bctx.erasure_info.borrow_mut();
+    for (o, end_hir_id) in bodies.into_iter() {
         erasure_info.local_invariant_bodies.push(
             rustc_mir_build_verus::verus::LocalInvariantBody {
                 block_hir_id: block.hir_id,
-                begin_stmt_hir_id: stmt.hir_id,
+                begin_stmt_hir_id: o.begin_stmt_hir_id,
+                begin_call_index: o.begin_call_index,
                 end_hir_id,
-                span: stmt.span,
-                guard_var: rustc_middle::thir::LocalVarId(guard),
+                span: o.span,
             },
         );
     }
@@ -4315,7 +4351,8 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
     attrs: &[Attribute],
 ) -> Result<Vec<vir::ast::Stmt>, VirErr> {
     let mut mode = get_var_mode(bctx.mode, attrs);
-    if let Some(init) = initializer
+    if bctx.mode != Mode::Spec
+        && let Some(init) = initializer
         && let Some(
             OpenInvariantBlockItem::OpenAtomicInvariantBegin
             | OpenInvariantBlockItem::OpenLocalInvariantBegin,
@@ -4323,7 +4360,7 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
     {
         // `let (guard, x) = open_*_invariant_begin(..);` is ghost code
         // (see `ghost_stmt_fns` in identify_ghost_code), and the variables are tracked
-        // by default
+        // by default (in spec fns, modes.rs reports that invariants cannot be opened)
         mode = crate::attributes::get_mode(Mode::Proof, attrs);
     }
     let parsed_attrs = parse_attrs_opt(attrs, None);

@@ -51,7 +51,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
             .enumerate()
             .filter_map(|(index, stmt)| {
                 let hir_id = stmt.hir_id;
-                crate::verus_expr::before_stmt(self, stmt);
+                let verus_start = crate::verus_expr::before_stmt(self, stmt);
                 let verus_ghost = crate::verus::ghost_enter_stmt(self, stmt);
                 let thir_stmt = match stmt.kind {
                     hir::StmtKind::Expr(expr) | hir::StmtKind::Semi(expr) => {
@@ -128,7 +128,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
                     )),
                 };
                 crate::verus::ghost_exit(self, verus_ghost);
-                crate::verus_expr::after_stmt(self, stmt);
+                crate::verus_expr::after_stmt(self, stmt, verus_start);
                 thir_stmts
             })
             .flatten()

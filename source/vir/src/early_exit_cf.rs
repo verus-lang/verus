@@ -1,6 +1,4 @@
-use crate::ast::{
-    CallTarget, Dt, Expr, ExprX, Label, PatternX, PlaceX, Stmt, StmtX, VarIdent, VirErr,
-};
+use crate::ast::{CallTarget, Expr, ExprX, Label, PlaceX, Stmt, StmtX, VirErr};
 use crate::ast_visitor::{VisitorControlFlow, VisitorScopeMap, expr_visitor_dfs};
 use crate::messages::Span;
 use crate::messages::error;
@@ -39,64 +37,79 @@ fn assert_no_early_exit_in_inv_stmt(inv_span: &Span, stmt: &Stmt) -> Result<(), 
     assert_no_early_exit_in_inv_block(inv_span, &block)
 }
 
-/// If `stmt` is `let (guard, ..) = OpenInvariantBegin(..);`, return `guard`
-fn open_invariant_begin_guard(stmt: &Stmt) -> Option<&VarIdent> {
-    let StmtX::Decl { pattern, init: Some(init), .. } = &stmt.x else { return None };
-    let PlaceX::Temporary(e) = &init.x else { return None };
-    let ExprX::OpenInvariantBegin(..) = &e.x else { return None };
-    let PatternX::Constructor(Dt::Tuple(2), _, binders) = &pattern.x else { return None };
-    let b = binders.iter().find(|b| b.name == crate::def::positional_field_ident(0))?;
-    let PatternX::Var(binding) = &b.a.x else { return None };
-    Some(&binding.name)
+/// Is `e` (an expression statement or tail expression) an OpenInvariantBegin (as the rhs of
+/// an assignment) or an OpenInvariantEnd? Return +1 for begin, -1 for end, 0 otherwise.
+fn expr_inv_op(e: &Expr) -> i64 {
+    match &e.x {
+        ExprX::OpenInvariantEnd(..) => -1,
+        ExprX::Assign { rhs, .. } if matches!(&rhs.x, ExprX::OpenInvariantBegin(..)) => 1,
+        _ => 0,
+    }
 }
 
-/// Is `e` an OpenInvariantEnd for `guard`, or a proof block containing one as a statement?
-fn closes_open_invariant(e: &Expr, guard: &VarIdent) -> bool {
-    let is_end = |e: &Expr| match &e.x {
-        ExprX::OpenInvariantEnd(g, _) => match &g.x {
-            ExprX::Var(x) => x == guard,
-            ExprX::ReadPlace(p, _) => matches!(&p.x, PlaceX::Local(x) if x == guard),
-            _ => false,
+fn stmt_inv_op(stmt: &Stmt) -> i64 {
+    match &stmt.x {
+        StmtX::Expr(e) => expr_inv_op(e),
+        StmtX::Decl { init: Some(init), .. } => match &init.x {
+            PlaceX::Temporary(e) if matches!(&e.x, ExprX::OpenInvariantBegin(..)) => 1,
+            _ => 0,
         },
-        _ => false,
-    };
-    if is_end(e) {
-        return true;
+        StmtX::Decl { init: None, .. } => 0,
     }
+}
+
+/// The begins (+1) and ends (-1) in a statement or tail expression `e` of a block,
+/// either `e` itself, or the statements and tail of a proof block `e`
+fn expr_inv_ops(e: &Expr) -> Vec<i64> {
     if let ExprX::Ghost { alloc_wrapper: false, tracked: false, expr: body } = &e.x
         && let ExprX::Block(ss, tail) = &body.x
     {
-        ss.iter().any(|s| matches!(&s.x, StmtX::Expr(e) if is_end(e)))
-            || tail.as_ref().is_some_and(|e| is_end(e))
+        let mut ops: Vec<i64> = ss.iter().map(stmt_inv_op).collect();
+        ops.extend(tail.iter().map(expr_inv_op));
+        ops
     } else {
-        false
+        vec![expr_inv_op(e)]
     }
 }
 
 /// Check that there are no early exits between the statements of a block that
 /// open and close an invariant.
 /// (The pairing of the begin and end statements is checked by modes.rs;
-/// here, we just check the statements following each begin, up until the matching end.)
+/// here, we just use the nesting of the begins and ends to find the statements
+/// where invariants are open.)
 pub fn assert_no_early_exit_in_open_invariants(
     stmts: &Vec<Stmt>,
     tail: &Option<Expr>,
 ) -> Result<(), VirErr> {
-    for (i, stmt) in stmts.iter().enumerate() {
-        let Some(guard) = open_invariant_begin_guard(stmt) else { continue };
-        let mut closed = false;
-        for s in stmts[i + 1..].iter() {
-            if let StmtX::Expr(e) = &s.x
-                && closes_open_invariant(e, guard)
-            {
-                closed = true;
-                break;
+    // Spans of the statements that opened the currently open invariants
+    let mut open: Vec<Span> = Vec::new();
+    let update = |open: &mut Vec<Span>, span: &Span, ops: Vec<i64>| {
+        for op in ops {
+            if op > 0 {
+                open.push(span.clone());
+            } else if op < 0 {
+                open.pop();
             }
-            assert_no_early_exit_in_inv_stmt(&stmt.span, s)?;
         }
-        if !closed && let Some(tail) = tail {
-            if !closes_open_invariant(tail, guard) {
-                assert_no_early_exit_in_inv_block(&stmt.span, tail)?;
-            }
+    };
+    for stmt in stmts.iter() {
+        let ops = match &stmt.x {
+            StmtX::Expr(e) => expr_inv_ops(e),
+            StmtX::Decl { .. } => vec![stmt_inv_op(stmt)],
+        };
+        if let Some(span) = open.last()
+            && ops.iter().all(|op| *op == 0)
+        {
+            assert_no_early_exit_in_inv_stmt(span, stmt)?;
+        }
+        update(&mut open, &stmt.span, ops);
+    }
+    if let Some(tail) = tail {
+        let ops = expr_inv_ops(tail);
+        if let Some(span) = open.last()
+            && ops.iter().all(|op| *op == 0)
+        {
+            assert_no_early_exit_in_inv_block(span, tail)?;
         }
     }
     Ok(())

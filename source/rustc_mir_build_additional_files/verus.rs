@@ -92,16 +92,26 @@ pub struct LoopErasure {
 }
 
 /// Information about the statements of a block during which a LocalInvariant is open:
-/// the statements after `let (guard, x) = open_local_invariant_begin(...);`
+/// the statements after the statement containing `open_local_invariant_begin(credit, inv)`
+/// (e.g., `let (guard, x) = open_local_invariant_begin(credit, inv);`,
+/// or a proof block containing `tmp = open_local_invariant_begin(credit, inv)`)
 /// and before the statement (or tail expression) containing the matching
 /// `open_invariant_end(guard, y)` (or until the end of the block, if `end_hir_id` is None).
 #[derive(Debug, Clone)]
 pub struct LocalInvariantBody {
     pub block_hir_id: HirId,
     pub begin_stmt_hir_id: HirId,
+    /// Which of the calls to `open_local_invariant_begin` in the begin statement
+    /// (in order, starting from 0)
+    pub begin_call_index: usize,
     pub end_hir_id: Option<HirId>,
     pub span: rustc_span::Span,
-    pub guard_var: LocalVarId,
+}
+
+impl LocalInvariantBody {
+    pub(crate) fn begin_key(&self) -> (HirId, usize) {
+        (self.begin_stmt_hir_id, self.begin_call_index)
+    }
 }
 
 /// Global context with all information across the krate.
@@ -129,7 +139,7 @@ pub struct VerusErasureCtxt {
     pub bodies: HashMap<LocalDefId, BodyErasure>,
 
     /// LocalInvariant bodies, keyed by the begin statement
-    pub local_invariant_begins: HashMap<HirId, LocalInvariantBody>,
+    pub local_invariant_begins: HashMap<HirId, Vec<LocalInvariantBody>>,
     /// LocalInvariant bodies, keyed by the end statement (or tail expression)
     pub local_invariant_ends: HashMap<HirId, Vec<LocalInvariantBody>>,
 
@@ -143,6 +153,7 @@ pub struct VerusErasureCtxt {
     pub mutable_reference_tie_fn_def_id: DefId,
     pub two_phase_mutable_reference_tie_fn_def_id: DefId,
     pub get_first_fn_def_id: DefId,
+    pub open_local_invariant_begin_fn_def_id: Option<DefId>,
 }
 
 // TODO: we can simplify some of this; e.g., return the VerusErasureCtxt through
@@ -313,6 +324,9 @@ pub(crate) fn ensure_verus_ctxt_available<'tcx>(
 pub(crate) struct ExtraThir {
     /// Maps ExprId (Call node or a Loop) -> LocalInvariant bodies it is contained in
     pub local_invs_for_node: HashMap<ExprId, Vec<LocalInvariantBody>>,
+    /// Maps the ExprId of a call to `open_local_invariant_begin` that begins
+    /// a LocalInvariant body to the body's `begin_key`
+    pub local_inv_begin_calls: HashMap<ExprId, (HirId, usize)>,
     /// Treat this call as having an inhabited return type (i.e., don't prune the CFG)
     pub force_treat_inhabited: HashSet<ExprId>,
     /// Drop elision for ghost code (see `GhostDrops`)
@@ -389,6 +403,7 @@ impl VerusThirBuildCtxt {
                 local_invariants: vec![],
                 extra_thir: ExtraThir {
                     local_invs_for_node: HashMap::new(),
+                    local_inv_begin_calls: HashMap::new(),
                     force_treat_inhabited: HashSet::new(),
                     ghost_drops: GhostDrops::default(),
                 },
@@ -428,6 +443,7 @@ impl VerusThirBuildCtxt {
             local_invariants: vec![],
             extra_thir: ExtraThir {
                 local_invs_for_node: HashMap::new(),
+                local_inv_begin_calls: HashMap::new(),
                 force_treat_inhabited: HashSet::new(),
                 ghost_drops,
             },

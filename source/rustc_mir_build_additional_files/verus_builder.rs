@@ -37,7 +37,9 @@ body (stmt1 ... stmtn) so that some constraint is always reachable.
 */
 
 use crate::builder::{BasicBlock, BorrowKind, Builder, PlaceBuilder, Rvalue, TerminatorKind, Ty};
+use rustc_hir::HirId;
 use rustc_hir::def_id::LocalDefId;
+use rustc_middle::mir::{Local, Operand, WithRetag};
 use rustc_middle::thir::ExprId;
 use rustc_middle::ty::{TyCtxt, TyKind};
 use std::collections::{HashMap, HashSet};
@@ -46,12 +48,54 @@ pub(crate) struct VerusMirBuilderCtxt {
     force_treat_inhabited: HashSet<rustc_middle::mir::BasicBlock>,
     // BasicBlock to the expr id of the call
     bb_to_expr_id: HashMap<rustc_middle::mir::BasicBlock, ExprId>,
+    // For each LocalInvariantBody (by `begin_key`), a local holding a copy of the
+    // `&LocalInvariant` argument passed to `open_local_invariant_begin`
+    local_inv_anchors: HashMap<(HirId, usize), Local>,
 }
 
 impl VerusMirBuilderCtxt {
     pub(crate) fn new() -> Self {
-        Self { force_treat_inhabited: HashSet::new(), bb_to_expr_id: HashMap::new() }
+        Self {
+            force_treat_inhabited: HashSet::new(),
+            bb_to_expr_id: HashMap::new(),
+            local_inv_anchors: HashMap::new(),
+        }
     }
+}
+
+/// The builder calls this before emitting a call into the CFG.
+/// If the call is to `open_local_invariant_begin` and begins a LocalInvariant body,
+/// copy the `&LocalInvariant` argument into a fresh local (the "anchor"),
+/// which `emit_extra_constraints` borrows to keep the invariant borrowed during the body.
+pub(super) fn record_local_invariant_anchor<'a, 'tcx>(
+    this: &mut Builder<'a, 'tcx>,
+    block: rustc_middle::mir::BasicBlock,
+    expr_id: ExprId,
+    args: &[rustc_span::Spanned<Operand<'tcx>>],
+) {
+    let Some(extra_thir) = this.verus_extra_thir.clone() else {
+        return;
+    };
+    let Some(key) = extra_thir.local_inv_begin_calls.get(&expr_id) else {
+        return;
+    };
+    let [_credit, inv] = args else {
+        panic!("open_local_invariant_begin expected 2 args");
+    };
+    let place = match &inv.node {
+        Operand::Copy(place) | Operand::Move(place) => *place,
+        Operand::Constant(_) | Operand::RuntimeChecks(_) => return,
+    };
+    let ty = place.ty(&this.local_decls, this.tcx).ty;
+    let anchor = this.temp(ty, inv.span);
+    let source_info = this.source_info(inv.span);
+    this.cfg.push_assign(
+        block,
+        source_info,
+        anchor,
+        Rvalue::Use(Operand::Copy(place), WithRetag::Yes),
+    );
+    this.verus_mir_builder_ctxt.local_inv_anchors.insert(*key, anchor.local);
 }
 
 /// The builder calls this when emitting the call into the CFG for the first time.
@@ -120,9 +164,10 @@ pub(super) fn emit_extra_constraints<'a, 'tcx>(
     for l in vars.iter() {
         let source_info = this.source_info(l.span);
 
-        // OutsideGuard refers to match guards; completely unrelated to invariant guards
-        let index = this.var_local_id(l.guard_var, crate::builder::ForGuard::OutsideGuard);
-        let place = PlaceBuilder::from(index).to_place(this);
+        let Some(anchor) = this.verus_mir_builder_ctxt.local_inv_anchors.get(&l.begin_key()) else {
+            continue;
+        };
+        let place = PlaceBuilder::from(*anchor).to_place(this);
         let rvalue = Rvalue::Ref(this.tcx.lifetimes.re_erased, BorrowKind::Shared, place);
 
         let place_ty = place.ty(&this.local_decls, this.tcx).ty;
