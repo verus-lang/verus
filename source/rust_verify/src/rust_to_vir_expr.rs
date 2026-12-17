@@ -3639,9 +3639,8 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             }
         }
         ExprKind::Match(expr, arms, match_source) => {
-            let vir_place = expr_to_vir_place(bctx, expr)?;
-            let vir_place = simplify_place_by_cancelling(&vir_place);
-            // A desugared `.await` is translated literally:
+            // A desugared `.await` can be detected by looking at the `match_source`
+            // It looks like this:
             //   match IntoFuture::into_future(x) {
             //       mut __awaitee => loop {
             //           match unsafe { Future::poll(Pin::new_unchecked(&mut __awaitee),
@@ -3652,11 +3651,14 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             //           _task_context = yield ();
             //       }
             //   }
-            // The differences from an ordinary match are that the loop is
-            // translated with `loop_isolation: false`, and that we add a loop invariant
-            // (see add_await_loop_invariant).
-            // (Note that the inner `match` on the result of `poll` also has
-            // `MatchSource::AwaitDesugar`; only the outer one has a `loop` arm.)
+            // To get the loop to verify, we need to mark it `loop_isolation(false)` and
+            // add some invariants. Thus, if this `match` is from an `await` expression
+            // then we mark it in the bctx, but otherwise we translate the desugared form
+            // literally.
+
+            let vir_place = expr_to_vir_place(bctx, expr)?;
+            let vir_place = simplify_place_by_cancelling(&vir_place);
+
             let arm_bctx_await = BodyCtxt { in_await_desugar: true, ..bctx.clone() };
             let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
             for arm in arms.iter() {
