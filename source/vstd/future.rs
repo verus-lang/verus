@@ -75,10 +75,14 @@ pub open spec fn await_loop_invariant<F: Future>(init: F, cur: F) -> bool {
     }
 }
 
+// `ResumeTy` and `get_context` are unstable (`gen_future`), which is only enabled with
+// `verus_keep_ghost`.
+#[cfg(verus_keep_ghost)]
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExResumeTy(core::future::ResumeTy);
 
+#[cfg(verus_keep_ghost)]
 pub assume_specification<'a, 'b>[ core::future::get_context ](cx: core::future::ResumeTy) -> &'a mut Context<'b>;
 
 // Do not call this function. This models the `yield` in the desugaring of the `await` keyword.
