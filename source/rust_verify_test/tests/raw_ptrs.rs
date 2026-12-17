@@ -1199,3 +1199,28 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a verified generic function item passed as a type argument: the impls of its bounds are
+    // checked, also where no type argument holds a raw pointer
+    #[test] raw_ptr_handover_function_item_type_argument verus_code! {
+        use vstd::prelude::*;
+        use std::cell::Cell;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExCell<T: ?Sized>(Cell<T>);
+        pub trait Mk { fn mk() -> Self; }
+        pub struct LendRef { pub c: &'static Cell<*mut u8> }
+        impl Mk for LendRef { #[verifier::external_body] fn mk() -> Self { unimplemented!() } }
+        pub struct Plain { pub x: u8 }
+        impl Mk for Plain { #[verifier::external_body] fn mk() -> Self { unimplemented!() } }
+        fn make_it<T: Mk>() { let l = T::mk(); }
+        fn apply<F: FnOnce()>(f: F) requires f.requires(()) { f(); }
+        #[verifier::external_body]
+        fn ext<F: FnOnce()>(f: F) { f() }
+        fn via_apply() { apply(make_it::<LendRef>); } // FAILS
+        fn via_ext() { ext(make_it::<LendRef>); } // FAILS
+        fn ok() { apply(make_it::<Plain>); ext(make_it::<Plain>); }
+    } => Err(err) => assert_handover_at(err, &["apply(make_it::<LendRef>)", "ext(make_it::<LendRef>)"])
+}

@@ -1277,6 +1277,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if holds(t) {
                 any_raw = true;
             }
+            // (a verified generic function item among them, which `g` may call: the impls of its
+            // own bounds)
+            for a in t.walk() {
+                if let Some(TyKind::FnDef(d, fargs)) = a.as_type().map(|u| *u.kind())
+                    && is_exec_fn(tcx, d)
+                    && let Some((f, fargs)) = self.resolved_callee(d, fargs.skip_binder())
+                    && self.handed_to(f) == HandedTo::Verified
+                {
+                    self.check_instantiation(f, fargs, depth + 1)?;
+                }
+            }
         }
         let trait_refs: Vec<TraitRef<'tcx>> = tcx
             .param_env(g)
