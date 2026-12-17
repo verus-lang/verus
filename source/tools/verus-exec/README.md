@@ -172,7 +172,6 @@ extracted source within the two source directories. Macro expansion,
 configuration selection, and anything included from outside those directories
 are outside its coverage.
 
-The Rust 1.100.0 library trees currently hit parser errors on trait declarations
-with visibility restrictions such as `pub impl(self) unsafe trait` and on
-`final fn` trait methods. The full comparison returns status 2 until these
-constructs are supported.
+The extractor supports the Rust 1.100.0 library's trait implementation
+restrictions, such as `pub impl(self) unsafe trait`, and `final fn` trait
+methods. Both modifiers are preserved in executable snapshots.

@@ -729,3 +729,46 @@ fn named_return_bindings_preserve_type_comments_and_line_breaks() {
     );
     check("verus! {\r\nfn café() -> (résumé: u32) { 1 }\r\n}\r\n", "fn café() -> u32 { 1 }\r\n");
 }
+
+#[test]
+fn preserves_trait_impl_restrictions_and_final_methods() {
+    let source = r#"pub impl(crate) const unsafe trait Restricted {
+    final fn value(&self) -> u8 {
+        assert_eq!(1, 1);
+        7
+    }
+}
+impl(self) trait Private {}
+pub impl(in crate::detail) trait Scoped {}
+"#;
+    assert_eq!(strip_source(source).unwrap(), source);
+
+    let ast: verus_syn::File = verus_syn::parse_file(source).unwrap();
+    let expected: proc_macro2::TokenStream = source.parse().unwrap();
+    let formatted = verus_prettyplease::unparse(&ast);
+    let formatted: proc_macro2::TokenStream = formatted.parse().unwrap();
+    assert_eq!(formatted.to_string(), expected.to_string());
+}
+
+#[test]
+fn erases_proof_inside_restricted_traits_and_final_methods() {
+    let expected = r#"pub impl(self) trait Restricted {
+    final fn value(&self) -> u8 {
+        7
+    }
+}
+"#;
+    let annotated = r#"pub impl(self) trait Restricted {
+    proof fn lemma(&self) {}
+    final fn value(&self) -> u8 {
+        proof { assert(true); }
+        7
+    }
+}
+"#;
+    for source in [annotated.to_owned(), format!("verus! {{\n{annotated}}}\n")] {
+        assert_eq!(strip_source(&source).unwrap(), expected);
+    }
+    assert_ne!(strip_source(&expected.replace("final fn", "fn")).unwrap(), expected);
+    assert_ne!(strip_source(&expected.replace("impl(self)", "impl(crate)")).unwrap(), expected);
+}
