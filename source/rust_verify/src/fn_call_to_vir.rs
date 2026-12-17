@@ -573,13 +573,9 @@ fn verus_item_to_vir<'tcx, 'a>(
             assert!(args.len() == 2);
             let ghost_bctx = &BodyCtxt { in_ghost: true, ..bctx.clone() };
             let arg0 = expr_to_vir_consume(ghost_bctx, &args[0])?;
-            let arg1 = if *item == OpenInvariantBlockItem::OpenInvariantEnd {
-                // If the value is a mutable reference, Rust inserts an implicit reborrow;
-                // instead, we treat the value as moved into the invariant.
-                crate::rust_to_vir_expr::expr_to_vir_consume_no_reborrow(ghost_bctx, &args[1])?
-            } else {
-                expr_to_vir_consume(ghost_bctx, &args[1])?
-            };
+            // Removing two-phaseness from the last argument can't affect lifetime checking
+            // (there are no later arguments that could use the borrowed place)
+            let arg1 = strip_two_phase(&expr_to_vir_consume(ghost_bctx, &args[1])?);
             let x = match item {
                 OpenInvariantBlockItem::OpenAtomicInvariantBegin => {
                     ExprX::OpenInvariantBegin(arg0, arg1, InvAtomicity::Atomic)

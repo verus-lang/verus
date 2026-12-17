@@ -582,28 +582,6 @@ pub(crate) fn expr_to_vir_consume<'tcx>(
     Ok(expr_to_vir(bctx, expr)?.consume(bctx, bctx.types.expr_ty_adjusted(expr)))
 }
 
-/// Like `expr_to_vir_consume`, but if the expression has an implicit reborrow
-/// of a mutable reference (`&mut *e`), skip the reborrow (i.e., just move `e`)
-pub(crate) fn expr_to_vir_consume_no_reborrow<'tcx>(
-    bctx: &BodyCtxt<'tcx>,
-    expr: &Expr<'tcx>,
-) -> Result<vir::ast::Expr, VirErr> {
-    let expr = expr.peel_drop_temps();
-    let adjustments = bctx.types.expr_adjustments(expr);
-    if let [
-        Adjustment { kind: Adjust::Deref(DerefAdjustKind::Builtin), .. },
-        Adjustment {
-            kind: Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Mut { .. })), ..
-        },
-    ] = adjustments
-    {
-        let e = expr_to_vir_with_adjustments(bctx, expr, adjustments, 0)?;
-        Ok(e.consume(bctx, bctx.types.expr_ty(expr)))
-    } else {
-        expr_to_vir_consume(bctx, expr)
-    }
-}
-
 pub(crate) fn expr_to_vir_place<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     expr: &Expr<'tcx>,
