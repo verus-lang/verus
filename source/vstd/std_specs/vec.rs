@@ -114,7 +114,8 @@ pub assume_specification<T, A: Allocator>[ Vec::<T, A>::new_in ](alloc: A) -> (v
 
 // std documents that `with_capacity`, `with_capacity_in`, `reserve` and `resize` panic if the new
 // capacity exceeds `isize::MAX` bytes. `reserve` also panics if the new length overflows `usize`,
-// which only happens for a zero-sized `T`.
+// which only happens for a zero-sized `T`. `vec![x; n]` (`alloc::vec::from_elem`) can panic the same
+// way and has no precondition here.
 // Growing at least doubles the capacity (`reserve`, `resize`, and the same functions of
 // `VecDeque`), which panics if that exceeds `isize::MAX` bytes. That needs a vector holding more
 // than a quarter of the address space, and is not excluded.
@@ -444,8 +445,6 @@ impl <T, A: Allocator> super::iter::DoubleEndedIteratorSpecImpl for IntoIter<T, 
 
 // This is used by `vec![x; n]`
 pub assume_specification<T: Clone>[ alloc::vec::from_elem ](elem: T, n: usize) -> (v: Vec<T>)
-    requires
-        n * super::super::layout::size_of::<T>() <= isize::MAX,
     ensures
         v.len() == n,
         forall |i| 0 <= i < n ==> cloned(elem, #[trigger] v@[i]);

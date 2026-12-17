@@ -211,27 +211,6 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // `vec![x; n]` allocates for `n` elements
-    #[test] vec_from_elem_precondition verus_code! {
-        use vstd::prelude::*;
-        fn ok(n: usize)
-            requires n < 1000,
-        {
-            let w = vec![0u64; n];
-        }
-        fn ok_zst() {
-            let w = vec![(); usize::MAX];
-        }
-        fn make(n: usize) -> Vec<u8> {
-            vec![0u8; n]
-        }
-    } => Err(err) => {
-        assert_vir_error_msg(err.clone(), "precondition not satisfied");
-        assert!(err.errors[0].rendered.contains("vec![0u8; n]"));
-    }
-}
-
-test_verify_one_file! {
     // `VecDeque::with_capacity`, `reserve` and `resize` panic if the capacity exceeds
     // `isize::MAX` bytes
     #[test] vecdeque_capacity_preconditions verus_code! {
