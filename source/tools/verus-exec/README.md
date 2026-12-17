@@ -52,6 +52,8 @@ supported, including functions in modules, impls, traits, and blocks. Erasure
 includes contracts, loop specifications, Verus assertions and assumptions,
 proof blocks and ghost locals, spec/proof functions and constants, verifier
 attributes, broadcast directives, and `assume_specification`.
+Rust trait implementation restrictions, such as `pub impl(self) unsafe trait`,
+and `final fn` trait methods are preserved.
 Items marked with `#[cfg(verus_keep_ghost)]` are removed, including imports,
 modules, impls, and associated items. Other `cfg` conditions are retained.
 Named return bindings become ordinary Rust return types:
@@ -139,71 +141,3 @@ The tests include ordinary Cargo compilation and execution of the same program
 before and after extraction, covering wrapper lowering, discarded argument
 side effects, temporary-name collisions, all supported atomic operations, and
 generated struct/token types.
-
-## Comparing rustlib snapshots
-
-From `source/`, build the extractor and pass two Rust library roots to the
-comparison harness. Each root must contain `core/src/lib.rs` and
-`alloc/src/lib.rs`. For a rustlib checkout these can be the upstream and
-verified trees, or two revisions of the verified tree materialized in different
-directories.
-
-```sh
-cargo build --locked -p verus-exec
-python3 tools/verus-exec/compare-rustlib-exec.py \
-    --extractor target-verus/debug/verus-exec \
-    /path/to/rustlib/library-1.100.0 \
-    /path/to/rustlib/verified-1.100.0 \
-    /tmp/rustlib-exec-comparison
-```
-
-The harness requires Python 3.9 or newer and `diff`. The output directory must
-be new and outside both inputs. The harness visits every `.rs` file under
-`core/src` and `alloc/src`. A complete run saves both source snapshots
-and a recursive unified diff. Exit status 0 means the snapshots match, 1 means
-they differ, and 2 means the comparison could not be completed. Extraction
-failures leave the successful files available for inspection and are recorded
-in `extraction-errors.log`. The harness writes `exec.diff` only after both
-trees extract successfully.
-
-The comparison preserves whitespace, comments, and ordinary Rust attributes.
-Inspect differences for formatting and other source-only changes. It checks
-extracted source within the two source directories. Macro expansion,
-configuration selection, and anything included from outside those directories
-are outside its coverage.
-
-The extractor supports the Rust 1.100.0 library's trait implementation
-restrictions, such as `pub impl(self) unsafe trait`, and `final fn` trait
-methods. Both modifiers are preserved in executable snapshots.
-
-### Checking against accepted differences
-
-Once you've reviewed the current diff, save it as a baseline. Keep the original
-(`before`) Rust library tree fixed for later checks, and give each run a new
-output directory.
-
-```sh
-python3 tools/verus-exec/compare-rustlib-exec.py \
-    --extractor target-verus/debug/verus-exec \
-    --save-baseline ./rustlib-1.100.0-exec-baseline.diff \
-    /path/to/rustlib/library-1.100.0 \
-    /path/to/rustlib/verified-1.100.0 \
-    /tmp/rustlib-exec-baseline-run
-
-# After verifying more code
-python3 tools/verus-exec/compare-rustlib-exec.py \
-    --extractor target-verus/debug/verus-exec \
-    --check-baseline ./rustlib-1.100.0-exec-baseline.diff \
-    /path/to/rustlib/library-1.100.0 \
-    /path/to/rustlib/verified-1.100.0 \
-    /tmp/rustlib-exec-check-run
-```
-
-The baseline contains the original unified diff and SHA-256 fingerprints of
-both extracted trees. The fingerprints cover relative paths and exact file
-contents and are independent of timestamps. Saving succeeds even when the
-snapshots differ and refuses to overwrite an existing baseline. Checking exits
-with 0 when the new candidate matches the accepted executable snapshot, 1
-when it differs, and 2 when the original snapshot has changed or the
-comparison fails. Each complete run still writes `exec.diff` against the
-original library tree for review.
