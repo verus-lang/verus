@@ -71,7 +71,6 @@ explicitly allowed:
 `--verify-root`, `--verify-module`, `--verify-only-module`, `--verify-function`,
 `--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
 `-V allow-inline-air` and `-V ignore-unexpected-smt`.
-With `--is-core`, it also refuses `--cfg` and `@file` arguments to rustc.
 
 Some macros provided with Verus generate assumptions. Since generated code is untrusted by
 default, these macros are rejected under `--no-cheating`. Currently, this applies to
