@@ -1,4 +1,3 @@
-#[macro_use]
 use super::map::{Map, assert_maps_equal, assert_maps_equal_internal};
 #[allow(unused_imports)]
 use super::pervasive::*;

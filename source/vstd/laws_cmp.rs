@@ -1,4 +1,3 @@
-#![feature(rustc_attrs)]
 #![allow(unused_imports)]
 
 use super::laws_eq::*;
