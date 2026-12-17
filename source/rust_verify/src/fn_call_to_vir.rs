@@ -387,7 +387,13 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
     Ok(bctx.spanned_typed_new(
         expr.span,
         &expr_typ()?,
-        ExprX::Call { target, args: Arc::new(vir_args), post_args: None, body: call_body },
+        ExprX::Call {
+            target,
+            args: Arc::new(vir_args),
+            post_args: None,
+            body: call_body,
+            must_check_no_unwind: None,
+        },
     ))
 }
 
@@ -531,7 +537,13 @@ pub(crate) fn call_overloaded_method<'tcx>(
     };
     let call_target =
         CallTarget::Fun(target_kind, trait_fun, typ_args, impl_paths, call_target_attrs);
-    let x = ExprX::Call { target: call_target, args, post_args: None, body: None };
+    let x = ExprX::Call {
+        target: call_target,
+        args,
+        post_args: None,
+        body: None,
+        must_check_no_unwind: None,
+    };
 
     Ok(bctx.spanned_typed_new(span, &expr_typ, x))
 }
@@ -577,13 +589,29 @@ fn verus_item_to_vir<'tcx, 'a>(
             // (there are no later arguments that could use the borrowed place)
             let arg1 = strip_two_phase(&expr_to_vir_consume(ghost_bctx, &args[1])?);
             let x = match item {
-                OpenInvariantBlockItem::OpenAtomicInvariantBegin => {
-                    ExprX::OpenInvariantBegin(arg0, arg1, InvAtomicity::Atomic)
+                OpenInvariantBlockItem::OpenAtomicInvariantBegin => ExprX::OpenInvariantBegin(
+                    arg0,
+                    arg1,
+                    InvAtomicity::Atomic,
+                    crate::rust_to_vir_expr::open_invariant_begin_id(expr),
+                ),
+                OpenInvariantBlockItem::OpenLocalInvariantBegin => ExprX::OpenInvariantBegin(
+                    arg0,
+                    arg1,
+                    InvAtomicity::NonAtomic,
+                    crate::rust_to_vir_expr::open_invariant_begin_id(expr),
+                ),
+                OpenInvariantBlockItem::OpenInvariantEnd => {
+                    let Some(id) = crate::rust_to_vir_expr::open_invariant_end_id(bctx, args[0])
+                    else {
+                        return err_span(
+                            args[0].span,
+                            "the first argument to `open_invariant_end` must be a variable \
+                            holding the guard obtained when opening the invariant",
+                        );
+                    };
+                    ExprX::OpenInvariantEnd(arg0, arg1, id)
                 }
-                OpenInvariantBlockItem::OpenLocalInvariantBegin => {
-                    ExprX::OpenInvariantBegin(arg0, arg1, InvAtomicity::NonAtomic)
-                }
-                OpenInvariantBlockItem::OpenInvariantEnd => ExprX::OpenInvariantEnd(arg0, arg1),
             };
             mk_expr(x)
         }
@@ -2369,6 +2397,7 @@ fn verus_item_to_vir<'tcx, 'a>(
                 args: Arc::new(vir_args),
                 post_args: None,
                 body: None,
+                must_check_no_unwind: None,
             });
         }
         VerusItem::ErasedGhostValue

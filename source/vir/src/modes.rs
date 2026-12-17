@@ -1705,6 +1705,7 @@ fn check_tracked_swap(
         args,
         post_args: None,
         body: None,
+        must_check_no_unwind: _,
     } = &expr.x
     else {
         unreachable!()
@@ -1966,6 +1967,7 @@ fn check_expr(
             args: _,
             post_args: _,
             body: _,
+            must_check_no_unwind: _,
         } => {
             let function = match ctxt.funs.get(x) {
                 None => {
@@ -2011,6 +2013,7 @@ fn check_expr(
             args: es,
             post_args: None,
             body,
+            must_check_no_unwind: _,
         } => {
             assert!(body.is_none());
 
@@ -2061,6 +2064,7 @@ fn check_expr(
             args: es,
             post_args: None,
             body,
+            must_check_no_unwind: _,
         } => {
             assert!(attrs.autospec == AutospecUsage::Final);
             assert!(!attrs.const_var); // const_var is handled in ConstVar/StaticVar case
@@ -2168,7 +2172,13 @@ fn check_expr(
 
             Ok((function.x.outer_ret.x.mode, out_proph))
         }
-        ExprX::Call { target: CallTarget::FnSpec(e0), args: es, post_args: None, body } => {
+        ExprX::Call {
+            target: CallTarget::FnSpec(e0),
+            args: es,
+            post_args: None,
+            body,
+            must_check_no_unwind: _,
+        } => {
             assert!(body.is_none());
             if typing.block_ghostness == Ghost::Exec {
                 return Err(error(&expr.span, "cannot call spec function from exec mode"));
@@ -2194,6 +2204,7 @@ fn check_expr(
             args: es,
             post_args: None,
             body,
+            must_check_no_unwind: _,
         } => {
             assert!(body.is_none());
             if typing.block_ghostness == Ghost::Exec {
@@ -2217,7 +2228,13 @@ fn check_expr(
             }
             Ok((Mode::Spec, proph))
         }
-        ExprX::Call { target: CallTarget::AssumeExternal, args: es, post_args: None, body } => {
+        ExprX::Call {
+            target: CallTarget::AssumeExternal,
+            args: es,
+            post_args: None,
+            body,
+            must_check_no_unwind: _,
+        } => {
             assert!(body.is_none());
             if typing.block_ghostness != Ghost::Exec {
                 return Err(error(&expr.span, "cannot call external function from non-exec mode"));
@@ -3352,7 +3369,7 @@ fn check_expr(
         ExprX::Block(ss, e1) => {
             check_block(ctxt, record, typing, outer_mode, expect, ss, e1, outer_proph)
         }
-        ExprX::OpenInvariantBegin(credit, inv, _atomicity) => {
+        ExprX::OpenInvariantBegin(credit, inv, _atomicity, _id) => {
             if !typing.take_allowed_open_inv_op(expr) {
                 return Err(error(
                     &expr.span,
@@ -3396,7 +3413,7 @@ fn check_expr(
             }
             Ok((Mode::Proof, Proph::No))
         }
-        ExprX::OpenInvariantEnd(guard, value) => {
+        ExprX::OpenInvariantEnd(guard, value, _id) => {
             if !typing.take_allowed_open_inv_op(expr) {
                 return Err(error(
                     &expr.span,
@@ -3899,8 +3916,8 @@ fn unwrap_mut_ref_tracked_typ(span: &Span, typ: &Typ) -> Result<Typ, VirErr> {
 
 /// An invariant opened by a statement in the current block, which has not been closed yet
 struct OpenInvFrame {
-    /// Unique (within the block) id for the frame
-    id: usize,
+    /// The id of the OpenInvariantBegin
+    id: u64,
     /// Span of the expression that opened the invariant
     span: Span,
     /// If we installed a new AtomicInstCollector for an atomic invariant,
@@ -3908,69 +3925,26 @@ struct OpenInvFrame {
     saved_atomic_insts: Option<Option<AtomicInstCollector>>,
 }
 
-/// What a variable holds, for a variable that holds the result of an OpenInvariantBegin,
-/// or the guard from such a result
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InvHolding {
-    /// The (guard, value) pair returned by the OpenInvariantBegin for the given frame
-    Pair(usize),
-    /// The guard for the given frame
-    Guard(usize),
-}
-
-/// Where a value (the result of OpenInvariantBegin, or a value moved from a holder variable)
-/// is bound to
-enum InvBind<'a> {
-    Pattern(&'a Pattern),
-    Var(&'a VarIdent),
-}
-
-/// An operation involving the opening and closing of invariants
+/// An operation that opens or closes an invariant
 enum InvOp<'a> {
     /// `let pat = OpenInvariantBegin(..);` or `x = OpenInvariantBegin(..);`
-    Begin { begin: &'a Expr, atomicity: InvAtomicity, bind: InvBind<'a> },
-    /// `let pat = x;` or `y = x;` where `x` holds an open invariant's pair or guard
-    Move { from: InvHolding, bind: InvBind<'a> },
-    /// `OpenInvariantEnd(guard, value)`
-    End { end: &'a Expr, guard: Option<&'a VarIdent> },
-}
-
-/// The variable read by `e`, if `e` is a read of a local variable
-fn expr_as_var(e: &Expr) -> Option<&VarIdent> {
-    match &e.x {
-        ExprX::Var(x) => Some(x),
-        ExprX::ReadPlace(p, _) => match &p.x {
-            PlaceX::Local(x) => Some(x),
-            _ => None,
-        },
-        _ => None,
-    }
+    Begin { begin: &'a Expr, atomicity: InvAtomicity, id: u64 },
+    /// `OpenInvariantEnd(guard, value);`
+    End { end: &'a Expr, id: u64 },
 }
 
 /// Classify a statement of a block (or a statement of a proof block that is a statement
 /// of the block) as an InvOp, if possible.
-fn stmt_as_inv_op<'a>(
-    holders: &HashMap<VarIdent, InvHolding>,
-    stmt: &'a Stmt,
-) -> Option<InvOp<'a>> {
+fn stmt_as_inv_op<'a>(stmt: &'a Stmt) -> Option<InvOp<'a>> {
     match &stmt.x {
-        StmtX::Expr(e) => expr_as_inv_op(holders, e),
-        StmtX::Decl { pattern, init: Some(init), .. } => match &init.x {
+        StmtX::Expr(e) => expr_as_inv_op(e),
+        StmtX::Decl { init: Some(init), .. } => match &init.x {
             PlaceX::Temporary(e) => match &e.x {
-                ExprX::OpenInvariantBegin(_, _, atomicity) => Some(InvOp::Begin {
-                    begin: e,
-                    atomicity: *atomicity,
-                    bind: InvBind::Pattern(pattern),
-                }),
-                _ => {
-                    let from = holders.get(expr_as_var(e)?)?;
-                    Some(InvOp::Move { from: *from, bind: InvBind::Pattern(pattern) })
+                ExprX::OpenInvariantBegin(_, _, atomicity, id) => {
+                    Some(InvOp::Begin { begin: e, atomicity: *atomicity, id: *id })
                 }
+                _ => None,
             },
-            PlaceX::Local(x) => {
-                let from = holders.get(x)?;
-                Some(InvOp::Move { from: *from, bind: InvBind::Pattern(pattern) })
-            }
             _ => None,
         },
         StmtX::Decl { init: None, .. } => None,
@@ -3978,21 +3952,15 @@ fn stmt_as_inv_op<'a>(
 }
 
 /// Like `stmt_as_inv_op`, for an expression statement (or a tail expression)
-fn expr_as_inv_op<'a>(holders: &HashMap<VarIdent, InvHolding>, e: &'a Expr) -> Option<InvOp<'a>> {
+fn expr_as_inv_op<'a>(e: &'a Expr) -> Option<InvOp<'a>> {
     match &e.x {
-        ExprX::OpenInvariantEnd(guard, _) => Some(InvOp::End { end: e, guard: expr_as_var(guard) }),
-        ExprX::Assign { place, rhs, op: None, .. } => {
-            let PlaceX::Local(y) = &place.x else {
-                return None;
-            };
+        ExprX::OpenInvariantEnd(_, _, id) => Some(InvOp::End { end: e, id: *id }),
+        ExprX::Assign { place, rhs, op: None, .. } if matches!(&place.x, PlaceX::Local(_)) => {
             match &rhs.x {
-                ExprX::OpenInvariantBegin(_, _, atomicity) => {
-                    Some(InvOp::Begin { begin: rhs, atomicity: *atomicity, bind: InvBind::Var(y) })
+                ExprX::OpenInvariantBegin(_, _, atomicity, id) => {
+                    Some(InvOp::Begin { begin: rhs, atomicity: *atomicity, id: *id })
                 }
-                _ => {
-                    let from = holders.get(expr_as_var(rhs)?)?;
-                    Some(InvOp::Move { from: *from, bind: InvBind::Var(y) })
-                }
+                _ => None,
             }
         }
         _ => None,
@@ -4021,59 +3989,12 @@ fn inv_items_of_expr<'a>(e: &'a Expr, items: &mut Vec<InvItem<'a>>) {
     }
 }
 
-/// Bind a value that holds `holding` to a pattern or variable
-fn bind_inv_holding(
-    holders: &mut HashMap<VarIdent, InvHolding>,
-    bind: &InvBind,
-    holding: InvHolding,
-) -> Result<(), VirErr> {
-    match bind {
-        InvBind::Var(x) => {
-            holders.insert((*x).clone(), holding);
-        }
-        InvBind::Pattern(pattern) => match (&pattern.x, holding) {
-            (PatternX::Var(PatternBinding { name, by_ref: ByRef::No, .. }), _) => {
-                holders.insert(name.clone(), holding);
-            }
-            (PatternX::Constructor(Dt::Tuple(2), _, binders), InvHolding::Pair(id)) => {
-                if let Some(b) =
-                    binders.iter().find(|b| b.name == crate::def::positional_field_ident(0))
-                {
-                    match &b.a.x {
-                        PatternX::Var(PatternBinding {
-                            name,
-                            by_ref: ByRef::No,
-                            user_mut: None | Some(false),
-                            ..
-                        }) => {
-                            holders.insert(name.clone(), InvHolding::Guard(id));
-                        }
-                        _ => {
-                            return Err(error(
-                                &b.a.span,
-                                "the guard obtained by opening an invariant \
-                                must be bound to a non-`mut` variable",
-                            ));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        },
-    }
-    Ok(())
-}
-
 /// Check a block, including the pairing of the statements that open and close invariants.
 ///
 /// An invariant is opened by `let tracked (guard, x) = open_*_invariant_begin(..);`
+/// (or `x = open_*_invariant_begin(..);`)
 /// and closed by `open_invariant_end(guard, y);`.
-/// More generally:
-///  - the result of `open_*_invariant_begin(..)` may be bound by a `let` statement
-///    (`let pat = ...;`) or assigned to a local variable (`x = ...;`),
-///  - the result, or its guard, may then be moved to other variables
-///    by `let pat = x;` or `y = x;`,
-///  - `open_invariant_end` must be called on a variable holding the guard.
+/// The begin and the end carry the same id (computed by rust_to_vir by following the guard).
 /// Each of these must be a statement (or the tail) of the block,
 /// or a statement (or the tail) of a `proof { ... }` block that is a statement
 /// (or the tail) of the block.
@@ -4083,7 +4004,7 @@ fn bind_inv_holding(
 ///  - every invariant opened in a block is closed in that block;
 ///  - for an atomic invariant, the code between the begin and end satisfies the
 ///    atomicity constraint.
-///  (well_formed.rs checks that the code between the begin and end does not exit early.)
+///  (resolution_inference checks that the code between the begin and end does not exit early.)
 /// (ast_to_sst relies on these properties.)
 fn check_block(
     ctxt: &Ctxt,
@@ -4097,54 +4018,9 @@ fn check_block(
 ) -> Result<(Mode, Proph), VirErr> {
     let mut typing = typing.push_var_multi_scope();
     let mut opens: Vec<OpenInvFrame> = Vec::new();
-    let mut holders: HashMap<VarIdent, InvHolding> = HashMap::new();
-    let mut next_id: usize = 0;
-
-    // Find the InvOps for a statement or tail expression of the block,
-    // skipping any that belong to an enclosing block (because we are a proof block
-    // that is a statement of the enclosing block).
-    // To recognize moves, we simulate the changes to `holders`.
-    fn find_ops<'a>(
-        typing: &Typing,
-        holders: &HashMap<VarIdent, InvHolding>,
-        next_id: usize,
-        items: &Vec<InvItem<'a>>,
-    ) -> Result<Vec<InvOp<'a>>, VirErr> {
-        let mut holders = holders.clone();
-        let mut next_id = next_id;
-        let mut ops = vec![];
-        for item in items.iter() {
-            let op = match item {
-                InvItem::Stmt(s) => stmt_as_inv_op(&holders, s),
-                InvItem::Expr(e) => expr_as_inv_op(&holders, e),
-            };
-            let Some(op) = op else { continue };
-            match &op {
-                InvOp::Begin { begin, bind, .. } => {
-                    if typing.is_allowed_open_inv_op(begin) {
-                        continue;
-                    }
-                    bind_inv_holding(&mut holders, bind, InvHolding::Pair(next_id))?;
-                    next_id += 1;
-                }
-                InvOp::Move { from, bind } => {
-                    bind_inv_holding(&mut holders, bind, *from)?;
-                }
-                InvOp::End { end, .. } => {
-                    if typing.is_allowed_open_inv_op(end) {
-                        continue;
-                    }
-                }
-            }
-            ops.push(op);
-        }
-        Ok(ops)
-    }
 
     let mut check_item = |typing: &mut Typing,
                           opens: &mut Vec<OpenInvFrame>,
-                          holders: &mut HashMap<VarIdent, InvHolding>,
-                          next_id: &mut usize,
                           stmt_or_expr: InvItem|
      -> Result<(Mode, Proph), VirErr> {
         let mut items = vec![];
@@ -4155,14 +4031,25 @@ fn check_block(
             },
             InvItem::Expr(e) => inv_items_of_expr(e, &mut items),
         }
-        let ops = find_ops(typing, holders, *next_id, &items)?;
+        // Skip any ops that belong to an enclosing block
+        // (because we are a proof block that is a statement of the enclosing block)
+        let ops: Vec<InvOp> = items
+            .iter()
+            .filter_map(|item| match item {
+                InvItem::Stmt(s) => stmt_as_inv_op(s),
+                InvItem::Expr(e) => expr_as_inv_op(e),
+            })
+            .filter(|op| match op {
+                InvOp::Begin { begin: e, .. } | InvOp::End { end: e, .. } => {
+                    !typing.is_allowed_open_inv_op(e)
+                }
+            })
+            .collect();
 
         let allowed: Vec<Expr> = ops
             .iter()
-            .filter_map(|op| match op {
-                InvOp::Begin { begin, .. } => Some((*begin).clone()),
-                InvOp::End { end, .. } => Some((*end).clone()),
-                InvOp::Move { .. } => None,
+            .map(|op| match op {
+                InvOp::Begin { begin: e, .. } | InvOp::End { end: e, .. } => (*e).clone(),
             })
             .collect();
         let direct_begin_decl = matches!(&stmt_or_expr, InvItem::Stmt(s) if matches!(&s.x, StmtX::Decl { .. }))
@@ -4203,10 +4090,7 @@ fn check_block(
 
         for op in ops.into_iter() {
             match op {
-                InvOp::Begin { begin, atomicity, bind } => {
-                    let id = *next_id;
-                    *next_id += 1;
-                    bind_inv_holding(holders, &bind, InvHolding::Pair(id))?;
+                InvOp::Begin { begin, atomicity, id } => {
                     let saved_atomic_insts = if atomicity == InvAtomicity::Atomic
                         && typing.atomic_insts.is_none()
                         && outer_mode == Mode::Exec
@@ -4225,10 +4109,7 @@ fn check_block(
                     };
                     opens.push(OpenInvFrame { id, span: begin.span.clone(), saved_atomic_insts });
                 }
-                InvOp::Move { from, bind } => {
-                    bind_inv_holding(holders, &bind, from)?;
-                }
-                InvOp::End { end, guard } => {
+                InvOp::End { end, id } => {
                     let Some(frame) = opens.pop() else {
                         return Err(error(
                             &end.span,
@@ -4236,15 +4117,14 @@ fn check_block(
                             in the same block",
                         ));
                     };
-                    let holding = guard.and_then(|g| holders.get(g));
-                    if holding != Some(&InvHolding::Guard(frame.id)) {
-                        let msg = if holding.is_some() {
+                    if frame.id != id {
+                        let msg = if opens.iter().any(|f| f.id == id) {
                             "`open_invariant_end` does not close the most recently opened \
                             invariant; invariants must be closed in the reverse order that \
                             they were opened"
                         } else {
-                            "the first argument to `open_invariant_end` must be a variable \
-                            holding the guard obtained when opening the invariant"
+                            "`open_invariant_end` has no matching statement opening the \
+                            invariant in the same block"
                         };
                         return Err(error(&end.span, msg)
                             .secondary_label(&frame.span, "most recently opened invariant"));
@@ -4263,13 +4143,11 @@ fn check_block(
 
     for stmt in ss.iter() {
         typing.add_var_multi_scope();
-        check_item(&mut typing, &mut opens, &mut holders, &mut next_id, InvItem::Stmt(stmt))?;
+        check_item(&mut typing, &mut opens, InvItem::Stmt(stmt))?;
     }
     let mode = match e1 {
         None => (outer_mode, Proph::No),
-        Some(expr) => {
-            check_item(&mut typing, &mut opens, &mut holders, &mut next_id, InvItem::Expr(expr))?
-        }
+        Some(expr) => check_item(&mut typing, &mut opens, InvItem::Expr(expr))?,
     };
     if let Some(frame) = opens.last() {
         return Err(error(

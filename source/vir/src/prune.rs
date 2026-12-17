@@ -533,6 +533,7 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                         args: _,
                         post_args: _,
                         body: _,
+                        must_check_no_unwind: _,
                     } => {
                         // REVIEW: maybe we can be more precise if we use impl_paths here
                         assert!(ctxt.module.is_none() || attrs.autospec == AutospecUsage::Final);
@@ -546,8 +547,8 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                     ExprX::NonSpecClosure { proof_fn_modes: Some(_), .. } => {
                         reach_set_ops(state, ctxt);
                     }
-                    ExprX::OpenInvariantBegin(_, _, atomicity) => {
-                        // SST -> AIR conversion for OpenInvariant may introduce
+                    ExprX::OpenInvariantBegin(_, _, atomicity, _) => {
+                        // ast_to_sst for OpenInvariantBegin may introduce
                         // references to these particular names.
                         reach_function(ctxt, state, &fn_inv_name(*atomicity));
                         reach_function(ctxt, state, &fn_namespace_name(*atomicity));
@@ -891,6 +892,7 @@ fn collect_broadcast_triggers(
                     args: _,
                     post_args: _,
                     body: _,
+                    must_check_no_unwind: _,
                 } => {
                     for typ in ts.iter() {
                         ft(typ);

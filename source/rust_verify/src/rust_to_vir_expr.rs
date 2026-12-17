@@ -1188,6 +1188,141 @@ fn open_invariant_call<'tcx>(
     }
 }
 
+/// The id of an OpenInvariantBegin, for the given `open_*_invariant_begin(..)` call expression
+/// (unique within the function, since closures share the HirId owner with the function)
+pub(crate) fn open_invariant_begin_id(begin_call: &Expr) -> u64 {
+    begin_call.hir_id.local_id.as_u32() as u64
+}
+
+/// What a value obtained from opening an invariant is: the (guard, value) pair returned by
+/// `open_*_invariant_begin`, or the guard
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvValue {
+    Pair(u64),
+    Guard(u64),
+}
+
+/// Bound on the length of chains of moves we follow (to avoid looping on cycles)
+const INV_TRACE_DEPTH: usize = 64;
+
+/// If `e` evaluates to a pair or guard obtained by opening an invariant, return which
+fn trace_inv_value<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>, depth: usize) -> Option<InvValue> {
+    if depth > INV_TRACE_DEPTH {
+        return None;
+    }
+    let e = e.peel_drop_temps();
+    match open_invariant_call(bctx, e) {
+        Some(
+            OpenInvariantBlockItem::OpenAtomicInvariantBegin
+            | OpenInvariantBlockItem::OpenLocalInvariantBegin,
+        ) => return Some(InvValue::Pair(open_invariant_begin_id(e))),
+        Some(OpenInvariantBlockItem::OpenInvariantEnd) => return None,
+        None => {}
+    }
+    match &e.kind {
+        ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
+            Res::Local(local) => trace_inv_local(bctx, local, depth + 1),
+            _ => None,
+        },
+        ExprKind::Block(Block { stmts: [], expr: Some(tail), .. }, None) => {
+            trace_inv_value(bctx, tail, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// If the local variable `local` holds a pair or guard obtained by opening an invariant,
+/// return which. We follow the variable's initializer (through tuple patterns),
+/// and any assignments `local = e;`; all of these must agree.
+fn trace_inv_local<'tcx>(bctx: &BodyCtxt<'tcx>, local: HirId, depth: usize) -> Option<InvValue> {
+    let tcx = bctx.ctxt.tcx;
+    // Positions (in tuple patterns) of the binding, innermost first
+    let mut projs: Vec<usize> = vec![];
+    let mut child = local;
+    let mut let_stmt: Option<&LetStmt> = None;
+    let mut enclosing_block: Option<&Block> = None;
+    for (parent_id, node) in tcx.hir_parent_iter(local) {
+        match node {
+            Node::Pat(pat) if let_stmt.is_none() => match &pat.kind {
+                PatKind::Tuple(pats, dotdot) => {
+                    let idx = pats.iter().position(|p| p.hir_id == child)?;
+                    if let Some(d) = dotdot.as_opt_usize()
+                        && idx >= d
+                    {
+                        return None;
+                    }
+                    projs.push(idx);
+                }
+                _ => return None,
+            },
+            Node::LetStmt(l) if let_stmt.is_none() => {
+                let_stmt = Some(l);
+            }
+            Node::Stmt(_) if let_stmt.is_some() => {}
+            Node::Block(b) if let_stmt.is_some() => {
+                enclosing_block = Some(b);
+                break;
+            }
+            _ => return None,
+        }
+        child = parent_id;
+    }
+    let (Some(let_stmt), Some(block)) = (let_stmt, enclosing_block) else {
+        return None;
+    };
+
+    // Sources for the value of the whole pattern of the let statement
+    let mut sources: Vec<&Expr<'tcx>> = let_stmt.init.into_iter().collect();
+    if projs.is_empty() {
+        struct AssignVisitor<'tcx> {
+            local: HirId,
+            rhss: Vec<&'tcx Expr<'tcx>>,
+        }
+        impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for AssignVisitor<'tcx> {
+            fn visit_expr(&mut self, e: &'tcx Expr<'tcx>) {
+                if let ExprKind::Assign(lhs, rhs, _) = &e.kind
+                    && let ExprKind::Path(QPath::Resolved(None, path)) = &lhs.kind
+                    && path.res == Res::Local(self.local)
+                {
+                    self.rhss.push(rhs);
+                }
+                rustc_hir::intravisit::walk_expr(self, e);
+            }
+        }
+        let mut visitor = AssignVisitor { local, rhss: vec![] };
+        rustc_hir::intravisit::walk_block(&mut visitor, block);
+        sources.extend(visitor.rhss);
+    }
+
+    let mut result: Option<InvValue> = None;
+    for source in sources {
+        let mut v = trace_inv_value(bctx, source, depth)?;
+        for idx in projs.iter().rev() {
+            v = match (v, idx) {
+                (InvValue::Pair(id), 0) => InvValue::Guard(id),
+                _ => return None,
+            };
+        }
+        if result.is_some() && result != Some(v) {
+            return None;
+        }
+        result = Some(v);
+    }
+    result
+}
+
+/// For `open_invariant_end(guard, value)`, find the id of the matching OpenInvariantBegin
+/// by following where the guard came from
+pub(crate) fn open_invariant_end_id<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    guard: &Expr<'tcx>,
+) -> Option<u64> {
+    match trace_inv_value(bctx, guard, 0)? {
+        InvValue::Guard(id) => Some(id),
+        InvValue::Pair(_) => None,
+    }
+}
+
 /// An operation in a statement of a block that opens or closes an invariant
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InvOp {
@@ -2320,7 +2455,13 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 );
                 let arg = arg.consume(bctx, get_inner_ty());
                 let args = Arc::new(vec![arg.clone()]);
-                let x = ExprX::Call { target: call_target, args, post_args: None, body: None };
+                let x = ExprX::Call {
+                    target: call_target,
+                    args,
+                    post_args: None,
+                    body: None,
+                    must_check_no_unwind: None,
+                };
                 let expr_typ = bctx.mid_ty_to_vir(expr.span, &ty2)?;
                 Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &expr_typ, x)))
             } else {
@@ -2755,6 +2896,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                             args: Arc::new(vir_args),
                             post_args: None,
                             body: None,
+                            must_check_no_unwind: None,
                         },
                     )))
                 }
@@ -2808,7 +2950,13 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     call_target_attrs,
                 );
                 let args = Arc::new(vec![arg_vir.clone()]);
-                mk_expr(ExprX::Call { target: call_target, args, post_args: None, body: None })
+                mk_expr(ExprX::Call {
+                    target: call_target,
+                    args,
+                    post_args: None,
+                    body: None,
+                    must_check_no_unwind: None,
+                })
             } else {
                 // Could be a const. In this case the array needs to be translated like:
                 //    forall |i| array[i] satisfies post-condition of const
@@ -2921,7 +3069,13 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         call_target_attrs,
                     );
                     let args = Arc::new(vec![source_vir_expr.clone()]);
-                    mk_expr(ExprX::Call { target: call_target, args, post_args: None, body: None })
+                    mk_expr(ExprX::Call {
+                        target: call_target,
+                        args,
+                        post_args: None,
+                        body: None,
+                        must_check_no_unwind: None,
+                    })
                 }
                 _ => {
                     let to_ty = bctx.types.expr_ty(expr);
@@ -3876,6 +4030,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         args: args,
                         post_args: None,
                         body: None,
+                        must_check_no_unwind: None,
                     };
                     bctx.spanned_typed_new(expr.span, &call_ret_typ, x)
                 } else {
@@ -4923,7 +5078,13 @@ pub(crate) fn maybe_do_ptr_cast<'tcx>(
                 call_target_attrs,
             );
             let args = Arc::new(vec![src_vir.clone()]);
-            let x = ExprX::Call { target: call_target, args, post_args: None, body: None };
+            let x = ExprX::Call {
+                target: call_target,
+                args,
+                post_args: None,
+                body: None,
+                must_check_no_unwind: None,
+            };
             let expr_typ = typ_of_node_unadjusted(bctx, dst_expr.span, &dst_expr.hir_id)?;
 
             if clip {

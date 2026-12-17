@@ -570,6 +570,7 @@ fn check_one_expr(
             args: _,
             post_args: _,
             body: _,
+            must_check_no_unwind: _,
         } => {
             if attrs.assume_external_allowed && !ctxt.funs.contains_key(x) {
                 if ctxt.no_cheating && !ctxt.assumptions_allowed(function) {
@@ -652,9 +653,6 @@ fn check_one_expr(
                 "field expression",
                 emit,
             )?;
-        }
-        ExprX::Block(stmts, tail) => {
-            crate::early_exit_cf::assert_no_early_exit_in_open_invariants(stmts, tail)?;
         }
         ExprX::Multi(MultiOp::Chained(ops), _) => {
             if ops.len() < 1 {

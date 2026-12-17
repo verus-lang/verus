@@ -376,7 +376,7 @@ test_both! {
           }
         }
 
-    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_both! {
@@ -392,7 +392,7 @@ test_both! {
           }
         }
 
-    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_verify_one_file! {
@@ -1425,7 +1425,7 @@ test_both! {
             let tracked (mut guard, inner) = open_atomic_invariant_begin(credit, i);
             open_invariant_end(guard, inner);
         }
-    } => Err(err) => assert_vir_error_msg(err, "the guard obtained by opening an invariant must be bound to a non-`mut` variable")
+    } => Ok(())
 }
 
 test_both! {
@@ -1759,4 +1759,175 @@ test_verify_one_file! {
             }
         }
     } => Err(err) => assert_rust_error_msg(err, "cannot move out of `l` because it is borrowed")
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_region verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            might_unwind(); // FAILS
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_region_msg verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            might_unwind();
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot show this call will not unwind")
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_outside_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            might_unwind();
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner); }
+            might_unwind();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_closure_in_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            let f = || { might_unwind(); return 5u8; };
+            proof { open_invariant_end(guard, inner); }
+            f();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_break_out_of_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            loop {
+                let tracked credit = create_open_invariant_credit();
+                let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+                if b {
+                    break;
+                }
+                proof { open_invariant_end(guard, inner); }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_continue_out_of_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            loop {
+                let tracked credit = create_open_invariant_credit();
+                let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+                if b {
+                    continue;
+                }
+                proof { open_invariant_end(guard, inner); }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_loop_inside_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn no_unwind_fn() opens_invariants none no_unwind { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            let mut j: u64 = 0;
+            while j < 10
+                decreases 10 - j
+            {
+                no_unwind_fn();
+                if b {
+                    break;
+                }
+                j = j + 1;
+                if j == 5 {
+                    continue;
+                }
+            }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_return_in_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            if b {
+                return;
+            }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_nonterminating_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        #[verifier::exec_allows_no_decreases_clause]
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            loop { }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_mismatched_guard_via_move verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, Tracked(j): Tracked<LocalInvariant<A, u8, B>>)
+            requires i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_local_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_local_invariant_begin(credit2, &j);
+            let tracked g;
+            proof { g = guard1; }
+            proof { open_invariant_end(g, inner2); }
+            proof { open_invariant_end(guard2, inner1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` does not close the most recently opened invariant")
 }
