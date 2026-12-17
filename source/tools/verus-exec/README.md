@@ -175,3 +175,35 @@ are outside its coverage.
 The extractor supports the Rust 1.100.0 library's trait implementation
 restrictions, such as `pub impl(self) unsafe trait`, and `final fn` trait
 methods. Both modifiers are preserved in executable snapshots.
+
+### Checking against accepted differences
+
+Once you've reviewed the current diff, save it as a baseline. Keep the original
+(`before`) Rust library tree fixed for later checks, and give each run a new
+output directory.
+
+```sh
+python3 tools/verus-exec/compare-rustlib-exec.py \
+    --extractor target-verus/debug/verus-exec \
+    --save-baseline ./rustlib-1.100.0-exec-baseline.diff \
+    /path/to/rustlib/library-1.100.0 \
+    /path/to/rustlib/verified-1.100.0 \
+    /tmp/rustlib-exec-baseline-run
+
+# After verifying more code
+python3 tools/verus-exec/compare-rustlib-exec.py \
+    --extractor target-verus/debug/verus-exec \
+    --check-baseline ./rustlib-1.100.0-exec-baseline.diff \
+    /path/to/rustlib/library-1.100.0 \
+    /path/to/rustlib/verified-1.100.0 \
+    /tmp/rustlib-exec-check-run
+```
+
+The baseline contains the original unified diff and SHA-256 fingerprints of
+both extracted trees. The fingerprints cover relative paths and exact file
+contents and are independent of timestamps. Saving succeeds even when the
+snapshots differ and refuses to overwrite an existing baseline. Checking exits
+with 0 when the new candidate matches the accepted executable snapshot, 1
+when it differs, and 2 when the original snapshot has changed or the
+comparison fails. Each complete run still writes `exec.diff` against the
+original library tree for review.
