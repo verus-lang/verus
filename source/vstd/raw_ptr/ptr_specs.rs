@@ -399,10 +399,7 @@ pub const fn ptr_mut_ref_join<T: ?Sized>(ptr: *mut T, Tracked(perm): Tracked<&mu
 #[cfg(not(verus_verify_core))]
 #[verifier::shadow_data]
 #[verifier::external_body]
-pub const fn cast_ref_to_ptr<'a, T: ?Sized>(r: &'a T) -> (res: (
-    *const T,
-    Tracked<&'a T>,
-))
+pub const fn cast_ref_to_ptr<'a, T: ?Sized>(r: &'a T) -> (res: (*const T, Tracked<&'a T>))
     ensures
         res.0 == shared_ref_ptr(shadow_data(r)),
         res.0@.is_real,
@@ -610,7 +607,9 @@ pub axiom fn tracked_mut_ref_slice_subrange<T>(
         mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
         mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
         mut_ref_ptr(sub_mut_ref)@.metadata == j - i,
-        mut_ref_ptr(mut_ref)@.is_real ==> mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        mut_ref_ptr(mut_ref)@.is_real ==> mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(
+            mut_ref,
+        ).addr() + i * size_of::<T>(),
         sub_mut_ref@.len() == final(sub_mut_ref)@.len() == j - i,
         sub_mut_ref@ == (*old(mut_ref))@.subrange(i, j),
         (*final(mut_ref))@ == (*old(mut_ref))@.subrange(0, i) + (*final(sub_mut_ref))@ + (*old(
@@ -629,7 +628,9 @@ pub axiom fn tracked_mut_ref_slice_idx<T>(
         mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
         mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
         mut_ref_ptr(sub_mut_ref)@.metadata == (),
-        mut_ref_ptr(mut_ref)@.is_real ==> mmut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        mut_ref_ptr(mut_ref)@.is_real ==> mmut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(
+            mut_ref,
+        ).addr() + i * size_of::<T>(),
         *sub_mut_ref == (*old(mut_ref))@[i],
         (*final(mut_ref))@ == (*old(mut_ref))@.update(i, *final(sub_mut_ref)),
 ;
