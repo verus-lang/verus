@@ -2084,9 +2084,12 @@ pub struct TraitImplX {
     pub no_cheating_trusted: bool,
     /// The output of a derive macro of the standard library. `--no-cheating` may rely on it
     /// unless its self type may hold a type invariant, which the derived code does not maintain
-    /// (for example `Default`). The impls of the same trait that it calls for the fields are in
-    /// `trait_typ_arg_impls`.
+    /// (for example `Default`).
     pub std_derive: bool,
+    /// For `std_derive`: the impls of the same trait that the derived code calls for the types
+    /// of the fields. Only `--no-cheating` reads them; they are not part of
+    /// `trait_typ_arg_impls`, which the termination check follows.
+    pub derive_field_impls: ImplPaths,
 }
 
 pub type ModuleReveals = Arc<Spanned<Vec<Fun>>>;

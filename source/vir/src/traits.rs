@@ -1,8 +1,8 @@
 use crate::ast::{
     CallTarget, CallTargetKind, CrateId, Datatype, Dt, Expr, ExprX, Fun, Function, FunctionKind,
     FunctionX, GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths,
-    Krate, Mode, Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX,
-    TraitX, Typ, TypX, Typs, VirErr,
+    ItemKind, Krate, Mode, Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl,
+    TraitImplX, TraitX, Typ, TypX, Typs, VirErr,
 };
 use crate::ast_util::{path_as_friendly_rust_name, typ_to_diagnostic_str};
 use crate::ast_visitor::VisitorScopeMap;
@@ -1035,6 +1035,8 @@ fn synthesize_extension_impls(
             auto_derived: ti.x.auto_derived,
             no_cheating_trusted: ti.x.no_cheating_trusted,
             std_derive: ti.x.std_derive,
+            // the original impl is in `trait_typ_arg_impls` and has them
+            derive_field_impls: Arc::new(vec![]),
         };
         synthesized.push(ti.new_x(trait_implx));
     }
@@ -2172,11 +2174,11 @@ pub struct UnknownTraitImpl {
 /// solver. These are assumptions, and not only through `ensures`: verified code also relies on
 /// type invariants, and on the impl meeting the `requires` of what it calls. So
 /// `--no-cheating` rejects
-/// - uses of such an impl of a trait with an exec or proof method (that the impl does not inherit
-///   from the trait's verified default): calls and `dyn` coercions in this crate's untrusted
-///   functions, and the opaque return types of the untrusted functions that this crate has, also
-///   through the impls that satisfy the bounds of a used impl's associated types and trait
-///   arguments, and
+/// - uses of such an impl of a trait with an exec or proof method or an associated const (that
+///   the impl does not inherit from the trait's verified default): calls and `dyn` coercions in
+///   this crate's untrusted functions, and the opaque return types of the untrusted functions
+///   that this crate has, also through the impls that satisfy the bounds of a used impl's
+///   associated types and trait arguments, and
 /// - such impls of traits with proof methods.
 /// Impls that rustc has but the VIR does not (`unknown_impls`) count as such impls for their
 /// uses. Not rejected: impls the user trusts (`#[verus::trusted]`), impls in `trusted_crates`,
@@ -2209,10 +2211,15 @@ pub fn check_no_cheating_unverified_impls(
         .chain(krate.datatypes.iter())
         .map(|d| (&d.x.name, d))
         .collect();
-    // The exec and proof methods of the trait, except those in `inherited`: callers assume that
-    // the impl meets their specification (`ensures`, `returns`, `no_unwind`, `opens_invariants`,
-    // type invariants of results, and what the impl does with the arguments it is given).
-    // A method that cannot be found counts as assumed.
+    // The exec and proof methods of the trait and its associated consts, except those in
+    // `inherited`: callers assume that the impl meets their specification (`ensures`, `returns`,
+    // `no_unwind`, `opens_invariants`, type invariants of results, and what the impl does with
+    // the arguments it is given), and that a const has a value that the trait's type admits
+    // (a const has spec mode in VIR, but also an exec value). A method that cannot be found
+    // counts as assumed. Not counted: spec functions, which have no exec value and no body
+    // outside `verus!` (the impl's definition of one is not assumed, and a spec function may
+    // not be called from exec code); and associated types, whose impls are followed through
+    // `assoc_type_impls`.
     let assumed_methods = |tr: &Trait, inherited: &[Fun]| -> Vec<(Fun, Option<Mode>)> {
         let mut assumed = Vec::new();
         for m in tr.x.methods.iter() {
@@ -2220,6 +2227,9 @@ pub fn check_no_cheating_unverified_impls(
                 continue;
             }
             match funs.get(m) {
+                Some(f) if matches!(f.x.item_kind, ItemKind::Const) => {
+                    assumed.push((m.clone(), Some(Mode::Exec)))
+                }
                 Some(f) if f.x.mode == Mode::Spec => {}
                 Some(f) => assumed.push((m.clone(), Some(f.x.mode))),
                 None => assumed.push((m.clone(), None)),
@@ -2305,7 +2315,9 @@ pub fn check_no_cheating_unverified_impls(
             impl_deps.entry(&ati.x.impl_path).or_default().extend(ati.x.impl_paths.iter());
         }
         for ti in k.trait_impls.iter() {
-            impl_deps.entry(&ti.x.impl_path).or_default().extend(ti.x.trait_typ_arg_impls.x.iter());
+            let deps = impl_deps.entry(&ti.x.impl_path).or_default();
+            deps.extend(ti.x.trait_typ_arg_impls.x.iter());
+            deps.extend(ti.x.derive_field_impls.iter());
         }
     }
     let check_uses = |span: &Span, impl_paths: &ImplPaths| -> Result<(), VirErr> {

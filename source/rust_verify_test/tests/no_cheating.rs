@@ -785,3 +785,56 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// the impls that derived code calls for the fields are not part of the termination graph
+test_verify_one_file! {
+    #[test] test_derive_mutually_recursive_types code! {
+        use vstd::prelude::*;
+        verus! {
+        #[derive(Hash)]
+        pub enum A { X(Box<B>), N }
+        #[derive(Hash)]
+        pub enum B { Y(Box<A>), Z }
+        fn f(a: A) -> A { a }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_derive_mutually_recursive_types ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        #[derive(Hash)]
+        pub enum A { X(Box<B>), N }
+        #[derive(Hash)]
+        pub enum B { Y(Box<A>), Z }
+        #[verifier::external_derive(Clone)]
+        #[derive(Clone)]
+        pub enum C { X(Box<D>), N }
+        #[verifier::external_derive(Clone)]
+        #[derive(Clone)]
+        pub enum D { Y(Box<C>), Z }
+        fn f(a: A, c: C) -> (A, C) { (a, c) }
+        }
+    } => Ok(())
+}
+
+// an associated const of an unverified impl is an exec value that verified code relies on
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_impl_assoc_const ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S { x: u8 }
+        impl S {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x == 1 }
+            fn get(&self) -> (r: u8) ensures r == 1 { proof { use_type_invariant(self); } self.x }
+        }
+        pub trait Tr { const S0: S; }
+        fn g<T: Tr>() -> (r: u8) ensures r == 1 { let s = T::S0; s.get() }
+        fn test() -> (r: u8) ensures r == 1 { g::<O>() }
+        pub struct O;
+        }
+        impl Tr for O { const S0: S = S { x: 0 }; }
+    } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
+}

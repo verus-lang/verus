@@ -1453,10 +1453,12 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             auto_derived,
             no_cheating_trusted,
             std_derive,
+            derive_field_impls,
         } = &imp.x;
         let type_bounds = self.visit_generic_bounds(typ_bounds)?;
         let trait_typ_args = self.visit_typs(trait_typ_args)?;
         let trait_typ_arg_impls_x = self.visit_impl_paths(&trait_typ_arg_impls.x)?;
+        let derive_field_impls_x = self.visit_impl_paths(derive_field_impls)?;
         R::ret(|| {
             imp.new_x(TraitImplX {
                 impl_path: impl_path.clone(),
@@ -1475,6 +1477,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 auto_derived: *auto_derived,
                 no_cheating_trusted: *no_cheating_trusted,
                 std_derive: *std_derive,
+                derive_field_impls: R::get(derive_field_impls_x),
             })
         })
     }

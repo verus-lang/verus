@@ -120,18 +120,21 @@ fn find_inherited_default_methods<'tcx>(
 }
 
 /// For a derived impl of `Tr` for a datatype, the impls of `Tr` for the types of its fields
-/// (with the other trait arguments that equal the self type replaced too, as in `PartialEq`)
+/// (with the other trait arguments that equal the self type replaced too, as in `PartialEq`),
+/// and whether rustc found all of them
 fn derived_field_impl_paths<'tcx>(
     ctxt: &Context<'tcx>,
     impl_def_id: DefId,
     span: Span,
-) -> Result<Vec<vir::ast::ImplPath>, VirErr> {
+) -> Result<(vir::ast::ImplPaths, bool), VirErr> {
     use crate::rustc_type_ir::Upcast;
     use rustc_middle::ty::{Binder, ClauseKind, ClausePolarity, TraitClause, TraitRef, TyKind};
     let tcx = ctxt.tcx;
     let trait_ref = tcx.impl_trait_ref(impl_def_id).skip_binder();
     let self_arg = trait_ref.args[0];
-    let TyKind::Adt(adt, adt_args) = trait_ref.self_ty().kind() else { return Ok(vec![]) };
+    let TyKind::Adt(adt, adt_args) = trait_ref.self_ty().kind() else {
+        return Ok((Arc::new(vec![]), true));
+    };
     let mut clauses = Vec::new();
     for field in adt.all_fields() {
         let field_arg = rustc_middle::ty::GenericArg::from(field.ty(tcx, adt_args).skip_norm_wip());
@@ -143,15 +146,17 @@ fn derived_field_impl_paths<'tcx>(
         .upcast(tcx);
         clauses.push((None, clause));
     }
-    let paths = crate::rust_to_vir_base::get_impl_paths_for_clauses(
+    let mut all_resolved = true;
+    let paths = crate::rust_to_vir_base::get_impl_paths_for_clauses_checked(
         tcx,
         &ctxt.verus_items,
         impl_def_id,
         clauses,
         None,
         span,
+        &mut all_resolved,
     )?;
-    Ok((*paths).clone())
+    Ok((paths, all_resolved))
 }
 
 fn trait_impl_to_vir<'tcx>(
@@ -191,7 +196,7 @@ fn trait_impl_to_vir<'tcx>(
 
     let trait_ref = ctxt.tcx.impl_trait_ref(impl_def_id);
     let trait_did = trait_ref.skip_binder().def_id;
-    let mut impl_paths = crate::rust_to_vir_base::get_impl_paths(
+    let impl_paths = crate::rust_to_vir_base::get_impl_paths(
         ctxt.tcx,
         &ctxt.verus_items,
         impl_def_id,
@@ -202,17 +207,16 @@ fn trait_impl_to_vir<'tcx>(
     )?;
     // The output of a standard library derive macro is trusted by `--no-cheating` (unless the
     // type may hold a type invariant, see `TraitImplX::std_derive`)
-    let std_derive = is_external
+    let mut std_derive = is_external
         && crate::external::derive_macro_crate(ctxt.tcx.def_span(impl_def_id))
             .is_some_and(|k| is_no_cheating_trusted_crate(ctxt.tcx, k));
+    // The derived code calls the impls of the same trait for the types of the fields. If rustc
+    // cannot find one of them, the impl is not exempt.
+    let mut derive_field_impls = Arc::new(vec![]);
     if std_derive {
-        // The derived code calls the impls of the same trait for the types of the fields
-        let field_impl_paths = derived_field_impl_paths(ctxt, impl_def_id, span)?;
-        if !field_impl_paths.is_empty() {
-            let mut all = (*impl_paths).clone();
-            all.extend(field_impl_paths);
-            impl_paths = Arc::new(all);
-        }
+        let (paths, all_resolved) = derived_field_impl_paths(ctxt, impl_def_id, span)?;
+        derive_field_impls = paths;
+        std_derive = all_resolved;
     }
 
     // If we have `impl X for Z<A, B, C>` then the list of types is [X, A, B, C].
@@ -279,6 +283,7 @@ fn trait_impl_to_vir<'tcx>(
         auto_derived,
         no_cheating_trusted,
         std_derive,
+        derive_field_impls,
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))

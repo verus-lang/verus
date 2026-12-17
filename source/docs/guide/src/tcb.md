@@ -77,10 +77,11 @@ the values that they return or leave in `&mut` parameters, and that the impl mee
 `requires` of the functions it calls. An impl of `Tr` that Verus does not verify (written
 outside `verus!`, or marked `#[verifier::external]`) is taken to meet this, which is an
 assumption. With `--no-cheating`,
- * a use of such an impl of a trait that has an exec or proof method is rejected: a call or a
-   `dyn` coercion in untrusted code, an opaque return type, or an impl that another used impl
-   needs for its associated types or trait arguments. This holds whether or not the method has a
-   specification, because the assumption is not limited to the specification that is written;
+ * a use of such an impl of a trait that has an exec or proof method, or an associated const, is
+   rejected: a call or a `dyn` coercion in untrusted code, an opaque return type, or an impl
+   that another used impl needs for its associated types or trait arguments. This holds whether
+   or not the method has a specification, because the assumption is not limited to the
+   specification that is written;
  * such an impl of a trait with a proof method is rejected, since a broadcast lemma over the
    trait can be instantiated for the impl without a call.
 
@@ -90,6 +91,11 @@ of the standard library's derive macros for a type that cannot hold a type invar
 that derived code calls for the fields of the type count as uses of the derived impl. An impl in
 a dependency cannot be marked trusted from the current crate; mark it where it is written, or
 write it inside `verus!`.
+
+`--no-cheating` does not check `Drop` impls that Verus does not verify. Verified code drops values
+without a call that Verus sees, so no use of the impl is visible to the check. Such an impl is
+assumed to maintain what Verus knows about the values (for example the predicate of an `InvCell`
+that a value refers to).
 
 Some macros provided with Verus generate assumptions. Since generated code is untrusted by
 default, these macros are rejected under `--no-cheating`. Currently, this applies to
