@@ -255,8 +255,17 @@ fn is_diag_item<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, name: &str) -> bool {
 /// datatypes may share what their type arguments hold (`mpsc::Sender`, `UniqueRc`'s `Weak`), so
 /// `lends` counts them by their type arguments.
 fn is_owning_std_container<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
-    tcx.is_lang_item(did, rustc_hir::attrs::lang_items::LangItem::OwnedBox)
-        || tcx.is_lang_item(did, rustc_hir::attrs::lang_items::LangItem::Option)
+    use rustc_hir::attrs::lang_items::LangItem;
+    [
+        LangItem::OwnedBox,
+        LangItem::Option,
+        LangItem::Pin,
+        LangItem::UnsafeCell,
+        LangItem::ManuallyDrop,
+        LangItem::MaybeUninit,
+    ]
+    .iter()
+    .any(|l| tcx.is_lang_item(did, *l))
         || [
             "Result",
             "Vec",
@@ -269,6 +278,8 @@ fn is_owning_std_container<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
             "HashSet",
             "Cell",
             "RefCell",
+            "Mutex",
+            "RwLock",
         ]
         .iter()
         .any(|n| is_diag_item(tcx, did, n))

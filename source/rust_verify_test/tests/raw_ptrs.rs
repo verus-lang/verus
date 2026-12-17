@@ -1167,3 +1167,15 @@ test_verify_one_file! {
         fn ok() { let a = plain(); let b = opt(); let c = vec_owned(); }
     } => Err(err) => assert_handover_at(err, &["let s = boxed()", "let s = vecd()"])
 }
+
+test_verify_one_file! {
+    // std wrappers that a value owns (`UnsafeCell`, `MaybeUninit` inside a vstd `PCell`) lend nothing
+    // when code that Verus does not verify returns them, also for a generic element type
+    #[test] raw_ptr_handover_generic_pcell verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::PCell;
+        fn make<V>() {
+            let (c, p) = PCell::<V>::empty();
+        }
+    } => Ok(())
+}
