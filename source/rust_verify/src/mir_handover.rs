@@ -903,12 +903,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         inst: &Inst,
     ) -> R {
         let mut args = vec![];
+        let raw_assoc = self.params_with_raw_assoc_types(callee, cargs);
         for (j, a) in cargs.iter().enumerate() {
             if unknown_from.is_some_and(|k| j as u32 >= k) {
                 break;
             }
             if let Some(t) = a.as_type() {
-                let raw = self.holds(t, Unknown::ExceptParams, &mut HashSet::new());
+                let raw = self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
+                    || raw_assoc.contains(&(j as u32));
                 let ps = self.mentioned_params(t);
                 if raw || !ps.is_empty() {
                     args.push((j as u32, raw, t.to_string(), ps));
@@ -1283,8 +1285,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// normalized, hold a raw pointer? A value of it may reach the methods of the impl that `tr`
     /// selects (`T: Has` with `T = H` and `<H as Has>::Out = *mut u8`, through
     /// `fn put(&self, u: T::Out)`).
-    /// An associated type with its own type parameters counts as holding one.
-    fn assoc_types_hold(&self, tr: TraitRef<'tcx>) -> bool {
+    /// An associated type with its own type parameters counts as holding one. `unknown` says how
+    /// the types that this pass cannot inspect count.
+    fn assoc_types_hold(&self, tr: TraitRef<'tcx>, unknown: Unknown) -> bool {
         let tcx = self.tcx;
         let mut traits = vec![tr];
         for clause in tcx.param_env(tr.def_id).caller_bounds().into_iter() {
@@ -1330,9 +1333,53 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     item.def_id,
                     args,
                 );
-                self.holds(self.normalize(proj), Unknown::Yes, &mut HashSet::new())
+                self.holds(self.normalize(proj), unknown, &mut HashSet::new())
             })
         })
+    }
+
+    /// The type parameters (by index) of the function `callee` whose bounds, instantiated with
+    /// `cargs`, have an associated type that holds a raw pointer (`T: Has` with `T = H` and
+    /// `<H as Has>::Out = *mut u8`): a value of that associated type may pass to the code that
+    /// the summary of `callee` says it hands values of `T` to. If `cargs` are only the arguments
+    /// of the parent (an impl method's, `record_use` with `unknown_from`), the parent's bounds.
+    fn params_with_raw_assoc_types(
+        &self,
+        callee: DefId,
+        cargs: GenericArgsRef<'tcx>,
+    ) -> BTreeSet<u32> {
+        let tcx = self.tcx;
+        let generics = tcx.generics_of(callee);
+        let bounds_of = if generics.count() == cargs.len() {
+            Some(callee)
+        } else {
+            generics.parent.filter(|p| tcx.generics_of(*p).count() == cargs.len())
+        };
+        let mut out = BTreeSet::new();
+        let Some(bounds_of) = bounds_of else {
+            return out;
+        };
+        for clause in tcx.param_env(bounds_of).caller_bounds().into_iter() {
+            let Some(t) = clause.as_trait_clause() else {
+                continue;
+            };
+            let identity = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+            let ps = self.mentioned_params(identity.self_ty());
+            if ps.is_empty() {
+                continue;
+            }
+            let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                .instantiate(tcx, cargs)
+                .skip_norm_wip();
+            let Some(t) = clause.as_trait_clause() else {
+                continue;
+            };
+            let tr = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+            if self.assoc_types_hold(tr, Unknown::ExceptParams) {
+                out.extend(ps);
+            }
+        }
+        out
     }
 
     /// The instantiation of the bounds of `g` with the generic arguments `gargs`: where a type
@@ -1373,9 +1420,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             })
             .collect();
         // (a raw pointer that a type argument supplies through an associated type)
-        any_raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr));
-        let inst = self
+        any_raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr, Unknown::Yes));
+        let mut inst = self
             .inst_of(gargs.types(), |t| self.holds(t, Unknown::ExceptParams, &mut HashSet::new()));
+        inst.raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr, Unknown::ExceptParams));
         for trait_ref in trait_refs {
             // (with any type argument that holds a raw pointer, every bound counts: `g` may hand
             // the value to a method of another bound, `t.m(u)` with `U = *mut u8`)
@@ -1395,6 +1443,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     fn check_impl(&self, trait_ref: TraitRef<'tcx>, depth: usize, inst: &Inst) -> R {
         use rustc_middle::traits::ImplSource;
         let tcx = self.tcx;
+        // (the trait reference's own arguments and associated types select the impl too:
+        // `H: Sink<*mut u8>` hands `*mut u8` to `put(&self, u: U)`)
+        let inst = &{
+            let own = self.inst_of(trait_ref.args.types(), |t| {
+                self.holds(t, Unknown::ExceptParams, &mut HashSet::new())
+            });
+            let mut inst = inst.clone();
+            inst.raw |= own.raw || self.assoc_types_hold(trait_ref, Unknown::ExceptParams);
+            inst.params.extend(own.params);
+            inst
+        };
         let printed = || {
             format!("{}", rustc_middle::ty::print::PrintTraitRefExt::print_trait_sugared(trait_ref))
         };
@@ -1541,8 +1600,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             .map(|t| tcx.instantiate_bound_regions_with_erased(t).trait_ref)
                     })
                     .collect();
-                let any_raw =
-                    data.args.types().any(holds) || trs.iter().any(|tr| self.assoc_types_hold(*tr));
+                let any_raw = data.args.types().any(holds)
+                    || trs.iter().any(|tr| self.assoc_types_hold(*tr, Unknown::Yes));
                 for tr in trs {
                     if any_raw || tr.args.types().any(holds) {
                         self.check_impl(tr, depth + 1, inst)?;
@@ -1562,11 +1621,18 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 | rustc_trait_selection::traits::BuiltinImplSource::TraitUpcasting(_),
                 _,
             )) => {
-                if trait_ref.args.types().skip(1).any(|t| self.hands(t, Unknown::Yes)) {
-                    return fail(
-                        "the impl of a `dyn` value, which may be one that Verus does not verify"
-                            .to_string(),
-                    );
+                // (a type parameter of the calling function among them goes into its summary: no
+                // instantiation selects this impl)
+                for t in trait_ref.args.types().skip(1) {
+                    if self.hands(t, Unknown::ExceptParams) {
+                        return fail(
+                            "the impl of a `dyn` value, which may be one that Verus does not verify"
+                                .to_string(),
+                        );
+                    }
+                    if self.hands(t, Unknown::Yes) {
+                        self.add_hands(&self.mentioned_params(t));
+                    }
                 }
                 Ok(())
             }
@@ -1659,9 +1725,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             // (other unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
             // value's, checked where verified code made the value)
             if let crate::mir_drops::DropGlue::Impl(t, drop_fn) = g {
-                if is_std_or_builtin(tcx, drop_fn)
-                    || matches!(self.handed_to(drop_fn), HandedTo::Verified | HandedTo::Trusted)
+                if is_std_or_builtin(tcx, drop_fn) || self.handed_to(drop_fn) == HandedTo::Trusted {
+                    continue;
+                }
+                // (a verified `Drop` impl: its summary, with the type's arguments, which are the
+                // impl's)
+                if self.handed_to(drop_fn) == HandedTo::Verified
+                    && let TyKind::Adt(_, args) = t.kind()
+                    && args.len() == tcx.generics_of(drop_fn).count()
                 {
+                    self.record_use(drop_fn, args, None, &Inst::default())?;
                     continue;
                 }
                 if self.holds(t, Unknown::ExceptParams, &mut HashSet::new()) {

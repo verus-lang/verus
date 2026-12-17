@@ -924,10 +924,11 @@ test_verify_one_file! {
         pub struct H3 { pub x: u8 }
         pub trait Sink<U> { fn put2(&self, u: U); }
         impl<U> Sink<U> for H3 { #[verifier::external_body] fn put2(&self, u: U) { } }
-        fn g<W>(d: &dyn Sink<W>, w: W) { d.put2(w); } // FAILS
+        fn g<W>(d: &dyn Sink<W>, w: W) { d.put2(w); }
         fn coerce(h: &H3) { let d: &dyn Sink<*mut u8> = h; } // FAILS
-        fn ok(h: &H3) { let d: &dyn Sink<u8> = h; }
-    } => Err(err) => assert_handover_at(err, &["d.put2(w)", "let d: &dyn Sink<*mut u8> = h"])
+        fn bad(d: &dyn Sink<*mut u8>, p: *mut u8) { g(d, p); } // FAILS
+        fn ok(h: &H3) { let d: &dyn Sink<u8> = h; g(d, 5u8); }
+    } => Err(err) => assert_handover_at(err, &["let d: &dyn Sink<*mut u8> = h", "g(d, p)"])
 }
 
 test_verify_one_file! {
@@ -1222,15 +1223,57 @@ test_verify_one_file! {
     } => Err(err) => assert_handover_at(err, &["g::<u8, *mut u8>(p)"])
 }
 
+test_verify_one_file! {
+    // a raw pointer in a callee's bound selects an impl method that Verus does not verify
+    #[test] raw_ptr_handover_summaries_bound_concrete_arg verus_code! {
+        use vstd::prelude::*;
+        pub struct H2 { pub x: u8 }
+        pub trait Sink<U> { fn put(&self, u: U); }
+        impl<U> Sink<U> for H2 { #[verifier::external_body] fn put(&self, u: U) { } }
+        fn via<T: Sink<*mut u8>>(t: &T, p: *mut u8) { t.put(p); }
+        fn bad(h: &H2, p: *mut u8) { via(h, p); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["via(h, p)"])
+}
+
+test_verify_one_file! {
+    // a type argument that holds no raw pointer supplies one through an associated type
+    #[test] raw_ptr_handover_summaries_assoc_type verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) {}
+        pub trait Has { type Out; }
+        pub struct H3 { pub x: u8 }
+        impl Has for H3 { type Out = *mut u8; }
+        pub struct H4 { pub x: u8 }
+        impl Has for H4 { type Out = u8; }
+        fn via<T: Has>(x: T::Out) { log(x); }
+        fn bad(p: *mut u8) { via::<H3>(p); } // FAILS
+        fn ok() { via::<H4>(5u8); }
+    } => Err(err) => assert_handover_at(err, &["via::<H3>(p)"])
+}
+
+test_verify_one_file! {
+    // a verified generic `Drop` impl that hands a field to code that Verus does not verify
+    #[test] raw_ptr_handover_summaries_verified_drop verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<T>(t: &T) opens_invariants none no_unwind {}
+        pub struct Wrap<T> { pub t: T }
+        impl<T> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { log(&self.t); }
+        }
+        fn bad(p: *mut u8) { let _w = Wrap { t: p }; } // FAILS
+        fn ok() { let _w = Wrap { t: 5u8 }; }
+    } => Err(err) => assert_handover_at(err, &["let _w = Wrap { t: p }"])
+}
+
 #[test]
 // a crate built with `--no-lifetime` skips the hand-over check and exports no summaries: its
-// generic functions count as handing every type parameter
+// generic functions count as handing every type parameter (`g` hands none)
 fn raw_ptr_handover_summaries_no_lifetime_cross_crate() {
     let a = verus_code! {
         use vstd::prelude::*;
-        #[verifier::external_body]
-        fn log<T>(t: T) {}
-        pub fn g<T>(t: T) { log(t); }
+        pub fn g<T>(t: T) {}
     };
     let b = verus_code! {
         use vstd::prelude::*;
