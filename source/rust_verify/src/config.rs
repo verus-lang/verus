@@ -49,10 +49,9 @@ const OPT_NO_LIFETIME: &str = "no-lifetime";
 const OPT_NO_TRAIT_CONFLICTS: &str = "no-trait-conflicts";
 const OPT_NO_ERASURE_CHECK: &str = "no-erasure-check";
 const OPT_NO_CHEATING: &str = "no-cheating";
+const OPT_NO_CHECK_DROPS: &str = "no-check-drops";
 const OPT_EMIT_TRUST_MANIFEST: &str = "emit-trust-manifest";
 const OPT_IS_VSTD: &str = "is-vstd";
-const OPT_IS_CORE: &str = "is-core";
-const OPT_IS_STDLIB_OUTSIDE_OF_CORE: &str = "is-stdlib-outside-of-core";
 
 const LOG_VIR: &str = "vir";
 const LOG_VIR_SIMPLE: &str = "vir-simple";
@@ -201,6 +200,7 @@ pub struct ArgsX {
     pub no_erasure_check: bool,
     pub no_auto_recommends_check: bool,
     pub no_cheating: bool,
+    pub check_drops: bool,
     pub emit_trust_manifest: Option<String>,
     pub time: bool,
     pub time_expanded: bool,
@@ -252,6 +252,7 @@ impl ArgsX {
             no_erasure_check: Default::default(),
             no_auto_recommends_check: Default::default(),
             no_cheating: Default::default(),
+            check_drops: true,
             emit_trust_manifest: Default::default(),
             time: Default::default(),
             time_expanded: Default::default(),
@@ -390,6 +391,10 @@ pub struct VerusCli {
     /// Do not allow assume, admit, verifier::external_body, and assume_specification; also reject options that skip or weaken checks
     #[arg(long)]
     pub no_cheating: bool,
+
+    /// Do not check the implicit drops of no_unwind and atomic exec functions (found in rustc's MIR) against unverified Drop impls of the crate
+    #[arg(long)]
+    pub no_check_drops: bool,
 
     /// Write out a manifest detailing the crate's explicitly trusted code (requires --no-cheating).  Process using the verus-trust-audit tool.
     #[arg(long, value_name = "PATH")]
@@ -790,6 +795,7 @@ pub fn parse_args_with_imports(
         no_erasure_check: cli.no_erasure_check,
         no_auto_recommends_check: cli.no_auto_recommends_check,
         no_cheating: cli.no_cheating,
+        check_drops: !cli.no_check_drops,
         emit_trust_manifest: cli.emit_trust_manifest.clone(),
         time: cli.time || cli.time_expanded,
         time_expanded: cli.time_expanded,
@@ -914,9 +920,8 @@ pub fn parse_args_with_imports(
             (OPT_NO_LIFETIME, cli.no_lifetime),
             (OPT_NO_ERASURE_CHECK, cli.no_erasure_check),
             (OPT_NO_TRAIT_CONFLICTS, cli.no_trait_conflicts),
+            (OPT_NO_CHECK_DROPS, cli.no_check_drops),
             (OPT_IS_VSTD, cli.is_vstd),
-            (OPT_IS_CORE, cli.is_core),
-            (OPT_IS_STDLIB_OUTSIDE_OF_CORE, cli.is_stdlib_outside_of_core),
         ];
         for (flag, present) in disallowed_flags {
             if present {
@@ -927,6 +932,20 @@ pub fn parse_args_with_imports(
         for key in disallowed_extended {
             if extended.contains_key(key) {
                 error(format!("`-V {key}` is not allowed with `--{OPT_NO_CHEATING}`"));
+            }
+        }
+        // With `--is-core`, vstd and verus_builtin are compiled as modules of the crate,
+        // and `--no-cheating` trusts them as Verus's own source.
+        // Only the cfgs Verus sets itself are allowed, not a `--cfg` (directly or in an `@file` of arguments).
+        // This is a precaution against a possible future cfg
+        // that changes either the code Verus trusts or the contents of a trusted item.
+        if cli.is_core {
+            for arg in rustc_args.iter() {
+                if arg == "--cfg" || arg.starts_with("--cfg=") || arg.starts_with('@') {
+                    error(format!(
+                        "`{arg}` is not allowed with `--is-core` and `--{OPT_NO_CHEATING}`"
+                    ));
+                }
             }
         }
     }
