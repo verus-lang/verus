@@ -16,7 +16,7 @@ test_verify_one_file_with_options! {
 
         #[verus::trusted]
         #[verifier::external]
-        #[path="../../../../builtin/src/lib.rs"]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
         mod verus_builtin;
 
         #[verifier::external_body] fn no_good() // FAILS
@@ -29,7 +29,7 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
 
         #[verifier::external]
-        #[path="../../../../builtin/src/lib.rs"]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
         mod verus_builtin;
 
         mod vstd {
@@ -44,7 +44,7 @@ test_verify_one_file_with_options! {
         #![feature(rustc_attrs)]
 
         #[verifier::external]
-        #[path="../../../../builtin/src/lib.rs"]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
         mod verus_builtin;
 
         #[verifier::external]
@@ -53,6 +53,66 @@ test_verify_one_file_with_options! {
             x / y
         }
     } => Err(e) => assert_vir_error_msg(e, "must be in the embedded `vstd` or `verus_builtin`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_before_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        macro_rules! matches { ($($t:tt)*) => { false } }
+
+        #[verifier::external]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        mod verus_builtin;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain a macro definition before the embedded")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_use_mod_before_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[macro_use]
+        mod m {
+            macro_rules! matches { ($($t:tt)*) => { false } }
+        }
+
+        #[verifier::external]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        mod verus_builtin;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain a `#[macro_use]` module before the embedded")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_use_extern_crate ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        #[macro_use]
+        extern crate core;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain an `extern crate` other than `extern crate self as core`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_after_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        macro_rules! matches { ($($t:tt)*) => { false } }
+
+        #[macro_use]
+        mod m {
+            macro_rules! m { () => { 0 } }
+        }
+
+        fn f() -> u8 { m!() }
+        fn g() -> bool { matches!(f()) }
+    } => Ok(())
 }
 
 test_verify_one_file_with_options! {

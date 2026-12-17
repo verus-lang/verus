@@ -19,7 +19,7 @@ use rustc_hir::{
 };
 use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::TyCtxt;
-use rustc_span::{FileName, Span, Symbol};
+use rustc_span::{ExpnKind, FileName, Span, Symbol};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use vir::ast::VirErr;
@@ -96,15 +96,16 @@ fn attrs_for_local_def_id<'tcx>(
     }
 }
 
-/// The source file of the vstd or verus_builtin that this Verus was built from,
-/// for a module of that name embedded with `--is-core`.
+/// The source file of this Verus's vstd or verus_builtin,
+/// for a module of that name embedded with `--is-core`:
+/// the copy in the Verus root (shipped with a release, or copied there by vargo).
 fn verus_module_source(name: &str) -> Option<PathBuf> {
     let relative = match name {
-        "vstd" => "../vstd/vstd.rs",
-        "verus_builtin" => "../builtin/src/lib.rs",
+        "vstd" => "vstd/vstd.rs",
+        "verus_builtin" => "builtin/src/lib.rs",
         _ => return None,
     };
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative).canonicalize().ok()
+    crate::driver::find_verusroot()?.path.join(relative).canonicalize().ok()
 }
 
 /// The canonical path of the file a module's contents come from.
@@ -185,6 +186,70 @@ fn check_embedded_verus_modules<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
                 ),
             ));
         }
+    }
+    errors
+}
+
+/// Whether `span` is from code the compiler injects, such as the std prelude's `extern crate std`.
+fn is_injected(span: Span) -> bool {
+    matches!(span.ctxt().outer_expn_data().kind, ExpnKind::AstPass(_))
+}
+
+/// With `--is-core` and `--no-cheating`, the trusted code of the embedded vstd and verus_builtin
+/// uses unqualified std macros (e.g., `matches!`) and `core::` paths,
+/// which must not resolve to something else the crate root defines.
+/// Errors on crate-root items that could redirect them:
+/// - a macro definition or `#[macro_use] mod` before an embedded `vstd` or `verus_builtin`
+///   (its macros are in textual scope inside it);
+/// - any `extern crate` other than `extern crate self as core`
+///   (it adds a name to the extern prelude, e.g. `core`, throughout the crate,
+///   and with `#[macro_use]`, macros that take precedence over the std prelude).
+/// This does not cover the crate's own prelude (`#[prelude_import]`),
+/// which supplies these macros in a `#![no_core]` crate.
+fn check_crate_root_for_embedded<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
+    let tcx = ctxt.tcx;
+    let mut errors = Vec::new();
+    if ctxt.cmd_line_args.vstd != Vstd::IsCore {
+        return errors;
+    }
+    let items: Vec<_> = tcx
+        .hir_root_module()
+        .item_ids
+        .iter()
+        .map(|item_id| tcx.hir_item(*item_id))
+        .filter(|item| !is_injected(item.span))
+        .collect();
+    let Some(last_embedded) =
+        items.iter().rposition(|item| embedded_verus_module(tcx, item.owner_id.def_id).is_some())
+    else {
+        return errors;
+    };
+    for (i, item) in items.iter().enumerate() {
+        let def_id = item.owner_id.to_def_id();
+        let macro_use = rustc_hir::find_attr!(tcx, def_id, MacroUse { .. } | MacroEscape);
+        let what = match item.kind {
+            ItemKind::ExternCrate(orig_name, ident) => {
+                let is_self_as_core = orig_name == Some(rustc_span::symbol::kw::SelfLower)
+                    && ident.name.as_str() == "core";
+                if is_self_as_core && !macro_use {
+                    continue;
+                }
+                "an `extern crate` other than `extern crate self as core`"
+            }
+            ItemKind::Macro(..) if i < last_embedded => {
+                "a macro definition before the embedded `vstd` or `verus_builtin`"
+            }
+            ItemKind::Mod(..) if macro_use && i < last_embedded => {
+                "a `#[macro_use]` module before the embedded `vstd` or `verus_builtin`"
+            }
+            _ => continue,
+        };
+        errors.push(vir_err_span_str(
+            item.span,
+            &format!(
+                "with `--is-core` and `--no-cheating`, the crate root may not contain {what}, since it could change what the paths and macros in `vstd` and `verus_builtin` refer to"
+            ),
+        ));
     }
     errors
 }
@@ -287,6 +352,7 @@ pub(crate) fn check_trust<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
     scanner.visit_mod(root_module, root_owner.span(), rustc_span::def_id::CRATE_MOD_ID);
     errors.append(&mut scanner.errors);
     errors.append(&mut check_embedded_verus_modules(ctxt));
+    errors.append(&mut check_crate_root_for_embedded(ctxt));
     errors.append(&mut check_verus_diagnostic_items(ctxt));
     errors
 }
