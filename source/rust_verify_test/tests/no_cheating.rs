@@ -134,9 +134,11 @@ test_verify_one_file_with_options! {
 
 test_verify_one_file_with_options! {
     #[test] test_no_cheating_external_type_specification_drop ["--no-cheating"] => verus_code! {
+        #[verus::trusted]
         #[verifier::external]
         struct SomeStruct { t: u64 }
 
+        #[verus::trusted]
         #[verifier::external]
         impl Drop for SomeStruct {
             fn drop(&mut self) { }
@@ -149,9 +151,11 @@ test_verify_one_file_with_options! {
 
 test_verify_one_file_with_options! {
     #[test] test_no_cheating_external_type_specification_drop_enum ["--no-cheating"] => verus_code! {
+        #[verus::trusted]
         #[verifier::external]
         enum SomeEnum { A, B }
 
+        #[verus::trusted]
         #[verifier::external]
         impl Drop for SomeEnum {
             fn drop(&mut self) { }
@@ -837,4 +841,62 @@ test_verify_one_file_with_options! {
         }
         impl Tr for O { const S0: S = S { x: 0 }; }
     } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
+}
+
+// An unverified `Drop` impl of this crate is rejected, whether or not verified code reaches it:
+// verified code drops values without a call that Verus sees.
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_drop_impl ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use vstd::cell::invcell::InvCell;
+        verus! {
+        pub struct S<'a> { c: &'a InvCell<u8, spec_fn(u8) -> bool> }
+        fn test() -> (r: u8) ensures r == 0 {
+            let c = InvCell::<u8, spec_fn(u8) -> bool>::new(0, Ghost(|v: u8| v == 0));
+            {
+                let s = S { c: &c };
+            }
+            c.get()
+        }
+        }
+        impl<'a> Drop for S<'a> {
+            fn drop(&mut self) { self.c.set(1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a `Drop` impl that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_unverified_drop_impl_unused ["--no-cheating"] => code! {
+        pub struct S;
+        impl Drop for S {
+            fn drop(&mut self) {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a `Drop` impl that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // accepted: a trusted impl, an impl inside a trusted module, and a verified impl
+    #[test] test_no_cheating_drop_impl_allowed ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        #[verus::trusted]
+        pub struct T1;
+        #[verus::trusted]
+        impl Drop for T1 {
+            fn drop(&mut self) {}
+        }
+        #[verus::trusted]
+        mod m {
+            pub struct T2;
+            impl Drop for T2 {
+                fn drop(&mut self) {}
+            }
+        }
+        verus! {
+        pub struct V { pub x: u8 }
+        impl Drop for V {
+            fn drop(&mut self) opens_invariants none no_unwind {}
+        }
+        fn test(v: V) {}
+        }
+    } => Ok(())
 }
