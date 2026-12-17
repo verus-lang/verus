@@ -4350,19 +4350,7 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
     els: &Option<&Block<'tcx>>,
     attrs: &[Attribute],
 ) -> Result<Vec<vir::ast::Stmt>, VirErr> {
-    let mut mode = get_var_mode(bctx.mode, attrs);
-    if bctx.mode != Mode::Spec
-        && let Some(init) = initializer
-        && let Some(
-            OpenInvariantBlockItem::OpenAtomicInvariantBegin
-            | OpenInvariantBlockItem::OpenLocalInvariantBegin,
-        ) = open_invariant_call(bctx, init)
-    {
-        // `let (guard, x) = open_*_invariant_begin(..);` is ghost code
-        // (see `ghost_stmt_fns` in identify_ghost_code), and the variables are tracked
-        // by default (in spec fns, modes.rs reports that invariants cannot be opened)
-        mode = crate::attributes::get_mode(Mode::Proof, attrs);
-    }
+    let mode = get_var_mode(bctx.mode, attrs);
     let parsed_attrs = parse_attrs_opt(attrs, None);
     let infer_mode = parsed_attrs.contains(&Attr::InferMode);
     let prophetic = parsed_attrs.contains(&Attr::Prophetic);

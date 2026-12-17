@@ -495,7 +495,7 @@ macro_rules! open_atomic_invariant_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         {
             #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) =
+            #[verifier::proof] #[allow(unused_mut)] let (guard, mut $iident) =
                 $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
             $bblock
             #[cfg(verus_keep_ghost_body)]
@@ -509,7 +509,7 @@ macro_rules! open_atomic_invariant_in_proof_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         {
             #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) =
+            #[verifier::proof] #[allow(unused_mut)] let (guard, mut $iident) =
                 $crate::vstd::invariant::open_atomic_invariant_begin($credit_expr, $eexpr);
             $bblock
             #[cfg(verus_keep_ghost_body)]
@@ -641,7 +641,7 @@ macro_rules! open_local_invariant_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         {
             #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
+            #[verifier::proof] #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock
             #[cfg(verus_keep_ghost_body)]
             $crate::vstd::invariant::open_invariant_end(guard, $iident);
@@ -654,7 +654,7 @@ macro_rules! open_local_invariant_in_proof_internal {
     ($credit_expr:expr => $eexpr:expr => $iident:ident => $bblock:block) => {
         {
             #[cfg(verus_keep_ghost_body)]
-            #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
+            #[verifier::proof] #[allow(unused_mut)] let (guard, mut $iident) = $crate::vstd::invariant::open_local_invariant_begin($credit_expr, $eexpr);
             $bblock
             #[cfg(verus_keep_ghost_body)]
             $crate::vstd::invariant::open_invariant_end(guard, $iident);

@@ -4172,7 +4172,11 @@ fn check_block(
             if direct_begin_decl {
                 let InvItem::Stmt(stmt) = &stmt_or_expr else { unreachable!() };
                 let StmtX::Decl { mode, .. } = &stmt.x else { unreachable!() };
-                if outer_mode != Mode::Spec && !matches!(mode, Some((Mode::Proof, _))) {
+                if outer_mode == Mode::Spec {
+                    let Some(InvOp::Begin { begin, .. }) = ops.first() else { unreachable!() };
+                    return Err(error(&begin.span, "cannot open invariant in spec mode"));
+                }
+                if !matches!(mode, Some((Mode::Proof, _))) {
                     return Err(error(
                         &stmt.span,
                         "the guard and value obtained by opening an invariant must be `tracked`",
