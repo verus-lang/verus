@@ -139,3 +139,40 @@ The tests include ordinary Cargo compilation and execution of the same program
 before and after extraction, covering wrapper lowering, discarded argument
 side effects, temporary-name collisions, all supported atomic operations, and
 generated struct/token types.
+
+## Comparing rustlib snapshots
+
+From `source/`, build the extractor and pass two Rust library roots to the
+comparison harness. Each root must contain `core/src/lib.rs` and
+`alloc/src/lib.rs`. For a rustlib checkout these can be the upstream and
+verified trees, or two revisions of the verified tree materialized in different
+directories.
+
+```sh
+cargo build --locked -p verus-exec
+python3 tools/verus-exec/compare-rustlib-exec.py \
+    --extractor target-verus/debug/verus-exec \
+    /path/to/rustlib/library-1.100.0 \
+    /path/to/rustlib/verified-1.100.0 \
+    /tmp/rustlib-exec-comparison
+```
+
+The harness requires Python 3.9 or newer and `diff`. The output directory must
+be new and outside both inputs. The harness visits every `.rs` file under
+`core/src` and `alloc/src`. A complete run saves both source snapshots
+and a recursive unified diff. Exit status 0 means the snapshots match, 1 means
+they differ, and 2 means the comparison could not be completed. Extraction
+failures leave the successful files available for inspection and are recorded
+in `extraction-errors.log`. The harness writes `exec.diff` only after both
+trees extract successfully.
+
+The comparison preserves whitespace, comments, and ordinary Rust attributes.
+Inspect differences for formatting and other source-only changes. It checks
+extracted source within the two source directories. Macro expansion,
+configuration selection, and anything included from outside those directories
+are outside its coverage.
+
+The Rust 1.100.0 library trees currently hit parser errors on trait declarations
+with visibility restrictions such as `pub impl(self) unsafe trait` and on
+`final fn` trait methods. The full comparison returns status 2 until these
+constructs are supported.
