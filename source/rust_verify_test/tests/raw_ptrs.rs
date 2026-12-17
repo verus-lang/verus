@@ -1094,7 +1094,7 @@ test_verify_one_file! {
         impl Sink for H5 { #[verifier::external_body] fn put(&self) { } }
         impl Has for H5 { type Out = H5; fn mk(&self) -> H5 { H5 { x: self.x } } }
         fn ok(h: &H5) { via(h); }
-    } => Err(err) => assert_handover_at(err, &["via(h)", "via2(h, p)"])
+    } => Err(err) => assert_handover_at(err, &["fn bad(h: &H) { via(h)", "fn bad2("])
 }
 
 test_verify_one_file! {
@@ -1117,11 +1117,13 @@ test_verify_one_file! {
         } // FAILS
         fn show_it<T: Show>(t: T) { t.show(); }
         fn apply<F: FnOnce(HR)>(f: F, h: HR) requires f.requires((h,)) { f(h); }
-        fn bad_fn_item(p: *mut u8) { apply(show_it::<HR>, HR { p }); } // FAILS
+        fn bad_fn_item(p: *mut u8) {
+            apply(show_it::<HR>, HR { p }); // FAILS
+        }
         pub struct Plain { pub x: u8 }
         impl Show for Plain { fn show(&self) { } }
         fn ok() { let w = Wrap { t: Plain { x: 0 } }; }
-    } => Err(err) => assert_handover_at(err, &["}", "apply(show_it::<HR>"])
+    } => Err(err) => assert_handover_at(err, &["let w = Wrap { t: HR { p } }", "} // FAILS", "apply(show_it::<HR>"])
 }
 
 test_verify_one_file! {
