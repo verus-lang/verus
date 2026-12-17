@@ -722,11 +722,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// let verified code write a raw pointer where that code may read it later: a mutable
     /// reference to a value whose type holds a raw pointer (`&mut *mut u8`), or a shared reference
     /// to, or an `Rc`/`Arc` (or their `Weak`) of, such a value with interior mutability
-    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one, or a std lock's
-    /// or cell's guard of one (`MutexGuard<*mut u8>`; a read guard only with interior
-    /// mutability)? (`dyn` values count as holding one; behind such a reference, type parameters,
-    /// projections and opaque types do if `unknown_lends`, and projections and opaque types also
-    /// elsewhere.)
+    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one, or a std
+    /// datatype with a lifetime argument of one (`MutexGuard<'a, *mut u8>`,
+    /// `IterMut<'a, *mut u8>`)? (`dyn` values count as holding one; behind such a reference, type
+    /// parameters, projections and opaque types do if `unknown_lends`, and projections and opaque
+    /// types also elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
         if !visited.insert(ty) {
             return false;
@@ -757,16 +757,13 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         .iter()
                         .any(|n| is_diag_item(tcx, did, n));
                     let channel = is_mpsc_sender(tcx, did);
-                    // (a guard gives access to the value that it guards: mutable access through
-                    // `deref_mut`, shared access to interior mutability otherwise)
-                    let guard_mut = ["MutexGuard", "RwLockWriteGuard", "RefCellRefMut"]
-                        .iter()
-                        .any(|n| is_diag_item(tcx, did, n));
-                    let guard_shared =
-                        ["RwLockReadGuard", "RefCellRef"].iter().any(|n| is_diag_item(tcx, did, n));
+                    // (a std datatype with a lifetime argument may borrow a place that holds its
+                    // type arguments' values, and give mutable access to it: a lock's or cell's
+                    // guard, `IterMut`)
+                    let borrows = args.regions().next().is_some();
                     return args.types().any(|t| {
-                        ((shared || guard_shared) && holds_shared(t))
-                            || ((channel || guard_mut) && holds(t))
+                        (shared && holds_shared(t))
+                            || ((channel || borrows) && holds(t))
                             || self.lends(t, unknown_lends, visited)
                     });
                 }

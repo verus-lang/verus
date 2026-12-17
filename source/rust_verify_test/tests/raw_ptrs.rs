@@ -957,7 +957,8 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file! {
-    // the guards of std's locks and cells give access to the value that they guard
+    // a std datatype with a lifetime argument (the guards of std's locks and cells, an `IterMut`)
+    // may give mutable access to a place that holds its type arguments' values
     #[test] raw_ptr_handover_lends_guards verus_code! {
         use vstd::prelude::*;
         use std::cell::RefMut;
@@ -981,12 +982,15 @@ test_verify_one_file! {
         #[verifier::external_body]
         fn ref_mut() -> RefMut<'static, *mut u8> { unimplemented!() }
         #[verifier::external_body]
+        fn iter_mut() -> std::slice::IterMut<'static, *mut u8> { unimplemented!() }
+        #[verifier::external_body]
         fn guard_no_pointer() -> MutexGuard<'static, u8> { unimplemented!() }
         fn t1() { let g = mutex_guard(); } // FAILS
         fn t2() { let g = rw_guard(); } // FAILS
         fn t3() { let g = ref_mut(); } // FAILS
+        fn t4() { let g = iter_mut(); } // FAILS
         fn ok() { let g = guard_no_pointer(); }
-    } => Err(err) => assert_handover_at(err, &["let g = mutex_guard()", "let g = rw_guard()", "let g = ref_mut()"])
+    } => Err(err) => assert_handover_at(err, &["let g = mutex_guard()", "let g = rw_guard()", "let g = ref_mut()", "let g = iter_mut()"])
 }
 
 test_verify_one_file! {
