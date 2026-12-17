@@ -85,23 +85,25 @@ signature. Verus checks this wherever such a value passes to code that it does n
  * the arguments of a call, also of a trait method, an operator, an implicit call such as
    `Deref::deref`, or a closure or function value;
  * the `Drop` impl that a drop runs;
- * the impls that a call's trait bounds select for a type that holds a raw pointer, the impls
-   behind a `dyn` value (where the value is made) and behind an opaque type (`-> impl Trait`,
-   where it is defined);
+ * the impls that a call's trait bounds, and the bounds of their associated types, select for
+   a type that holds a raw pointer; the bounds of a verified generic function or `Drop` impl that
+   a call, a drop or a function value runs; the impls behind a `dyn` value (where the value is
+   made) and behind an opaque type (`-> impl Trait`, where it is defined);
  * references to places that such code returns (`-> &'static mut *mut u8`: verified code could
    store a raw pointer there), and statics whose type holds a raw pointer.
 
 In generic code, Verus computes for each verified function which of its type parameters it
 hands to such code (other than std's), directly or through the verified functions that it calls,
 also across crates, and rejects a call that instantiates one of them with a type that holds a raw
-pointer: for `fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is fine and
-`g(p)` with `p: *mut u8` is rejected. Where no caller can check the code that runs (the `Drop`
+pointer: for `fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is
+fine and `g(p)` with `p: *mut u8` is rejected. Where no caller can check the code that runs (the `Drop`
 impl of a generic type, the impls behind a coercion to `dyn` or an opaque type, the impl that a
 call through a `dyn` value runs, the impls of a callee's bounds, the drop glue of its type
 arguments), the type parameters that the type mentions count as handed if that code is not
-verified, also where the function only passes them on to another generic function. A verified impl method that hands values of its own type parameters to
-such code is rejected where a trait bound runs it for a type that holds a raw pointer, since
-Verus does not see the method's type arguments there.
+verified, also where the function only passes them on to another generic function. A verified
+impl method that hands values of its own type parameters to such code is rejected where a trait
+bound runs it for a type that holds a raw pointer, since Verus does not see the method's type
+arguments there.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
 its own type parameters (it writes through no raw pointer that it gets through them, also from

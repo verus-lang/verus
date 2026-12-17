@@ -1295,3 +1295,117 @@ fn raw_ptr_handover_summaries_no_lifetime_cross_crate() {
         Ok(_) => panic!("expected the hand-over check to reject the uses"),
     }
 }
+
+test_verify_one_file! {
+    // the bound of an associated type (`type Out: Sink`) selects an impl that no bound of the
+    // callee or the impl names; the raw pointer may be in the impl's type or in the bound's
+    // trait argument
+    #[test] raw_ptr_handover_assoc_item_bound verus_code! {
+        use vstd::prelude::*;
+        pub trait Sink { fn put(&self); }
+        pub struct H2 { pub p: *mut u8 }
+        impl Sink for H2 { #[verifier::external_body] fn put(&self) { unsafe { *self.p = 7; } } }
+        pub trait Has { type Out: Sink; fn mk(&self) -> Self::Out; }
+        pub struct H { pub p: *mut u8 }
+        impl Has for H { type Out = H2; fn mk(&self) -> H2 { H2 { p: self.p } } }
+        fn via<T: Has>(t: &T) { let o = t.mk(); o.put(); }
+        fn bad(h: &H) { via(h); } // FAILS
+
+        pub trait Sink2<U> { fn put2(&self, u: U); }
+        pub struct H3 { pub x: u8 }
+        impl<U> Sink2<U> for H3 { #[verifier::external_body] fn put2(&self, u: U) { } }
+        pub trait Has2 { type Out: Sink2<*mut u8>; fn mk2(&self) -> Self::Out; }
+        pub struct H4 { pub x: u8 }
+        impl Has2 for H4 { type Out = H3; fn mk2(&self) -> H3 { H3 { x: 0 } } }
+        fn via2<T: Has2>(t: &T, p: *mut u8) { let o = t.mk2(); o.put2(p); }
+        fn bad2(h: &H4, p: *mut u8) { via2(h, p); } // FAILS
+
+        pub struct H5 { pub x: u8 }
+        impl Sink for H5 { #[verifier::external_body] fn put(&self) { } }
+        impl Has for H5 { type Out = H5; fn mk(&self) -> H5 { H5 { x: self.x } } }
+        fn ok(h: &H5) { via(h); }
+    } => Err(err) => assert_handover_at(err, &["via(h)", "via2(h, p)"])
+}
+
+test_verify_one_file! {
+    // a verified generic `Drop` impl, and a verified generic function used as a value, run the
+    // impls of their bounds: where they are used, the instantiation is checked too
+    #[test] raw_ptr_handover_verified_generic_use verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) opens_invariants none no_unwind; }
+        pub struct HR { pub p: *mut u8 }
+        impl Show for HR {
+            #[verifier::external_body]
+            fn show(&self) { unsafe { *self.p = 7; } }
+        }
+        pub struct Wrap<T: Show> { pub t: T }
+        impl<T: Show> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { self.t.show(); }
+        }
+        fn bad_drop(p: *mut u8) {
+            let w = Wrap { t: HR { p } };
+        } // FAILS
+        fn show_it<T: Show>(t: T) { t.show(); }
+        fn apply<F: FnOnce(HR)>(f: F, h: HR) requires f.requires((h,)) { f(h); }
+        fn bad_fn_item(p: *mut u8) { apply(show_it::<HR>, HR { p }); } // FAILS
+        pub struct Plain { pub x: u8 }
+        impl Show for Plain { fn show(&self) { } }
+        fn ok() { let w = Wrap { t: Plain { x: 0 } }; }
+    } => Err(err) => assert_handover_at(err, &["}", "apply(show_it::<HR>"])
+}
+
+test_verify_one_file! {
+    // the result of a bound's impl method that Verus does not verify lends a place
+    #[test] raw_ptr_handover_bound_result_lends verus_code! {
+        use vstd::prelude::*;
+        use std::cell::Cell;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExCell<T: ?Sized>(Cell<T>);
+        pub trait Mk { fn mk() -> Self; }
+        pub struct LendRef { pub c: &'static Cell<*mut u8> }
+        impl Mk for LendRef { #[verifier::external_body] fn mk() -> Self { unimplemented!() } }
+        fn make<T: Mk>() -> T { T::mk() }
+        fn bad() { let l = make::<LendRef>(); } // FAILS
+        fn direct() { let l = LendRef::mk(); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["let l = make::<LendRef>()", "let l = LendRef::mk()"])
+}
+
+test_verify_one_file! {
+    // a shared reference lends if interior mutability is reachable anywhere behind it, not only
+    // at the top (`Box<Cell<_>>`, `Vec<Cell<_>>`); std's owning containers lend nothing of their own
+    #[test] raw_ptr_handover_lends_behind_pointers verus_code! {
+        use vstd::prelude::*;
+        use std::cell::Cell;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExCell<T: ?Sized>(Cell<T>);
+        #[verifier::external_body]
+        fn boxed() -> &'static Box<Cell<*mut u8>> { unimplemented!() }
+        #[verifier::external_body]
+        fn vecd() -> &'static Vec<Cell<*mut u8>> { unimplemented!() }
+        #[verifier::external_body]
+        fn plain() -> &'static Box<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn opt() -> Option<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn vec_owned() -> Vec<*mut u8> { unimplemented!() }
+        fn t1() { let s = boxed(); } // FAILS
+        fn t2() { let s = vecd(); } // FAILS
+        fn ok() { let a = plain(); let b = opt(); let c = vec_owned(); }
+    } => Err(err) => assert_handover_at(err, &["let s = boxed()", "let s = vecd()"])
+}
+
+test_verify_one_file! {
+    // std wrappers that a value owns (`UnsafeCell`, `MaybeUninit` inside a vstd `PCell`) lend nothing
+    // when code that Verus does not verify returns them, also for a generic element type
+    #[test] raw_ptr_handover_generic_pcell verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::PCell;
+        fn make<V>() {
+            let (c, p) = PCell::<V>::empty();
+        }
+    } => Ok(())
+}
