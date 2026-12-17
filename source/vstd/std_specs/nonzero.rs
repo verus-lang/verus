@@ -158,6 +158,11 @@ impl<T: ZeroablePrimitive> FromSpecImpl<NonZero<T>> for T {
     open spec fn from_spec(nz: NonZero<T>) -> Self {
         nz.get()
     }
+
+    // std's `from` only calls `NonZero::get`, which has a Safety section but not Panic
+    open spec fn from_no_unwind() -> bool {
+        true
+    }
 }
 
 pub assume_specification<T: ZeroablePrimitive>[ <NonZero<T> as Clone>::clone ](

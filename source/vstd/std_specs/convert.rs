@@ -14,9 +14,13 @@ pub trait ExFrom<T>: Sized {
 
     spec fn from_spec(v: T) -> Self;
 
+    /// When `from` doesn't unwind.
+    spec fn from_no_unwind() -> bool;
+
     fn from(v: T) -> (ret: Self)
         ensures
             Self::obeys_from_spec() ==> ret == Self::from_spec(v),
+        no_unwind when Self::from_no_unwind()
     ;
 }
 
@@ -27,6 +31,11 @@ impl<T> FromSpecImpl<T> for T {
 
     open spec fn from_spec(v: T) -> Self {
         v
+    }
+
+    // std's `from` returns its argument unchanged.
+    open spec fn from_no_unwind() -> bool {
+        true
     }
 }
 
@@ -142,6 +151,12 @@ macro_rules! impl_from_spec {
 
             open spec fn from_spec(v: $from) -> $to {
                 v as $to
+            }
+
+            // Each conversion here is a lossless widening,
+            // which std implements as an `as` cast.
+            open spec fn from_no_unwind() -> bool {
+                true
             }
         }
         )*

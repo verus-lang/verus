@@ -405,6 +405,7 @@ pub const fn cast_ref_to_ptr<'a, T: ?Sized>(r: &'a T) -> (res: (*const T, Tracke
         res.0@.is_real,
         shared_ref_ptr(untracked_shadow(pair_shadow_1(shadow_data(res)))) == res.0,
         res.1@ == r,
+    no_unwind
 {
     (r as *const T, Tracked::assume_new())
 }
@@ -431,6 +432,7 @@ pub const fn cast_mut_ref_to_ptr<T: ?Sized>(mut_ref: &mut T) -> ((ptr, perm): (
         mut_ref_ptr(perm@) == ptr,
         &**perm == &*old(mut_ref),
         &*final(perm@) == &*final(mut_ref),
+    no_unwind
 {
     (mut_ref as *mut T, Tracked::assume_new())
 }
