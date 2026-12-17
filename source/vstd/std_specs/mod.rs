@@ -7,7 +7,7 @@ pub mod atomic;
 #[cfg(not(verus_verify_core))]
 pub mod bits;
 pub mod borrow;
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub mod char;
 pub mod clone;
 pub mod cmp;
@@ -21,7 +21,7 @@ pub mod manually_drop;
 pub mod maybe_uninit;
 pub mod ops;
 pub mod pin;
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // verified in rustlib
 pub mod ptr;
 
 #[cfg(feature = "std")]
@@ -50,7 +50,7 @@ pub mod vecdeque;
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]
 pub mod smart_ptrs;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // partly verified in rustlib: only `get`
 pub mod nonzero;
 
 // This struct is a hack that exists purely to create

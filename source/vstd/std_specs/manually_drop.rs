@@ -6,7 +6,7 @@ use core::ops::Deref;
 
 verus! {
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types_in_ground_variants(V)]

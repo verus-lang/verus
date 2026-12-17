@@ -17,7 +17,7 @@ pub trait ExClone: Sized {
     ;
 }
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExCopy: Clone {
     type ExternalTraitSpecificationFor: core::marker::Copy;

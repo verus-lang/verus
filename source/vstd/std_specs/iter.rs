@@ -797,7 +797,7 @@ impl <I> IteratorSpecImpl for &mut I
 /********************************************************************************
  * Definitions for `enumerate()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -854,7 +854,7 @@ impl <I> IteratorSpecImpl for Enumerate<I>
 /********************************************************************************
  * Definitions for `filter()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1041,7 +1041,7 @@ pub open spec fn try_fold_post<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
 /********************************************************************************
  * Definitions for `map()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1127,7 +1127,7 @@ impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::Map<I, F>
 /********************************************************************************
  * Definitions for `rev()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1188,7 +1188,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Rev<I>
 /********************************************************************************
  * Definitions for `skip()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1257,7 +1257,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Skip<I>
 /********************************************************************************
  * Definitions for `take()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(I)]
@@ -1325,7 +1325,7 @@ impl <I> DoubleEndedIteratorSpecImpl for Take<I>
 /********************************************************************************
  * Definitions for `zip()`
  ********************************************************************************/
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_body]
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(A)]

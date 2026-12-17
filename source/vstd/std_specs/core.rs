@@ -4,7 +4,7 @@ use core::marker::PointeeSized;
 use verus as verus_skip_verusfmt;
 verus_skip_verusfmt! {
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExTuple {
     type ExternalTraitSpecificationFor: core::marker::Tuple;
@@ -29,7 +29,7 @@ pub trait ExFn<Args: core::marker::Tuple>: FnMut<Args> {
     type ExternalTraitSpecificationFor: core::ops::Fn<Args>;
 }
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExDeref: PointeeSized {
     type ExternalTraitSpecificationFor: core::ops::Deref;
@@ -39,7 +39,7 @@ pub trait ExDeref: PointeeSized {
     fn deref(&self) -> &Self::Target;
 }
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExDerefMut: core::ops::Deref + PointeeSized {
     type ExternalTraitSpecificationFor: core::ops::DerefMut;
@@ -200,7 +200,7 @@ trait ExDestruct: PointeeSized {
     type ExternalTraitSpecificationFor: core::marker::Destruct;
 }
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExMetaSized {
     type ExternalTraitSpecificationFor: core::marker::MetaSized;
@@ -217,20 +217,20 @@ pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
     no_unwind
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_type_specification]
 pub struct ExOrdering(core::cmp::Ordering);
 
 #[verifier::external_type_specification]
 #[verifier::accept_recursive_types(V)]
 #[verifier::ext_equal]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 pub struct ExOption<V>(core::option::Option<V>);
 
 #[verifier::external_type_specification]
 #[verifier::accept_recursive_types(T)]
 #[verifier::reject_recursive_types_in_ground_variants(E)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 pub struct ExResult<T, E>(core::result::Result<T, E>);
 
 // I don't really expect this to be particularly useful;
@@ -242,24 +242,24 @@ pub struct ExResult<T, E>(core::result::Result<T, E>);
 #[verifier::external_body]
 pub struct ExDuration(core::time::Duration);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::accept_recursive_types(V)]
 pub struct ExPhantomData<V: PointeeSized>(core::marker::PhantomData<V>);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // verified in rustlib
 pub assume_specification[ core::intrinsics::likely ](b: bool) -> (c: bool)
     ensures
         c == b,
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // verified in rustlib
 pub assume_specification[ core::intrinsics::unlikely ](b: bool) -> (c: bool)
     ensures
         c == b,
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 pub assume_specification[ core::intrinsics::unreachable ]() -> !
     requires
         false,
@@ -296,7 +296,7 @@ pub assume_specification [core::panicking::panic_fmt] (s: core::fmt::Arguments<'
 ;
 
 // Called by `assert_eq!` and `assert_ne!`; not external_body, since the macros construct an `AssertKind`
-#[cfg(not(verus_verify_core))] // not verified in rustlib yet
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_type_specification]
 pub struct ExAssertKind(core::panicking::AssertKind);
 
@@ -316,7 +316,7 @@ pub assume_specification<T, U>[ core::panicking::assert_failed::<T, U> ](
 
 } // verus!
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]

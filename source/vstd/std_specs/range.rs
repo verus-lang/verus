@@ -9,12 +9,12 @@ use core::ops::{
 
 verus! {
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types_in_ground_variants(Idx)]
 pub struct ExRange<Idx>(Range<Idx>);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types_in_ground_variants(Idx)]
@@ -247,25 +247,25 @@ pub assume_specification<A: core::iter::Step>[ <Range<A> as Iterator>::next ](
         obeys_range_step_spec::<A>() ==> (*final(range), r) == spec_range_next(*old(range)),
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 pub struct ExBound<T>(Bound<T>);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 pub struct ExRangeFull(RangeFull);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeFrom<Idx>(RangeFrom<Idx>);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeTo<Idx>(RangeTo<Idx>);
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::reject_recursive_types(Idx)]
 pub struct ExRangeToInclusive<Idx>(RangeToInclusive<Idx>);

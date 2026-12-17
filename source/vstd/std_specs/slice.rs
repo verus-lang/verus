@@ -18,9 +18,9 @@ use core::slice::{Chunks, Iter, IterMut, SliceIndex};
 
 use verus as verus_skip_verusfmt;
 
-#[cfg(not(verus_verify_core))]
 verus_skip_verusfmt! {
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for usize {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         *self < slice@.len()
@@ -42,16 +42,21 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for usize {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <usize as SliceIndex<[T]>>::get ](i: usize, slice: &[T]) -> Option<&T>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <usize as SliceIndex<[T]>>::index ](i: usize, slice: &[T]) -> &T
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <usize as SliceIndex<[T]>>::get_mut ](i: usize, slice: &mut [T]) -> Option<&mut T>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <usize as SliceIndex<[T]>>::index_mut ](i: usize, slice: &mut [T]) -> (output: &mut T)
 ;
 
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn generic_slice_in_bounds<R: RangeBoundsSpec<usize>, T>(
     range: &R,
     s: Seq<T>
@@ -59,6 +64,7 @@ pub open spec fn generic_slice_in_bounds<R: RangeBoundsSpec<usize>, T>(
     slice_range_valid(range, s.len())
 }
 
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn generic_slice_index_postcondition<R: RangeBoundsSpec<usize>, T>(
     range: &R,
     slice: Seq<T>,
@@ -67,6 +73,7 @@ pub open spec fn generic_slice_index_postcondition<R: RangeBoundsSpec<usize>, T>
     r == slice[slice_range_start(range)..slice_range_end(range, slice.len())]
 }
 
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn generic_slice_index_mut_postcondition<R: RangeBoundsSpec<usize>, T>(
     range: &R,
     old_slice: Seq<T>,
@@ -86,6 +93,7 @@ pub open spec fn generic_slice_index_mut_postcondition<R: RangeBoundsSpec<usize>
            slice_range_end(range, old_slice.len())..old_slice.len()]
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for Range<usize> {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         generic_slice_in_bounds(self, slice@)
@@ -106,16 +114,21 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for Range<usize> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <Range<usize> as SliceIndex<[T]>>::get ](i: Range<usize>, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <Range<usize> as SliceIndex<[T]>>::index ](i: Range<usize>, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <Range<usize> as SliceIndex<[T]>>::get_mut ](i: Range<usize>, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <Range<usize> as SliceIndex<[T]>>::index_mut ](i: Range<usize>, slice: &mut [T]) -> (r: &mut [T])
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeTo<usize> {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         generic_slice_in_bounds(self, slice@)
@@ -136,16 +149,21 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeTo<usize> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeTo<usize> as SliceIndex<[T]>>::get ](i: RangeTo<usize>, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeTo<usize> as SliceIndex<[T]>>::index ](i: RangeTo<usize>, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeTo<usize> as SliceIndex<[T]>>::get_mut ](i: RangeTo<usize>, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeTo<usize> as SliceIndex<[T]>>::index_mut ](i: RangeTo<usize>, slice: &mut [T]) -> (r: &mut [T])
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeFrom<usize> {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         generic_slice_in_bounds(self, slice@)
@@ -166,16 +184,21 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeFrom<usize> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFrom<usize> as SliceIndex<[T]>>::get ](i: RangeFrom<usize>, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFrom<usize> as SliceIndex<[T]>>::index ](i: RangeFrom<usize>, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFrom<usize> as SliceIndex<[T]>>::get_mut ](i: RangeFrom<usize>, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFrom<usize> as SliceIndex<[T]>>::index_mut ](i: RangeFrom<usize>, slice: &mut [T]) -> (r: &mut [T])
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeToInclusive<usize> {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         generic_slice_in_bounds(self, slice@)
@@ -196,16 +219,21 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeToInclusive<usize>
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeToInclusive<usize> as SliceIndex<[T]>>::get ](i: RangeToInclusive<usize>, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeToInclusive<usize> as SliceIndex<[T]>>::index ](i: RangeToInclusive<usize>, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeToInclusive<usize> as SliceIndex<[T]>>::get_mut ](i: RangeToInclusive<usize>, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeToInclusive<usize> as SliceIndex<[T]>>::index_mut ](i: RangeToInclusive<usize>, slice: &mut [T]) -> (r: &mut [T])
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeFull {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         generic_slice_in_bounds(self, slice@)
@@ -226,23 +254,29 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeFull {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFull as SliceIndex<[T]>>::get ](i: RangeFull, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFull as SliceIndex<[T]>>::index ](i: RangeFull, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFull as SliceIndex<[T]>>::get_mut ](i: RangeFull, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeFull as SliceIndex<[T]>>::index_mut ](i: RangeFull, slice: &mut [T]) -> (r: &mut [T])
 ;
 
 // Indexing with an empty range doesn't verify, since std doesn't say whether it
 // panics. `get` still verifies and returns `None` or an empty slice.
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub uninterp spec fn spec_range_inclusive_unspecified_slice_in_bounds<T>(
     range: &RangeInclusive<usize>,
     slice: &[T],
 ) -> bool;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeInclusive<usize> {
     open spec fn in_bounds(&self, slice: &[T]) -> bool {
         if spec_range_inclusive_is_empty(self) {
@@ -276,18 +310,23 @@ impl<T> super::super::slice::SliceIndexSpecImpl<[T]> for RangeInclusive<usize> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeInclusive<usize> as SliceIndex<[T]>>::get ](i: RangeInclusive<usize>, slice: &[T]) -> Option<&[T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeInclusive<usize> as SliceIndex<[T]>>::index ](i: RangeInclusive<usize>, slice: &[T]) -> (r: &[T])
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeInclusive<usize> as SliceIndex<[T]>>::get_mut ](i: RangeInclusive<usize>, slice: &mut [T]) -> Option<&mut [T]>;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ <RangeInclusive<usize> as SliceIndex<[T]>>::index_mut ](i: RangeInclusive<usize>, slice: &mut [T]) -> (r: &mut [T])
 ;
 
 // starts_with
 // Rust compares `needle == &slice[..needle.len()]`
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn spec_slice_starts_with<T: PartialEq>(slice: &[T], needle: &[T]) -> bool {
     &&& needle@.len() <= slice@.len()
     &&& forall|i: int| #![auto]
@@ -299,6 +338,7 @@ pub open spec fn spec_slice_starts_with<T: PartialEq>(slice: &[T], needle: &[T])
 }
 
 #[verifier::when_used_as_spec(spec_slice_starts_with)]
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq>[ <[T]>::starts_with ](
     slice: &[T],
     needle: &[T],
@@ -313,6 +353,7 @@ pub assume_specification<T: PartialEq>[ <[T]>::starts_with ](
 
 // ends_with
 // Rust compares `needle == &slice[slice.len() - needle.len()..]`.
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn spec_slice_ends_with<T: PartialEq>(slice: &[T], needle: &[T]) -> bool {
     &&& needle@.len() <= slice@.len()
     &&& forall|i: int| #![auto]
@@ -324,6 +365,7 @@ pub open spec fn spec_slice_ends_with<T: PartialEq>(slice: &[T], needle: &[T]) -
 }
 
 #[verifier::when_used_as_spec(spec_slice_ends_with)]
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq>[ <[T]>::ends_with ](
     slice: &[T],
     needle: &[T],
@@ -336,12 +378,14 @@ pub assume_specification<T: PartialEq>[ <[T]>::ends_with ](
         )),
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T, I: SliceIndex<[T]>> super::core::IndexSpecImpl<I> for [T] {
     open spec fn index_req(&self, index: &I) -> bool {
         index.in_bounds(self)
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I>[ <[T]>::get::<I> ](slice: &[T], i: I) -> (b: Option<
     &<I as SliceIndex<[T]>>::Output,
 >) where I: SliceIndex<[T]>
@@ -349,6 +393,7 @@ pub assume_specification<T, I>[ <[T]>::get::<I> ](slice: &[T], i: I) -> (b: Opti
         call_ensures(<I as SliceIndex<[T]>>::get, (i, slice), b),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I>[ <[T]>::get_mut::<I> ](slice: &mut [T], i: I) -> (b: Option<
     &mut <I as SliceIndex<[T]>>::Output,
 >) where I: SliceIndex<[T]>
@@ -356,6 +401,7 @@ pub assume_specification<T, I>[ <[T]>::get_mut::<I> ](slice: &mut [T], i: I) -> 
         call_ensures(<I as SliceIndex<[T]>>::get_mut, (i, slice), b),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I: SliceIndex<[T]>>[ <[T] as Index<I>>::index ](
     slice: &[T],
     index: I,
@@ -364,6 +410,7 @@ pub assume_specification<T, I: SliceIndex<[T]>>[ <[T] as Index<I>>::index ](
         call_ensures(<I as SliceIndex<[T]>>::index, (index, slice), output),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I: SliceIndex<[T]>>[ <[T] as IndexMut<I>>::index_mut ](
     slice: &mut [T],
     index: I,
@@ -374,6 +421,7 @@ pub assume_specification<T, I: SliceIndex<[T]>>[ <[T] as IndexMut<I>>::index_mut
 
 // `get_unchecked(i)`/`get_unchecked_mut(i)` share the contract of `index`/`index_mut`, with
 // the in-bounds check as a safety precondition (UB if violated) rather than a panic.
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, I>[ <[T]>::get_unchecked::<I> ](
     slice: &[T],
     index: I,
@@ -384,6 +432,7 @@ pub assume_specification<T, I>[ <[T]>::get_unchecked::<I> ](
         index.index_postcondition(slice, output),
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T, I>[ <[T]>::get_unchecked_mut::<I> ](
     slice: &mut [T],
     index: I,
@@ -394,6 +443,7 @@ pub assume_specification<T, I>[ <[T]>::get_unchecked_mut::<I> ](
         index.index_mut_postcondition(&*old(slice), &*final(slice), output, &*final(output)),
 ;
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T, I, const N: usize> super::core::IndexSpecImpl<I> for [T; N]
 where
     [T]: Index<I>,
@@ -403,6 +453,7 @@ where
     }
 }
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I, const N: usize>[ <[T; N]>::index ](array: &[T; N], index: I) -> (output: &<[T; N] as Index<I>>::Output)
     where
         [T]: Index<I>,
@@ -410,6 +461,7 @@ pub assume_specification<T, I, const N: usize>[ <[T; N]>::index ](array: &[T; N]
         call_ensures(<[T]>::index, (array, index), output),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, I, const N: usize>[ <[T; N]>::index_mut ](array: &mut [T; N], index: I) -> (output: &mut <[T; N] as Index<I>>::Output)
     where
         [T]: IndexMut<I>,
@@ -421,18 +473,21 @@ pub assume_specification<T, I, const N: usize>[ <[T; N]>::index_mut ](array: &mu
         },
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification[ core::hint::unreachable_unchecked ]() -> !
     requires
         false,
 ;
 
 // slice == slice
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: PartialEq<U>, U>[ <[T] as PartialEq<[U]>>::eq ](
     left: &[T],
     right: &[U],
 ) -> bool
 ;
 
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 impl<T, U> super::cmp::PartialEqSpecImpl<[U]> for [T] where T: PartialEq<U> + super::cmp::PartialEqSpec<U> {
     open spec fn obeys_eq_spec() -> bool {
         <T as super::cmp::PartialEqSpec<U>>::obeys_eq_spec()
@@ -447,12 +502,14 @@ impl<T, U> super::cmp::PartialEqSpecImpl<[U]> for [T] where T: PartialEq<U> + su
 }
 
 // contains
+#[cfg(not(verus_verify_core))]  // used only by the gated specs here
 pub open spec fn spec_slice_contains<T: PartialEq<T>>(slice: &[T], value: &T) -> bool {
     exists |i: int| #![auto] 0 <= i < slice@.len()
         && <T as super::cmp::PartialEqSpec<T>>::eq_spec(&slice[i], value)
 }
 
 #[verifier::when_used_as_spec(spec_slice_contains)]
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::contains ] (slice: &[T], value: &T) -> (result: bool)
     where
         T: PartialEq<T>,
@@ -461,12 +518,14 @@ pub assume_specification<T>[ <[T]>::contains ] (slice: &[T], value: &T) -> (resu
 ;
 
 // reverse
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::reverse ](slice: &mut [T])
     ensures
         final(slice)@ == old(slice)@.reverse(),
 ;
 
 // swap
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::swap ](slice: &mut [T], a: usize, b: usize)
     requires
         a < old(slice)@.len(),
@@ -477,6 +536,7 @@ pub assume_specification<T>[ <[T]>::swap ](slice: &mut [T], a: usize, b: usize)
 ;
 
 // rotate_left
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::rotate_left ](slice: &mut [T], mid: usize)
     requires
         mid <= old(slice)@.len(),
@@ -486,6 +546,7 @@ pub assume_specification<T>[ <[T]>::rotate_left ](slice: &mut [T], mid: usize)
 ;
 
 // rotate_right
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T>[ <[T]>::rotate_right ](slice: &mut [T], k: usize)
     requires
         k <= old(slice)@.len(),
@@ -544,7 +605,7 @@ pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>
         IteratorSpec::decrease(&iter) is Some,
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_iter] (s: &'a [T]) ->
     (iter: Iter<'a, T>)
     ensures
@@ -606,7 +667,7 @@ pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter:
 
 } // verus!
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))] // not verified in rustlib yet
 verus_skip_verusfmt! {
 
 pub assume_specification<T> [ <[T]>::first ](slice: &[T]) -> (res: Option<&T>)

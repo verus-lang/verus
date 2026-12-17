@@ -4,7 +4,7 @@ use core::pin::Pin;
 
 verus! {
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(P)]

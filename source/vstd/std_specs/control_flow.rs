@@ -7,7 +7,7 @@ use core::ops::Try;
 
 verus! {
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::accept_recursive_types(B)]
 #[verifier::reject_recursive_types_in_ground_variants(C)]

@@ -137,7 +137,7 @@ pub open spec fn is_some<T>(option: &Option<T>) -> bool {
 }
 
 #[verifier::when_used_as_spec(is_some)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::is_some ](option: &Option<T>) -> (b: bool)
     ensures
         b == is_some(option),
@@ -151,7 +151,7 @@ pub open spec fn is_none<T>(option: &Option<T>) -> bool {
 }
 
 #[verifier::when_used_as_spec(is_none)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::is_none ](option: &Option<T>) -> (b: bool)
     ensures
         b == is_none(option),
@@ -159,7 +159,7 @@ pub assume_specification<T>[ Option::<T>::is_none ](option: &Option<T>) -> (b: b
 ;
 
 // as_ref
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::as_ref ](option: &Option<T>) -> (a: Option<&T>)
     ensures
         a is Some <==> option is Some,
@@ -177,7 +177,7 @@ pub open spec fn spec_unwrap<T>(option: Option<T>) -> T
 }
 
 #[verifier::when_used_as_spec(spec_unwrap)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::unwrap ](option: Option<T>) -> (t: T)
     requires
         option is Some,
@@ -195,7 +195,7 @@ pub open spec fn spec_unwrap_or<T>(option: Option<T>, default: T) -> T {
 }
 
 #[verifier::when_used_as_spec(spec_unwrap_or)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::unwrap_or ](option: Option<T>, default: T) -> (t: T)
     ensures
         t == spec_unwrap_or(option, default),
@@ -212,7 +212,7 @@ pub open spec fn spec_expect<T>(option: Option<T>, msg: &str) -> T
 }
 
 #[verifier::when_used_as_spec(spec_expect)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::expect ](option: Option<T>, msg: &str) -> (t: T)
     requires
         option is Some,
@@ -230,7 +230,7 @@ pub assume_specification<T>[ Option::<T>::take ](option: &mut Option<T>) -> (t: 
 ;
 
 // map
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, U, F: FnOnce(T) -> U>[ Option::<T>::map ](a: Option<T>, f: F) -> (ret:
     Option<U>)
     requires
@@ -241,7 +241,7 @@ pub assume_specification<T, U, F: FnOnce(T) -> U>[ Option::<T>::map ](a: Option<
 ;
 
 // cloned
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'a, T: Clone>[ Option::<&'a T>::cloned ](opt: Option<&'a T>) -> (res:
     Option<T>)
     ensures
@@ -250,7 +250,7 @@ pub assume_specification<'a, T: Clone>[ Option::<&'a T>::cloned ](opt: Option<&'
 ;
 
 // copied
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'a, T: Copy>[ Option::<&'a T>::copied ](opt: Option<&'a T>) -> (res:
     Option<T>)
     ensures
@@ -261,7 +261,7 @@ pub assume_specification<'a, T: Copy>[ Option::<&'a T>::copied ](opt: Option<&'a
 ;
 
 // and_then
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, U, F: FnOnce(T) -> Option<U>>[ Option::<T>::and_then ](
     option: Option<T>,
     f: F,
@@ -274,7 +274,7 @@ pub assume_specification<T, U, F: FnOnce(T) -> Option<U>>[ Option::<T>::and_then
 ;
 
 // ok_or_else
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, E, F: FnOnce() -> E>[ Option::<T>::ok_or_else ](
     option: Option<T>,
     err: F,
@@ -290,7 +290,7 @@ pub assume_specification<T, E, F: FnOnce() -> E>[ Option::<T>::ok_or_else ](
 ;
 
 // unwrap_or_default
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T: core::default::Default>[ Option::<T>::unwrap_or_default ](
     option: Option<T>,
 ) -> (res: T)
@@ -300,7 +300,7 @@ pub assume_specification<T: core::default::Default>[ Option::<T>::unwrap_or_defa
 ;
 
 // unwrap_or_else
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, F: FnOnce() -> T>[ Option::<T>::unwrap_or_else ](
     option: Option<T>,
     f: F,
@@ -415,14 +415,14 @@ pub open spec fn spec_ok_or<T, E>(option: Option<T>, err: E) -> Result<T, E> {
 }
 
 #[verifier::when_used_as_spec(spec_ok_or)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, E>[ Option::ok_or ](option: Option<T>, err: E) -> (res: Result<T, E>)
     ensures
         res == spec_ok_or(option, err),
 ;
 
 #[doc(hidden)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::as_mut ](option: &mut Option<T>) -> (res: Option<&mut T>)
     ensures
         (match *old(option) {
@@ -457,7 +457,7 @@ pub assume_specification<T>[ Option::as_mut_slice ](option: &mut Option<T>) -> (
 ;
 
 #[doc(hidden)]
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::insert ](option: &mut Option<T>, value: T) -> (res: &mut T)
     ensures
         *res == value,

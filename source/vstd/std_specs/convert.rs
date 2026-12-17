@@ -62,7 +62,7 @@ pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U
         call_ensures(U::from, (a,), ret),
 ;
 
-#[cfg(not(verus_verify_core))]
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExTryFromIntError(core::num::TryFromIntError);
