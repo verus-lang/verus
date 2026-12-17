@@ -48,7 +48,9 @@
 //! - the impls that a call's trait bounds select for its type arguments, where a type argument
 //!   holds a raw pointer (`T: Tr` with `T = Holder`, for a `Holder` with a raw-pointer field and
 //!   an `external_body` impl method, or where an associated type that a type argument supplies
-//!   holds one); the impls that a `dyn` value runs, where the value is made (`&h as &dyn Tr`,
+//!   holds one), and the impls that the bounds of the bounds' associated types select
+//!   (`type Out: Sink`); the same for a verified generic function that a function value runs
+//!   (`apply(show_it::<Holder>, h)`) and a verified generic `Drop` impl that a drop runs; the impls that a `dyn` value runs, where the value is made (`&h as &dyn Tr`,
 //!   and `&h as &dyn Tr<*mut u8>`), and that an opaque type (`-> impl Tr`) runs, where it is
 //!   defined; making a `dyn Any` or `dyn Error` value, which can be downcast back to its type,
 //!   of a type that holds a raw pointer;
@@ -70,9 +72,9 @@
 //! the bound, as the impl that it selects (see above). Where no caller can check the code that
 //! runs (the `Drop` impl of a generic type that a drop runs, the impls behind a coercion to `dyn`
 //! or an opaque type, the impl that a call through a `dyn` value runs, the impls of a callee's
-//! bounds, and the drop glue of its type arguments),
-//! a type parameter of the calling function counts as holding a raw pointer. That also covers
-//! a type parameter that the calling function passes on to a generic function.
+//! bounds, and the drop glue of its type arguments), a type parameter of the calling function
+//! counts as holding a raw pointer. That also covers a type parameter that the calling function
+//! passes on to a generic function.
 //!
 //! The assumption that remains is about pointers that such code makes itself (from a reference,
 //! an address, or memory it reaches) and about code that Verus does not verify and that calls
@@ -105,6 +107,9 @@ pub(crate) struct HandoverFinding {
 pub(crate) const HELP: &str = "pass the pointer's permission to the function, or, if the function writes through the raw pointers it is handed no memory that a permission tracks (only memory it allocated, for example), mark it `#[verifier::writes_no_tracked_memory]`, a trusted claim";
 
 type R = Result<(), String>;
+
+/// How deep `check_impl`, `check_instantiation` and `check_drop_glue` nest before they fail
+const MAX_DEPTH: usize = 8;
 
 /// The message of a finding (`what` says how the pointer is handed over)
 fn err<A>(what: &str) -> Result<A, String> {
@@ -245,13 +250,28 @@ fn is_diag_item<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, name: &str) -> bool {
     tcx.is_diagnostic_item(rustc_span::Symbol::intern(name), did)
 }
 
-/// Is `did` std's `mpsc::Sender` (a diagnostic item) or `SyncSender` (which has none, so it is
-/// identified by its path in std)?
-fn is_mpsc_sender<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
-    is_diag_item(tcx, did, "MpscSender")
-        || (is_std_or_builtin(tcx, did)
-            && crate::verus_items::def_id_to_stable_rust_path(tcx, did).as_deref()
-                == Some("std::sync::mpsc::SyncSender"))
+/// Is `did` one of std's containers that own their elements (a value of one that code returns
+/// is the only handle to its elements, so that code keeps no pointer to them)? The other std
+/// datatypes may share what their type arguments hold (`mpsc::Sender`, `UniqueRc`'s `Weak`), so
+/// `lends` counts them by their type arguments.
+fn is_owning_std_container<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
+    tcx.is_lang_item(did, rustc_hir::attrs::lang_items::LangItem::OwnedBox)
+        || tcx.is_lang_item(did, rustc_hir::attrs::lang_items::LangItem::Option)
+        || [
+            "Result",
+            "Vec",
+            "VecDeque",
+            "BTreeMap",
+            "BTreeSet",
+            "BinaryHeap",
+            "LinkedList",
+            "HashMap",
+            "HashSet",
+            "Cell",
+            "RefCell",
+        ]
+        .iter()
+        .any(|n| is_diag_item(tcx, did, n))
 }
 
 /// Is `tr` std's `Any` or `Error` (whose `dyn` values can be downcast), or a trait with one of
@@ -667,13 +687,68 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         })
     }
 
+    /// Can code that has shared access to a value of type `t` write into it? `t` is not `Freeze`
+    /// (`Freeze` does not look behind pointers), or a type that it reaches is not: a field, a
+    /// type argument of a std datatype (`Box<Cell<*mut u8>>`, `Vec<Cell<..>>`, `LocalKey<Cell<..>>`),
+    /// a referent. Types that this pass cannot inspect count as such.
+    fn interior_mutable(
+        &self,
+        t: Ty<'tcx>,
+        typing_env: TypingEnv<'tcx>,
+        visited: &mut HashSet<Ty<'tcx>>,
+    ) -> bool {
+        if !visited.insert(t) {
+            return false;
+        }
+        let tcx = self.tcx;
+        if !t.is_freeze(tcx, typing_env) {
+            return true;
+        }
+        let mut any = |ts: &mut dyn Iterator<Item = Ty<'tcx>>| {
+            for u in ts {
+                if self.interior_mutable(u, typing_env, visited) {
+                    return true;
+                }
+            }
+            false
+        };
+        match t.kind() {
+            TyKind::Adt(adt, args) => {
+                if self.is_ghost_wrapper(adt.did()) || adt.is_phantom_data() {
+                    return false;
+                }
+                if is_std_or_builtin(tcx, adt.did()) {
+                    return any(&mut args.types());
+                }
+                any(&mut adt.all_fields().map(|f| f.ty(tcx, args).skip_norm_wip()))
+            }
+            TyKind::Ref(_, u, _) | TyKind::Array(u, _) | TyKind::Slice(u) | TyKind::Pat(u, _) => {
+                any(&mut std::iter::once(*u))
+            }
+            TyKind::Tuple(ts) => any(&mut ts.iter()),
+            TyKind::Closure(_, cargs) => any(&mut cargs.as_closure().upvar_tys().iter()),
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Never
+            | TyKind::Foreign(_)
+            | TyKind::FnDef(..)
+            | TyKind::FnPtr(..)
+            | TyKind::RawPtr(..) => false,
+            _ => true,
+        }
+    }
+
     /// May a value of type `ty`, which code that Verus does not verify returns to verified code,
     /// let verified code write a raw pointer where that code may read it later: a mutable
     /// reference to a value whose type holds a raw pointer (`&mut *mut u8`), or a shared reference
     /// to, or an `Rc`/`Arc` (or their `Weak`) of, such a value with interior mutability
-    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a channel's `Sender` of one, or a std
-    /// datatype with a lifetime argument of one (`MutexGuard<'a, *mut u8>`,
-    /// `IterMut<'a, *mut u8>`)? (`dyn` values count as holding one; behind such a reference, type
+    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a std datatype other than an owning
+    /// container with such a value as a type argument (`mpsc::Sender<*mut u8>`,
+    /// `MutexGuard<'a, *mut u8>`, `IterMut<'a, *mut u8>`)? (`dyn` values count as holding one; behind such a reference, type
     /// parameters, projections and opaque types do if `unknown_lends`, and projections and opaque
     /// types also elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
@@ -685,8 +760,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let holds = |t: Ty<'tcx>| self.holds(t, unknown, &mut HashSet::new());
         let typing_env = self.typing_env();
         // (through shared access, verified code can write only into interior mutability)
-        let holds_shared =
-            |t: Ty<'tcx>| holds(t) && (t.has_opaque_types() || !t.is_freeze(tcx, typing_env));
+        let holds_shared = |t: Ty<'tcx>| {
+            holds(t)
+                && (t.has_opaque_types()
+                    || self.interior_mutable(t, typing_env, &mut HashSet::new()))
+        };
         match ty.kind() {
             TyKind::Ref(_, t, Mutability::Mut) => {
                 holds(*t) || self.lends(*t, unknown_lends, visited)
@@ -699,20 +777,19 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return false;
                 }
                 if is_std_or_builtin(tcx, adt.did()) {
-                    // (shared ownership, with interior mutability behind it; a channel whose
-                    // receiver may be code that Verus does not verify)
+                    // A std datatype counts by its type arguments. `Rc` and `Arc` (and their
+                    // `Weak`) give shared access only, so they lend a value with interior
+                    // mutability. A container that owns its elements lends none of its own.
+                    // Any other (a channel's sender, a guard, an iterator, `UniqueRc`) may keep
+                    // a handle to the place that holds its type arguments' values.
                     let did = adt.did();
                     let shared = ["Rc", "Arc", "RcWeak", "ArcWeak"]
                         .iter()
                         .any(|n| is_diag_item(tcx, did, n));
-                    let channel = is_mpsc_sender(tcx, did);
-                    // (a std datatype with a lifetime argument may borrow a place that holds its
-                    // type arguments' values, and give mutable access to it: a lock's or cell's
-                    // guard, `IterMut`)
-                    let borrows = args.regions().next().is_some();
+                    let owning = is_owning_std_container(tcx, did);
                     return args.types().any(|t| {
                         (shared && holds_shared(t))
-                            || ((channel || borrows) && holds(t))
+                            || (!shared && !owning && holds(t))
                             || self.lends(t, unknown_lends, visited)
                     });
                 }
@@ -932,7 +1009,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         self.hand_params(&tys, &format!("`{name}`"))?;
                     }
                 }
-                self.check_instantiation(g, gargs)
+                self.check_instantiation(g, gargs, 0)
             }
             None => {
                 // An impl that is not known here: the call's arguments other than `Self` and the
@@ -971,7 +1048,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         "the result of `{name}`, whose impl here Verus does not know: verified code could store a raw pointer where code that Verus does not verify may read it later"
                     ));
                 }
-                self.check_instantiation(f, args)
+                self.check_instantiation(f, args, 0)
             }
         }
     }
@@ -1093,6 +1170,71 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         })
     }
 
+    /// `trs`, and the trait references that the bounds of the associated types of their traits
+    /// (and supertraits) add (`type Out: Sink`: `<T as Has>::Out: Sink`), transitively. A bound
+    /// of an associated type selects an impl that no bound of the callee or the impl names.
+    fn with_item_bounds(&self, trs: Vec<TraitRef<'tcx>>) -> Result<Vec<TraitRef<'tcx>>, String> {
+        let tcx = self.tcx;
+        let typing_env = self.typing_env();
+        let norm = |tr: TraitRef<'tcx>| {
+            tcx.try_normalize_erasing_regions(typing_env, Unnormalized::new_wip(tr)).unwrap_or(tr)
+        };
+        let mut seen: HashSet<TraitRef<'tcx>> = HashSet::new();
+        let mut out = vec![];
+        let mut work: Vec<TraitRef<'tcx>> = trs.into_iter().map(norm).collect();
+        while let Some(tr) = work.pop() {
+            if !seen.insert(tr) {
+                continue;
+            }
+            if seen.len() > 64 {
+                return err(
+                    "code that Verus did not examine (the bounds of associated types are nested too deeply)",
+                );
+            }
+            out.push(tr);
+            let mut traits = vec![tr];
+            for clause in tcx.param_env(tr.def_id).caller_bounds().into_iter() {
+                let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                    .instantiate(tcx, tr.args)
+                    .skip_norm_wip();
+                if let Some(t) = clause.as_trait_clause() {
+                    let sup = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+                    if sup.self_ty() == tr.self_ty() && sup.def_id != tr.def_id {
+                        traits.push(sup);
+                    }
+                }
+            }
+            for t in traits {
+                for item in tcx.associated_items(t.def_id).in_definition_order() {
+                    if !matches!(item.kind, rustc_middle::ty::AssocKind::Type { .. }) {
+                        continue;
+                    }
+                    let args = tcx.mk_args_from_iter(
+                        t.args.iter().chain(
+                            rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id)
+                                .iter()
+                                .skip(t.args.len())
+                                .map(|a| match a.kind() {
+                                    rustc_middle::ty::GenericArgKind::Lifetime(_) => {
+                                        tcx.lifetimes.re_erased.into()
+                                    }
+                                    _ => a,
+                                }),
+                        ),
+                    );
+                    for clause in
+                        tcx.item_bounds(item.def_id).instantiate(tcx, args).skip_norm_wip()
+                    {
+                        if let Some(c) = clause.as_trait_clause() {
+                            work.push(norm(tcx.instantiate_bound_regions_with_erased(c).trait_ref));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The instantiation of the bounds of `g` with the generic arguments `gargs`: where a type
     /// argument, a bound's type, or an associated type of a bound holds a raw pointer (`T: Tr`
     /// with `T = Holder`), the impls that the bounds select may be run by `g` with a value of
@@ -1100,8 +1242,13 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// and the drop glue of the type arguments, which `g` may run, must not run such a `Drop`
     /// impl (`check_drop_glue`). (A type parameter of the calling function counts as holding
     /// one: `g` may run the impl with a value of it.)
-    fn check_instantiation(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> R {
+    fn check_instantiation(&self, g: DefId, gargs: GenericArgsRef<'tcx>, depth: usize) -> R {
         let tcx = self.tcx;
+        if depth > MAX_DEPTH {
+            return err(
+                "code that Verus did not examine (the instantiations are nested too deeply)",
+            );
+        }
         if gargs.len() != tcx.generics_of(g).count() {
             return err(
                 "a call whose generic arguments Verus does not match to the callee's parameters",
@@ -1112,7 +1259,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         for t in gargs.types() {
             // (the drop glue of every type argument: a future's state holds no raw pointer by its
             // `Output`)
-            self.check_drop_glue(t)?;
+            self.check_drop_glue(t, depth)?;
             if holds(t) {
                 any_raw = true;
             }
@@ -1130,13 +1277,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     .map(|t| tcx.instantiate_bound_regions_with_erased(t).trait_ref)
             })
             .collect();
+        let trait_refs = self.with_item_bounds(trait_refs)?;
         // (a raw pointer that a type argument supplies through an associated type)
         any_raw |= trait_refs.iter().any(|tr| self.assoc_types_hold(*tr));
         for trait_ref in trait_refs {
             // (with any type argument that holds a raw pointer, every bound counts: `g` may hand
             // the value to a method of another bound, `t.m(u)` with `U = *mut u8`)
             if any_raw || trait_ref.args.types().any(holds) {
-                self.check_impl(trait_ref, 0)?;
+                self.check_impl(trait_ref, depth)?;
             }
         }
         Ok(())
@@ -1183,7 +1331,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 printed()
             ))
         };
-        if depth > 8 {
+        if depth > MAX_DEPTH {
             return fail(
                 "code that Verus did not examine (the impls are nested too deeply)".to_string(),
             );
@@ -1248,6 +1396,24 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 tcx.def_path_str(m)
                             ));
                         }
+                        // (its result, with the impl's arguments)
+                        let owner_args = if leaf.item.container_id(tcx) == impl_did {
+                            data.args
+                        } else {
+                            trait_ref.args
+                        };
+                        let own = rustc_middle::ty::GenericArgs::identity_for_item(tcx, m)
+                            .iter()
+                            .skip(tcx.generics_of(m).parent_count);
+                        let margs = tcx.mk_args_from_iter(owner_args.iter().chain(own));
+                        let out =
+                            tcx.fn_sig(m).instantiate(tcx, margs).skip_norm_wip().skip_binder();
+                        if self.lends(self.normalize(out.output()), true, &mut HashSet::new()) {
+                            return fail(format!(
+                                "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
+                                tcx.def_path_str(m)
+                            ));
+                        }
                     }
                 }
                 let trs: Vec<TraitRef<'tcx>> = tcx
@@ -1263,6 +1429,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             .map(|t| tcx.instantiate_bound_regions_with_erased(t).trait_ref)
                     })
                     .collect();
+                let trs = self.with_item_bounds(trs)?;
                 let any_raw =
                     data.args.types().any(holds) || trs.iter().any(|tr| self.assoc_types_hold(*tr));
                 for tr in trs {
@@ -1299,7 +1466,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return match self_ty.kind() {
                         TyKind::Closure(d, _) if self.handed_to(*d) == HandedTo::Verified => Ok(()),
                         TyKind::FnDef(d, fargs) => match self.handed_to(*d) {
-                            HandedTo::Verified | HandedTo::Trusted => Ok(()),
+                            // (a verified generic function runs its bounds' impls)
+                            HandedTo::Verified => {
+                                self.check_instantiation(*d, fargs.skip_binder(), depth + 1)
+                            }
+                            HandedTo::Trusted => Ok(()),
                             _ => {
                                 let sig = tcx
                                     .fn_sig(*d)
@@ -1309,6 +1480,15 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 if sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes)) {
                                     fail(format!(
                                         "`{}`, which Verus does not verify",
+                                        tcx.def_path_str(*d)
+                                    ))
+                                } else if self.lends(
+                                    self.normalize(sig.output()),
+                                    true,
+                                    &mut HashSet::new(),
+                                ) {
+                                    fail(format!(
+                                        "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
                                         tcx.def_path_str(*d)
                                     ))
                                 } else {
@@ -1342,10 +1522,22 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
+    /// The generic arguments of the `Drop` impl `drop_fn` that dropping a value of type `t` runs
+    /// (the impl's parameters, in the impl's order, which may differ from the datatype's)
+    fn drop_impl_args(&self, t: Ty<'tcx>, drop_fn: DefId) -> Option<GenericArgsRef<'tcx>> {
+        let tcx = self.tcx;
+        let trait_fn = tcx.associated_item(drop_fn).trait_item_def_id()?;
+        let args = tcx.erase_and_anonymize_regions(tcx.mk_args(&[t.into()]));
+        match Instance::try_resolve(tcx, self.typing_env(), trait_fn, args) {
+            Ok(Some(instance)) if instance.def_id() == drop_fn => Some(instance.args),
+            _ => None,
+        }
+    }
+
     /// The drop glue of a value of type `ty`: it must not run a `Drop` impl that Verus does not
     /// verify of a type that holds a raw pointer (std's drop no raw pointer they hold: they own
     /// their contents, and are parametric in their type arguments)
-    fn check_drop_glue(&self, ty: Ty<'tcx>) -> R {
+    fn check_drop_glue(&self, ty: Ty<'tcx>, depth: usize) -> R {
         let tcx = self.tcx;
         let ty = self.reveal_verified_opaques(ty);
         let mut glue = vec![];
@@ -1359,17 +1551,30 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let saved = tcx.coroutine_hidden_types(*def).instantiate(tcx, *cargs);
                 let saved = tcx.instantiate_bound_regions_with_erased(saved.skip_norm_wip());
                 for u in cargs.as_coroutine().upvar_tys().iter().chain(saved.types.iter()) {
-                    self.check_drop_glue(u)?;
+                    self.check_drop_glue(u, depth)?;
                 }
                 continue;
             }
             // (other unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
             // value's, checked where verified code made the value)
             if let crate::mir_drops::DropGlue::Impl(t, drop_fn) = g {
-                if is_std_or_builtin(tcx, drop_fn)
-                    || matches!(self.handed_to(drop_fn), HandedTo::Verified | HandedTo::Trusted)
-                {
+                if is_std_or_builtin(tcx, drop_fn) {
                     continue;
+                }
+                match self.handed_to(drop_fn) {
+                    HandedTo::Trusted => continue,
+                    // (a verified generic `Drop` impl runs its bounds' impls)
+                    HandedTo::Verified => {
+                        if let Some(args) = self.drop_impl_args(t, drop_fn) {
+                            self.check_instantiation(drop_fn, args, depth + 1)?;
+                        } else {
+                            return err(&format!(
+                                "dropping a value of type `{t}` here, whose `Drop` impl Verus did not resolve"
+                            ));
+                        }
+                        continue;
+                    }
+                    _ => {}
                 }
                 if self.holds(t, Unknown::Yes, &mut HashSet::new()) {
                     return err(&format!(
@@ -1394,7 +1599,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if !self.hands(a, Unknown::Yes) && !self.holds(dyn_ty, Unknown::Yes, &mut HashSet::new()) {
             return Ok(());
         }
-        self.check_drop_glue(a)?;
+        self.check_drop_glue(a, 0)?;
         let TyKind::Dynamic(preds, ..) = dyn_ty.kind() else {
             return Ok(());
         };
@@ -1434,7 +1639,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if !self.holds(ty, Unknown::Yes, &mut HashSet::new()) {
                 continue;
             }
-            let mut r = self.check_drop_glue(ty);
+            let mut r = self.check_drop_glue(ty, 0);
             if r.is_ok() {
                 for clause in tcx.item_bounds(def_id).instantiate_identity().skip_norm_wip().iter()
                 {
@@ -1524,7 +1729,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     report(span, r);
                 }
                 TerminatorKind::Drop { place, .. } => {
-                    report(span, self.check_drop_glue(place.ty(body, tcx).ty));
+                    report(span, self.check_drop_glue(place.ty(body, tcx).ty, 0));
                 }
                 _ => {}
             }

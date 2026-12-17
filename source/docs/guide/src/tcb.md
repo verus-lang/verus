@@ -85,8 +85,9 @@ signature. Verus checks this wherever such a value passes to code that it does n
  * the arguments of a call, also of a trait method, an operator, an implicit call such as
    `Deref::deref`, or a closure or function value;
  * the `Drop` impl that a drop runs;
- * the impls that a call's trait bounds select for a type that holds a raw pointer, the impls
-   behind a `dyn` value (where the value is made) and behind an opaque type (`-> impl Trait`,
+ * the impls that a call's trait bounds, and the bounds of their associated types, select for
+   a type that holds a raw pointer; the bounds of a verified generic function or `Drop` impl that
+   a call, a drop or a function value runs; the impls behind a `dyn` value (where the value is made) and behind an opaque type (`-> impl Trait`,
    where it is defined);
  * references to places that such code returns (`-> &'static mut *mut u8`: verified code could
    store a raw pointer there), and statics whose type holds a raw pointer.
@@ -95,8 +96,8 @@ In generic code, a value of a type parameter counts as holding a raw pointer whe
 such code (other than std's), since the type parameter may be instantiated with one. Where no
 caller can check the code that runs (the `Drop` impl of a generic type, the impls behind a
 coercion to `dyn` or an opaque type, the impl that a call through a `dyn` value runs, the impls of
-a callee's bounds, the drop glue of its type arguments), a type parameter counts as holding a raw pointer, also where the function only
-passes it on to another generic function.
+a callee's bounds, the drop glue of its type arguments), a type parameter counts as holding a raw
+pointer, also where the function only passes it on to another generic function.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
 its own type parameters (it writes through no raw pointer that it gets through them, also from
