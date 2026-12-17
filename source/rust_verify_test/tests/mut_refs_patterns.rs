@@ -4414,3 +4414,18 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 1)
 }
+
+test_verify_one_file_with_options! {
+    #[test] pattern_match_mutate_mut_ref_in_guard_issue3760 [] => verus_code! {
+        pub enum Item { Absent, Present(u8) }
+        pub fn guarded(item: Item, enabled: bool, seen: &mut u8) -> (ret: u8)
+            ensures item is Absent ==> *final(seen) == *old(seen),
+        {
+            match item {
+                Item::Present(x) if { *seen = x; enabled } => 17,
+                Item::Present(_) => *seen,
+                Item::Absent => *seen,
+            }
+        }
+    } => Ok(())
+}
