@@ -1748,9 +1748,72 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // an impl with an anonymous lifetime (`impl Deref for Wrap<'_, T>`): the proxy makes the
-    // lifetime early-bound with an outlives bound (`T: 'b`), which does not count as a trait bound
-    #[test] assume_specification_outlives_bound code! {
+    // the lifetime of the impl (`'b`) must be declared first; the error says so
+    #[test] assume_specification_lifetime_order_error code! {
+        use vstd::prelude::*;
+        pub struct Wrap<'b, T: ?Sized>(pub &'b T);
+        impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.0 }
+        }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
+            pub assume_specification<'a, 'b, T: ?Sized>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'a T;
+        }
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "`assume_specification` requires function type signature to match");
+        assert!(err.errors[0].rendered.contains("declare the lifetime parameters of the impl first"));
+    }
+}
+
+test_verify_one_file! {
+    // the same specification with the lifetime of the impl first
+    #[test] assume_specification_lifetime_order_ok code! {
+        use vstd::prelude::*;
+        pub struct Wrap<'b, T: ?Sized>(pub &'b T);
+        impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.0 }
+        }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
+            pub assume_specification<'b, 'a, T: ?Sized>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'a T;
+            fn test<'b>(r: &Wrap<'b, u8>) -> u8 { **r }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a signature mismatch that is not a lifetime order gets no such hint
+    #[test] assume_specification_signature_mismatch_no_lifetime_hint code! {
+        use vstd::prelude::*;
+        pub struct Wrap<'b, T: ?Sized>(pub &'b T);
+        impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.0 }
+        }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
+            pub assume_specification<'b, 'a, T: ?Sized>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'b T;
+        }
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "`assume_specification` requires function type signature to match");
+        assert!(!err.errors[0].rendered.contains("declare the lifetime parameters"));
+    }
+}
+
+test_verify_one_file! {
+    // an outlives bound on the proxy is not accepted; the error suggests the lifetime order
+    #[test] assume_specification_outlives_bound_error code! {
         use vstd::prelude::*;
         pub struct Wrap<'b, T: ?Sized>(pub &'b T);
         impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
@@ -1763,7 +1826,31 @@ test_verify_one_file! {
             #[verifier::reject_recursive_types(T)]
             pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
             pub assume_specification<'a, 'b, T: ?Sized + 'b>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'a T;
-            fn test<'b>(r: &Wrap<'b, u8>) -> u8 { **r }
         }
-    } => Ok(())
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "`assume_specification` trait bound mismatch");
+        assert!(err.errors[0].rendered.contains("declare the lifetime parameters of the impl first"));
+    }
+}
+
+test_verify_one_file! {
+    // a real trait bound mismatch gets no outlives hint
+    #[test] assume_specification_trait_bound_mismatch_no_hint code! {
+        use vstd::prelude::*;
+        pub struct Wrap<'b, T: ?Sized>(pub &'b T);
+        impl<T: ?Sized> std::ops::Deref for Wrap<'_, T> {
+            type Target = T;
+            fn deref(&self) -> &T { self.0 }
+        }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            pub struct ExWrap<'b, T: ?Sized>(Wrap<'b, T>);
+            pub assume_specification<'b, 'a, T: ?Sized + Clone + 'b>[ <Wrap<'b, T> as core::ops::Deref>::deref ](r: &'a Wrap<'b, T>) -> &'a T;
+        }
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "`assume_specification` trait bound mismatch");
+        assert!(!err.errors[0].rendered.contains("declare the lifetime parameters"));
+    }
 }
