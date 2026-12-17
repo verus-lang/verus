@@ -6337,6 +6337,7 @@ fn source_visitor(tokens: TokenStream) -> Visitor {
         assign_to: false,
         rustdoc: false,
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: Some(source),
     }
