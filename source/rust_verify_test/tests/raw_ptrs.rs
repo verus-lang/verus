@@ -1181,3 +1181,21 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // the drop glue of a recursive `async fn`'s future, whose state holds its own type boxed
+    #[test] raw_ptr_handover_recursive_async_drop verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+        use core::future::Future;
+        #[verifier::external_body]
+        fn boxed<F: Future<Output = ()>>(f: F) -> Pin<Box<F>> { Box::pin(f) }
+        #[verifier::exec_allows_no_decreases_clause]
+        async fn rec(n: u8) {
+            if n > 0 {
+                let b = boxed(rec(n - 1));
+                b.await;
+            }
+        }
+    } => Ok(())
+}

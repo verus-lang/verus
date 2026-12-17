@@ -169,6 +169,9 @@ struct Cx<'a, 'tcx> {
     body_id: DefId,
     /// How many `dyn` types' method signatures `holds` is inside (to bound the walk)
     dyn_method_depth: std::cell::Cell<u32>,
+    /// The futures whose state `check_drop_glue` is walking (a recursive `async fn`'s future
+    /// holds its own type, boxed)
+    drop_coroutines: std::cell::RefCell<HashSet<Ty<'tcx>>>,
 }
 
 /// The crate numbers of the standard library's crates (`core`, `alloc`, `std`) and of Verus's
@@ -1559,11 +1562,20 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if let crate::mir_drops::DropGlue::Unknown(t) = g
                 && let TyKind::Coroutine(def, cargs) = t.kind()
             {
+                // (a future whose state is being walked further up is checked there)
+                if !self.drop_coroutines.borrow_mut().insert(t) {
+                    continue;
+                }
                 let saved = tcx.coroutine_hidden_types(*def).instantiate(tcx, *cargs);
                 let saved = tcx.instantiate_bound_regions_with_erased(saved.skip_norm_wip());
-                for u in cargs.as_coroutine().upvar_tys().iter().chain(saved.types.iter()) {
-                    self.check_drop_glue(u, depth)?;
-                }
+                let r = cargs
+                    .as_coroutine()
+                    .upvar_tys()
+                    .iter()
+                    .chain(saved.types.iter())
+                    .try_for_each(|u| self.check_drop_glue(u, depth));
+                self.drop_coroutines.borrow_mut().remove(&t);
+                r?;
                 continue;
             }
             // (other unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
@@ -1774,6 +1786,7 @@ pub(crate) fn check_handover<'tcx>(
         path_of: &def_id_to_vir_path,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
         dyn_method_depth: std::cell::Cell::new(0),
+        drop_coroutines: std::cell::RefCell::new(HashSet::new()),
     };
     let mut findings = vec![];
     for local in tcx.hir_body_owners() {
