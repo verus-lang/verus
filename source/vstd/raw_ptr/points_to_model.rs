@@ -144,6 +144,42 @@ pub tracked struct PointsToByte {
     no_copy: NoCopy,
 }
 
+impl PointsToByte {
+    /// The pointer to the single byte of memory this permission is for (its `PTPhys::ptr`).
+    // An inherent fn, not only the `PTPhys` one,
+    // so that `PTPhys::borrow_byte`'s spec can use it without depending on this type's `PTPhys` impl.
+    pub uninterp spec fn byte_ptr(self) -> *mut u8;
+
+    /// The byte that this permission tracks.
+    pub uninterp spec fn byte(self) -> AbstractByte;
+
+    /// A `PointsToByte` is well-formed (its `PTPhys::wf_basic`) if its pointer is real and non-null,
+    /// and its byte is within the bounds of its pointer's (non-null) provenance.
+    // An inherent fn for the same reason as `byte_ptr`.
+    pub open spec fn byte_wf(self) -> bool {
+        let p = self.byte_ptr()@;
+        &&& p.is_real
+        &&& p.addr != 0
+        &&& p.provenance is Some
+        &&& p.addr >= p.provenance.unwrap().start_addr()
+        &&& p.addr + 1 <= p.provenance.unwrap().start_addr() + p.provenance.unwrap().alloc_len()
+    }
+
+    /// Guarantees that the byte associated with this permission
+    /// is not associated with any other `PointsToByte` permission.
+    /// (`self` is an &mut reference to enforce distinctness,
+    /// so you cannot pass the same `PointsToByte` as both arguments.)
+    pub axiom fn is_disjoint_byte(tracked &mut self, tracked other: &Self)
+        requires
+            self.wf_basic(),
+            other.wf_basic(),
+        ensures
+            *old(self) == *final(self),
+            final(self).ptr()@.addr + size_of::<u8>() <= other.ptr()@.addr || other.ptr()@.addr
+                + size_of::<u8>() <= final(self).ptr()@.addr,
+    ;
+}
+
 impl PTPhysSealed for PointsToByte {
 
 }
@@ -191,13 +227,6 @@ impl PTProperties for PointsToByte {
     proof fn provenance_not_none(tracked &self) {
     }
 
-    /// Guarantees that the memory ranges associated with two distinct, non-ZST permissions will not overlap,
-    /// since you cannot have two permissions to the same memory.
-    /// (`self` is an &mut reference to enforce distinctness,
-    /// so you cannot pass the same PointsTo as both arguments.)
-    /// Since `u8` is not a ZST, this implies the pointers have distinct addresses.
-    // If `self`'s address is in `other`'s range,
-    // `other`'s byte at that address contradicts `is_disjoint_byte`.
     proof fn is_disjoint<OtherPointsToPerm: PTPhys>(
         tracked &mut self,
         tracked other: &OtherPointsToPerm,
@@ -210,42 +239,6 @@ impl PTProperties for PointsToByte {
             self.is_disjoint_byte(b);
         }
     }
-}
-
-impl PointsToByte {
-    /// The pointer to the single byte of memory this permission is for (its `PTPhys::ptr`).
-    // An inherent fn, not only the `PTPhys` one,
-    // so that `PTPhys::borrow_byte`'s spec can use it without depending on this type's `PTPhys` impl.
-    pub uninterp spec fn byte_ptr(self) -> *mut u8;
-
-    /// The byte that this permission tracks.
-    pub uninterp spec fn byte(self) -> AbstractByte;
-
-    /// A `PointsToByte` is well-formed (its `PTPhys::wf_basic`) if its pointer is real and non-null,
-    /// and its byte is within the bounds of its pointer's (non-null) provenance.
-    // An inherent fn for the same reason as `byte_ptr`.
-    pub open spec fn byte_wf(self) -> bool {
-        let p = self.byte_ptr()@;
-        &&& p.is_real
-        &&& p.addr != 0
-        &&& p.provenance is Some
-        &&& p.addr >= p.provenance.unwrap().start_addr()
-        &&& p.addr + 1 <= p.provenance.unwrap().start_addr() + p.provenance.unwrap().alloc_len()
-    }
-
-    /// Guarantees that the byte associated with this permission
-    /// is not associated with any other `PointsToByte` permission.
-    /// (`self` is an &mut reference to enforce distinctness,
-    /// so you cannot pass the same `PointsToByte` as both arguments.)
-    pub axiom fn is_disjoint_byte(tracked &mut self, tracked other: &Self)
-        requires
-            self.wf_basic(),
-            other.wf_basic(),
-        ensures
-            *old(self) == *final(self),
-            final(self).ptr()@.addr + size_of::<u8>() <= other.ptr()@.addr || other.ptr()@.addr
-                + size_of::<u8>() <= final(self).ptr()@.addr,
-    ;
 }
 
 /// The interface for a `PointsToByte` permission,
@@ -301,8 +294,6 @@ impl<T, P: PTProperties<A = T>> PTPhys for SeqPointsTo<T, P> {
         metadata as nat * P::size(())
     }
 
-    /// The pointer is real:
-    /// a permission is never at a made-up pointer, which may cover more bytes than fit in memory.
     open spec fn wf_basic(self) -> bool {
         // The pointer's metadata is the number of permissions
         &&& self.ptr()@.metadata == self.len()

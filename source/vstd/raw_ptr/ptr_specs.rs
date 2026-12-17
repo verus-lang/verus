@@ -610,7 +610,7 @@ pub axiom fn tracked_mut_ref_slice_subrange<T>(
         mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
         mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
         mut_ref_ptr(sub_mut_ref)@.metadata == j - i,
-        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        mut_ref_ptr(mut_ref)@.is_real ==> mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
         sub_mut_ref@.len() == final(sub_mut_ref)@.len() == j - i,
         sub_mut_ref@ == (*old(mut_ref))@.subrange(i, j),
         (*final(mut_ref))@ == (*old(mut_ref))@.subrange(0, i) + (*final(sub_mut_ref))@ + (*old(
@@ -629,7 +629,7 @@ pub axiom fn tracked_mut_ref_slice_idx<T>(
         mut_ref_ptr(sub_mut_ref)@.provenance == mut_ref_ptr(mut_ref)@.provenance,
         mut_ref_ptr(sub_mut_ref)@.is_real == mut_ref_ptr(mut_ref)@.is_real,
         mut_ref_ptr(sub_mut_ref)@.metadata == (),
-        mut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
+        mut_ref_ptr(mut_ref)@.is_real ==> mmut_ref_ptr(sub_mut_ref).addr() == mut_ref_ptr(mut_ref).addr() + i * size_of::<T>(),
         *sub_mut_ref == (*old(mut_ref))@[i],
         (*final(mut_ref))@ == (*old(mut_ref))@.update(i, *final(sub_mut_ref)),
 ;

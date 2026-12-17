@@ -96,16 +96,6 @@ impl ProvenanceData {
     }
 }
 
-/// Two provenances are equal up to their tags:
-/// either both are `None`, or both are `Some` with the same allocation.
-pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
-    match (p, q) {
-        (Some(p), Some(q)) => p.spatial_data() == q.spatial_data(),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 /// Provenance
 ///
 /// A full model of provenance is given by formalisms such as "Stacked Borrows"
@@ -121,7 +111,7 @@ pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
 /// If it is `Some`, it has all of the elements defined in `ProvenanceData`,
 /// and the properties in `provenance_properties` will hold.
 ///
-/// This is axiomatized at the Verus level and proven to be upheld by trusted specs and axioms
+/// This is axiomatized at the Verus level and upheld by trusted specs and axioms (as validated by a paper proof)
 /// (e.g., they are guaranteed by the allocate spec and upheld by various transformations).
 ///
 /// More reading for reference:
@@ -159,6 +149,16 @@ pub broadcast axiom fn provenance_properties(p: ProvenanceData)
         p.orig_size() <= p.alloc_len(),
         p.alloc_id() == global_alloc_id() ==> p.alloc_len() == p.orig_size(),
 ;
+
+/// Two provenances are equal up to their tags:
+/// either both are `None`, or both are `Some` with the same allocation.
+pub open spec fn provenance_eq_up_to_tag(p: Provenance, q: Provenance) -> bool {
+    match (p, q) {
+        (Some(p), Some(q)) => p.spatial_data() == q.spatial_data(),
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 /// Specifies that the pointer's address is within the bounds of its provenance.
 pub open spec fn ptr_addr_in_bounds<T: ?Sized>(ptr: *mut T) -> bool {

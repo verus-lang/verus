@@ -199,10 +199,6 @@ impl PointsToRaw {
         self.bytes.tracked_borrow(a).provenance_not_none();
     }
 
-    /// Guarantees that the memory ranges associated with two distinct, non-empty permissions will not overlap,
-    /// since you cannot have two permissions to the same memory.
-    /// (`self` is an `&mut` reference to enforce distinctness,
-    /// so you cannot pass the same `PointsToRaw` as both arguments.)
     pub proof fn is_disjoint(tracked &mut self, tracked other: &PointsToRaw)
         requires
             self.dom() != Set::<int>::empty(),

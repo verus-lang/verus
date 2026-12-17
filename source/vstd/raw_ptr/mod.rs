@@ -50,7 +50,7 @@
 // |-- trusted
 // |   |-- ptr_model.rs          the pointer model, including provenance and a concrete
 // |   |                         allocation model
-// |   |-- abstract_bytes.rs     AbstractByte, uninterp encoding and decoding functions,
+// |   |-- abstract_bytes.rs     AbstractByte, uninterpreted encoding and decoding functions,
 // |   |                         and encoding/decoding axioms
 // |   |-- points_to_model.rs    traits defining pointer permissions; trusted permission structs
 // |   |                         PointsToByte, SeqPointsTo, PointsToUntyped and TypedValue;
