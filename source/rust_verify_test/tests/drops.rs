@@ -1763,7 +1763,7 @@ fn test_no_drops_for_ghost_or_tracked() {
             let tracked t2 = mk_t();
             let ghost g2 = D { x: 1 };
             let x = mk();
-            let (y, Tracked(v)) = (mk(), Tracked(mk_t()));
+            let (y, Tracked(v)): (D, Tracked<T>) = (mk(), Tracked(mk_t()));
         }
     };
     check_cfg(
@@ -1800,8 +1800,7 @@ bb0 (entry, exit):
     );
 }
 
-/// The temporaries in the arguments of `open_atomic_invariant!` are dropped
-/// before the body executes
+/// The arguments of `open_atomic_invariant!` are ghost code, so their temporaries aren't dropped
 #[test]
 fn test_open_atomic_invariant_arg_temps() {
     let code = verus_code! {
@@ -1813,7 +1812,7 @@ fn test_open_atomic_invariant_arg_temps() {
         }
         fn test<A, B: InvariantPredicate<A, u8>>(i: Tracked<AtomicInvariant<A, u8, B>>) {
             open_atomic_invariant!(pick(&mk_box(), i.borrow()) => inner => {
-                let a = D { x: 0 };
+                let a = 0u64;
             });
         }
     };
@@ -1829,12 +1828,8 @@ bb0 (entry, exit):
     Overwrite(Temp_2)        // &i
     Overwrite(Temp_3)        // pick(&mk_box(), &i)
     Overwrite(inner)
-    ScopeDrop(Temp_0)        // mk_box()
-    Overwrite(Temp_4)        // D { x: 0 }
-    MoveFrom(Temp_4)         // D { x: 0 }
+    Overwrite(Temp_4)        // 0
     Overwrite(a)
-    ScopeDrop(Temp_4)        // D { x: 0 }
-    ScopeDrop(a)
     MoveFrom(inner)
 "#,
     );
@@ -1913,25 +1908,18 @@ const FOR_LOOP_CFG: &str = r#"
 bb0 (entry, may_unwind):
     Overwrite(Temp_0)        // mk()
     Overwrite(Temp_1)        // &mk()
-    Overwrite(Temp_2)        // Range { start: 0, end: use_ref(&mk()) }
-    MoveFrom(Temp_2)         // Range { start: 0, end: use_ref(&mk()) }
-    Overwrite(VERUS_iter_init)
-    ScopeDrop(Temp_0)        // mk()
-    MoveFrom(VERUS_iter_init)
     -> bb2
-bb2 (may_unwind):
-    Overwrite(Temp_3)        // into_iter({ VERUS_iter_init })
-    MoveFrom(Temp_3)         // into_iter({ VERUS_iter_init })
+bb2:
+    Overwrite(Temp_2)        // into_iter(Range { start: 0, end: use_ref(&mk()) })
+    -> bb3
+bb3 (may_unwind):
+    MoveFrom(Temp_2)         // into_iter(Range { start: 0, end: use_ref(&mk()) })
     Overwrite(VERUS_exec_iter)
     MoveFrom(VERUS_exec_iter)
-    -> bb4
-bb4:
-    Overwrite(Temp_4)        // new({ VERUS_exec_iter })
-    MoveFrom(Temp_4)         // new({ VERUS_exec_iter })
-    Overwrite(VERUS_iter)
     -> bb5
 bb5:
-    MoveFrom(VERUS_iter)
+    Overwrite(Temp_3)        // new({ VERUS_exec_iter })
+    MoveFrom(Temp_3)         // new({ VERUS_exec_iter })
     Overwrite(VERUS_ghost_iter)
     -> bb6
 bb6 (may_unwind):
@@ -1941,7 +1929,7 @@ bb6 (may_unwind):
 bb7:
     -> bb13
 bb9:
-    Overwrite(Temp_5)        // next({ &mut VERUS_ghost_iter })
+    Overwrite(Temp_4)        // next({ &mut VERUS_ghost_iter })
     -> bb10, bb11
 bb10:
     Overwrite(VERUS_loop_val)
@@ -1951,20 +1939,21 @@ bb11:
     -> bb7
 bb12:
     Overwrite(i)
-    Overwrite(Temp_6)        // mk()
-    MoveFrom(Temp_6)         // mk()
+    Overwrite(Temp_5)        // mk()
+    MoveFrom(Temp_5)         // mk()
     Overwrite(a)
-    ScopeDrop(Temp_6)        // mk()
+    ScopeDrop(Temp_5)        // mk()
     ScopeDrop(a)
-    Overwrite(Temp_7)        // {...}
+    Overwrite(Temp_6)        // {...}
     -> bb6
 bb13 (exit):
-    Overwrite(Temp_8)        // match VERUS_iter {...}
+    Overwrite(Temp_7)        // match into_iter(Range { start: 0, end: ... }) {...}
     Overwrite(VERUS_loop_result)
-    Overwrite(Temp_9)        // mk()
-    MoveFrom(Temp_9)         // mk()
+    ScopeDrop(Temp_0)        // mk()
+    Overwrite(Temp_8)        // mk()
+    MoveFrom(Temp_8)         // mk()
     Overwrite(k)
-    ScopeDrop(Temp_9)        // mk()
+    ScopeDrop(Temp_8)        // mk()
     ScopeDrop(k)
 "#;
 
@@ -1988,7 +1977,7 @@ bb0 (entry, exit):
     MoveFrom(Temp_0)         // mk()
     Overwrite(k)
     ScopeDrop(Temp_0)        // mk()
-    Overwrite(Temp_4)        // { |...| ... }
+    Overwrite(Temp_4)        // |...| ...
     Overwrite(f)
     Overwrite(Temp_5)        // mk()
     MoveFrom(Temp_5)         // mk()
@@ -2028,7 +2017,7 @@ fn test_closure_return() {
         r#"
 bb0 (entry, exit):
     Overwrite(p)
-    Overwrite(Temp_1)        // { |...| ... }
+    Overwrite(Temp_1)        // |...| ...
     Overwrite(f)
     ScopeDrop(p)
 bb1 (entry):
@@ -2586,7 +2575,7 @@ fn test_closure_with_spec() {
         &[],
         r#"
 bb0 (entry, exit):
-    Overwrite(Temp_1)        // { |...| ... }
+    Overwrite(Temp_1)        // |...| ...
     Overwrite(f)
 bb1 (entry):
     Overwrite(a)
