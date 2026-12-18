@@ -52,8 +52,6 @@ supported, including functions in modules, impls, traits, and blocks. Erasure
 includes contracts, loop specifications, Verus assertions and assumptions,
 proof blocks and ghost locals, spec/proof functions and constants, verifier
 attributes, broadcast directives, and `assume_specification`.
-Rust trait implementation restrictions, such as `pub impl(self) unsafe trait`,
-and `final fn` trait methods are preserved.
 Items marked with `#[cfg(verus_keep_ghost)]` are removed, including imports,
 modules, impls, and associated items. Other `cfg` conditions are retained.
 Named return bindings become ordinary Rust return types:
