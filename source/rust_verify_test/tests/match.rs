@@ -1790,6 +1790,55 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // A match guard on an index place: `match v[i] { P if g => .. }` with `v` a `&mut` slice,
+    // an array or a `&mut` array
+    #[test] match_guard_on_index_place verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Clone, Copy)]
+        pub enum Class { EN, L, R }
+
+        pub fn guard_on_slice_element(classes: &mut [Class], i: usize, last_strong_is_l: bool)
+            requires i < old(classes).len(),
+            ensures
+                old(classes)[i as int] == Class::EN && last_strong_is_l ==> final(classes)[i as int] == Class::L,
+        {
+            match classes[i] {
+                Class::EN if last_strong_is_l => {
+                    classes[i] = Class::L;
+                }
+                _ => {}
+            }
+        }
+
+        pub fn guard_on_array_element(a: [Class; 3], i: usize, b: bool)
+            requires i < 3,
+        {
+            match a[i] {
+                Class::EN if b => {}
+                _ => {}
+            }
+        }
+
+        pub fn guard_on_mut_array_element(a: &mut [Class; 3], i: usize, b: bool)
+            requires i < 3,
+        {
+            match a[i] {
+                Class::EN if b => { a[i] = Class::L; }
+                _ => {}
+            }
+        }
+
+        // the bounds check of the scrutinee is kept
+        pub fn out_of_bounds(classes: &mut [Class], i: usize, b: bool) {
+            match classes[i] { // FAILS
+                Class::EN if b => {}
+                _ => {}
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
     #[test] const_array_patterns verus_code! {
         use vstd::prelude::*;
 
