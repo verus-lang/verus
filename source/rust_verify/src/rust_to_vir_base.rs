@@ -1344,6 +1344,22 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
             if non_auto.is_empty() {
                 unsupported_err!(span, "dyn without a principal trait");
             }
+            if let Some(principal) = preds.principal() {
+                use crate::rustc_type_ir::Upcast;
+                // (the principal trait of the object type, as a predicate of a dummy self type)
+                let clause: rustc_middle::ty::Clause<'tcx> =
+                    principal.with_self_ty(tcx, tcx.types.trait_object_dummy_self).upcast(tcx);
+                if let Some(msg) =
+                    crate::rustc_implied_bounds::higher_ranked_elaboration_loses_bound(
+                        tcx,
+                        param_env_src,
+                        clause,
+                        "this trait object type has a higher-ranked bound",
+                    )
+                {
+                    return err_span(span, msg);
+                }
+            }
             if non_auto.len() != 1 {
                 unsupported_err!(span, "dyn with more than one trait");
             }
@@ -2150,6 +2166,16 @@ fn check_generics_bounds_main<'tcx>(
 
     // Process all trait bounds.
     let predicates = tcx.clauses_of(def_id);
+    for (clause, _) in predicates.clauses.iter() {
+        if let Some(msg) = crate::rustc_implied_bounds::higher_ranked_elaboration_loses_bound(
+            tcx,
+            def_id,
+            *clause,
+            "this item has a where-clause (or supertrait bound)",
+        ) {
+            return err_span(span, msg);
+        }
+    }
     let bounds =
         process_predicate_bounds(tcx, def_id, verus_items, predicates.clauses.iter(), generics)?;
 
@@ -2409,6 +2435,18 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
             }
 
             let typing_env = TypingEnv::non_body_analysis(ctxt.tcx, alias_def_id);
+            for clause in ctxt.tcx.item_bounds(alias_def_id).skip_binder().iter() {
+                if let Some(msg) =
+                    crate::rustc_implied_bounds::higher_ranked_elaboration_loses_bound(
+                        ctxt.tcx,
+                        alias_def_id,
+                        clause,
+                        "this `impl Trait` has a bound",
+                    )
+                {
+                    return err_span(span, msg);
+                }
+            }
             let instantiated_bounds = ctxt.tcx.normalize_erasing_regions(
                 typing_env,
                 ctxt.tcx.item_bounds(alias_def_id).instantiate(ctxt.tcx, al_ty.args),

@@ -1875,6 +1875,14 @@ pub(crate) fn check_item_fn<'tcx>(
         }
     }
 
+    if let Some(msg) = crate::rustc_implied_bounds::unnormalized_implied_bound(
+        ctxt.tcx,
+        id,
+        "this function signature",
+    ) {
+        return err_span(sig.span, msg);
+    }
+
     let name = Arc::new(FunX { path: path.clone() });
 
     let self_typ_params = if let Some((cg, impl_def_id)) = self_generics {

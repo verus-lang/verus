@@ -516,6 +516,18 @@ pub(crate) fn translate_trait<'tcx>(
                 assoc_typs.push(Arc::new(ident.to_string()));
 
                 let bounds = tcx.item_bounds(trait_item.owner_id.def_id.to_def_id()).skip_binder();
+                for clause in bounds.iter() {
+                    if let Some(msg) =
+                        crate::rustc_implied_bounds::higher_ranked_elaboration_loses_bound(
+                            tcx,
+                            trait_item.owner_id.def_id.to_def_id(),
+                            clause,
+                            "this associated type has a bound",
+                        )
+                    {
+                        return err_span(*span, msg);
+                    }
+                }
                 let bounds = bounds.iter().map(|p| (p, *span)).collect::<Vec<_>>();
                 let vir_bounds = process_predicate_bounds(
                     tcx,

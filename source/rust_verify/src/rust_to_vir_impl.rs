@@ -453,6 +453,13 @@ pub(crate) fn translate_impl<'tcx>(
 ) -> Result<(), Vec<VirErr>> {
     let impl_def_id = item.owner_id.to_def_id();
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
+    if let Some(msg) = crate::rustc_implied_bounds::unnormalized_implied_bound(
+        ctxt.tcx,
+        impl_def_id,
+        "this impl header",
+    ) {
+        return err_span_vec(item.span, msg);
+    }
 
     if let Some(TraitImplHeader { trait_ref: TraitRef { path, hir_ref_id: _ }, safety, .. }) =
         impll.of_trait

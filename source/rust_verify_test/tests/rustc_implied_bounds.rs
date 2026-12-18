@@ -1,0 +1,222 @@
+#![feature(rustc_private)]
+#[macro_use]
+mod common;
+use common::*;
+
+// Verus relies on rustc's lifetime check for exec code. These tests are the shapes through which
+// open rustc soundness bugs (rust-lang/rust#100051, #164416, #84591) let verified code prove
+// false postconditions; each is rejected, and each probe verified before the check existed.
+
+// rust-lang/rust#100051: the impl's implied bound `'a: 'b` comes from the projection in its
+// header, and is not proven by a caller, which normalizes the projection to `()`
+test_verify_one_file! {
+    #[test] projection_in_impl_header_100051 verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        pub trait Extend<'a, 'b> {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) ensures *r == *s;
+        }
+        impl<'a, 'b> Extend<'a, 'b> for <&'b &'a () as Trait>::Type
+        where for<'what, 'ever> &'what &'ever (): Trait,
+        {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) { s }
+        }
+        fn dangling() -> (r: &'static u32) ensures *r == 7 {
+            let b = Box::new(7u32);
+            <() as Extend<'_, '_>>::extend((), &*b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#100051")
+}
+
+// the same bound, assumed by a function whose parameter type is such a projection
+test_verify_one_file! {
+    #[test] projection_in_fn_signature_100051 verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        fn extend<'a, 'b>(_x: <&'b &'a () as Trait>::Type, s: &'a u32) -> (r: &'b u32)
+            ensures *r == *s
+        {
+            s
+        }
+    } => Err(err) => assert_vir_error_msg(err, "implies an outlives bound that does not follow")
+}
+
+// a bound `T: 'a` that only the projection implies
+test_verify_one_file! {
+    #[test] projection_type_parameter_bound verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        fn f<'a, T>(_x: <&'a T as Trait>::Type) {}
+    } => Err(err) => assert_vir_error_msg(err, "`T: 'a`")
+}
+
+// rust-lang/rust#164416: a projection through a higher-ranked `dyn`
+test_verify_one_file! {
+    #[test] projection_through_higher_ranked_dyn_164416 verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        pub trait Id<'h> { type Out: ?Sized; }
+        fn f<'a, 'b>(
+            s: &'b u32,
+            _: <dyn for<'h> Id<'h, Out = <&'a &'h () as Trait>::Type> as Id<'b>>::Out,
+        ) -> (r: &'a u32)
+            where &'a &'b (): Trait,
+            ensures *r == *s
+        {
+            s
+        }
+        fn dangling() -> (r: &'static u32) ensures *r == 7 {
+            let b = Box::new(7u32);
+            f(&*b, ())
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#164416")
+}
+
+// rust-lang/rust#84591: the supertrait predicate that rustc elaborates from a higher-ranked
+// predicate lacks the bound `'a: 'b` that the arguments of the subtrait predicate imply
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {
+            fn convert(x: &'a u32) -> (r: &'b u32) ensures *r == *x;
+        }
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        fn need_super<'a_, 'b_, S>(x: &'a_ u32) -> (r: &'b_ u32)
+            where S: for<'a, 'b> Supertrait<'a, 'b>,
+            ensures *r == *x
+        {
+            S::convert(x)
+        }
+        fn need_sub<'a_, 'b_, S>(x: &'a_ u32) -> (r: &'b_ u32)
+            where S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>,
+            ensures *r == *x
+        {
+            need_super::<S>(x)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+// the same in the where-clause of an impl and in the supertrait bound of a trait
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_impl_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        pub struct W<S>(S);
+        impl<S> W<S>
+            where S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>,
+        {
+            fn id(&self) {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_trait_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        pub trait Tr<S> where S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()> {
+            fn id(&self);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_supertrait_bound_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        pub trait Tr: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()> {
+            fn id(&self);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_associated_type_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        pub trait Tr {
+            type A: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_impl_trait_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        fn f() -> impl for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()> {
+            loop {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+test_verify_one_file! {
+    #[test] higher_ranked_supertrait_loses_bound_in_dyn_84591 verus_code! {
+        pub trait Supertrait<'a, 'b> {}
+        pub trait Subtrait<'a, 'b, R>: Supertrait<'a, 'b> {}
+        fn f(_x: &dyn for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>) {}
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84591")
+}
+
+// Shapes that are accepted: nothing is lost
+
+test_verify_one_file_with_options! {
+    #[test] benign_fn_bounds ["vstd"] => verus_code! {
+        fn apply<T, F: Fn(&T) -> bool>(_f: F, _x: &T) {}
+        fn apply_id<T, F>(_f: F, x: &T) -> (r: &T)
+            where F: for<'a> Fn(&'a T) -> &'a T,
+        {
+            x
+        }
+        fn two<T, F>(_f: F, _x: &T, _y: &T) where F: Fn(&T, &T) {}
+        trait Tr<T> { fn call<F: for<'a> Fn(&'a T) -> &'a T>(&self, f: F); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] benign_impl_for_reference verus_code! {
+        pub trait Tr { fn get(&self) -> u8; }
+        impl<'a, T: 'a> Tr for &'a T {
+            fn get(&self) -> u8 { 0 }
+        }
+        pub trait Tr2<'a> { type Out; }
+        impl<'a, T> Tr2<'a> for &'a T { type Out = &'a T; }
+        fn id<'a, T>(x: <&'a T as Tr2<'a>>::Out) -> (r: &'a T) { x }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] benign_projection_implied_by_other_parameter verus_code! {
+        pub trait Key<'a> { type Key; }
+        pub struct Pair<K, V>(K, V);
+        impl<'a, K, V> Key<'a> for &'a Pair<K, V> { type Key = K; }
+        fn f<'a, K, V>(_m: &'a Pair<K, V>, _k: <&'a Pair<K, V> as Key<'a>>::Key) {}
+        pub trait It { type Item; }
+        fn g<'a, I: It>(_x: &'a I, _y: I::Item) {}
+    } => Ok(())
+}
+
+// the header of the probe of #100051 with the bound stated as a where-clause of the impl
+test_verify_one_file! {
+    #[test] projection_in_impl_header_bound_stated verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        pub trait Extend<'a, 'b> {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) ensures *r == *s;
+        }
+        impl<'a: 'b, 'b> Extend<'a, 'b> for <&'b &'a () as Trait>::Type {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) { s }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] benign_projection_without_regions verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = u8; }
+        pub trait Tr { fn get(&self) -> u8; }
+        impl Tr for <u32 as Trait>::Type {
+            fn get(&self) -> u8 { *self }
+        }
+        fn f<T>(x: <T as Trait>::Type) -> <T as Trait>::Type { x }
+    } => Ok(())
+}
