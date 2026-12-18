@@ -3988,3 +3988,98 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // `==`, `!=`, `<`, `<=`, `>`, `>=`, `partial_cmp` and `cmp` on references call the referents'
+    // impls (std's impls for `&A` forward to `A`'s), so they have those impls' `ensures`, as the
+    // explicit calls do
+    #[test] reference_comparisons_use_the_impls_ensures verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl, OrdSpecImpl};
+        use core::cmp::Ordering;
+        pub struct Id {
+            pub v: u32,
+        }
+        // (no laws: the comparisons' results come from the impls' `ensures` alone)
+        impl PartialEqSpecImpl for Id {
+            open spec fn obeys_eq_spec() -> bool { false }
+            open spec fn eq_spec(&self, other: &Id) -> bool { true }
+        }
+        impl PartialOrdSpecImpl for Id {
+            open spec fn obeys_partial_cmp_spec() -> bool { false }
+            open spec fn partial_cmp_spec(&self, other: &Id) -> Option<Ordering> { None }
+        }
+        impl OrdSpecImpl for Id {
+            open spec fn obeys_cmp_spec() -> bool { false }
+            open spec fn cmp_spec(&self, other: &Id) -> Ordering { Ordering::Equal }
+        }
+        impl PartialEq for Id {
+            fn eq(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v == other.v),
+            {
+                self.v == other.v
+            }
+            fn ne(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v != other.v),
+            {
+                self.v != other.v
+            }
+        }
+        impl Eq for Id {}
+        impl PartialOrd for Id {
+            fn partial_cmp(&self, other: &Id) -> (r: Option<Ordering>)
+                ensures r == Some(if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater }),
+            {
+                if self.v < other.v { Some(Ordering::Less) } else if self.v == other.v { Some(Ordering::Equal) } else { Some(Ordering::Greater) }
+            }
+            fn lt(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v < other.v),
+            {
+                self.v < other.v
+            }
+            fn le(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v <= other.v),
+            {
+                self.v <= other.v
+            }
+            fn gt(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v > other.v),
+            {
+                self.v > other.v
+            }
+            fn ge(&self, other: &Id) -> (r: bool)
+                ensures r == (self.v >= other.v),
+            {
+                self.v >= other.v
+            }
+        }
+        impl Ord for Id {
+            fn cmp(&self, other: &Id) -> (r: Ordering)
+                ensures r == if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater },
+            {
+                if self.v < other.v { Ordering::Less } else if self.v == other.v { Ordering::Equal } else { Ordering::Greater }
+            }
+        }
+        fn eq_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v == b.v) { a == b }
+        fn ne_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v != b.v) { a != b }
+        fn lt_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v < b.v) { a < b }
+        fn le_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v <= b.v) { a <= b }
+        fn gt_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v > b.v) { a > b }
+        fn ge_op(a: &Id, b: &Id) -> (r: bool) ensures r == (a.v >= b.v) { a >= b }
+        fn partial_cmp_call(a: &Id, b: &Id) -> (r: Option<Ordering>)
+            ensures r == Some(if a.v < b.v { Ordering::Less } else if a.v == b.v { Ordering::Equal } else { Ordering::Greater }),
+        {
+            (&a).partial_cmp(&b)
+        }
+        fn cmp_call(a: &Id, b: &Id) -> (r: Ordering)
+            ensures r == if a.v < b.v { Ordering::Less } else if a.v == b.v { Ordering::Equal } else { Ordering::Greater },
+        {
+            (&a).cmp(&b)
+        }
+        fn wrong(a: &Id, b: &Id) -> (r: bool)
+            ensures r == (a.v != b.v), // FAILS
+        {
+            a == b
+        }
+    } => Err(err) => assert_one_fails(err)
+}
