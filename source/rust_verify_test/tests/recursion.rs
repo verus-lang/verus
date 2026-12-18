@@ -2453,3 +2453,48 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] decreases_slice_suffix verus_code! {
+        use vstd::prelude::*;
+
+        fn visit(s: &[u8])
+            decreases s,
+        {
+            if s.len() > 0 {
+                visit(&s[1..]); // FAILS
+            }
+        }
+    } => Err(err) => {
+        assert_error_msgs(err.clone(), &["could not prove termination"]);
+        assert_one_fails(err);
+    }
+}
+
+test_verify_one_file! {
+    #[test] decreases_slice_proven verus_code! {
+        use vstd::prelude::*;
+
+        proof fn step(s: &[u8], t: &[u8], recurse: bool)
+            requires recurse ==> decreases_to!(s => t),
+            decreases s,
+        {
+            if recurse {
+                step(t, t, false);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] decreases_slice_unchanged verus_code! {
+        proof fn repeat(s: &[u8])
+            decreases s,
+        {
+            repeat(s); // FAILS
+        }
+    } => Err(err) => {
+        assert_error_msgs(err.clone(), &["could not prove termination"]);
+        assert_one_fails(err);
+    }
+}
