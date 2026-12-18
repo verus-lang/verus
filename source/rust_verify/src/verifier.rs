@@ -1147,8 +1147,13 @@ impl Verifier {
         } else {
             (rlimit * per_second).min(u32::MAX as f32) as u32
         });
-        // Singular has no resource counter, so `integer_ring` gets a wall-clock limit instead
-        // (an infinite or negative rlimit means no limit, as it does for the SMT solvers)
+        Self::set_singular_time_limit(air_context, rlimit);
+    }
+
+    /// Singular has no resource counter, so `integer_ring` gets a wall-clock limit instead.
+    /// Unlike the SMT rlimit, this can always be changed (e.g., per function with cvc5).
+    fn set_singular_time_limit(air_context: &mut air::context::Context, rlimit: f32) {
+        // an infinite or negative rlimit means no limit, as it does for the SMT solvers
         let millis = (rlimit as f64 * SINGULAR_MILLIS_PER_RLIMIT).round();
         air_context.set_singular_time_limit(
             (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64)
@@ -1635,9 +1640,10 @@ impl Verifier {
                             let iter_curr_smt_rlimit_count =
                                 query_air_context.get_rlimit_count().map(|x| x.1);
                             if let Some(rlimit) = function.x.attrs.rlimit {
+                                Self::set_singular_time_limit(&mut query_air_context, rlimit);
                                 if query_air_context.rlimit_is_mutable() {
                                     Self::set_rlimit(&mut query_air_context, rlimit);
-                                } else {
+                                } else if cmds.prover_choice != vir::def::ProverChoice::Singular {
                                     reporter.report(
                                         &warning(
                                             &cmds.context.span,
