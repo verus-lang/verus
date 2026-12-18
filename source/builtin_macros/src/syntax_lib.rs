@@ -16,6 +16,7 @@ mod contrib;
 mod enum_synthesize;
 mod exec_expand;
 mod fresh_names;
+mod internal_attrs;
 mod rustdoc;
 mod source_erase;
 mod struct_decl_inv;
