@@ -1087,6 +1087,59 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] filter_map_works verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        fn test() {
+            let f = |x: u32| -> (r: Option<u32>)
+                ensures r == if x % 2 == 0 { Some(x / 2) } else { None }
+            { if x % 2 == 0 { Some(x / 2) } else { None } };
+
+            let v: Vec<u32> = vec![1, 2, 3, 4];
+            let mut w: Vec<u32> = Vec::new();
+
+            for x in it: v.into_iter().filter_map(f)
+                invariant
+                    w.len() == it.index(),
+                    forall |i| 0 <= i < w.len() ==> w[i] == it.seq()[i],
+            {
+                w.push(x);
+            }
+
+            assert(w.len() <= 4);
+            assert(forall |i| #![auto] 0 <= i < w.len() ==> w[i] <= 2);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] filter_map_rev_works verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::IteratorSpec;
+
+        fn test() {
+            let f = |x: u32| -> (r: Option<u32>)
+                ensures r == if x % 2 == 0 { Some(x / 2) } else { None }
+            { if x % 2 == 0 { Some(x / 2) } else { None } };
+
+            let v: Vec<u32> = vec![1, 2, 3, 4];
+            let mut w: Vec<u32> = Vec::new();
+
+            for x in it: v.into_iter().filter_map(f).rev()
+                invariant
+                    w.len() == it.index(),
+                    forall |i| 0 <= i < w.len() ==> w[i] == it.seq()[i],
+            {
+                w.push(x);
+            }
+
+            assert(w.len() <= 4);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] find_works verus_code! {
         use vstd::prelude::*;
         use vstd::std_specs::iter::IteratorSpec;
