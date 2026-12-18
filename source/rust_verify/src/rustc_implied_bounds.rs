@@ -71,13 +71,16 @@ fn is_trivial(b: &Bound<'_>) -> bool {
     }
 }
 
-fn show_region<'tcx>(tcx: TyCtxt<'tcx>, r: Region<'tcx>) -> String {
+/// With `binder`, a lifetime bound by a higher-ranked predicate is shown by its name, and an
+/// elided one as `'_` (otherwise an elided lifetime is shown with its index, which tells apart
+/// the elided lifetimes of one item).
+fn show_region<'tcx>(tcx: TyCtxt<'tcx>, r: Region<'tcx>, binder: bool) -> String {
     match r.kind() {
         RegionKind::ReLateParam(lp) => match lp.kind {
             ty::LateParamRegionKind::Named(d) => {
                 let n = tcx.item_name(d).to_string();
                 // (all elided lifetimes are called `'_`)
-                if n == "'_" { format!("'_#{}", d.index.as_u32()) } else { n }
+                if n == "'_" && !binder { format!("'_#{}", d.index.as_u32()) } else { n }
             }
             ty::LateParamRegionKind::NamedAnon(_, n) => n.to_string(),
             ty::LateParamRegionKind::Anon(i) => format!("'_{i}"),
@@ -87,13 +90,17 @@ fn show_region<'tcx>(tcx: TyCtxt<'tcx>, r: Region<'tcx>) -> String {
     }
 }
 
-fn show_bound<'tcx>(tcx: TyCtxt<'tcx>, b: &Bound<'tcx>) -> String {
+fn show_bound<'tcx>(tcx: TyCtxt<'tcx>, b: &Bound<'tcx>, binder: bool) -> String {
     match b {
         OutlivesBound::RegionSubRegion(sub, sup) => {
-            format!("`{}: {}`", show_region(tcx, *sup), show_region(tcx, *sub))
+            format!("`{}: {}`", show_region(tcx, *sup, binder), show_region(tcx, *sub, binder))
         }
-        OutlivesBound::RegionSubParam(sub, p) => format!("`{p}: {}`", show_region(tcx, *sub)),
-        OutlivesBound::RegionSubAlias(sub, a) => format!("`{a}: {}`", show_region(tcx, *sub)),
+        OutlivesBound::RegionSubParam(sub, p) => {
+            format!("`{p}: {}`", show_region(tcx, *sub, binder))
+        }
+        OutlivesBound::RegionSubAlias(sub, a) => {
+            format!("`{a}: {}`", show_region(tcx, *sub, binder))
+        }
     }
 }
 
@@ -253,7 +260,26 @@ impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for ProjectionThroughHigherRankedDyn<'tcx> 
     }
 }
 
-pub(crate) fn unnormalized_bound_msg(what: &str, ty: &str, bound: &str, kind: &str) -> String {
+pub(crate) fn unnormalized_bound_msg(
+    what: &str,
+    ty: &str,
+    bound: &str,
+    kind: &str,
+    is_const: bool,
+) -> String {
+    if is_const {
+        // rustc assumes no types for a const when it checks the const; the check is about the
+        // uses of the const (rust-lang/rust#164506)
+        return format!(
+            "{what}: the type `{ty}` {kind}. rustc checks the initializer of a const without \
+             assuming the bounds that its type implies, but computes the bounds that a use of \
+             the const assumes from the type before normalization (this matters for a type with a \
+             function pointer type in it), so no user proves {bound} (rust-lang/rust#164506). \
+             Verus rejects such a type in every const, associated const and static, and does \
+             not support function pointer types. State the type with the projection \
+             normalized, or state the bound in the where-clauses of the impl"
+        );
+    }
     format!(
         "{what}: the type `{ty}` {kind}. rustc assumes the outlives bounds that the types of an \
          item imply when it checks the item, and a caller proves them by the well-formedness of \
@@ -280,12 +306,13 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
     // The type of a const, an associated const or a static is not among the assumed types
     // (rustc assumes nothing for it), but it is checked in the same way: rustc computes the bounds
     // it implies before normalization (rust-lang/rust#164506 has the shape of #100051 there).
-    if matches!(
+    let is_const = matches!(
         tcx.def_kind(id),
         rustc_hir::def::DefKind::Const
             | rustc_hir::def::DefKind::AssocConst
             | rustc_hir::def::DefKind::Static { .. }
-    ) {
+    );
+    if is_const {
         tys.push(tcx.type_of(id).instantiate_identity().skip_norm_wip());
     }
     let fail = |ty: Ty<'tcx>, why: &str| {
@@ -294,6 +321,7 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
             &format!("{ty}"),
             "the bounds it implies",
             &format!("has implied bounds that cannot be computed ({why}); this is rejected"),
+            is_const,
         ))
     };
     // The bounds that the types imply after normalization (all of them: a caller proves the
@@ -364,9 +392,10 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
                     return Some(unnormalized_bound_msg(
                         what,
                         &format!("{ty}"),
-                        &show_bound(tcx, b),
+                        &show_bound(tcx, b, false),
                         "implies an outlives bound that does not follow from the types after \
                          normalization or from the where-clauses",
+                        is_const,
                     ));
                 }
             }
@@ -548,14 +577,24 @@ pub(crate) fn higher_ranked_elaboration_loses_bound<'tcx>(
             if let Some(b) = unproven.first() {
                 return Some(format!(
                     "{what}: the higher-ranked predicate `{clause}` implies the outlives bound {} \
-                     through its arguments, which involves a lifetime bound by the predicate. A \
+                     through its arguments, which involves a lifetime bound by the predicate (an elided \
+                     lifetime is shown as `'_`). A \
                      caller proves the predicate without proving the bound for each instance of \
                      the bound lifetimes (and rustc may normalize a closure or trait object type \
                      to a type that is not well-formed), and code that uses the predicate can \
-                     assume a bound that nobody proves (rust-lang/rust#84591 and rust-lang/rust#152489). State the \
-                     bound in a where-clause, or write the argument types so that they do not \
-                     imply it. Verus relies on rustc's lifetime check and rejects such a predicate",
-                    show_bound(tcx, b)
+                     assume a bound that nobody proves (rust-lang/rust#84591 and rust-lang/rust#152489). The \
+                     bound is about a lifetime that the predicate introduces, so it cannot be \
+                     stated in a where-clause. For an `Fn`, `FnMut` or `FnOnce` bound whose \
+                     output borrows a type parameter `B` that no input type mentions \
+                     (`F: Fn(&A) -> &B`), either require `B: 'static`, or mention `B` in an \
+                     input type (`F: Fn(&Pair<A, B>) -> &B`), or, if the output does not borrow \
+                     from the argument, give the output a lifetime of the item \
+                     (`F: Fn(&A) -> &'x B`; this changes which closures are accepted). For any \
+                     other predicate, write its types so that they do not imply the bound. \
+                     See the section on higher-ranked bounds in the chapter on the trusted \
+                     computing base of the guide. Verus relies on rustc's lifetime check and \
+                     rejects such a predicate",
+                    show_bound(tcx, b, true)
                 ));
             }
         }
@@ -593,7 +632,7 @@ pub(crate) fn higher_ranked_elaboration_loses_bound<'tcx>(
                      bound that is not proven for each instance of the bound lifetimes can be \
                      assumed by code that uses the elaborated predicate (rust-lang/rust#84591). \
                      Verus relies on rustc's lifetime check and rejects such a predicate",
-                    show_bound(tcx, b)
+                    show_bound(tcx, b, true)
                 ));
             }
         }

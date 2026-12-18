@@ -359,6 +359,36 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
+// the same bound in a struct definition (every user of the type pays) and with a mutable
+// reference output; the error names the elided lifetime of the bound and the fixes
+test_verify_one_file_with_options! {
+    #[test] fn_output_reference_in_struct_bound ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub struct Hold<A, B, F: Fn(&A) -> &B> { pub f: F, pub x: Option<A>, pub y: Option<B> }
+    } => Err(err) => {
+        assert_vir_error_msg(err.clone(), "`B: '_`");
+        assert_vir_error_msg(err, "require `B: 'static`");
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] fn_mut_output_in_trait_method ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn m<A, B, F: for<'a> FnMut(&'a mut A) -> &'a mut B>(&self, f: F); }
+    } => Err(err) => assert_vir_error_msg(err, "`B: 'a`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] fn_output_in_struct_bound_fixes ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::reject_recursive_types(B)]
+        pub struct Hold<A, B: 'static, F: Fn(&A) -> &B> { pub f: F, pub x: Option<A>, pub y: Option<B> }
+        pub struct Pair<A, B>(pub A, pub B);
+        #[verifier::reject_recursive_types(B)]
+        pub struct Hold2<A, B, F: Fn(&Pair<A, B>) -> &B> { pub f: F, pub x: Option<A>, pub y: Option<B> }
+    } => Ok(())
+}
+
 // the type of an associated const, in an inherent impl and in a trait impl, has the shape of
 // rust-lang/rust#100051 (#164506)
 test_verify_one_file! {
