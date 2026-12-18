@@ -323,3 +323,79 @@ test_verify_one_file_with_options! {
         fn f<'b, F: for<'hr> Fn(&'hr ()) -> &'hr &'b ()>(_f: F) {}
     } => Err(err) => assert_vir_error_msg(err, "'b: 'hr")
 }
+
+// an `Fn` bound whose output implies a bound with the binder's lifetime that the inputs do not
+// imply is rejected; a `'static` bound, or a named lifetime in the output, fixes it
+test_verify_one_file_with_options! {
+    #[test] fn_output_reference_to_parameter ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        fn apply<A, B, F: Fn(&A) -> &B>(f: F, a: &A) -> (r: &B)
+            requires f.requires((a,))
+        {
+            f(a)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`B: '")
+}
+
+test_verify_one_file_with_options! {
+    #[test] fn_output_reference_fixes ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        fn apply_static<A, B: 'static, F: Fn(&A) -> &B>(f: F, a: &A) -> (r: &B)
+            requires f.requires((a,))
+        {
+            f(a)
+        }
+        fn apply_named<'x, A, B, F: Fn(&A) -> &'x B>(f: F, a: &A) -> (r: &'x B)
+            requires f.requires((a,))
+        {
+            f(a)
+        }
+        pub struct Pair<A, B>(pub A, pub B);
+        fn apply_input_implies<A, B, F: Fn(&Pair<A, B>) -> &B>(f: F, a: &Pair<A, B>) -> (r: &B)
+            requires f.requires((a,))
+        {
+            f(a)
+        }
+    } => Ok(())
+}
+
+// the type of an associated const, in an inherent impl and in a trait impl, has the shape of
+// rust-lang/rust#100051 (#164506)
+test_verify_one_file! {
+    #[test] assoc_const_type_projection_164506 verus_code! {
+        pub trait Id<T> { type Out; }
+        impl<T, U> Id<T> for U { type Out = T; }
+        pub struct S<'a, 'b>(&'a u32, &'b u32);
+        impl<'a, 'b> S<'a, 'b> {
+            pub const C: <&'a &'b () as Id<u32>>::Out = 5;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this associated const")
+}
+
+test_verify_one_file! {
+    #[test] assoc_const_type_projection_in_trait_impl_164506 verus_code! {
+        pub trait Id<T> { type Out; }
+        impl<T, U> Id<T> for U { type Out = T; }
+        pub struct S<'a, 'b>(&'a u32, &'b u32);
+        pub trait HasD<'a, 'b> { const D: <&'a &'b () as Id<u32>>::Out; }
+        impl<'a, 'b> HasD<'a, 'b> for S<'a, 'b> {
+            const D: <&'a &'b () as Id<u32>>::Out = 5;
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "this associated const")
+}
+
+test_verify_one_file! {
+    #[test] benign_const_types verus_code! {
+        pub trait Id<T> { type Out; }
+        impl<T, U> Id<T> for U { type Out = T; }
+        pub struct S<'a, 'b>(&'a u32, &'b u32);
+        impl<'a, 'b: 'a> S<'a, 'b> {
+            pub const C: <&'a &'b () as Id<u32>>::Out = 5;
+            pub const D: u32 = 6;
+        }
+        pub const E: <&'static &'static () as Id<u32>>::Out = 7;
+        exec static X: <&'static &'static () as Id<u32>>::Out ensures true { 5 }
+        pub struct W<T>(T);
+        impl<T> W<T> { pub const F: usize = 3; }
+    } => Ok(())
+}

@@ -267,6 +267,7 @@ pub(crate) fn unnormalized_bound_msg(what: &str, ty: &str, bound: &str, kind: &s
 /// well-formed. Returns an error message when one of them implies an outlives bound that is
 /// neither implied by the same type after normalization nor by the explicit predicates of the
 /// item, or when the computation fails, or when a projection goes through a higher-ranked `dyn`.
+/// For a const, an associated const or a static, the type of the item is checked too.
 pub(crate) fn unnormalized_implied_bound<'tcx>(
     tcx: TyCtxt<'tcx>,
     id: DefId,
@@ -275,7 +276,18 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
     let local = id.as_local()?;
     let param_env = tcx.param_env(id);
     let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
-    let tys: Vec<Ty<'tcx>> = tcx.assumed_wf_types(local).iter().map(|(t, _)| *t).collect();
+    let mut tys: Vec<Ty<'tcx>> = tcx.assumed_wf_types(local).iter().map(|(t, _)| *t).collect();
+    // The type of a const, an associated const or a static is not among the assumed types
+    // (rustc assumes nothing for it), but it is checked in the same way: rustc computes the bounds
+    // it implies before normalization (rust-lang/rust#164506 has the shape of #100051 there).
+    if matches!(
+        tcx.def_kind(id),
+        rustc_hir::def::DefKind::Const
+            | rustc_hir::def::DefKind::AssocConst
+            | rustc_hir::def::DefKind::Static { .. }
+    ) {
+        tys.push(tcx.type_of(id).instantiate_identity().skip_norm_wip());
+    }
     let fail = |ty: Ty<'tcx>, why: &str| {
         Some(unnormalized_bound_msg(
             what,

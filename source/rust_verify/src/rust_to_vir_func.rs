@@ -1878,7 +1878,11 @@ pub(crate) fn check_item_fn<'tcx>(
     if let Some(msg) = crate::rustc_implied_bounds::unnormalized_implied_bound(
         ctxt.tcx,
         id,
-        "this function signature",
+        if matches!(ctxt.tcx.def_kind(id), rustc_hir::def::DefKind::AssocConst) {
+            "this associated const"
+        } else {
+            "this function signature"
+        },
     ) {
         return err_span(sig.span, msg);
     }
@@ -3409,6 +3413,20 @@ pub(crate) fn check_item_const_or_static<'tcx>(
     let vattrs = ctxt.get_verifier_attrs(attrs)?;
 
     let name = Arc::new(FunX { path: path.clone() });
+
+    if let Some(msg) = crate::rustc_implied_bounds::unnormalized_implied_bound(
+        ctxt.tcx,
+        id,
+        if is_static {
+            "this static"
+        } else if matches!(ctxt.tcx.def_kind(id), rustc_hir::def::DefKind::AssocConst) {
+            "this associated const"
+        } else {
+            "this const"
+        },
+    ) {
+        return err_span(span, msg);
+    }
 
     let is_async = ctxt.tcx.asyncness(id).is_async();
     assert!(!is_async);
