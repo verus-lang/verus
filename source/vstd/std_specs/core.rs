@@ -238,6 +238,14 @@ pub assume_specification<T, F: FnOnce() -> T>[ bool::then ](b: bool, f: F) -> (r
         },
 ;
 
+// `assert_unchecked(cond)` is undefined behaviour when `cond` is false
+pub assume_specification[ core::hint::assert_unchecked ](cond: bool)
+    requires
+        cond,
+    opens_invariants none
+    no_unwind
+;
+
 pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
     ensures
         ret == value,

@@ -306,8 +306,13 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
 
         let my_eattrs = eattrs.clone();
 
-        let auto_derive_eattrs =
-            get_attributes_for_automatic_derive(&self.ctxt, &general_item, attrs, span);
+        let auto_derive_eattrs = get_attributes_for_automatic_derive(
+            &self.ctxt,
+            &general_item,
+            attrs,
+            span,
+            &mut self.errors,
+        );
         let eattrs = if let Some(auto_derive_eattrs) = auto_derive_eattrs {
             auto_derive_eattrs
         } else {
@@ -720,6 +725,7 @@ fn get_attributes_for_automatic_derive<'tcx>(
     general_item: &GeneralItem<'tcx>,
     attrs: &[rustc_hir::Attribute],
     span: Span,
+    errors: &mut Vec<VirErr>,
 ) -> Option<ExternalAttrs> {
     let warn_unknown = || {
         crate::attributes::warning_maybe(
@@ -732,7 +738,8 @@ fn get_attributes_for_automatic_derive<'tcx>(
         );
     };
 
-    if !crate::automatic_derive::is_automatically_derived(attrs) {
+    // Any item marked #[automatically_derived] (even by hand) inherits the type's attributes
+    if !crate::automatic_derive::has_automatically_derived_attr(attrs) {
         return None;
     }
 
@@ -786,6 +793,23 @@ fn get_attributes_for_automatic_derive<'tcx>(
                                 .unwrap_or(false)
                         }
                     } {
+                        // external_derive trusts the derived impl, so with --no-cheating,
+                        // both the type that requests it and the impl must be trusted
+                        // (the impl's trust comes from its own parents, not the type's)
+                        if ctxt.cmd_line_args.no_cheating {
+                            let trusted = |def_id| {
+                                crate::no_cheating::effective_trust(ctxt.tcx, def_id)
+                                    .map(|t| t.permits_assumptions())
+                            };
+                            match (trusted(type_def_id), trusted(item.owner_id.to_def_id())) {
+                                (Ok(true), Ok(true)) => {}
+                                (Err(err), _) | (_, Err(err)) => errors.push(err),
+                                _ => errors.push(crate::util::err_span_bare(
+                                    span,
+                                    "`#[verifier::external_derive]` not allowed with `--no-cheating` unless both the type and the derived impl are trusted",
+                                )),
+                            }
+                        }
                         type_eattrs.external = true;
                         return Some(type_eattrs);
                     }
@@ -797,6 +821,18 @@ fn get_attributes_for_automatic_derive<'tcx>(
                         match action {
                             AutomaticDeriveAction::Special(_)
                             | AutomaticDeriveAction::VerifyAsIs => Some(type_eattrs),
+                            AutomaticDeriveAction::Ignore
+                                if !crate::automatic_derive::is_automatically_derived(
+                                    ctxt.tcx,
+                                    item.owner_id.to_def_id(),
+                                    attrs,
+                                ) =>
+                            {
+                                // Only trust (ignore) the output of rustc's built-in derives;
+                                // anything else, e.g. a hand-written #[automatically_derived],
+                                // is verified as-is
+                                Some(type_eattrs)
+                            }
                             AutomaticDeriveAction::Ignore => {
                                 type_eattrs.external = true;
                                 Some(type_eattrs)
