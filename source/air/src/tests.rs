@@ -2346,3 +2346,12 @@ fn clean_up_lines_indentation() {
     assert_eq!(clean_up_lines(")\n)".to_string(), ""), "))");
     assert_eq!(clean_up_lines(")\n)".to_string(), "\u{e9} "), ") )");
 }
+
+#[test]
+fn parse_rlimit_count() {
+    use crate::smt_verify::parse_rlimit_count;
+    assert_eq!(parse_rlimit_count("12345"), Some(12345));
+    assert_eq!(parse_rlimit_count("4294967455.00"), Some(4294967455));
+    assert_eq!(parse_rlimit_count("-1.00"), None);
+    assert_eq!(parse_rlimit_count("abc"), None);
+}

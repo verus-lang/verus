@@ -437,7 +437,7 @@ pub(crate) fn smt_get_rlimit_count(context: &mut Context) -> Result<u64, Validit
     let rlimit_count = match stats_map.get("rlimit-count") {
         None => 0,
         Some(value) => {
-            let Some(count) = value.parse().ok() else {
+            let Some(count) = parse_rlimit_count(value) else {
                 return Err(ValidityResult::UnexpectedOutput(format!(
                     "expected rlimit-count in smt statistics"
                 )));
@@ -446,6 +446,14 @@ pub(crate) fn smt_get_rlimit_count(context: &mut Context) -> Result<u64, Validit
         }
     };
     Ok(rlimit_count)
+}
+
+/// Z3 prints a count above `u32::MAX` as a decimal number (`4294967455.00`)
+pub(crate) fn parse_rlimit_count(value: &str) -> Option<u64> {
+    value.parse::<u64>().ok().or_else(|| {
+        let f = value.parse::<f64>().ok()?;
+        (f.is_finite() && f >= 0.0).then(|| f as u64)
+    })
 }
 
 /// Check whether the assertion with label `infos[i].label` is violated on its own:
