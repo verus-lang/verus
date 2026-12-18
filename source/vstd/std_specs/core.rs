@@ -184,7 +184,7 @@ pub assume_specification<T>[ core::mem::swap::<T> ](a: &mut T, b: &mut T)
         *final(a) == *old(b),
         *final(b) == *old(a),
     opens_invariants none
-    no_unwind
+    no_panic
 ;
 
 #[verifier::external_type_specification]
@@ -243,13 +243,16 @@ pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
         ret == value,
 ;
 
+// The panic functions always panic. By default, the `requires[no_panic]` condition (false)
+// is checked at the call site, so a reachable panic is an error;
+// with `#[verifier::check_user_panics(false)]`, the caller may panic instead.
 pub assume_specification [core::panicking::panic] (s: &'static str) -> !
-    requires
+    requires[no_panic exact]
         false,
 ;
 
 pub assume_specification [core::panicking::panic_fmt] (s: core::fmt::Arguments<'_>) -> !
-    requires
+    requires[no_panic exact]
         false,
 ;
 
@@ -266,7 +269,7 @@ pub assume_specification<T, U>[ core::panicking::assert_failed::<T, U> ](
     where
         T: core::fmt::Debug + ?Sized,
         U: core::fmt::Debug + ?Sized,
-    requires
+    requires[no_panic exact]
         false,
 ;
 

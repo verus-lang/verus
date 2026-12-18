@@ -189,7 +189,7 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
         // This match is intentionally exhaustive, so that any new ExprX variant
         // (in particular, any variant with a Place child) must be considered here.
         match &expr.x {
-            ExprX::Call { target, args, post_args, body } => {
+            ExprX::Call { target, args, post_args, body, unwind_path } => {
                 if let CallTarget::Fun(_, fun, _, _, _) = target {
                     if self.is_pin_new_unchecked(fun) {
                         self.check_call(expr, args)?;
@@ -197,6 +197,7 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
                         // Don't recurse into it, since this borrow is the one that's allowed.
                         self.visit_opt_expr(post_args)?;
                         self.visit_opt_expr(body)?;
+                        self.visit_opt_expr(unwind_path)?;
                         return Ok(());
                     }
                 }
