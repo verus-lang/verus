@@ -714,8 +714,8 @@ The test sources were `/tmp/dropexp/{t,u,v}.rs` (scratch; the relevant code is r
   * `while`: the condition before the body
 * Tests: `rust_verify_test/tests/drops.rs` compares the CFGs logged by `--log resolution-cfg`
   (drops appear as `ScopeDrop`; implicit temporaries appear as `ScopeDrop(CallArg(i))`,
-  `ScopeDrop(AssignRhs)`, and `ScopeDrop(Unused)`, annotated with their node), or the drops
-  in the VIR logged by `--log vir`. Each case was compared to rustc's `built` MIR.
+  `ScopeDrop(AssignRhs)`, and `ScopeDrop(Unused)`, annotated with their node).
+  Each case was compared to rustc's `built` MIR.
 
 Known deviations and limitations:
 

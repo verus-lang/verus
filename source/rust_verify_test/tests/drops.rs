@@ -2147,63 +2147,6 @@ bb0 (entry, exit):
     );
 }
 
-/// Run Verus on the code and return the VIR log
-fn vir_log(code: String) -> String {
-    let test_dir = tempfile::tempdir().expect("temporary test directory");
-    let entry_file = test_dir.path().join("test.rs");
-    let log_dir = test_dir.path().join("log");
-    std::fs::write(&entry_file, format!("{}{}{}{}", FEATURE_PRELUDE, USE_PRELUDE, DEFS, code))
-        .expect("test source");
-
-    let log_dir_option = format!("--log-dir={}", log_dir.display());
-    let options = ["--no-verify", "--log-vir", &log_dir_option];
-    let output = run_verus(&options, test_dir.path(), &entry_file, true, false);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-
-    std::fs::read_to_string(log_dir.join("crate.vir")).expect("read vir log")
-}
-
-/// Run Verus on the code and return the `Drop(CallArg(id, idx))` and `Drop(AssignRhs(id))`
-/// nodes in the VIR, in order, as a space-separated list of `<node><idx>` (with `idx` = `r`
-/// for `AssignRhs`), where each distinct node id is replaced by a letter (`A`, `B`, ...)
-/// in order of first appearance.
-/// To show where the drops are, the list also includes the early exits
-/// (`return`, `break`, `continue`), which the drops should immediately precede.
-/// (resolution_inference doesn't track the operand temporaries of calls, constructors,
-/// and assignments, so these drops don't appear in the CFG.)
-fn operand_drops(code: String) -> String {
-    let log = vir_log(code);
-    let re = regex::Regex::new(
-        r"Drop\s+\(LocalOrTemp\s+(?:CallArg\s+(\d+)\s+(\d+)|AssignRhs\s+(\d+))\)|> (Return)\s|> BreakOrContinue\s+:label\s+\(Label[^)]*\)\s+:is_break\s+(true|false)",
-    )
-    .unwrap();
-    let mut ids: Vec<String> = vec![];
-    let mut drops: Vec<String> = vec![];
-    for cap in re.captures_iter(&log) {
-        if cap.get(4).is_some() {
-            drops.push("return".to_string());
-            continue;
-        }
-        if let Some(is_break) = cap.get(5) {
-            drops.push(if is_break.as_str() == "true" { "break" } else { "continue" }.to_string());
-            continue;
-        }
-        let (id, idx) = match cap.get(1) {
-            Some(id) => (id.as_str().to_string(), cap[2].to_string()),
-            None => (cap[3].to_string(), "r".to_string()),
-        };
-        let n = match ids.iter().position(|i| *i == id) {
-            Some(n) => n,
-            None => {
-                ids.push(id);
-                ids.len() - 1
-            }
-        };
-        drops.push(format!("{}{}", (b'A' + n as u8) as char, idx));
-    }
-    drops.join(" ")
-}
-
 /// The arguments of a call live in temporaries until the call moves them;
 /// on an early exit from a later argument, the earlier arguments are dropped
 /// in reverse order. Arguments whose types don't need dropping aren't dropped.
@@ -2218,7 +2161,27 @@ fn test_operand_drops() {
             three(mk(), mk(), mk());
         }
     };
-    assert_eq!(operand_drops(code), "A1 A0 return return");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    Overwrite(c)
+    -> bb1, bb2
+bb1 (exit):
+    ScopeDrop(CallArg(1))    // three(mk(), mk(), if c {...})
+    ScopeDrop(CallArg(0))    // three(mk(), mk(), if c {...})
+bb2:
+    -> bb3
+bb3:
+    -> bb4, bb5
+bb4 (exit):
+bb5:
+    -> bb6
+bb6 (exit):
+"#,
+    );
 }
 
 /// For nested calls, the inner call's arguments are dropped first
@@ -2230,7 +2193,24 @@ fn test_call_arg_drops_nested() {
             two(mk(), two(mk(), if c { return; } else { mk() }));
         }
     };
-    assert_eq!(operand_drops(code), "A0 B0 return");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    Overwrite(c)
+    -> bb1, bb2
+bb1 (exit):
+    ScopeDrop(CallArg(0))    // two(mk(), if c {...})
+    ScopeDrop(CallArg(0))    // two(mk(), two(mk(), if c {...}))
+bb2:
+    -> bb3
+bb3 (exit):
+    Overwrite(Temp_0)        // two(mk(), two(mk(), if c {...}))
+    ScopeDrop(Temp_0)        // two(mk(), two(mk(), if c {...}))
+"#,
+    );
 }
 
 /// Method receivers are call arguments; `break` drops them too
@@ -2244,7 +2224,25 @@ fn test_call_arg_drops_method_break() {
             }
         }
     };
-    assert_eq!(operand_drops(code), "A0 break");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    -> bb1
+bb1:
+    -> bb3, bb4
+bb2 (exit):
+bb3:
+    ScopeDrop(CallArg(0))    // consume(mk(), if cond() {...})
+    -> bb2
+bb4:
+    -> bb5
+bb5:
+    -> bb1
+"#,
+    );
 }
 
 /// The fields of constructors (tuples, tuple structs, and structs) and the elements
@@ -2261,7 +2259,66 @@ fn test_ctor_arg_drops() {
             let a = [mk(), mk(), if c { return; } else { mk() }];
         }
     };
-    assert_eq!(operand_drops(code), "A0 return B0 return C0 return D1 D0 return");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    Overwrite(c)
+    -> bb1, bb2
+bb1 (exit):
+    ScopeDrop(CallArg(0))    // (mk(), if c {...})
+bb2:
+    -> bb3
+bb3:
+    Overwrite(Temp_0)        // (mk(), if c {...})
+    MoveFrom(Temp_0)         // (mk(), if c {...})
+    Overwrite(t)
+    ScopeDrop(Temp_0)        // (mk(), if c {...})
+    -> bb4, bb5
+bb4 (exit):
+    ScopeDrop(CallArg(0))    // T(mk(), if c {...})
+    ScopeDrop(t)
+bb5:
+    -> bb6
+bb6:
+    Overwrite(Temp_1)        // T(mk(), if c {...})
+    MoveFrom(Temp_1)         // T(mk(), if c {...})
+    Overwrite(t)
+    ScopeDrop(Temp_1)        // T(mk(), if c {...})
+    -> bb7, bb8
+bb7 (exit):
+    ScopeDrop(CallArg(0))    // S { a: mk(), b: if c {...} }
+    ScopeDrop(t)
+    ScopeDrop(t)
+bb8:
+    -> bb9
+bb9:
+    Overwrite(Temp_2)        // S { a: mk(), b: if c {...} }
+    MoveFrom(Temp_2)         // S { a: mk(), b: if c {...} }
+    Overwrite(s)
+    ScopeDrop(Temp_2)        // S { a: mk(), b: if c {...} }
+    -> bb10, bb11
+bb10 (exit):
+    ScopeDrop(CallArg(1))    // [mk(), mk(), if c {...}]
+    ScopeDrop(CallArg(0))    // [mk(), mk(), if c {...}]
+    ScopeDrop(s)
+    ScopeDrop(t)
+    ScopeDrop(t)
+bb11:
+    -> bb12
+bb12 (exit):
+    Overwrite(Temp_3)        // [mk(), mk(), if c {...}]
+    MoveFrom(Temp_3)         // [mk(), mk(), if c {...}]
+    Overwrite(a)
+    ScopeDrop(Temp_3)        // [mk(), mk(), if c {...}]
+    ScopeDrop(a)
+    ScopeDrop(s)
+    ScopeDrop(t)
+    ScopeDrop(t)
+"#,
+    );
 }
 
 /// The operands of overloaded operators, and the arguments of closure calls
@@ -2276,7 +2333,46 @@ fn test_call_arg_drops_operator_closure() {
             f(mk(), if c { return; } else { mk() });
         }
     };
-    assert_eq!(operand_drops(code), "A0 return B0 return");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    Overwrite(c)
+    -> bb1, bb2
+bb1 (exit):
+    ScopeDrop(CallArg(0))    // add(mk(), if c {...})
+bb2:
+    -> bb3
+bb3 (may_unwind):
+    -> bb5
+bb5:
+    Overwrite(Temp_0)        // add(mk(), if c {...})
+    MoveFrom(Temp_0)         // add(mk(), if c {...})
+    Overwrite(d)
+    ScopeDrop(Temp_0)        // add(mk(), if c {...})
+    Overwrite(Temp_1)        // |...| ...
+    Overwrite(f)
+    -> bb8, bb9
+bb6 (entry):
+    Overwrite(a)
+    Overwrite(b)
+    -> bb7
+bb7 (exit):
+    ScopeDrop(b)
+    ScopeDrop(a)
+bb8 (exit):
+    ScopeDrop(CallArg(0))    // (mk(), if c {...})
+    ScopeDrop(d)
+bb9:
+    -> bb10
+bb10 (may_unwind):
+    -> bb12
+bb12 (exit):
+    ScopeDrop(d)
+"#,
+    );
 }
 
 /// The right-hand side of an assignment is evaluated before the place,
@@ -2292,7 +2388,41 @@ fn test_assign_rhs_drops() {
             x = mk();
         }
     };
-    assert_eq!(operand_drops(code), "Ar return Br return");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry):
+    Overwrite(c)
+    Overwrite(a)
+    Overwrite(v)
+    -> bb1, bb2
+bb1 (exit):
+    ScopeDrop(AssignRhs)     // *pick(&mut ..., if c {...}) = mk()
+bb2:
+    -> bb3
+bb3:
+    Mutate(a.*)
+    Overwrite(Temp_0)        // pick(&mut *a, if c {...})
+    Overwrite(Temp_0.*)      // pick(&mut *a, if c {...})
+    Mutate(v.*)
+    -> bb4, bb5
+bb4 (exit):
+    ScopeDrop(AssignRhs)     // *vec_index_mut(&mut ..., if c {...}) = mk()
+bb5:
+    -> bb6
+bb6 (exit):
+    Overwrite(Temp_1)        // vec_index_mut(&mut *v, if c {...})
+    Overwrite(Temp_1.*)      // vec_index_mut(&mut *v, if c {...})
+    Overwrite(Temp_2)        // mk()
+    MoveFrom(Temp_2)         // mk()
+    Overwrite(x)
+    ScopeDrop(Temp_2)        // mk()
+    Overwrite(x)
+    ScopeDrop(x)
+"#,
+    );
 }
 
 // The body of a dual-mode const is mode-checked as spec code, so it doesn't get drops
@@ -2335,18 +2465,31 @@ fn test_unused_place_drops() {
             p.0;
         }
     };
-    let log = vir_log(code);
-    let re =
-        regex::Regex::new(r#"Drop\s+\(LocalOrTemp\s+(?:Local\s+\(VarIdent\s+"(\w+)"|(Unused))"#)
-            .unwrap();
-    let events: Vec<String> = re
-        .captures_iter(&log)
-        .map(|cap| match cap.get(1) {
-            Some(x) => x.as_str().to_string(),
-            None => "unused".to_string(),
-        })
-        .collect();
-    assert_eq!(events.join(" "), "unused unused p y x");
+    check_cfg(
+        code,
+        "test",
+        &[],
+        r#"
+bb0 (entry, exit):
+    Overwrite(Temp_0)        // mk()
+    MoveFrom(Temp_0)         // mk()
+    Overwrite(x)
+    ScopeDrop(Temp_0)        // mk()
+    ScopeDrop(Unused)        // x
+    Overwrite(Temp_1)        // mk()
+    MoveFrom(Temp_1)         // mk()
+    Overwrite(y)
+    ScopeDrop(Temp_1)        // mk()
+    Overwrite(Temp_2)        // (mk(), mk())
+    MoveFrom(Temp_2)         // (mk(), mk())
+    Overwrite(p)
+    ScopeDrop(Temp_2)        // (mk(), mk())
+    ScopeDrop(Unused)        // p.0
+    ScopeDrop(p)
+    ScopeDrop(y)
+    ScopeDrop(x)
+"#,
+    );
 }
 
 /// The temporaries in the arguments of a `proof_with!` call with ghost outputs (`=>`)
