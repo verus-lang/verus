@@ -3398,6 +3398,8 @@ impl VerifierCallbacksEraseMacro {
                         external_fn_specification: false,
                     }) => {
                         tcx.ensure_ok().mir_borrowck(def_id);
+                        // rust-lang/rust#160598, #166316: rustc's check of two-phase borrows
+                        crate::two_phase_activation::check_function(tcx, def_id);
                     }
                     Some(VerifOrExternal::VerusAware { .. })
                     | Some(VerifOrExternal::External { .. })
