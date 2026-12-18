@@ -1735,3 +1735,27 @@ pub fn builtin_spec_fun_name(f: &BuiltinSpecFun) -> &'static str {
         BuiltinSpecFun::DefaultEns => "default_ensures",
     }
 }
+
+/// Where does the body of a const item (before autospec resolution) have a panic arm
+/// (`is_panic_marker`: `vstd::pervasive::const_panic_value`), or read a const for which
+/// `reads_tainted` holds? Such a const has a spec value that need not be the value of any
+/// evaluation of the const (see `FunctionAttrsX::const_panic_value`). A read is a `ConstVar`, a
+/// `StaticVar` or a call with `const_var` (an associated const).
+pub fn const_body_may_be_arbitrary(
+    body: &Expr,
+    is_panic_marker: &dyn Fn(&Fun) -> bool,
+    reads_tainted: &dyn Fn(&Fun) -> bool,
+) -> Option<Span> {
+    crate::ast_visitor::expr_visitor_check::<Span, _>(body, &mut |_, e: &Expr| match &e.x {
+        ExprX::ConstVar(fun, _) | ExprX::StaticVar(fun) if reads_tainted(fun) => {
+            Err(e.span.clone())
+        }
+        ExprX::Call { target: CallTarget::Fun(_, fun, _, _, attrs), .. }
+            if is_panic_marker(fun) || (attrs.const_var && reads_tainted(fun)) =>
+        {
+            Err(e.span.clone())
+        }
+        _ => Ok(()),
+    })
+    .err()
+}

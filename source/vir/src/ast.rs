@@ -1660,6 +1660,12 @@ pub struct FunctionAttrsX {
     pub prophecy_dependent: bool,
     /// broadcast proof from size_of global
     pub size_of_broadcast_proof: bool,
+    /// A dual-use const whose spec value can be `arbitrary()` where its initializer panics (it
+    /// calls `vstd::pervasive::const_panic_value`, or reads a const that does): the instance
+    /// that proof code reads need not be evaluated by rustc, so no value of the type need
+    /// exist. Set by `rust_verify` (`compute_const_taint`); `modes.rs` gives a read of such a
+    /// const in ghost code the mode `spec`, so proof code gets no value from it.
+    pub const_panic_value: bool,
     /// is type invariant
     pub is_type_invariant_fn: bool,
     /// Marked with external_body or external_fn_specification

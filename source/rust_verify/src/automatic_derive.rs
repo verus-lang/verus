@@ -501,6 +501,7 @@ fn mk_spec_function_stub(
                 // the body uses strictly_cloned, which is prophetic
                 prophecy_dependent: true,
                 size_of_broadcast_proof: false,
+                const_panic_value: false,
                 is_type_invariant_fn: false,
                 is_external_body: false,
                 no_cheating_trusted: false,

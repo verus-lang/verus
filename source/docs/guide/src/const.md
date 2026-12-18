@@ -52,9 +52,27 @@ A `match`, `if` or `let` in the initializer of a free const or of an associated 
 inherent impl is allowed as long as its parts are:
 `const B: u8 = match K { 0 => 255, _ => 0 };` and `const C: u8 = { let x = K; x + 1 };`
 are readable in `spec` code. A `match` on an `exec` value, or an arm or `let` that calls an
-`exec` function, is rejected like such a call anywhere else in the initializer. The initializer
-of an associated const of a trait (a default, or in an impl) is checked as before:
-a `match` or a `let` in it is still rejected.
+`exec` function, is rejected like such a call anywhere else in the initializer.
+
+An explicit panic (`panic!`, `unreachable!`, `unimplemented!`, ...) as a branch or arm of the
+initializer is allowed too. Evaluating the panic is a compilation error for the program
+(or, in a generic impl, for the instance that uses the const), so no executable code sees the
+value in that case. The `spec` value there is an arbitrary value of the type, about which nothing
+is known: `const P: u8 = if K == 0 { panic!("zero") } else { 0 };` with `K == 3` gives `P == 0`,
+and in `impl<const N: u8> S<N> { const V: u8 = if N == 3 { panic!() } else { 7 }; }`, `spec`
+code knows `S::<N>::V == 7` for `N != 3` and nothing about it for `N == 3`. This adds no
+assumption. (A panic in a statement, as in `{ assert!(K > 0); 5 }`, is not a branch or arm and is
+still rejected.)
+
+Because of that arbitrary value, a read of such a const in `proof` code has mode `spec`: it
+cannot be bound with `let tracked`, passed as a `tracked` argument or used with
+`use_type_invariant`, since no value of the type need exist for an instance that compiled code
+does not read. The same holds for a const whose initializer reads such a const.
+This applies to free consts and to associated consts of inherent impls. The initializer of an
+associated const of a trait (a default, or in an impl) is checked as before: a `match`, a `let`
+and a panic in it are still rejected, and so is a read of a const with a panic in it. Reads of trait consts are not affected,
+so `T::N` and `<A as Tr>::N` have the same modes as without this rule. Uses in `spec` code are
+unaffected.
 
 ## Using an `exec const` in a `spec` or `proof` context
 Similar to functions, if you want to use an `exec const` in a `spec` or `proof` context, 

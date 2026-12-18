@@ -898,6 +898,362 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // A panic in a const item: evaluating it is a compile error for the instance that reaches
+    // it, so the const's spec value there is an arbitrary value of its type, and the const is
+    // spec-readable (the shape of deranged's `NICHE`)
+    #[test] dual_const_panic_arm_has_arbitrary_spec_value verus_code! {
+        use vstd::prelude::*;
+        pub const K: u8 = 3;
+        pub const P: u8 = if K == 0 { panic!("x") } else { 0 };
+        pub const R: u8 = if K == 3 { 9 } else { unreachable!() };
+        pub const T: u8 = match K { 3 => 7, _ => unimplemented!() };
+        pub struct S<const MIN: u8, const MAX: u8>(pub u8);
+        impl<const MIN: u8, const MAX: u8> S<MIN, MAX> {
+            pub const NICHE: u8 =
+                if MIN == u8::MIN && MAX == u8::MAX { panic!("full") }
+                else if MIN == u8::MIN { u8::MAX } else { u8::MIN };
+            pub fn is_niche(&self) -> (r: bool)
+                ensures r == (self.0 == Self::NICHE),
+            { self.0 == Self::NICHE }
+            pub fn niche_spec(&self) -> bool { self.0 == Self::NICHE }
+        }
+        proof fn spec_reads() {
+            assert(P == 0);
+            assert(R == 9);
+            assert(T == 7);
+        }
+        proof fn spec_reads_generic<const MIN: u8, const MAX: u8>()
+            requires MIN == u8::MIN && MAX < u8::MAX,
+        {
+            assert(S::<MIN, MAX>::NICHE == u8::MAX);
+        }
+        fn exec_reads() -> (r: u8)
+            ensures r == 0,
+        {
+            P
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the spec value of the panic arm is unconstrained: nothing is learned about it
+    #[test] dual_const_panic_arm_value_is_unconstrained verus_code! {
+        use vstd::prelude::*;
+        pub struct S<const N: u8>;
+        impl<const N: u8> S<N> {
+            pub const V: u8 = if N == 3 { panic!("three") } else { 7 };
+        }
+        proof fn other<const N: u8>()
+            requires N != 3,
+        {
+            assert(S::<N>::V == 7);
+        }
+        proof fn three<const N: u8>()
+            requires N == 3,
+        {
+            assert(S::<N>::V == 7); // FAILS
+        }
+        proof fn three_other<const N: u8>()
+            requires N == 3,
+        {
+            assert(S::<N>::V != 7); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // a panic arm does not make an exec call in another arm acceptable
+    #[test] dual_const_panic_arm_with_exec_only_call_rejected verus_code! {
+        use vstd::prelude::*;
+        const fn ex() -> u8 { 3 }
+        const K: u8 = 1;
+        const N: u8 = if K == 0 { panic!("x") } else { ex() };
+    } => Err(err) => assert_vir_error_msg(err, "with mode exec")
+}
+
+test_verify_one_file! {
+    // shortcut: an `assert!` in a const item (a panic in a statement, of type `()`) is not a
+    // panic arm; it is rejected as it was
+    #[test] dual_const_assert_statement_rejected verus_code! {
+        use vstd::prelude::*;
+        const K: u8 = 3;
+        const Q: u8 = { assert!(K > 0); 5 };
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `core::panicking::panic` with mode exec")
+}
+
+// A const whose spec value is `arbitrary()` where its initializer panics gives proof code no
+// value: rustc evaluates a const of a generic impl only where compiled code reads it, so the
+// instance that proof code reads need not have a value of its type. `Bad` has no value that
+// satisfies its type invariant, and `use_type_invariant` on a proof value of it proves false.
+const CONST_BAD: &str = verus_code_str! {
+    use vstd::prelude::*;
+    pub struct Bad { x: u8 }
+    impl Bad {
+        #[verifier::type_invariant]
+        spec fn inv(self) -> bool { self.x > 5 && self.x < 3 }
+    }
+    pub struct G<const N: u8>;
+    impl<const N: u8> G<N> {
+        pub const B: Bad = if N == 0 { panic!("x") } else { panic!("y") };
+        pub const W: Bad = Self::B;
+    }
+};
+
+test_verify_one_file! {
+    #[test] const_panic_arm_type_invariant_rejected CONST_BAD.to_string() + verus_code_str! {
+        proof fn from_const() ensures false {
+            let tracked b = &G::<1>::B;
+            use_type_invariant(b);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_one_file_with_options! {
+    #[test] const_panic_arm_type_invariant_rejected_no_cheating ["--no-cheating"] => CONST_BAD.to_string() + verus_code_str! {
+        proof fn from_const() ensures false {
+            let tracked b = &G::<1>::B;
+            use_type_invariant(b);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_one_file! {
+    // a const of such a const
+    #[test] const_panic_arm_const_of_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        proof fn from_const() ensures false {
+            let tracked b = &G::<1>::W;
+            use_type_invariant(b);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_one_file! {
+    // a `tracked` parameter
+    #[test] const_panic_arm_tracked_argument_rejected CONST_BAD.to_string() + verus_code_str! {
+        proof fn takes(tracked b: &Bad) ensures false { use_type_invariant(b); }
+        proof fn from_const() ensures false { takes(&G::<1>::B) }
+    } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_one_file! {
+    // an associated const of a trait impl is checked as before: a panic in it is still rejected
+    #[test] const_panic_arm_trait_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad; }
+        impl<const N: u8> Tr for G<N> {
+            const T: Bad = if N == 0 { panic!("x") } else { panic!("y") };
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `core::panicking::panic")
+}
+
+test_verify_one_file! {
+    #[test] const_panic_arm_trait_default_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad = panic!("d"); }
+        impl<const N: u8> Tr for G<N> {}
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `core::panicking::panic")
+}
+
+test_verify_one_file! {
+    // a trait const cannot read an inherent const with a panic arm: `T::T` for a generic `T` could
+    // be that value, and trait consts are not marked
+    #[test] const_panic_arm_read_by_trait_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad; }
+        pub struct A;
+        impl Tr for A { const T: Bad = G::<1>::B; }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read a const whose value is arbitrary")
+}
+
+test_verify_one_file! {
+    #[test] const_of_const_panic_arm_read_by_trait_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad; }
+        pub struct A;
+        impl Tr for A { const T: Bad = G::<1>::W; }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read a const whose value is arbitrary")
+}
+
+test_verify_one_file! {
+    #[test] const_panic_arm_read_by_trait_default_const_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad = G::<1>::B; }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read a const whose value is arbitrary")
+}
+
+test_verify_one_file! {
+    // (also with the read in a spec-only position of the initializer)
+    #[test] const_panic_arm_read_by_trait_const_generic_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad; }
+        impl<const N: u8> Tr for G<N> { const T: Bad = G::<N>::B; }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read a const whose value is arbitrary")
+}
+
+test_verify_one_file! {
+    #[test] trait_const_calling_arbitrary_rejected CONST_BAD.to_string() + verus_code_str! {
+        pub trait Tr { const T: Bad; }
+        pub struct A;
+        impl Tr for A { const T: Bad = arbitrary(); }
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `vstd::pervasive::arbitrary`")
+}
+
+const TRAIT_CONST_PROOF: &str = verus_code_str! {
+    use vstd::prelude::*;
+    pub trait Tr { const N: usize; const E: Empty; const D: usize = 7; }
+    pub struct Empty { pub x: u8 }
+    pub struct A;
+    impl Tr for A { const N: usize = 3; const E: Empty = Empty { x: 0 }; }
+    proof fn take(tracked n: usize) {}
+    proof fn take_empty(tracked x: Empty) {}
+};
+
+test_verify_one_file! {
+    // reads of trait consts have the modes they have without the match/let rule
+    #[test] trait_const_reads_are_proof TRAIT_CONST_PROOF.to_string() + verus_code_str! {
+        proof fn f() {
+            take(<A as Tr>::N);
+            take(A::N);
+            take(<A as Tr>::D);
+            take_empty(<A as Tr>::E);
+            let tracked n = <A as Tr>::N;
+        }
+        proof fn g<T: Tr>() {
+            take(T::N);
+            let tracked n = T::N;
+            take_empty(T::E);
+            take(T::D);
+        }
+        fn h<T: Tr>() -> (r: usize) ensures r == T::N { T::N }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] trait_const_generic_spec_uses_unchanged TRAIT_CONST_PROOF.to_string() + verus_code_str! {
+        proof fn f<T: Tr>() requires T::N == 3 ensures T::N + 1 == 4 { let n = T::N; assert(n == 3); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a const that reads trait consts is not marked
+    #[test] const_reading_trait_consts_is_proof TRAIT_CONST_PROOF.to_string() + verus_code_str! {
+        pub struct H<T>(T);
+        impl<T: Tr> H<T> { pub const Y: usize = T::N; }
+        pub const X: usize = <A as Tr>::N;
+        proof fn f() { take(X); let tracked x = X; take(H::<A>::Y); }
+        proof fn g<T: Tr>() { take(H::<T>::Y); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the arithmetic of trait consts is not checked, as without the match/let rule
+    #[test] trait_const_arithmetic_not_checked verus_code! {
+        pub trait Tr {
+            const T: u8;
+            const D: u8 = Self::T + 1;
+        }
+        pub struct G<const N: u8>;
+        impl<const N: u8> Tr for G<N> {
+            const T: u8 = N + 1;
+        }
+        pub trait Tr2: Tr { const K: u8; const E: u8 = Self::K - 1; }
+        impl<const N: u8> Tr2 for G<N> { const K: u8 = N * 2; }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a `match` in a trait const is still rejected
+    #[test] trait_impl_const_match_rejected verus_code! {
+        pub trait Tr { const T: u8; }
+        pub struct A;
+        impl Tr for A { const T: u8 = match 3u8 { 0 => 1, n => n }; }
+    } => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode exec")
+}
+
+test_verify_one_file! {
+    // a `let` in a trait const is still rejected
+    #[test] trait_impl_const_let_initializer_rejected verus_code! {
+        pub trait Pack { const LEN: usize; const BITS: usize; }
+        pub struct S;
+        impl Pack for S {
+            const LEN: usize = 3;
+            const BITS: usize = { let shift = Self::LEN - 1; shift + 4 };
+        }
+    } => Err(err) => assert_vir_error_msg(err, "exec code cannot initialize non-exec variables")
+}
+
+test_verify_crates! {
+    // across crates: a trait const reads a const of another crate that has a panic arm
+    #[test] const_panic_arm_read_by_trait_const_other_crate_rejected [
+        "a" => CONST_BAD.to_string(),
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use a::*;
+            pub trait Tr { const T: Bad; }
+            pub struct A;
+            impl Tr for A { const T: Bad = G::<1>::B; }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "cannot read a const whose value is arbitrary")
+}
+
+test_verify_crates! {
+    #[test] trait_const_read_other_crate [
+        "a" => TRAIT_CONST_PROOF.to_string() + verus_code_str! {
+            pub proof fn pub_take(tracked n: usize) {}
+            pub proof fn pub_take_empty(tracked x: Empty) {}
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use a::*;
+            proof fn f() { pub_take(<A as Tr>::N); pub_take_empty(<A as Tr>::E); }
+            proof fn g<T: Tr>() { pub_take(T::N); pub_take_empty(T::E); }
+        },
+    ] => Ok(())
+}
+
+test_verify_crates! {
+    // across crates
+    #[test] const_panic_arm_other_crate_rejected [
+        "a" => CONST_BAD.to_string(),
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            proof fn from_const() ensures false {
+                let tracked b = &a::G::<1>::B;
+                use_type_invariant(b);
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_crates! {
+    #[test] const_panic_arm_const_of_const_other_crate_rejected [
+        "a" => CONST_BAD.to_string(),
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            proof fn from_const() ensures false {
+                let tracked b = &a::G::<1>::W;
+                use_type_invariant(b);
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "expression has mode spec, expected mode proof")
+}
+
+test_verify_one_file! {
+    // spec reads of such a const are unchanged
+    #[test] const_panic_arm_spec_reads_unchanged verus_code! {
+        use vstd::prelude::*;
+        pub struct R<const MIN: u8>;
+        impl<const MIN: u8> R<MIN> {
+            pub const C: u8 = if MIN == 0 { panic!("zero") } else { MIN };
+        }
+        proof fn spec_read<const MIN: u8>()
+            requires MIN > 0,
+        {
+            let x = R::<MIN>::C;
+            assert(x == MIN);
+        }
+        proof fn spec_read_zero() {
+            let x = R::<0>::C;
+            assert(x == x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     // a `let` and a `match` in the initializer of an associated const of an inherent impl: the
     // value is readable, and the initializer is verified as that of a free const is
     #[test] inherent_assoc_const_let_initializer_spec_readable verus_code! {
@@ -938,12 +1294,14 @@ test_verify_one_file! {
 test_verify_one_file! {
     // an associated const of a type with const generic parameters, defined by a `match` on them
     #[test] inherent_assoc_const_match_const_generics verus_code! {
+        use vstd::prelude::*;
         pub struct S<const MIN: u8, const MAX: u8>(pub u8);
         impl<const MIN: u8, const MAX: u8> S<MIN, MAX> {
+            pub const NICHE_IF: u8 = if MIN == u8::MIN { u8::MAX } else { u8::MIN };
             pub const NICHE: u8 = match (MIN, MAX) {
                 (u8::MIN, _) => u8::MAX,
                 (_, u8::MAX) => 7,
-                _ => u8::MIN,
+                _ => if MIN == 3 { panic!("no") } else { u8::MIN },
             };
             pub fn is_niche(&self) -> (r: bool)
                 ensures r == (self.0 == Self::NICHE),
@@ -965,32 +1323,4 @@ test_verify_one_file! {
             pub const K: u8 = N * 2; // FAILS
         }
     } => Err(err) => assert_one_fails(err)
-}
-
-test_verify_one_file! {
-    // a `let` in a trait const is still rejected
-    #[test] trait_impl_const_let_initializer_rejected verus_code! {
-        pub trait Pack { const LEN: usize; const BITS: usize; }
-        pub struct S;
-        impl Pack for S {
-            const LEN: usize = 3;
-            const BITS: usize = { let shift = Self::LEN - 1; shift + 4 };
-        }
-    } => Err(err) => assert_vir_error_msg(err, "exec code cannot initialize non-exec variables")
-}
-
-test_verify_one_file! {
-    // the arithmetic of trait consts is not checked, as without the match/let rule
-    #[test] trait_const_arithmetic_not_checked verus_code! {
-        pub trait Tr {
-            const T: u8;
-            const D: u8 = Self::T + 1;
-        }
-        pub struct G<const N: u8>;
-        impl<const N: u8> Tr for G<N> {
-            const T: u8 = N + 1;
-        }
-        pub trait Tr2: Tr { const K: u8; const E: u8 = Self::K - 1; }
-        impl<const N: u8> Tr2 for G<N> { const K: u8 = N * 2; }
-    } => Ok(())
 }
