@@ -3160,7 +3160,12 @@ pub fn fold_impl_restriction<F>(
 where
     F: Fold + ?Sized,
 {
-    match node {}
+    crate::ImplRestriction {
+        impl_token: node.impl_token,
+        paren_token: node.paren_token,
+        in_token: node.in_token,
+        path: Box::new(f.fold_path(*node.path)),
+    }
 }
 #[cfg(any(feature = "derive", feature = "full"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "derive", feature = "full"))))]
@@ -4787,6 +4792,7 @@ where
 {
     crate::TraitItemFn {
         attrs: f.fold_attributes(node.attrs),
+        finalness: node.finalness,
         sig: f.fold_signature(node.sig),
         default: (node.default).map(|it| f.fold_block(it)),
         semi_token: node.semi_token,

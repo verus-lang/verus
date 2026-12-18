@@ -5,6 +5,7 @@ members = [
     "identify_ghost_code",
     "builtin",
     "builtin_macros",
+    "builtin_macros/syntax",
     "cargo-verus",
     "cargo-verus-toolchains",
     "vir",
@@ -14,11 +15,13 @@ members = [
     "rust_verify_test",
     "rust_verify_test_macros",
     "state_machines_macros",
+    "state_machines_macros/syntax",
     "verusdoc",
     "vstd_build",
     "tools/bump_crate_versions",
     "tools/internals_interface",
     "tools/line_count",
+    "tools/verus-exec",
 ]
 exclude = ["vstd"]
 

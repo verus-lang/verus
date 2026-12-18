@@ -1900,11 +1900,12 @@ impl Hash for crate::ImplItemType {
 #[cfg(feature = "full")]
 #[cfg_attr(docsrs, doc(cfg(feature = "extra-traits")))]
 impl Hash for crate::ImplRestriction {
-    fn hash<H>(&self, _state: &mut H)
+    fn hash<H>(&self, state: &mut H)
     where
         H: Hasher,
     {
-        match *self {}
+        self.in_token.hash(state);
+        self.path.hash(state);
     }
 }
 #[cfg_attr(docsrs, doc(cfg(feature = "extra-traits")))]
@@ -3437,6 +3438,7 @@ impl Hash for crate::TraitItemFn {
         H: Hasher,
     {
         self.attrs.hash(state);
+        self.finalness.hash(state);
         self.sig.hash(state);
         self.default.hash(state);
         self.semi_token.hash(state);
