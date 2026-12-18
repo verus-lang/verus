@@ -2320,3 +2320,158 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] ord_max_unsized_fndef_issue3766 verus_code! {
+        use vstd::prelude::*;
+
+        global size_of usize == 8;
+
+        fn use_fnonce<F: FnOnce()>(f: F)
+            requires
+                f.requires(()),
+        {
+            f()
+        }
+
+        fn use_str_ord(a: &str, b: &str) -> core::cmp::Ordering {
+            a.cmp(b)
+        }
+
+        fn take_f<F>(_: F) {}
+
+        fn use_max_fndef<T: Ord>() {
+            take_f(T::max);
+        }
+
+        pub proof fn unsound()
+            ensures
+                false, // FAILS
+        {
+            let _ = vstd::raw_ptr::ptr_null::<u8>();
+            assert(vstd::layout::size_of::<()>() == 0);
+            assert(vstd::layout::size_of::<usize>() == 8);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] unsized_trait_fndef_fnonce_bounds code! {
+        use vstd::prelude::*;
+
+        trait Foo {
+            fn take_val(self) -> Self
+            where
+                Self: Sized,
+            {
+                self
+            }
+
+            fn take_ref(&self) {}
+        }
+
+        impl Foo for str {}
+
+        verus! {
+            global size_of usize == 8;
+
+            #[verifier::external_trait_specification]
+            trait ExFoo {
+                type ExternalTraitSpecificationFor: Foo;
+
+                // Intentionally omit `where Self: Sized` to test that VIR's FnDef -> FnOnce
+                // synthesis independently guards on Sized parameter/return types.
+                fn take_val(self) -> Self
+                    ensures
+                        true,
+                    default_ensures
+                        true,
+                ;
+
+                fn take_ref(&self);
+            }
+
+            fn use_fnonce<F: FnOnce()>(f: F)
+                requires
+                    f.requires(()),
+            {
+                f()
+            }
+
+            fn use_str_foo(a: &str) {
+                a.take_ref();
+            }
+
+            fn take_f<F>(_: F) {}
+
+            fn use_foo_fndef<T: Foo>() {
+                take_f(T::take_val);
+            }
+
+            pub proof fn unsound()
+                ensures
+                    false, // FAILS
+            {
+                let _ = vstd::raw_ptr::ptr_null::<u8>();
+                assert(vstd::layout::size_of::<()>() == 0);
+                assert(vstd::layout::size_of::<usize>() == 8);
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] sized_fndef_fnonce_and_projection verus_code! {
+        use vstd::prelude::*;
+
+        fn call_once<A, R, F: FnOnce(A) -> R>(f: F, a: A) -> (r: R)
+            requires
+                f.requires((a,)),
+            ensures
+                f.ensures((a,), r),
+        {
+            f(a)
+        }
+
+        fn call_fn<A, R, F: Fn(A) -> R>(f: F, a: A) -> (r: R)
+            requires
+                f.requires((a,)),
+            ensures
+                f.ensures((a,), r),
+        {
+            f(a)
+        }
+
+        fn inc(x: u32) -> (r: u32)
+            requires
+                x < u32::MAX,
+            ensures
+                r == x + 1,
+        {
+            x + 1
+        }
+
+        fn ref_id<'a, T: ?Sized>(x: &'a T) -> (r: &'a T)
+            ensures
+                r == x,
+        {
+            x
+        }
+
+        fn test_sized_fndef(s: &str) {
+            let y = call_once(inc, 41u32);
+            assert(y == 42u32);
+
+            let z = call_fn(inc, 10u32);
+            assert(z == 11u32);
+
+            let s2 = call_fn(ref_id::<str>, s);
+            assert(s2 == s);
+
+            let v = vec![1u32, 2u32];
+            let mut it = v.into_iter().map(inc);
+            let first = it.next();
+            assert(first == Some(2u32));
+        }
+    } => Ok(())
+}

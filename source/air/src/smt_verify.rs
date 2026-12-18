@@ -409,11 +409,11 @@ pub(crate) fn smt_get_rlimit_count(context: &mut Context) -> Result<u64, Validit
     context.smt_log.log_get_info("all-statistics");
     let smt_data = context.smt_log.take_pipe_data();
     let smt_output = context.get_smt_process().send_commands(smt_data);
-    parse_rlimit_count(&smt_output)
+    parse_rlimit_statistics(&smt_output)
 }
 
 /// The `rlimit-count` of Z3's reply to `(get-info :all-statistics)`.
-pub(crate) fn parse_rlimit_count(smt_output: &Vec<String>) -> Result<u64, ValidityResult> {
+pub(crate) fn parse_rlimit_statistics(smt_output: &Vec<String>) -> Result<u64, ValidityResult> {
     let statistics =
         crate::parser::parse_sexpression(smt_output).map_err(ValidityResult::UnexpectedOutput)?;
     let stats_map = statistics
@@ -448,7 +448,7 @@ pub(crate) fn parse_rlimit_count(smt_output: &Vec<String>) -> Result<u64, Validi
     let rlimit_count = match stats_map.get("rlimit-count") {
         None => 0,
         Some(value) => {
-            let Some(count) = value.parse().ok() else {
+            let Some(count) = parse_rlimit_count(value) else {
                 return Err(ValidityResult::UnexpectedOutput(format!(
                     "expected rlimit-count in smt statistics"
                 )));
@@ -457,6 +457,14 @@ pub(crate) fn parse_rlimit_count(smt_output: &Vec<String>) -> Result<u64, Validi
         }
     };
     Ok(rlimit_count)
+}
+
+/// Z3 prints a count above `u32::MAX` as a decimal number (`4294967455.00`)
+pub(crate) fn parse_rlimit_count(value: &str) -> Option<u64> {
+    value.parse::<u64>().ok().or_else(|| {
+        let f = value.parse::<f64>().ok()?;
+        (f.is_finite() && f >= 0.0).then(|| f as u64)
+    })
 }
 
 /// Check whether the assertion with label `infos[i].label` is violated on its own:

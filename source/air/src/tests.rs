@@ -2352,15 +2352,27 @@ fn unparsable_solver_output_is_an_error() {
 
 #[test]
 fn malformed_statistics_are_an_error() {
-    use crate::smt_verify::parse_rlimit_count;
+    use crate::smt_verify::parse_rlimit_statistics;
     let reply = |s: &str| vec![s.to_string()];
-    assert!(matches!(parse_rlimit_count(&reply("(:rlimit-count 42 :x 1)")), Ok(42)));
-    assert!(matches!(parse_rlimit_count(&reply("(:x 1)")), Ok(0)));
+    assert!(matches!(parse_rlimit_statistics(&reply("(:rlimit-count 42 :x 1)")), Ok(42)));
+    assert!(matches!(parse_rlimit_statistics(&reply("(:x 1)")), Ok(0)));
     // not parsable, an atom instead of a list, an odd number of items, a non-numeric count
     for bad in ["(:x", "unsupported", "(:rlimit-count)", "(:rlimit-count abc)"] {
         assert!(
-            matches!(parse_rlimit_count(&reply(bad)), Err(ValidityResult::UnexpectedOutput(_))),
+            matches!(
+                parse_rlimit_statistics(&reply(bad)),
+                Err(ValidityResult::UnexpectedOutput(_))
+            ),
             "{bad}"
         );
     }
+}
+
+#[test]
+fn parse_rlimit_count() {
+    use crate::smt_verify::parse_rlimit_count;
+    assert_eq!(parse_rlimit_count("12345"), Some(12345));
+    assert_eq!(parse_rlimit_count("4294967455.00"), Some(4294967455));
+    assert_eq!(parse_rlimit_count("-1.00"), None);
+    assert_eq!(parse_rlimit_count("abc"), None);
 }
