@@ -1698,6 +1698,12 @@ pub struct FunctionAttrsX {
     /// Is this the specification for `Pin::new_unchecked`? Calls to this function
     /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
     pub is_pin_new_unchecked: bool,
+    /// Trusted: through the raw pointers that verified code hands it (in its arguments, or in
+    /// values that it gets from them), now or later, the function writes no memory whose
+    /// contents verified code tracks through a permission (a `PointsTo`, a cell's permission),
+    /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
+    /// Only for a function whose body Verus does not verify (see `mir_handover`).
+    pub writes_no_tracked_memory: bool,
 }
 
 /// Function specification of its invariant mask

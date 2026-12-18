@@ -62,7 +62,7 @@ use std::collections::{HashMap, HashSet};
 use vir::ast::{Krate, UnwindSpec};
 
 /// What dropping a value can run, as far as this pass can tell
-enum DropGlue<'tcx> {
+pub(crate) enum DropGlue<'tcx> {
     /// the `Drop` impl of `ty` (its `drop` method)
     Impl(Ty<'tcx>, DefId),
     /// drop glue of `ty` that this pass cannot see
@@ -70,7 +70,7 @@ enum DropGlue<'tcx> {
 }
 
 /// The drop glue of `ty`
-fn drop_glue_of<'tcx>(
+pub(crate) fn drop_glue_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     ty: Ty<'tcx>,

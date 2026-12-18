@@ -3361,6 +3361,35 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             }
         }
 
+        if !self.verifier.args.no_lifetime {
+            // after borrowck, as for the drop check: raw pointers that verified code hands to
+            // code that Verus does not verify
+            let verus_items = self.verifier.verus_items.clone().expect("verus_items");
+            let findings = crate::mir_handover::check_handover(
+                tcx,
+                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &verus_items,
+                |d| {
+                    crate::rust_to_vir_path::def_id_to_vir_path(
+                        tcx,
+                        &verus_items,
+                        d,
+                        None::<&mut HashMap<vir::ast::Path, rustc_span::def_id::DefId>>,
+                    )
+                },
+            );
+            if !findings.is_empty() {
+                let reporter = Reporter::new(&spans, compiler);
+                for f in findings {
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg)
+                        .help(crate::mir_handover::HELP);
+                    reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                }
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
+        }
+
         self.spans = Some(spans);
         self.finish_verus(compiler);
 
