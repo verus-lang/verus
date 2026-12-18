@@ -270,6 +270,17 @@ impl Printer {
         self.outer_attrs(&item.attrs);
         self.cbox(INDENT);
         self.visibility(&item.vis);
+        if let Some(restriction) = &item.restriction {
+            self.word("impl(");
+            if restriction.in_token.is_some() {
+                self.word("in ");
+            }
+            self.path(&restriction.path, PathKind::Simple);
+            self.word(") ");
+        }
+        if item.constness.is_some() {
+            self.word("const ");
+        }
         if item.unsafety.is_some() {
             self.word("unsafe ");
         }
@@ -1074,6 +1085,9 @@ impl Printer {
     fn trait_item_fn(&mut self, trait_item: &TraitItemFn) {
         self.outer_attrs(&trait_item.attrs);
         self.cbox(INDENT);
+        if trait_item.finalness.is_some() {
+            self.word("final ");
+        }
         self.signature(
             &trait_item.sig,
             #[cfg(feature = "verbatim")]
