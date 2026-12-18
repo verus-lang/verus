@@ -630,3 +630,15 @@ test_verify_one_file! {
         fn test(b: &mut Box<[u8; 4]>) { b.zero(); }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] box_array_mut_slice_method2 verus_code! {
+        use vstd::prelude::*;
+        fn get(b: &mut Box<[u8; 4]>) -> (r: &mut Box<[u8; 4]>)
+            ensures *r == *old(b), *final(r) == *final(b) { b }
+        pub trait Zero { fn zero(&mut self); }
+        impl Zero for [u8] { fn zero(&mut self) {} }
+        fn test_tmp(b: &mut Box<[u8; 4]>) { get(b).zero(); }
+        fn t_a(b: &mut Box<[u8; 4]>) { let s: &mut [u8] = &mut **get(b); }
+    } => Ok(())
+}

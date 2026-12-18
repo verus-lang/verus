@@ -5275,6 +5275,8 @@ pub(crate) fn borrow_mut_vir<'tcx>(
     inner_ty: Ty<'tcx>,
 ) -> Result<vir::ast::Expr, VirErr> {
     let place = simplify_place_by_cancelling(place);
+    let inner_typ = bctx.mid_ty_to_vir(span, &inner_ty)?;
+    let mut_ref_typ = Arc::new(TypX::MutRef(inner_typ));
 
     // In general, `&mut *x` does NOT cancel itself out;
     // this is a reborrow which has nontrivial semantics.
@@ -5283,7 +5285,9 @@ pub(crate) fn borrow_mut_vir<'tcx>(
     match &place.x {
         PlaceX::DerefMut(inner_place) => match &inner_place.x {
             PlaceX::Temporary(temp) => {
-                return Ok(temp.clone());
+                let temp =
+                    bctx.ctxt.spanned_typed_new_vir(&temp.span, &mut_ref_typ, temp.x.clone());
+                return Ok(temp);
             }
             _ => {}
         },
@@ -5300,9 +5304,7 @@ pub(crate) fn borrow_mut_vir<'tcx>(
         }
         AllowTwoPhase::No => ExprX::BorrowMut(place.clone()),
     };
-    let inner_typ = bctx.mid_ty_to_vir(span, &inner_ty)?;
-    let typ = Arc::new(TypX::MutRef(inner_typ));
-    Ok(bctx.spanned_typed_new(span, &typ, x))
+    Ok(bctx.spanned_typed_new(span, &mut_ref_typ, x))
 }
 
 fn ctor_tail_get_taken_fields<'tcx>(
