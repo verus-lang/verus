@@ -414,7 +414,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_exec_spec_unverified_misc_forms IMPORTS.to_string() + verus_code_str! {
-        use vstd::raw_ptr::MemContents;
+        use vstd::raw_ptr::TypedValue;
 
         exec_spec_unverified! {
             enum E {
@@ -447,8 +447,8 @@ test_verify_one_file! {
                 sub(add(a, b), mul(a, b))
             }
 
-            spec fn init_value(m: MemContents<u32>) -> u32
-                recommends m is Init,
+            spec fn valid_value(m: TypedValue<u32>) -> u32
+                recommends m is Valid,
             {
                 m.value()
             }

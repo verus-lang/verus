@@ -87,6 +87,7 @@ pub mod seq;
 pub mod seq_lib;
 pub mod set;
 pub mod set_lib;
+pub mod shadow_data;
 pub mod shared;
 #[cfg(feature = "alloc")]
 pub mod simple_pptr;
@@ -136,6 +137,7 @@ pub broadcast group group_vstd_default {
     #[cfg(not(verus_verify_core))]
     string::group_string_axioms,
     raw_ptr::group_raw_ptr_axioms,
+    raw_ptr::group_points_to_lemmas,
     layout::group_layout_axioms,
     mut_ref::group_mut_ref_axioms,
     //
