@@ -2365,3 +2365,23 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // `cfg` on a `for` statement applies to the whole statement: rustc removes it when the
+    // cfg is not set, and keeps (and Verus verifies) it when it is
+    #[test] for_loop_under_cfg verus_code! {
+        use vstd::prelude::*;
+        pub fn total(v: &Vec<u64>) -> u64 {
+            let mut s: u64 = 0;
+            #[cfg(any())]
+            for x in v.iter() {
+                assert!(*x < 10);
+            }
+            #[cfg(all())]
+            for x in v.iter() {
+                assert(false); // FAILS
+            }
+            s
+        }
+    } => Err(err) => assert_one_fails(err)
+}

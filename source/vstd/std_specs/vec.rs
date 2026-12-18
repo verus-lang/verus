@@ -97,9 +97,11 @@ pub assume_specification<T, A: Allocator>[ Vec::<T, A>::len ](vec: &Vec<T, A>) -
 ;
 
 ////// Other functions
+// does not allocate
 pub assume_specification<T>[ Vec::<T>::new ]() -> (v: Vec<T>)
     ensures
         v@ == Seq::<T>::empty(),
+    no_unwind
 ;
 
 pub assume_specification<T>[ <Vec<T> as core::default::Default>::default ]() -> (v: Vec<T>)
@@ -107,9 +109,11 @@ pub assume_specification<T>[ <Vec<T> as core::default::Default>::default ]() -> 
         v@ == Seq::<T>::empty(),
 ;
 
+// does not allocate
 pub assume_specification<T, A: Allocator>[ Vec::<T, A>::new_in ](alloc: A) -> (v: Vec<T, A>)
     ensures
         v@ == Seq::<T>::empty(),
+    no_unwind
 ;
 
 // std documents that `with_capacity`, `with_capacity_in`, `reserve` and `resize` panic if the new

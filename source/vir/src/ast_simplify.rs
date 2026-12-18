@@ -11,9 +11,10 @@ use crate::ast::{
     Arch, AssocTypeImpl, AutospecUsage, BinaryOp, Binder, BoundsCheck, BuiltinSpecFun, ByRef,
     CallTarget, ChainedOp, ClosureKind, Constant, CtorPrintStyle, CtorUpdateTail, Datatype,
     DatatypeTransparency, DatatypeX, Dt, Expr, ExprX, Exprs, Field, FieldOpr, Fun, Function,
-    FunctionKind, Ident, IntRange, ItemKind, Krate, KrateX, LogicalOp, Mode, MultiOp, Path,
-    Pattern, PatternBinding, PatternX, Place, PlaceX, SpannedTyped, Stmt, StmtX, TraitImpl, Typ,
-    TypX, UnaryOp, UnaryOpr, Variant, VariantCheck, VirErr, Visibility,
+    FunctionKind, GenericBoundX, Ident, IntRange, ItemKind, Krate, KrateX, LogicalOp, Mode,
+    MultiOp, Path, Pattern, PatternBinding, PatternX, Place, PlaceX, Sizedness, SpannedTyped, Stmt,
+    StmtX, TraitId, TraitImpl, Typ, TypX, UnaryOp, UnaryOpr, Variant, VariantCheck, VirErr,
+    Visibility,
 };
 use crate::ast_util::{
     conjoin, is_unit, mk_eq, mk_implies, place_to_spec_expr, typ_args_for_datatype_typ,
@@ -1226,20 +1227,40 @@ fn add_fndef_axioms_to_function(
     // We emit a TraitImpl for each of the three Fn-family traits (not just Fn), because
     // code that mentions only one through an associated-type projection (e.g. `Map::Item = F::Output`)
     // never creates a Fn term for the Fn-related axioms to trigger on.
+    //
+    // In Rust, a function item only implements `Fn`/`FnMut`/`FnOnce` when all of its
+    // argument types and its return type are `Sized` (`FnOnce`'s `Args` parameter and `Output`
+    // associated type both have implicit `Sized` bounds). Guard the synthesized trait and
+    // associated-type impls with `Sized` bounds on every argument type and the return type so
+    // an uncallable method with unsized parameters or return type cannot assert `Sized` for an
+    // unsized type.
     let (trait_impls_out, assoc_type_impl) = if fn_once_trait_in_scope {
         let self_typ = Arc::new(TypX::FnDef(fun.clone(), typ_args.clone(), None));
         let arg_typs: Vec<Typ> = params.iter().map(|p| p.a.clone()).collect();
+        let ret_typ = function.x.outer_ret.x.typ.clone();
         let tuple_dt = state.tuple_type_name(arg_typs.len());
         let args_tuple_typ =
-            Arc::new(TypX::Datatype(tuple_dt, Arc::new(arg_typs), Arc::new(vec![])));
+            Arc::new(TypX::Datatype(tuple_dt, Arc::new(arg_typs.clone()), Arc::new(vec![])));
         let trait_typ_args = Arc::new(vec![self_typ, args_tuple_typ]);
+
+        let mut typ_bounds = (*function.x.typ_bounds).clone();
+        for typ in arg_typs.iter().chain(std::iter::once(&ret_typ)) {
+            let sized_bound = Arc::new(GenericBoundX::Trait(
+                TraitId::Sizedness(Sizedness::Sized),
+                Arc::new(vec![typ.clone()]),
+            ));
+            if !typ_bounds.iter().any(|b| crate::ast_util::generic_bounds_equal(b, &sized_bound)) {
+                typ_bounds.push(sized_bound);
+            }
+        }
+        let typ_bounds = Arc::new(typ_bounds);
 
         let mut trait_impls_out: Vec<TraitImpl> = Vec::new();
         for kind in [ClosureKind::Fn, ClosureKind::FnMut, ClosureKind::FnOnce] {
             let trait_implx = crate::ast::TraitImplX {
                 impl_path: impl_fndef_path(&function.x.name, kind),
                 typ_params: function.x.typ_params.clone(),
-                typ_bounds: function.x.typ_bounds.clone(),
+                typ_bounds: typ_bounds.clone(),
                 trait_path: kind.trait_path(),
                 trait_typ_args: trait_typ_args.clone(),
                 trait_typ_arg_impls: Spanned::new(function.span.clone(), Arc::new(vec![])),
@@ -1259,10 +1280,10 @@ fn add_fndef_axioms_to_function(
             name: Arc::new("Output".to_string()),
             impl_path: impl_fndef_path(&function.x.name, ClosureKind::FnOnce),
             typ_params: function.x.typ_params.clone(),
-            typ_bounds: function.x.typ_bounds.clone(),
+            typ_bounds,
             trait_path: ClosureKind::FnOnce.trait_path(),
             trait_typ_args,
-            typ: function.x.outer_ret.x.typ.clone(),
+            typ: ret_typ,
             impl_paths: Arc::new(vec![]),
         };
 
