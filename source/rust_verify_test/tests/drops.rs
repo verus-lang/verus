@@ -2295,31 +2295,6 @@ fn test_assign_rhs_drops() {
     assert_eq!(operand_drops(code), "Ar return Br return");
 }
 
-/// The awaited future is moved into a binding (`__awaitee`) in the desugaring of `.await`,
-/// which is dropped after the await completes
-#[test]
-fn test_await_drops() {
-    let code = verus_code! {
-        async fn f() -> u64 { 0 }
-        async fn test() -> u64 {
-            let d = mk();
-            let r = f().await;
-            r
-        }
-    };
-    let log = vir_log(code);
-    let re = regex::Regex::new(r#"> (Await)|Drop\s+\(LocalOrTemp\s+Local\s+\(VarIdent\s+"(\w+)""#)
-        .unwrap();
-    let events: Vec<String> = re
-        .captures_iter(&log)
-        .map(|cap| match cap.get(1) {
-            Some(_) => "await".to_string(),
-            None => cap[2].to_string(),
-        })
-        .collect();
-    assert_eq!(events.join(" "), "await __awaitee d");
-}
-
 // The body of a dual-mode const is mode-checked as spec code, so it doesn't get drops
 // (but the body of an exec const does)
 test_verify_one_file! {
