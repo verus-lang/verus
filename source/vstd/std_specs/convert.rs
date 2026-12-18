@@ -163,7 +163,7 @@ macro_rules! impl_from_spec {
             }
 
             // Each conversion here is a lossless widening,
-            // which std implements as an `as` cast.
+            // which core implements as an `as` cast.
             open spec fn from_no_unwind() -> bool {
                 true
             }

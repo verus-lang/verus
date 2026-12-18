@@ -159,7 +159,7 @@ impl<T: ZeroablePrimitive> FromSpecImpl<NonZero<T>> for T {
         nz.get()
     }
 
-    // std's `from` only calls `NonZero::get`, which has a Safety section but not Panic
+    // core's `from` calls `NonZero::get`, which calls the no_unwind intrinsic `transmute_unchecked`
     open spec fn from_no_unwind() -> bool {
         true
     }
