@@ -46,6 +46,129 @@ For example:
 unsafe impl Send for X { }
 ```
 
+## Trust in rustc's lifetime and borrow checking
+
+For exec code, Verus relies on rustc to check lifetimes and borrows: verified code is also compiled by rustc,
+and Verus assumes that the references in it obey Rust's rules. A specification can describe the state of a
+program only if no two live references alias. A soundness bug in rustc's lifetime or borrow check therefore
+becomes a bug in the proof: Verus can verify a false `ensures`, and the compiled program can read freed memory.
+`#![forbid(unsafe_code)]` does not help, because these bugs are in rustc's safe subset. (Code that Verus does not
+verify, such as `#[verifier::external]` items, is outside of this discussion: Verus does not look at it, and rustc
+checks it as usual.)
+
+Several such bugs are known and open in rustc. Verus rejects the shapes of some of them in verified code, so that
+a program that uses them is an error instead of a proof. The rules are conservative: each rejects some correct code,
+and the error message names the bound and the rustc issue. The computation of the rules fails closed (a type that
+cannot be normalized, or whose bounds cannot be computed, is rejected), and the shapes that they recognize are
+rejected. The list of shapes is not complete: a variant that the rules do not describe is accepted.
+
+| rustc issue | state in rustc (checked 18 December 2026) | what it is | in Verus |
+|---|---|---|---|
+| [#100051](https://github.com/rust-lang/rust/issues/100051) | open, `I-unsound`, `P-high` | An impl assumes an outlives bound that its header implies only through a projection (`impl<'a, 'b> Tr<'a, 'b> for <&'b &'a () as Trait>::Type`), and no caller proves it. | Rejected: [implied bounds from unnormalized types](#implied-bounds-from-types-before-normalization). |
+| [#164416](https://github.com/rust-lang/rust/issues/164416) | open, `I-unsound`, `P-medium` | The same, through a projection whose arguments contain a higher-ranked `dyn` type, in a function signature. | Rejected: same rule. |
+| [#84591](https://github.com/rust-lang/rust/issues/84591) | open, `I-unsound`, `P-high` | A higher-ranked bound `S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>` is elaborated to `S: for<'a, 'b> Supertrait<'a, 'b>`, which has lost the bound `'a: 'b` that the arguments of the first imply. | Rejected: [higher-ranked bounds that lose an implied bound](#higher-ranked-bounds-that-lose-an-implied-bound). |
+| [#160598](https://github.com/rust-lang/rust/issues/160598) | open, `I-unsound`, `I-prioritize` | rustc's check of a two-phase borrow (`v.insert(match c { false => break 'b, true => 1 })`) treats the borrow as not yet activated at a later `&v`, although the call may have happened on another path. | Not rejected (also reborrowed `&mut` arguments, not only method receivers). A verified program with this shape verifies and compiles. |
+| [#152489](https://github.com/rust-lang/rust/issues/152489) | open, `I-unsound`, `P-medium` | Higher-ranked `dyn Trait`, function pointers and closures allow a projection to normalize to a type that is not well-formed. | Closure form: rejected by the [rule for higher-ranked bounds](#higher-ranked-bounds-that-lose-an-implied-bound), which rejects the higher-ranked predicates through which it is used. `dyn` and function pointer forms: blocked by existing limits of Verus (`dyn` with a projection bound, function pointer types are not supported). |
+| [#129005](https://github.com/rust-lang/rust/issues/129005) | open, `I-unsound`, `P-medium` | Implied bounds from a projection in the signature of a function that is cast to a function pointer. | The function item with the projection in its signature is rejected by the rule for [unnormalized types](#implied-bounds-from-types-before-normalization); the cast needs function pointer types, which Verus does not support. |
+| [#164506](https://github.com/rust-lang/rust/issues/164506) | open, `I-unsound`, `P-medium` | A lifetime bound is bypassed by a projection in the type of an associated const (the const has a function pointer type). | The type of a const, associated const or static with the projection is rejected by the rule for [unnormalized types](#implied-bounds-from-types-before-normalization). The function pointer type of the issue's exploit is not supported by Verus. |
+| [#162066](https://github.com/rust-lang/rust/issues/162066) | open, `I-unsound`, `I-prioritize` | The implied bounds of a type with a projection are computed with a where-clause that makes the projection rigid in the item. | Rejected by the rule for unnormalized types (probed: a function signature of the shape of the issue). |
+| [#164163](https://github.com/rust-lang/rust/issues/164163) | open, `I-unsound`, `P-high` | A two-phase borrow with an assignment that the borrow checker accepts. | Rejected by an existing check of Verus ("assigning during a mutable borrow like this"). |
+| [#166316](https://github.com/rust-lang/rust/issues/166316) | open, `I-unsound`, `P-medium` | The two-phase activation test is also wrong when the activation post-dominates the reservation (a variant of #160598 with a loop). | Not rejected, with #160598. |
+| [#25860](https://github.com/rust-lang/rust/issues/25860) | open, `I-unsound`, `P-medium` | Implied bounds on nested references and variance: a function can be used at a type that no longer implies the bound that it assumes. | Not rejected. Function pointer types, one route to it, are not supported by Verus. Other routes (trait impls) are not checked here. |
+
+This list is not complete. It contains the issues that were found to reach verified code, and it is only as good
+as the search that found them. Other open issues with the label `I-unsound` in rustc's repository can have the same
+effect, in particular those about implied bounds, higher-ranked types, variance and the borrow checker's
+handling of control flow. When a program relies on the absence of aliasing for its safety, rustc's own bugs are
+part of the trusted computing base, and so is the version of rustc that compiles the program.
+
+The rules apply to verified items: functions, impls and traits that Verus verifies, and the types
+that Verus converts. Items that are `#[verifier::external]`, and code in a crate that Verus does not verify, are not
+checked.
+
+### Implied bounds from types before normalization
+
+When rustc checks a function or an impl, it assumes the outlives bounds that the item's types imply: the
+parameter and result types of a function (`&'a &'b u8` implies `'b: 'a`), the self type and the trait arguments of
+an impl. A caller proves these bounds by the well-formedness of the types it passes. rustc computes part of the
+bounds from a type before it normalizes the projections in the type, but a caller sees the normalized type, so
+a bound that comes from the arguments of a projection (`<&'b &'a () as Trait>::Type` is `()` for a caller) is
+assumed by the item and proven by nobody ([#100051](https://github.com/rust-lang/rust/issues/100051),
+[#164416](https://github.com/rust-lang/rust/issues/164416)).
+
+Verus asks rustc for the outlives bounds of each type that the item assumes to be well-formed (its
+`implied_outlives_bounds` query, the one rustc's borrow checker uses), and rejects the item when one of the bounds
+is not trivial (`'r: 'r`, `'static: 'r`), and follows neither from the bounds of the same types after normalization
+(in the environment of the item, and in a caller environment, described below) nor
+from the explicit bounds of the item (`where 'a: 'b`, `T: 'a`). A function signature that contains a projection
+whose arguments contain a higher-ranked `dyn` type (`<dyn for<'h> Tr<'h> as Tr<'b>>::Out`) is rejected as well. The
+computation fails closed: a type that rustc cannot normalize or whose bounds cannot be computed is rejected.
+
+The caller environment is the environment in which a caller of the item normalizes. Inside the item, a trait or
+projection bound can make a projection rigid (rustc prefers where-clauses to impls), while a caller proves the
+bound by an impl and normalizes the projection. The caller environment is the environment of the item without these
+bounds. It keeps the outlives bounds, the trait and projection bounds that mention no lifetime (`[T]: Index<I>`),
+and the trait and projection bounds whose self type is a type parameter or a projection on one (`T: Trait`,
+`<T as Trait>::A == X`) and whose arguments imply no outlives bound that the item does not state. It drops every
+other trait and projection bound, also when it mentions a type parameter (`for<'a, 'b> &'a &'b T: Trait`,
+`Vec<&'a T>: Trait`). Dropping a bound only makes the check stricter. A type that cannot be normalized without a
+dropped bound is rejected.
+
+The type of a const, an associated const or a static is checked in the same way. rustc does not assume the bounds
+that the type of a const implies when it checks the initializer, so this is not the mechanism above. The reason is
+[#164506](https://github.com/rust-lang/rust/issues/164506): the bounds that a *use* of a const assumes are computed
+from its type before normalization, and the exploit of that issue gives the const a function pointer type. Verus does
+not support function pointer types, and no exploit without them is known, so this check is coverage for the day they
+are supported. It has a false rejection of the same kind as the one for functions: a projection whose only source of a
+bound `T: 'a` is the projection itself (`pub const C: <&'a T as Tr>::Out = 5;` in `impl<'a, T> R<'a, T>`, with a
+blanket `impl<'x, T> Tr for &'x T`) is rejected, and so is the function with the same type.
+
+To fix a rejected item, state the bound (`where 'a: 'b`, `T: 'a`) in the where-clauses of the item, or write the
+normalized type instead of the projection.
+
+### Higher-ranked bounds that lose an implied bound
+
+For a higher-ranked bound in a where-clause, a supertrait bound, an associated type bound, an `impl Trait` or a
+`dyn` type, Verus replaces the bound lifetimes by fresh ones and computes the outlives bounds that the types of
+the bound imply (the self type, the trait arguments, the term of a projection bound), as above. A caller proves such
+a bound by an impl or a closure type without proving the implied bounds for each instance of the bound lifetimes,
+and code that uses the bound can assume them. Verus applies two rules.
+
+* Every higher-ranked trait or projection bound is rejected when it implies a non-trivial outlives bound that
+  involves a lifetime of its binder, and the explicit bounds of the item do not state it, and the input types of an
+  `Fn`, `FnMut` or `FnOnce` trait reference in the same bound do not imply it. (`F: for<'a> Fn(&'a T) -> &'a T`
+  implies `T: 'a` by its input type `&'a T`. Every use of the bound for a lifetime `'x` names the input type
+  `&'x T`, which rustc checks for well-formedness, so the code that uses the bound has proven `T: 'x`. The output
+  types are not exempt, since nobody names them.)
+* rustc elaborates a higher-ranked bound to the bounds of the supertraits under the same binder
+  (`F: for<'a> Fn(&'a T)` also gives `F: for<'a> FnOnce(&'a T)`). Verus rejects the bound when an elaborated bound that
+  mentions a lifetime of the binder does not imply a non-trivial outlives bound involving a lifetime of the binder
+  that the original implies, and the explicit bounds of the item do not state it
+  ([#84591](https://github.com/rust-lang/rust/issues/84591)).
+
+Most `Fn` bounds are not affected: `F: Fn(&T)`, `F: for<'a> Fn(&'a T) -> &'a T` and `F: Fn(&Pair<A, B>) -> &B` are
+accepted, because the bounds that the output types imply are implied by the input types as well. Affected is an
+`Fn`, `FnMut` or `FnOnce` bound whose output mentions the bound lifetime in a way that implies a bound that the
+inputs do not imply. Typical is `F: Fn(&A) -> &B` where `B` is a type parameter that does not occur in the
+inputs: the output `&'a B` implies `B: 'a` for the bound lifetime `'a`, and the input `&'a A` implies only
+`A: 'a`. The same bound is rejected wherever it is written, not only in a function: with an output
+`&mut B` (`F: FnMut(&mut A) -> &mut B`), with an output that contains the reference (`Option<&B>`, `Vec<&B>`),
+in an `impl Fn(&A) -> &B` argument, in the where-clause of a trait method, and in the bounds of a struct or an
+impl (where every user of the type is affected).
+
+A bound on a lifetime that the bound itself introduces cannot be stated in the where-clauses, so the fix is to change
+the bound. Each fix has a cost:
+
+* Require `B: 'static`. Closures keep their shape, and `B` is restricted to types without borrowed data.
+* Mention `B` in an input type (`F: Fn(&Pair<A, B>) -> &B`). Closures keep their shape, and the input type changes.
+* Give the output a lifetime that the bound does not introduce (`fn apply<'x, A, B, F: Fn(&A) -> &'x B>`, where the
+  caller chooses `'x`). This changes which closures are accepted: the output can no longer borrow from the argument,
+  so `|a: &P| &a.f` is not accepted for it. It is the right fix only when the output does not borrow from the input.
+
+A where-clause `B: 'a` with a lifetime of the function (not of the binder) does not help, since the bound is about the
+binder's lifetime. For other higher-ranked bounds (not `Fn`), state the outlives bound for lifetimes of the item, or
+change the types of the bound so that they do not imply it.
+
 ## No-cheating mode
 
 By default, Verus lets you introduce unverified assumptions through the mechanisms above.
