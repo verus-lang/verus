@@ -713,7 +713,8 @@ The test sources were `/tmp/dropexp/{t,u,v}.rs` (scratch; the relevant code is r
   * let-else: the initializer before the `else` block
   * `while`: the condition before the body
 * Tests: `rust_verify_test/tests/drops.rs` compares the CFGs logged by `--log resolution-cfg`
-  (drops appear as `ScopeDrop`), or, for drops that `resolution_inference` ignores, the drops
+  (drops appear as `ScopeDrop`; implicit temporaries appear as `ScopeDrop(CallArg(i))`,
+  `ScopeDrop(AssignRhs)`, and `ScopeDrop(Unused)`, annotated with their node), or the drops
   in the VIR logged by `--log vir`. Each case was compared to rustc's `built` MIR.
 
 Known deviations and limitations:
@@ -728,7 +729,10 @@ Known deviations and limitations:
   for constructors, array literals, and assignments, not just for calls (in MIR, these are drops of
   moved-from temporaries, which are no-ops). An expression statement `p;` on a place moves the value into a
   temporary (§6.3), which is `LocalOrTemp::Unused(node_id)`, dropped at the end of the statement.
-  `resolution_inference` ignores the `CallArg`, `AssignRhs`, and `Unused` drops.
+  In `resolution_inference`, a drop of a local or temporary is a `ScopeDrop` of its place, and the
+  `CallArg`, `AssignRhs`, and `Unused` drops are `ScopeDrop`s of implicit temporaries (which the
+  analysis doesn't otherwise track). Drops of locals and temporaries the analysis doesn't know
+  about are internal errors.
 * Unwinding paths have no drops (VIR has no place to put them).
 * `.await`: the desugaring moves the awaited future into an `__awaitee` binding, which MIR drops
   after the await completes. We don't emit this drop, since the binding doesn't exist in VIR.
@@ -745,8 +749,9 @@ Known deviations and limitations:
   always empty (the guard's own temporaries are dropped at the end of the guard), except for if-let guards.
 * VIR has its own temporaries (e.g., for `let` initializers, matched against the pattern) that MIR
   doesn't have, and vice versa (reborrows, operands). MIR also omits drops for types without drop glue.
-* If a `PlaceX::Temporary` is later rewritten or cancelled (e.g. `&mut *temp`), its `Drop` refers to a
-  nonexistent temporary and is ignored by `resolution_inference`.
+* A `PlaceX::Temporary` that is later rewritten or cancelled (e.g. `&mut *temp`) always holds a
+  reference, which doesn't need dropping, so no `Drop` refers to it (if one did, it would be an
+  internal error in `resolution_inference`).
 * No drops are emitted in spec or proof code, ghost blocks, or headers, and only exec variables
   are dropped (not ghost or tracked variables or parameters, including the variables bound inside
   `Ghost(..)` and `Tracked(..)` patterns).

@@ -451,6 +451,9 @@ struct LocalCollection<'a> {
     next_temp_id: u64,
     /// The expression of each PlaceX::Temporary, indexed by TempId (only used for logging)
     temp_exprs: Vec<Expr>,
+    /// The Call, Ctor, ArrayLiteral, Assign, and ReadPlace (with ReadKind::Unused) nodes
+    /// that implicit temporaries refer to, by AstId (only used for logging)
+    implicit_temp_nodes: HashMap<AstId, Expr>,
 
     datatypes: &'a HashMap<Path, Datatype>,
     functions: &'a HashMap<Fun, Function>,
@@ -541,7 +544,37 @@ enum InstructionKind {
     /// local or temporary when it goes out of scope.
     /// (Not to be confused with Uninitialize, which serves an unrelated purpose.)
     /// This is currently a no-op for the purposes of the analysis.
-    ScopeDrop(FlattenedPlace),
+    ScopeDrop(ScopeDropTarget),
+}
+
+/// The target of a ScopeDrop instruction
+enum ScopeDropTarget {
+    /// A local or a temporary (PlaceX::Temporary) tracked by the analysis
+    Place(FlattenedPlace),
+    /// A temporary that is implicit in the VIR, and isn't otherwise tracked by the analysis
+    ImplicitTemp(ImplicitTemp),
+}
+
+/// A temporary that is implicit in the VIR (see `LocalOrTemp`)
+#[derive(Clone, Copy)]
+enum ImplicitTemp {
+    /// The temporary for the operand with the given index of a Call, Ctor, or ArrayLiteral node
+    CallArg(AstId, usize),
+    /// The temporary for the right-hand side of an Assign node
+    AssignRhs(AstId),
+    /// The temporary that the value of a place is moved into by an expression statement
+    /// (identified by the ReadPlace node with ReadKind::Unused)
+    Unused(AstId),
+}
+
+impl ImplicitTemp {
+    fn node_id(&self) -> AstId {
+        match self {
+            ImplicitTemp::CallArg(id, _)
+            | ImplicitTemp::AssignRhs(id)
+            | ImplicitTemp::Unused(id) => *id,
+        }
+    }
 }
 
 type BBIndex = usize;
@@ -680,6 +713,7 @@ fn new_cfg<'a>(
             ast_id_to_temp_id: HashMap::new(),
             next_temp_id: 0,
             temp_exprs: vec![],
+            implicit_temp_nodes: HashMap::new(),
             datatypes,
             functions,
             var_modes,
@@ -857,6 +891,17 @@ impl<'a> Builder<'a> {
     fn build(&mut self, expr: &Expr, bb: BBIndex) -> Maybe<BBIndex> {
         let span_id = expr.span.id;
         let mut bb = bb;
+        let is_implicit_temp_node = match &expr.x {
+            ExprX::Call { .. }
+            | ExprX::Ctor(..)
+            | ExprX::ArrayLiteral(_)
+            | ExprX::Assign { .. } => true,
+            ExprX::ReadPlace(_, rk) => matches!(rk.preliminary_kind, ReadKind::Unused),
+            _ => false,
+        };
+        if is_implicit_temp_node {
+            self.locals.implicit_temp_nodes.insert(span_id, expr.clone());
+        }
         match &expr.x {
             ExprX::Const(_)
             | ExprX::Var(_)
@@ -1381,13 +1426,12 @@ impl<'a> Builder<'a> {
             }
             ExprX::Drop(local_or_temp) => {
                 // TODO: account for the unwinding path here
-                if let Some(fp) = self.local_or_temp_place(local_or_temp) {
-                    self.push_instruction_propagate(
-                        bb,
-                        AstPosition::After(span_id),
-                        InstructionKind::ScopeDrop(fp),
-                    );
-                }
+                let target = self.scope_drop_target(local_or_temp);
+                self.push_instruction_propagate(
+                    bb,
+                    AstPosition::After(span_id),
+                    InstructionKind::ScopeDrop(target),
+                );
                 Maybe::Some(bb)
             }
             ExprX::EvalAndResolve(..) => {
@@ -1416,23 +1460,32 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Get the place for the target of an ExprX::Drop, if it's a place tracked by the analysis.
-    /// (Spec-mode locals and temporaries are not tracked.)
-    fn local_or_temp_place(&mut self, local_or_temp: &LocalOrTemp) -> Option<FlattenedPlace> {
+    /// Get the target of an ExprX::Drop.
+    /// Drops are only emitted for exec locals and temporaries, which are always tracked
+    /// by the analysis, so it's an internal error if the local or temporary isn't found.
+    fn scope_drop_target(&mut self, local_or_temp: &LocalOrTemp) -> ScopeDropTarget {
         let name = match local_or_temp {
             LocalOrTemp::Local(x) => LocalName::Named(x.clone()),
             LocalOrTemp::Temp(ast_id) => {
-                let temp_id = self.locals.ast_id_to_temp_id.get(ast_id)?;
+                let Some(temp_id) = self.locals.ast_id_to_temp_id.get(ast_id) else {
+                    panic!("Verus Internal Error: drop of unknown temporary AstId({ast_id})");
+                };
                 LocalName::Temporary(*ast_id, *temp_id)
             }
-            // Operand temporaries of calls, constructors, and assignments,
-            // and the temporaries of unused places, aren't tracked by the analysis
-            LocalOrTemp::CallArg(..) | LocalOrTemp::AssignRhs(..) | LocalOrTemp::Unused(..) => {
-                return None;
+            LocalOrTemp::CallArg(id, idx) => {
+                return ScopeDropTarget::ImplicitTemp(ImplicitTemp::CallArg(*id, *idx));
+            }
+            LocalOrTemp::AssignRhs(id) => {
+                return ScopeDropTarget::ImplicitTemp(ImplicitTemp::AssignRhs(*id));
+            }
+            LocalOrTemp::Unused(id) => {
+                return ScopeDropTarget::ImplicitTemp(ImplicitTemp::Unused(*id));
             }
         };
-        let local = *self.locals.ident_to_idx.get(&name)?;
-        Some(FlattenedPlace { local, projections: vec![] })
+        let Some(local) = self.locals.ident_to_idx.get(&name) else {
+            panic!("Verus Internal Error: drop of unknown local {name:?}");
+        };
+        ScopeDropTarget::Place(FlattenedPlace { local: *local, projections: vec![] })
     }
 
     fn build_stmt(&mut self, stmt: &Stmt, bb: BBIndex) -> Maybe<BBIndex> {
@@ -3449,13 +3502,24 @@ fn pretty_instr(locals: &LocalCollection, instr: &Instruction) -> String {
         InstructionKind::Overwrite(fp) => ("Overwrite", fp),
         InstructionKind::Mutate(fp) => ("Mutate", fp),
         InstructionKind::Uninitialize(fp) => ("Uninitialize", fp),
-        InstructionKind::ScopeDrop(fp) => ("ScopeDrop", fp),
+        InstructionKind::ScopeDrop(ScopeDropTarget::Place(fp)) => ("ScopeDrop", fp),
+        InstructionKind::ScopeDrop(ScopeDropTarget::ImplicitTemp(it)) => {
+            return format!("ScopeDrop({})", pretty_implicit_temp(it));
+        }
     };
     format!("{:}({:})", name, pretty_flattened_place(locals, fp))
 }
 
+fn pretty_implicit_temp(it: &ImplicitTemp) -> String {
+    match it {
+        ImplicitTemp::CallArg(_, idx) => format!("CallArg({idx})"),
+        ImplicitTemp::AssignRhs(_) => "AssignRhs".to_string(),
+        ImplicitTemp::Unused(_) => "Unused".to_string(),
+    }
+}
+
 /// Like pretty_instr, but if the instruction is on a temporary, add a comment with the
-/// temporary's expression.
+/// temporary's expression (or, for an implicit temporary, the expression of its node).
 fn pretty_instr_annotated(locals: &LocalCollection, instr: &Instruction) -> String {
     let s = pretty_instr(locals, instr);
     let fp = match &instr.kind {
@@ -3463,7 +3527,14 @@ fn pretty_instr_annotated(locals: &LocalCollection, instr: &Instruction) -> Stri
         | InstructionKind::Overwrite(fp)
         | InstructionKind::Mutate(fp)
         | InstructionKind::Uninitialize(fp)
-        | InstructionKind::ScopeDrop(fp) => fp,
+        | InstructionKind::ScopeDrop(ScopeDropTarget::Place(fp)) => fp,
+        InstructionKind::ScopeDrop(ScopeDropTarget::ImplicitTemp(it)) => {
+            let Some(node) = locals.implicit_temp_nodes.get(&it.node_id()) else {
+                panic!("Verus Internal Error: implicit temporary of unknown node");
+            };
+            let e = crate::succinct_printer::succinct_expr(node);
+            return format!("{s:<24} // {e}");
+        }
     };
     match &locals.locals[fp.local].name {
         LocalName::Temporary(_, TempId(i)) => {
