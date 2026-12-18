@@ -124,9 +124,15 @@ fn safety_condition_body_simpl(sop: &SimplStmt, let_skip_brace: bool) -> Option<
                 panic!("should SplitKind should have been translated out");
             }
         },
-        SimplStmt::Require(span, e) => Some(Expr::Verbatim(quote_spanned_vstd! {vstd, *span =>
-            #vstd::prelude::assume_(#e);
-        })),
+        SimplStmt::Require(span, e) => {
+            // Keep the attribute on the macro's call-site span (not the user's `*span`) so
+            // `check_no_hand_written_internal_attrs` recognizes it as macro-generated.
+            let no_cheating_exempt = quote! { #[verus::internal(no_cheating_exempt)] };
+            Some(Expr::Verbatim(quote_spanned_vstd! {vstd, *span =>
+                #no_cheating_exempt
+                #vstd::prelude::assume_(#e);
+            }))
+        }
         SimplStmt::PostCondition(_span, _e, _reason) => None,
         SimplStmt::Assert(span, e, AssertProof { proof: None, error_msg }) => {
             let assert_fn = Ident::new(error_msg, *span);

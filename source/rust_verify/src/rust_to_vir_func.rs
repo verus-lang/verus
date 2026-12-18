@@ -299,6 +299,7 @@ fn handle_autospec<'tcx>(
                     is_type_invariant_fn: false,
                     is_external_body: false,
                     no_cheating_trusted: functionx.attrs.no_cheating_trusted,
+                    no_cheating_exempt: false,
                     is_unsafe: false,
                     impls_cannot_extend_spec: false,
                     exec_assume_termination: false,
@@ -1598,6 +1599,7 @@ fn make_attributes<'tcx>(
         is_external_body: vattrs.external_body,
         no_cheating_trusted: crate::no_cheating::effective_trust(ctxt.tcx, def_id)?
             .permits_assumptions(),
+        no_cheating_exempt: vattrs.no_cheating_exempt,
         is_unsafe: match safety {
             Safety::Safe => false,
             Safety::Unsafe => true,

@@ -171,6 +171,7 @@ fn trusted_clone() -> TokenStream {
         #[verus::internal(verus_macro)]
         #[cfg_attr(verus_keep_ghost, verifier::proof)]
         #[verifier::external_body] /* vattr */
+        #[verus::internal(no_cheating_exempt)]
         #[verifier::returns(proof)] /* vattr */
         pub fn clone(#[cfg_attr(verus_keep_ghost, verifier::proof)] &self) -> Self {
             #vstd::prelude::ensures(|s: Self| #vstd::prelude::equal(*self, s));
@@ -191,6 +192,7 @@ fn trusted_copy(self_ty: &Type, generics: &Option<Generics>) -> TokenStream {
         #[cfg_attr(verus_keep_ghost, verus::internal(verus_macro))]
         #impl_decl_clone {
             #[cfg_attr(verus_keep_ghost, verifier::external_body)] /* vattr */
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             fn clone(&self) -> Self {
                 ::core::unimplemented!();
             }
@@ -337,6 +339,7 @@ fn const_fn_stream(field: &Field) -> TokenStream {
     return quote! {
         #[cfg_attr(verus_keep_ghost, verifier::spec)]
         #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+        #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
         pub fn #fieldname(&self) -> #fieldtype { ::core::unimplemented!() }
     };
 }
@@ -361,6 +364,7 @@ pub fn output_token_types_and_fns(
     inst_impl_token_stream.extend(quote_vstd! { vstd =>
         #[cfg_attr(verus_keep_ghost, verifier::spec)]
         #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+        #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
         pub fn id(&self) -> #vstd::tokens::InstanceId { ::core::unimplemented!() }
     });
 
@@ -1070,6 +1074,7 @@ pub fn exchange_stream(
         #vstd::prelude::verus_impl!{
             #[cfg(verus_keep_ghost_body)]
             #[verifier::external_body] /* vattr */
+            #[verus::internal(no_cheating_exempt)]
             pub proof fn #exch_name#gen(#(#in_params),*) #out_params_ret
                 #req_stream
                 #ens_stream
@@ -1413,6 +1418,7 @@ fn token_trait_impls(
             #impl_decl {
                 #[cfg(verus_keep_ghost)]
                 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+                #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
                 #[cfg_attr(verus_keep_ghost, verifier::proof)]
                 fn unique(#[cfg_attr(verus_keep_ghost, verifier::proof)] &mut self, #[cfg_attr(verus_keep_ghost, verifier::proof)] other: &Self) {
                     ::core::unimplemented!();
@@ -1437,6 +1443,7 @@ fn token_trait_impl_main(
             #[cfg(verus_keep_ghost)]
             #[cfg_attr(verus_keep_ghost, verifier::spec)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             fn #name(&self) -> #ty { ::core::unimplemented!() }
         });
     };
@@ -1445,6 +1452,7 @@ fn token_trait_impl_main(
             #[cfg(verus_keep_ghost)]
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             fn agree(#[cfg_attr(verus_keep_ghost, verifier::proof)] &self, #[cfg_attr(verus_keep_ghost, verifier::proof)] other: &Self)
             { ::core::unimplemented!(); }
         });
@@ -1453,17 +1461,20 @@ fn token_trait_impl_main(
         ts.extend(quote_vstd! { vstd =>
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             fn join(#[cfg_attr(verus_keep_ghost, verifier::proof)] &mut self, #[cfg_attr(verus_keep_ghost, verifier::proof)] other: Self)
             { ::core::unimplemented!(); }
 
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             #[cfg_attr(verus_keep_ghost, verifier::returns(proof))]
             fn split(#[cfg_attr(verus_keep_ghost, verifier::proof)] &mut self, count: #vstd::prelude::nat) -> Self
             { ::core::unimplemented!(); }
 
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             #[cfg_attr(verus_keep_ghost, verifier::returns(proof))]
             fn weaken_shared(#[cfg_attr(verus_keep_ghost, verifier::proof)] &self, count: #vstd::prelude::nat) -> &Self
             { ::core::unimplemented!(); }
@@ -1473,6 +1484,7 @@ fn token_trait_impl_main(
         ts.extend(quote_vstd! { vstd =>
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             #[cfg_attr(verus_keep_ghost, verifier::returns(proof))]
             fn weaken(#[cfg_attr(verus_keep_ghost, verifier::proof)] &self, count: #vstd::prelude::nat) -> Self
             { ::core::unimplemented!(); }
@@ -1483,6 +1495,7 @@ fn token_trait_impl_main(
             #[cfg(verus_keep_ghost)]
             #[cfg_attr(verus_keep_ghost, verifier::proof)]
             #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[cfg_attr(verus_keep_ghost, verus::internal(no_cheating_exempt))]
             #[cfg_attr(verus_keep_ghost, verifier::returns(proof))]
             fn arbitrary() -> Self
             { ::core::unimplemented!(); }

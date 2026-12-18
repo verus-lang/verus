@@ -1,4 +1,4 @@
-use crate::attributes::{GhostBlockAttr, get_ghost_block_opt};
+use crate::attributes::{Attr, GhostBlockAttr, get_ghost_block_opt, parse_attrs};
 use crate::context::{AtomicallyCtxt, BodyCtxt, HeaderSetting};
 use crate::erase::{LoopSpecKind, MiscCall, ResolvedCall};
 use crate::resolve_traits::{ResolutionResult, ResolvedItem, resolve_trait_item};
@@ -42,6 +42,12 @@ use vir::ast_util::{
     undecorate_typ, unit_typ, unpack_tuple,
 };
 use vir::def::field_ident_from_rust;
+
+fn is_no_cheating_exempt(bctx: &BodyCtxt, expr: &Expr) -> Result<bool, VirErr> {
+    let hir_attrs = bctx.ctxt.tcx.hir_attrs(expr.hir_id);
+    let vir_attrs = parse_attrs(hir_attrs, None)?;
+    Ok(vir_attrs.contains(&Attr::NoCheatingExempt))
+}
 
 pub(crate) fn fn_call_to_vir<'tcx>(
     bctx: &BodyCtxt<'tcx>,
@@ -941,12 +947,23 @@ fn verus_item_to_vir<'tcx, 'a>(
                         &Arc::new(TypX::Bool),
                         ExprX::Const(Constant::Bool(false)),
                     );
-                    mk_expr(ExprX::AssertAssume { is_assume: true, expr: f, msg: None })
+                    mk_expr(ExprX::AssertAssume {
+                        is_assume: true,
+                        expr: f,
+                        msg: None,
+                        no_cheating_exempt: false,
+                    })
                 }
                 SpecItem::Assume => {
                     record_spec_fn_pure_args_only(bctx, expr);
                     let arg = mk_one_vir_arg(bctx, expr.span, &args)?;
-                    mk_expr(ExprX::AssertAssume { is_assume: true, expr: arg, msg: None })
+                    let no_cheating_exempt = is_no_cheating_exempt(bctx, expr)?;
+                    mk_expr(ExprX::AssertAssume {
+                        is_assume: true,
+                        expr: arg,
+                        msg: None,
+                        no_cheating_exempt,
+                    })
                 }
                 SpecItem::Atomically => {
                     // The atomic function call expands as follows:
@@ -1506,7 +1523,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                 AssertItem::Assert => {
                     internal_err_unless!(args_len == 1, expr.span, "expected assert", &args);
                     let exp = expr_to_vir_consume(bctx, &args[0])?;
-                    mk_expr(ExprX::AssertAssume { is_assume: false, expr: exp, msg: None })
+                    mk_expr(ExprX::AssertAssume {
+                        is_assume: false,
+                        expr: exp,
+                        msg: None,
+                        no_cheating_exempt: false,
+                    })
                 }
                 AssertItem::AssertBy => {
                     internal_err_unless!(args_len == 2, expr.span, "expected `assert_by`", &args);
