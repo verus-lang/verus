@@ -238,6 +238,11 @@ pub assume_specification<T, F: FnOnce() -> T>[ bool::then ](b: bool, f: F) -> (r
         },
 ;
 
+pub assume_specification<T>[ bool::then_some ](b: bool, value: T) -> (ret: Option<T>)
+    ensures
+        ret == if b { Some(value) } else { None },
+;
+
 pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
     ensures
         ret == value,
