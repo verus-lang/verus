@@ -2337,3 +2337,12 @@ fn parse_solver_version() {
     assert_eq!(parse_version_response("(:version \"1.3.1\")\r"), Some("1.3.1"));
     assert_eq!(parse_version_response("(:status sat)"), None);
 }
+
+#[test]
+fn parse_rlimit_count() {
+    use crate::smt_verify::parse_rlimit_count;
+    assert_eq!(parse_rlimit_count("12345"), Some(12345));
+    assert_eq!(parse_rlimit_count("4294967455.00"), Some(4294967455));
+    assert_eq!(parse_rlimit_count("-1.00"), None);
+    assert_eq!(parse_rlimit_count("abc"), None);
+}
