@@ -51,6 +51,8 @@ use vir::prelude::PreludeConfig;
 
 const RLIMIT_PER_SECOND_Z3: f32 = 3000000f32;
 const RLIMIT_PER_SECOND_CVC5: f32 = 333333f32; // ~= 5s
+// The default rlimit (10) is meant to be around 2 seconds of solver time
+const SINGULAR_MILLIS_PER_RLIMIT: f64 = 200.0;
 
 pub(crate) fn rename_first_pass_dep_info(path: &std::path::Path) -> std::path::PathBuf {
     let mut renamed_path = path.to_path_buf();
@@ -1145,6 +1147,13 @@ impl Verifier {
         } else {
             (rlimit * per_second).min(u32::MAX as f32) as u32
         });
+        // Singular has no resource counter, so `integer_ring` gets a wall-clock limit instead
+        // (an infinite or negative rlimit means no limit, as it does for the SMT solvers)
+        let millis = (rlimit as f64 * SINGULAR_MILLIS_PER_RLIMIT).round();
+        air_context.set_singular_time_limit(
+            (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64)
+                .then(|| Duration::from_millis(millis as u64)),
+        );
     }
 
     fn set_default_rlimit(&self, air_context: &mut air::context::Context) {
