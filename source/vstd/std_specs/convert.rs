@@ -33,7 +33,7 @@ impl<T> FromSpecImpl<T> for T {
         v
     }
 
-    // std's `from` returns its argument unchanged.
+    // core's `from` returns its argument unchanged.
     open spec fn from_no_unwind() -> bool {
         true
     }
@@ -48,9 +48,13 @@ pub trait ExInto<T>: Sized {
 
     spec fn into_spec(self) -> T;
 
+    /// When `into` doesn't unwind.
+    spec fn into_no_unwind() -> bool;
+
     fn into(self) -> (ret: T)
         ensures
             Self::obeys_into_spec() ==> ret == Self::into_spec(self),
+        no_unwind when Self::into_no_unwind()
     ;
 }
 
@@ -61,6 +65,11 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
 
     open spec fn into_spec(self) -> U {
         <U as FromSpec<Self>>::from_spec(self)
+    }
+
+    // core's `into` only calls `U::from`.
+    open spec fn into_no_unwind() -> bool {
+        <U as FromSpec<Self>>::from_no_unwind()
     }
 }
 

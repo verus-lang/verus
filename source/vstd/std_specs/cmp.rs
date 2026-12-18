@@ -137,9 +137,30 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
 
     spec fn cmp_spec(&self, other: &Self) -> Ordering;
 
+    /// When `cmp` doesn't unwind.
+    /// `false` unless the type's `OrdSpecImpl` overrides it,
+    /// so `#[derive(Ord)]` impls and impls without an `OrdSpecImpl` may unwind.
+    open spec fn cmp_no_unwind() -> bool {
+        false
+    }
+
+    /// When `max` doesn't unwind.
+    /// `false` unless an `OrdSpecImpl` says otherwise.
+    open spec fn max_no_unwind() -> bool {
+        false
+    }
+
+    /// When `min` doesn't unwind.
+    /// `false` unless an `OrdSpecImpl` says otherwise.
+    open spec fn min_no_unwind() -> bool {
+        false
+    }
+
     fn cmp(&self, other: &Self) -> (r: Ordering)
         ensures
-            Self::obeys_cmp_spec() ==> r == self.cmp_spec(other);
+            Self::obeys_cmp_spec() ==> r == self.cmp_spec(other),
+        no_unwind when Self::cmp_no_unwind()
+    ;
 
     fn max(self, other: Self) -> (r: Self)
         ensures
@@ -159,6 +180,7 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
                     &&& b ==> r == self
                     &&& !b ==> r == other
                 }
+        no_unwind when Self::max_no_unwind()
     ;
 
     fn min(self, other: Self) -> (r: Self)
@@ -179,6 +201,7 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
                     &&& b ==> r == other
                     &&& !b ==> r == self
                 }
+        no_unwind when Self::min_no_unwind()
     ;
 
     fn clamp(self, min: Self, max: Self) -> (r: Self)
@@ -422,6 +445,24 @@ impl OrdSpecImpl for char {
             Ordering::Equal
         }
     }
+
+    // core's `char::cmp` is the `three_way_compare` intrinsic, which does not unwind.
+    open spec fn cmp_no_unwind() -> bool {
+        true
+    }
+
+    // `max` and `min` compare as `u32` (`u32::max` / `u32::min`, 
+    // which call the no_unwind `integer_max` / `integer_min` intrinsics)
+    // and convert back with `char::from_u32_unchecked` (`min_max_impl!`).
+    // That conversion's only check, `assert_unsafe_precondition!`, aborts instead of unwinding,
+    // and it can't fail, since the input `u32s` will always be valid `char` values.
+    open spec fn max_no_unwind() -> bool {
+        true
+    }
+
+    open spec fn min_no_unwind() -> bool {
+        true
+    }
 }
 
 #[cfg(not(verus_verify_core))] // not verified in rustlib yet
@@ -655,6 +696,11 @@ impl<A: PointeeSized + Ord> OrdSpecImpl for &A {
     open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
         A::cmp_spec(*self, *other)
     }
+
+    // core's `cmp` is `Ord::cmp(*self, *other)`, so it unwinds only if `A::cmp` does.
+    open spec fn cmp_no_unwind() -> bool {
+        A::cmp_no_unwind()
+    }
 }
 
 #[cfg(not(verus_verify_core))] // not verified in rustlib yet
@@ -737,6 +783,12 @@ macro_rules! smart_ptr_cmp_impl {
             open spec fn cmp_spec(&self, other: &Self) -> Ordering {
                 <T as OrdSpec>::cmp_spec(&**self, &**other)
             }
+
+            // alloc's `cmp` compares the pointees (e.g. `Box`'s is `Ord::cmp(&**self, &**other)`),
+            // so it unwinds only if `T::cmp` does.
+            open spec fn cmp_no_unwind() -> bool {
+                <T as OrdSpec>::cmp_no_unwind()
+            }
         }
 
         pub assume_specification<T: Ord + ?Sized, A: Allocator>[ <$ptr<T, A> as Ord>::cmp ](
@@ -798,6 +850,12 @@ macro_rules! tuple_cmp_impl {
 
             open spec fn cmp_spec(&self, other: &($($T,)+)) -> core::cmp::Ordering {
                 lexical_cmp_spec!($( self.$idx, other.$idx ),+)
+            }
+
+            // core's `cmp` is `lexical_cmp!`, which calls each element's `cmp` (`tuple.rs`),
+            // so it unwinds only if one of those does.
+            open spec fn cmp_no_unwind() -> bool {
+                $(&&& $T::cmp_no_unwind())+
             }
         }
 
