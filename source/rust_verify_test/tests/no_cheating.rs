@@ -178,6 +178,85 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+const EXTERNAL_DERIVE_ERR: &str = "`#[verifier::external_derive]` not allowed with `--no-cheating` unless both the type and the derived impl are trusted";
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive ["--no-cheating"] => verus_code! {
+        pub trait Tr { fn f() -> (r: u64) ensures r == 1; }
+
+        #[verifier::external_derive]
+        pub struct A { i: u64 }
+
+        #[automatically_derived]
+        impl Tr for A { fn f() -> u64 { 0 } }
+
+        fn g<T: Tr>() -> (r: u64) ensures r == 1 { T::f() }
+        fn test() -> (r: u64) ensures r == 1 { g::<A>() }
+    } => Err(err) => assert_vir_error_msg(err, EXTERNAL_DERIVE_ERR)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive_list ["--no-cheating"] => verus_code! {
+        #[derive(Clone)]
+        #[verifier::external_derive(Clone)]
+        struct X { u: u64 }
+    } => Err(err) => assert_vir_error_msg(err, EXTERNAL_DERIVE_ERR)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive_untrusted_impl ["--no-cheating"] => verus_code! {
+        pub trait Tr { fn f() -> (r: u64) ensures r == 1; }
+
+        #[verus::trusted]
+        mod m {
+            #[verifier::external_derive]
+            pub struct A { i: u64 }
+        }
+
+        #[automatically_derived]
+        impl Tr for m::A { fn f() -> u64 { 0 } }
+
+        fn g<T: Tr>() -> (r: u64) ensures r == 1 { T::f() }
+        fn test() -> (r: u64) ensures r == 1 { g::<m::A>() }
+    } => Err(err) => assert_vir_error_msg(err, EXTERNAL_DERIVE_ERR)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive_trusted_type_only ["--no-cheating"] => verus_code! {
+        // The derived impl's parent is the enclosing module, which is untrusted
+        #[derive(Clone)]
+        #[verus::trusted]
+        #[verifier::external_derive]
+        struct X { u: u64 }
+    } => Err(err) => assert_vir_error_msg(err, EXTERNAL_DERIVE_ERR)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive_trusted ["--no-cheating"] => verus_code! {
+        #[verus::trusted]
+        mod m {
+            #[derive(Clone, Copy)]
+            #[verifier::external_derive]
+            pub struct X { u: u64 }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_external_derive_untrusted_type ["--no-cheating"] => verus_code! {
+        pub trait Tr { fn f() -> (r: u64) ensures r == 1; }
+
+        #[verifier::external_derive]
+        pub struct A { i: u64 }
+
+        #[verus::trusted]
+        mod m {
+            #[automatically_derived]
+            impl super::Tr for super::A { fn f() -> u64 { 0 } }
+        }
+    } => Err(err) => assert_vir_error_msg(err, EXTERNAL_DERIVE_ERR)
+}
+
 // Verus takes an impl that it does not verify (outside `verus!`, or `#[verifier::external]`) to
 // meet its trait's specification; with `--no-cheating`, relying on that is rejected.
 test_verify_one_file_with_options! {

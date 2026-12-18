@@ -213,15 +213,47 @@ test_verify_one_file! {
     #[cfg_attr(not(feature = "singular"), ignore)]
     div_by_zero_fail verus_code! {
         proof fn may_div_zero(x : int) by(integer_ring)
+            requires x != 0
             ensures x % x == 0
         {}
 
         proof fn div_by_zero_fails() {
             let a = 0int;
-            may_div_zero(a);
-            assert(a % a == 0); // FAILS , `x` shouldn't be zero
+            may_div_zero(a); // FAILS , `x` shouldn't be zero
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    missing_nonzero_divisor verus_code! {
+        proof fn may_div_zero(x : int) by(integer_ring)
+            ensures x % x == 0
+        {}
+    } => Err(err) => assert_vir_error_msg(err, "integer_ring: this lemma must have `x != 0` as a precondition")
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    literal_divisor_ok verus_code! {
+        proof fn lit(x : int) by(integer_ring)
+            ensures (x * 4) % 4 == 0
+        {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    mod_zero_via_trait_impl verus_code! {
+        // Callers of a trait method see the trait's spec (ordinary `%`), not `singular_mod`,
+        // so an `integer_ring` impl must not be able to prove facts about `x % 0`.
+        trait T { proof fn f(x: int) ensures x % 0 == x; }
+        struct S;
+        impl T for S { proof fn f(x: int) by(integer_ring) {} }
+    } => Err(err) => assert_vir_error_msg(err, "integer_ring: this lemma must have `0 != 0` as a precondition")
 }
 
 test_verify_one_file! {
@@ -302,13 +334,10 @@ test_verify_one_file! {
             ensures
                 (tmp1 - tmp2) % d == 0
         {}
-    } => Ok(err) => {
-        assert_eq!(err.errors.len(), 0);
-        dbg!(&err.warnings);
-        assert_eq!(err.warnings.len(), 3);
-        assert!(err.warnings[0].message.contains("integer_ring: this precondition is superfluous and has no impact on the `integer_ring` decision procedure"));
-        assert!(err.warnings[1].message.contains("integer_ring: this lemma should have `d != 0` as a precondition, since this expression is used as a divisor (this will be a hard error in the future)"));
-        assert!(err.warnings[2].message.contains("2 warnings emitted"));
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("integer_ring: this lemma must have `d != 0` as a precondition, since this expression is used as a divisor"));
+        assert!(err.warnings.iter().any(|w| w.message.contains("integer_ring: this precondition is superfluous and has no impact on the `integer_ring` decision procedure")));
     }
 }
 
