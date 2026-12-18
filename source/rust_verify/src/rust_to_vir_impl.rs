@@ -4,7 +4,7 @@ use crate::external::CrateItems;
 use crate::rust_to_vir::State;
 use crate::rust_to_vir_base::{mid_ty_const_to_vir, mk_visibility};
 use crate::rust_to_vir_func::{CheckItemFnEither, FunctionOrConstInfo, check_item_fn};
-use crate::rust_to_vir_path::def_id_to_vir_path_option;
+use crate::rust_to_vir_path::{def_id_to_vir_path_option, is_no_cheating_trusted_crate};
 use crate::unsupported_err;
 use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
@@ -121,6 +121,46 @@ fn find_inherited_default_methods<'tcx>(
     Arc::new(inherited_methods)
 }
 
+/// For a derived impl of `Tr` for a datatype, the impls of `Tr` for the types of its fields
+/// (with the other trait arguments that equal the self type replaced too, as in `PartialEq`),
+/// and whether rustc found all of them
+fn derived_field_impl_paths<'tcx>(
+    ctxt: &Context<'tcx>,
+    impl_def_id: DefId,
+    span: Span,
+) -> Result<(vir::ast::ImplPaths, bool), VirErr> {
+    use crate::rustc_type_ir::Upcast;
+    use rustc_middle::ty::{Binder, ClauseKind, ClausePolarity, TraitClause, TraitRef, TyKind};
+    let tcx = ctxt.tcx;
+    let trait_ref = tcx.impl_trait_ref(impl_def_id).skip_binder();
+    let self_arg = trait_ref.args[0];
+    let TyKind::Adt(adt, adt_args) = trait_ref.self_ty().kind() else {
+        return Ok((Arc::new(vec![]), true));
+    };
+    let mut clauses = Vec::new();
+    for field in adt.all_fields() {
+        let field_arg = rustc_middle::ty::GenericArg::from(field.ty(tcx, adt_args).skip_norm_wip());
+        let args = trait_ref.args.iter().map(|a| if a == self_arg { field_arg } else { a });
+        let clause = Binder::dummy(ClauseKind::Trait(TraitClause {
+            trait_ref: TraitRef::new(tcx, trait_ref.def_id, args),
+            polarity: ClausePolarity::Positive,
+        }))
+        .upcast(tcx);
+        clauses.push((None, clause));
+    }
+    let mut all_resolved = true;
+    let paths = crate::rust_to_vir_base::get_impl_paths_for_clauses_checked(
+        tcx,
+        &ctxt.verus_items,
+        impl_def_id,
+        clauses,
+        None,
+        span,
+        &mut all_resolved,
+    )?;
+    Ok((paths, all_resolved))
+}
+
 fn trait_impl_to_vir<'tcx>(
     ctxt: &Context<'tcx>,
     span: rustc_span::Span,
@@ -167,6 +207,19 @@ fn trait_impl_to_vir<'tcx>(
         None,
         span,
     )?;
+    // The output of a standard library derive macro is trusted by `--no-cheating` (unless the
+    // type may hold a type invariant, see `TraitImplX::std_derive`)
+    let mut std_derive = is_external
+        && crate::external::derive_macro_crate(ctxt.tcx.def_span(impl_def_id))
+            .is_some_and(|k| is_no_cheating_trusted_crate(ctxt.tcx, k));
+    // The derived code calls the impls of the same trait for the types of the fields. If rustc
+    // cannot find one of them, the impl is not exempt.
+    let mut derive_field_impls = Arc::new(vec![]);
+    if std_derive {
+        let (paths, all_resolved) = derived_field_impl_paths(ctxt, impl_def_id, span)?;
+        derive_field_impls = paths;
+        std_derive = all_resolved;
+    }
 
     // If we have `impl X for Z<A, B, C>` then the list of types is [X, A, B, C].
     // We keep this full list, with the first element being the Self type X
@@ -212,6 +265,9 @@ fn trait_impl_to_vir<'tcx>(
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
     let inherited_default_methods =
         find_inherited_default_methods(ctxt, impl_def_id, trait_did, &trait_path);
+    // An impl that Verus does not verify may be relied on with `--no-cheating` when it is trusted
+    let no_cheating_trusted = is_external
+        && crate::no_cheating::effective_trust(ctxt.tcx, impl_def_id)?.permits_assumptions();
     let trait_impl = vir::ast::TraitImplX {
         impl_path: impl_path.clone(),
         typ_params,
@@ -227,6 +283,9 @@ fn trait_impl_to_vir<'tcx>(
         assume_external_impl,
         is_unsafe: is_unsafe,
         auto_derived,
+        no_cheating_trusted,
+        std_derive,
+        derive_field_impls,
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))
@@ -918,6 +977,54 @@ pub(crate) fn translate_impl_item<'tcx>(
         }
     }
     Ok(())
+}
+
+/// With `--no-cheating`: the impls of traits known to Verus that rustc has but that none of
+/// `krates` has, because the filters for external impls below dropped them, or because they
+/// are in a crate that Verus did not process. Impls in trusted crates (see
+/// `is_no_cheating_trusted_crate`), negative impls, and trusted impls are left out.
+pub(crate) fn trait_impls_unknown_to_vir<'tcx>(
+    ctxt: &Context<'tcx>,
+    krates: &[&Krate],
+) -> Result<Vec<vir::traits::UnknownTraitImpl>, VirErr> {
+    let tcx = ctxt.tcx;
+    let traits: HashSet<&Path> =
+        krates.iter().flat_map(|k| k.traits.iter()).map(|t| &t.x.name).collect();
+    let impls: HashSet<&Path> =
+        krates.iter().flat_map(|k| k.trait_impls.iter()).map(|ti| &ti.x.impl_path).collect();
+    let mut unknown = Vec::new();
+    for trait_id in tcx.all_traits_including_private() {
+        let Some(trait_path) = def_id_to_vir_path_option(tcx, &ctxt.verus_items, trait_id) else {
+            continue;
+        };
+        if !traits.contains(&trait_path) {
+            continue;
+        }
+        for impl_def_id in tcx.all_impls(trait_id) {
+            if is_no_cheating_trusted_crate(tcx, impl_def_id.krate)
+                || tcx.impl_polarity(impl_def_id) != rustc_middle::ty::ImplPolarity::Positive
+            {
+                continue;
+            }
+            let Some(impl_path) = def_id_to_vir_path_option(tcx, &ctxt.verus_items, impl_def_id)
+            else {
+                continue;
+            };
+            if impls.contains(&impl_path) {
+                continue;
+            }
+            let span = tcx.def_span(impl_def_id);
+            if crate::no_cheating::effective_trust(tcx, impl_def_id)?.permits_assumptions() {
+                continue;
+            }
+            unknown.push(vir::traits::UnknownTraitImpl {
+                impl_path,
+                trait_path: trait_path.clone(),
+                span: ctxt.spans.to_air_span(span),
+            });
+        }
+    }
+    Ok(unknown)
 }
 
 pub(crate) fn collect_external_trait_impls<'tcx>(
