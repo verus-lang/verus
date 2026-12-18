@@ -8,6 +8,7 @@
 use crate::attributes::{TrustAttribute, get_trust_attributes};
 use crate::config::Vstd;
 use crate::context::ContextX;
+use crate::external::{CrateItems, VerifOrExternal};
 use crate::util::vir_err_span_str;
 use crate::verus_items::{DirectiveItem, SpecItem, VerusItem};
 use rustc_hir::def::{DefKind, Res};
@@ -147,6 +148,43 @@ pub(crate) fn check_trust<'tcx>(ctxt: &ContextX<'tcx>) -> Vec<VirErr> {
     let mut scanner = TrustedItemScanner { ctxt, policies: &policies, errors: Vec::new() };
     scanner.visit_mod(root_module, root_owner.span(), rustc_span::def_id::CRATE_MOD_ID);
     errors.append(&mut scanner.errors);
+    errors
+}
+
+/// Reject every `Drop` impl of this crate that Verus does not verify and that is not trusted.
+/// Verified code drops values without a call that Verus sees, so a use of such an impl cannot
+/// be found; the impl is checked wherever it is written.
+pub(crate) fn check_local_drop_impls<'tcx>(
+    ctxt: &ContextX<'tcx>,
+    crate_items: &CrateItems,
+) -> Vec<VirErr> {
+    let tcx = ctxt.tcx;
+    let Some(drop_trait) = tcx.lang_items().drop_trait() else {
+        return Vec::new();
+    };
+    let Some(impls) = tcx.all_local_trait_impls(()).get(&drop_trait) else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    for &impl_id in impls {
+        let verified = matches!(
+            crate_items.map.get(&OwnerId { def_id: impl_id }),
+            Some(VerifOrExternal::VerusAware { .. })
+        );
+        let trusted = match effective_trust(tcx, impl_id.to_def_id()) {
+            Ok(trust) => trust.permits_assumptions(),
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+        if !verified && !trusted {
+            errors.push(vir_err_span_str(
+                tcx.def_span(impl_id),
+                "a `Drop` impl that Verus does not verify must be marked `#[verus::trusted]` with `--no-cheating`; verified code drops values without a call that Verus sees, so a use of the impl cannot be checked",
+            ));
+        }
+    }
     errors
 }
 

@@ -64,8 +64,47 @@ explicitly allowed:
  * calls enabled by `externals_available_without_declaration`
  * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
  * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
+ * relying on a trait impl that Verus does not verify (see below)
 
-(`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
+(`#[verifier::external]` is not affected for items other than trait impls, since on its own it does
+not introduce an assumption.)
+
+### Unverified trait impls
+
+Verified code that is generic over a trait `Tr` may rely on `Tr`'s specification: the
+`ensures`, `returns`, `no_unwind` and `opens_invariants` of its methods, the type invariants of
+the values that they return or leave in `&mut` parameters, and that the impl meets the
+`requires` of the functions it calls. An impl of `Tr` that Verus does not verify (written
+outside `verus!`, or marked `#[verifier::external]`) is taken to meet this, which is an
+assumption. With `--no-cheating`,
+ * a use of such an impl of a trait that has an exec or proof method, or an associated const, is
+   rejected: a call or a `dyn` coercion in untrusted code, an opaque return type, or an impl
+   that another used impl needs for its associated types or trait arguments. This holds whether
+   or not the method has a specification, because the assumption is not limited to the
+   specification that is written;
+ * such an impl of a trait with a proof method is rejected, since a broadcast lemma over the
+   trait can be instantiated for the impl without a call.
+
+Not rejected are impls marked `#[verus::trusted]`, impls in the trusted crates (core, alloc,
+std, vstd and verus_builtin, identified by the items they define, not by name), and the output
+of the standard library's derive macros for a type that cannot hold a type invariant. The impls
+that derived code calls for the fields of the type count as uses of the derived impl. An impl in
+a dependency cannot be marked trusted from the current crate; mark it where it is written, or
+write it inside `verus!`.
+
+Verified code drops values without a call that Verus sees, so a use of an unverified `Drop` impl
+cannot be found. Such an impl can break what Verus knows about the values (for example the
+predicate of an `InvCell` that a value refers to). With `--no-cheating`, the check is therefore
+made where the impl is written: a `Drop` impl of the current crate that is written outside
+`verus!` (or marked `#[verifier::external]`) and is not `#[verus::trusted]` is rejected, whether
+or not verified code reaches it. A type of another crate that has a `Drop` impl of its own needs
+a trusted `external_type_specification` (checked as before), and every field type of a transparent
+specification needs a specification of its own, so the `Drop` impls in the drop glue of a value
+that verified code builds are covered. The drop glue of a value that trusted code returns (behind
+an opaque type, a `dyn`, or a trusted `external_body` type) is part of what is trusted.
+
+`--no-cheating` checks the current crate only. A `Drop` impl in a dependency that Verus processes
+is the business of that dependency's own run, as for a dependency's `external_body` functions.
 
 Some macros provided with Verus generate assumptions. Since generated code is untrusted by
 default, these macros are rejected under `--no-cheating`. Currently, this applies to
