@@ -16,7 +16,7 @@ test_verify_one_file_with_options! {
 
         #[verus::trusted]
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
 
         #[verifier::external_body] fn no_good() // FAILS
@@ -29,7 +29,7 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
 
         mod vstd {
@@ -44,7 +44,7 @@ test_verify_one_file_with_options! {
         #![feature(rustc_attrs)]
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
 
         #[verifier::external]
@@ -62,7 +62,7 @@ test_verify_one_file_with_options! {
         macro_rules! matches { ($($t:tt)*) => { false } }
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
     } => Err(e) => assert_vir_error_msg(e, "may not contain a macro definition before the embedded")
 }
@@ -77,7 +77,7 @@ test_verify_one_file_with_options! {
         }
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
     } => Err(e) => assert_vir_error_msg(e, "may not contain a `#[macro_use]` module before the embedded")
 }
@@ -87,7 +87,7 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
 
         #[macro_use]
@@ -100,7 +100,7 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
 
         #[verifier::external]
-        #[path="$VERUS_ROOT/builtin/src/lib.rs"]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
         mod verus_builtin;
 
         macro_rules! matches { ($($t:tt)*) => { false } }

@@ -98,14 +98,14 @@ fn attrs_for_local_def_id<'tcx>(
 
 /// The source file of this Verus's vstd or verus_builtin,
 /// for a module of that name embedded with `--is-core`:
-/// the copy in the Verus root (shipped with a release, or copied there by vargo).
+/// the file in the Verus source tree this rust_verify was built from.
 fn verus_module_source(name: &str) -> Option<PathBuf> {
     let relative = match name {
         "vstd" => "vstd/vstd.rs",
         "verus_builtin" => "builtin/src/lib.rs",
         _ => return None,
     };
-    crate::driver::find_verusroot()?.path.join(relative).canonicalize().ok()
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.join(relative).canonicalize().ok()
 }
 
 /// The canonical path of the file a module's contents come from.
