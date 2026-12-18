@@ -139,6 +139,8 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
             Self::obeys_cmp_spec() ==> r == self.cmp_spec(other);
 
     fn max(self, other: Self) -> (r: Self)
+        where
+            Self: Sized,
         ensures
             ({
                 &&& Self::obeys_cmp_spec()
@@ -159,6 +161,8 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
     ;
 
     fn min(self, other: Self) -> (r: Self)
+        where
+            Self: Sized,
         ensures
             ({
                 &&& Self::obeys_cmp_spec()
@@ -179,6 +183,8 @@ pub trait ExOrd: Eq + PartialOrd + PointeeSized {
     ;
 
     fn clamp(self, min: Self, max: Self) -> (r: Self)
+        where
+            Self: Sized,
         requires
             // There's an "assert!(min <= max)" in the provided clamp that must succeed, so:
             Self::obeys_partial_cmp_spec(),

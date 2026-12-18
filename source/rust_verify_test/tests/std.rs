@@ -3883,6 +3883,112 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "postcondition not satisfied")
 }
 
+test_verify_one_file! {
+    // `unchecked_add`, `unchecked_sub`, `unchecked_mul`: undefined behaviour when the exact result
+    // is outside the type's range, so that is their precondition; they ensure the exact result
+    #[test] unchecked_integer_arithmetic verus_code! {
+        use vstd::prelude::*;
+        fn add(x: u8, y: u8) -> (r: u8)
+            requires x + y <= 255,
+            ensures r == x + y,
+        {
+            unsafe { x.unchecked_add(y) }
+        }
+        fn add_i(x: i8, y: i8) -> (r: i8)
+            requires i8::MIN <= x + y <= i8::MAX,
+            ensures r == x + y,
+        {
+            unsafe { x.unchecked_add(y) }
+        }
+        fn sub(x: i16, y: i16) -> (r: i16)
+            requires i16::MIN <= x - y <= i16::MAX,
+            ensures r == x - y,
+        {
+            unsafe { x.unchecked_sub(y) }
+        }
+        fn sub_u(x: usize, y: usize) -> (r: usize)
+            requires y <= x,
+            ensures r == x - y,
+        {
+            unsafe { x.unchecked_sub(y) }
+        }
+        fn mul(x: u64, y: u64) -> (r: u64)
+            requires x * y <= u64::MAX,
+            ensures r == x * y,
+        {
+            unsafe { x.unchecked_mul(y) }
+        }
+        fn mul_i(x: i32, y: i32) -> (r: i32)
+            requires i32::MIN <= x * y <= i32::MAX,
+            ensures r == x * y,
+        {
+            unsafe { x.unchecked_mul(y) }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // each precondition, for both bounds of the signed types
+    #[test] unchecked_integer_arithmetic_requires verus_code! {
+        use vstd::prelude::*;
+        fn ua(x: u8, y: u8) -> u8 {
+            unsafe { x.unchecked_add(y) } // FAILS
+        }
+        fn us(x: u16, y: u16) -> u16 {
+            unsafe { x.unchecked_sub(y) } // FAILS
+        }
+        fn um(x: u32, y: u32) -> u32 {
+            unsafe { x.unchecked_mul(y) } // FAILS
+        }
+        fn sa_hi(x: i8, y: i8) -> i8
+            requires x >= 0, y >= 0,
+        {
+            unsafe { x.unchecked_add(y) } // FAILS
+        }
+        fn sa_lo(x: i8, y: i8) -> i8
+            requires x < 0, y < 0,
+        {
+            unsafe { x.unchecked_add(y) } // FAILS
+        }
+        fn ss_hi(x: i32, y: i32) -> i32
+            requires x >= 0, y < 0,
+        {
+            unsafe { x.unchecked_sub(y) } // FAILS
+        }
+        fn ss_lo(x: i32, y: i32) -> i32
+            requires x < 0, y >= 0,
+        {
+            unsafe { x.unchecked_sub(y) } // FAILS
+        }
+        fn sm_hi(x: i64, y: i64) -> i64
+            requires x >= 0, y >= 0,
+        {
+            unsafe { x.unchecked_mul(y) } // FAILS
+        }
+        fn sm_lo(x: isize, y: isize) -> isize
+            requires x >= 0, y < 0,
+        {
+            unsafe { x.unchecked_mul(y) } // FAILS
+        }
+    } => Err(err) => assert_fails(err, 9)
+}
+
+test_verify_one_file! {
+    // `assert_unchecked(cond)` is undefined behaviour when `cond` is false
+    #[test] hint_assert_unchecked verus_code! {
+        use vstd::prelude::*;
+        fn get(x: u8) -> u8
+            requires x <= 100,
+        {
+            unsafe { core::hint::assert_unchecked(x <= 100) };
+            x
+        }
+        fn unproved(x: u8) {
+            unsafe { core::hint::assert_unchecked(x <= 100) }; // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 // `Ghost` and `Tracked` implement `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` (and `Ghost`
 // `Debug`, `Default`) as an absent field would: std's derives then compile for a struct with a
 // ghost field.
