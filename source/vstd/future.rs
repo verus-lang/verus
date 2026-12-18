@@ -62,10 +62,45 @@ pub assume_specification<F: Future>[ <F as IntoFuture>::into_future ](f: F) -> (
         r == f,
 ;
 
-/// Loop invariant for the `loop` in the desugaring of `.await`,
-/// where `init` is the future being awaited and `cur` is its current state.
-/// Do not use this directly.
-#[doc(hidden)]
+/// The loop invariant of the `loop` in the desugaring of `.await`.
+///
+/// Rust desugars `e.await` into a loop that polls the future until it returns `Ready`,
+/// yielding back to the caller of the enclosing async function each time `poll` returns
+/// `Pending`. Verus translates this desugaring as-is, but adds a ghost snapshot `init`
+/// of the future before the loop, and uses this invariant to relate the current state
+/// of the future, `cur`, to `init`:
+///
+/// ```rust,ignore
+/// match IntoFuture::into_future(e) {
+///     mut __awaitee => {
+///         let ghost __awaitee_init = __awaitee;
+///         loop
+///             invariant_except_break
+///                 await_loop_invariant(__awaitee_init, __awaitee),
+///         {
+///             match unsafe {
+///                 Future::poll(Pin::new_unchecked(&mut __awaitee), get_context(_task_context))
+///             } {
+///                 Poll::Ready(result) => break result,
+///                 Poll::Pending => {}
+///             }
+///             _task_context = yield ();
+///         }
+///     }
+/// }
+/// ```
+///
+/// (The loop also uses `loop_isolation(false)`, so facts known before the `.await`
+/// remain available after it.)
+///
+/// The invariant holds initially because `cur == init`, and the specification of
+/// [`Future::poll`] preserves it each time `poll` returns `Pending`. When `poll` finally
+/// returns `Ready(result)`, the invariant and the specification of `poll` together give
+/// `result == init@` and `init.awaited()`, provided that `init.obeys_future_laws()`.
+/// This is what makes the postconditions of an async function, which are guarded by
+/// `awaited()`, available to the caller after the `.await`.
+///
+/// Verus handles this internally, so users typically should not need to use this.
 #[verifier::prophetic]
 pub open spec fn await_loop_invariant<F: Future>(init: F, cur: F) -> bool {
     &&& cur.obeys_future_laws() == init.obeys_future_laws()
