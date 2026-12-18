@@ -2448,13 +2448,23 @@ pub(crate) fn finish_function<'tcx>(
             let body = find_body(ctxt, body_id);
             let external_body = vattrs.external_body || vattrs.external_fn_specification;
 
+            // An unannotated associated const of an inherent impl is dual-use (spec function,
+            // exec value), like a free const (see `check_item_const_or_static`): its body is
+            // translated as exec code, so that a `let` in the initializer binds an exec
+            // variable (the dual-use mode check then checks the body as both). An associated
+            // const of a trait (a default or in an impl) is translated as spec code, as before.
+            let dual_const_body = matches!(item_kind, ItemKind::Const)
+                && matches!(kind, FunctionKind::Static)
+                && mode == Mode::Spec
+                && outer_ret.x.mode == Mode::Exec;
+            let body_mode = if dual_const_body { Mode::Exec } else { mode };
             let (mut vir_body, param_decls, bctx) = body_to_vir(
                 ctxt,
                 body_def_id,
                 body_id,
                 body,
-                mode,
-                mode,
+                body_mode,
+                body_mode,
                 external_body,
                 &external_trait_from_to,
                 migrate_postcondition_vars.clone(),

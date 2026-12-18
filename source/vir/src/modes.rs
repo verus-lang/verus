@@ -512,6 +512,10 @@ struct Ctxt {
     pub(crate) funs: Arc<HashMap<Fun, FunctionStub>>,
     pub(crate) lookup: Arc<WfLookup>,
     pub(crate) fun_mode: Mode,
+    /// The function is a dual-use const that is not an associated const of a trait: a free const
+    /// or an associated const of an inherent impl (the initializer of an associated const of a
+    /// trait is translated and checked as before)
+    pub(crate) dual_use_const: bool,
     pub(crate) special_paths: SpecialPaths,
 }
 
@@ -2999,7 +3003,14 @@ fn check_expr(
                 }
                 _ => {}
             }
-            let mut final_mode = outer_mode;
+            // In the body of a dual-use `const` (a spec function whose exec-checked body also
+            // gives the exec value, `block_ghostness` Exec with `outer_mode` Spec), the mode of
+            // a `match` is the join of its arms, as for `If`: starting from `outer_mode` (Spec)
+            // would make every `match` spec, where exec is expected.
+            let dual_use = ctxt.dual_use_const
+                && typing.block_ghostness == Ghost::Exec
+                && outer_mode == Mode::Spec;
+            let mut final_mode = if dual_use && !arms.is_empty() { Mode::Exec } else { outer_mode };
             let mut final_proph = proph1.clone();
             let mut arm_outer_proph = outer_proph.clone().join(proph1);
             let proph_for_binders = match &arm_outer_proph {
@@ -3934,7 +3945,13 @@ fn check_stmt(
             if typing.block_ghostness == Ghost::Exec && mode != Mode::Exec && init.is_some() {
                 return Err(error(&stmt.span, "exec code cannot initialize non-exec variables"));
             }
-            if !mode_le(outer_mode, mode) {
+            // A `let` in the body of a dual-use `const` (`block_ghostness` Exec with `outer_mode`
+            // Spec) has the mode of its initializer, which `check_place_has_mode` below checks
+            // against `mode` (exec): `outer_mode` Spec is only the mode of the spec function.
+            let dual_use = ctxt.dual_use_const
+                && typing.block_ghostness == Ghost::Exec
+                && outer_mode == Mode::Spec;
+            if !dual_use && !mode_le(outer_mode, mode) {
                 return Err(error(&stmt.span, format!("pattern cannot have mode {}", mode)));
             }
             let (scrutinee_mode, proph) = match init.as_ref() {
@@ -4380,7 +4397,11 @@ pub fn check_function(
     let erasure_modes =
         ErasureModes { local_modes: vec![], binder_modes: vec![], ctor_modes: vec![] };
     let special_paths = SpecialPaths::new();
-    let ctxt = Ctxt { funs, lookup, fun_mode: function.x.mode, special_paths };
+    let dual_use_const = matches!(function.x.item_kind, ItemKind::Const)
+        && matches!(function.x.kind, FunctionKind::Static)
+        && function.x.mode == Mode::Spec
+        && function.x.outer_ret.x.mode == Mode::Exec;
+    let ctxt = Ctxt { funs, lookup, fun_mode: function.x.mode, dual_use_const, special_paths };
     let type_inv_info = TypeInvInfo { ctor_needs_check: HashMap::new() };
     let mut record = Record {
         erasure_modes,

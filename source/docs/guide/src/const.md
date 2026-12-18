@@ -48,6 +48,14 @@ const fn foo() -> u64 { 1 }
 const C: u64 = foo();  // FAILS with error "cannot call function `foo` with mode exec"
 ```
 
+A `match`, `if` or `let` in the initializer of a free const or of an associated const of an
+inherent impl is allowed as long as its parts are:
+`const B: u8 = match K { 0 => 255, _ => 0 };` and `const C: u8 = { let x = K; x + 1 };`
+are readable in `spec` code. A `match` on an `exec` value, or an arm or `let` that calls an
+`exec` function, is rejected like such a call anywhere else in the initializer. The initializer
+of an associated const of a trait (a default, or in an impl) is checked as before:
+a `match` or a `let` in it is still rejected.
+
 ## Using an `exec const` in a `spec` or `proof` context
 Similar to functions, if you want to use an `exec const` in a `spec` or `proof` context, 
 you can annotate the declaration with `#[verifier::when_used_as_spec(SPEC_DEF)]`, 

@@ -825,3 +825,172 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
+
+test_verify_one_file! {
+    // A `match` or `let` in the initializer of an unannotated const keeps the const readable in
+    // spec code, as `if` does
+    #[test] dual_const_match_and_let_spec_readable verus_code! {
+        use vstd::prelude::*;
+        pub const K: u8 = 3;
+        pub const A: u8 = if K == 0 { 255 } else { 0 };
+        pub const B1: u8 = match K { 0 => 255, _ => 0 };
+        pub const B2: u8 = match true { true => 1, false => 0 };
+        pub const B3: u8 = { let x = 3u8; if x == 0 { 255 } else { 0 } };
+        pub const B4: bool = matches!(3u8, 0);
+        pub const B5: u8 = match K { 0 => 255, n => n };
+        pub const B6: u8 = match Some(7u8) { Some(n) => n, None => 0 };
+        pub const B7: u8 = { let (a, b) = (K, 2u8); if a < b { a } else { b } };
+        pub const B8: u8 = match K { 0 => 1, 1 => 2, _ => match K { 3 => 9, _ => 0 } };
+        pub const B9: u8 = { let y = K; match y { 3 => 4, _ => 5 } };
+        struct S;
+        impl S {
+            const ASSOC: u8 = match K { 0 => 255, _ => 0 };
+        }
+        proof fn spec_reads() {
+            assert(A == 0);
+            assert(B1 == 0);
+            assert(B2 == 1);
+            assert(B3 == 0);
+            assert(!B4);
+            assert(B5 == 3);
+            assert(B6 == 7);
+            assert(B7 == 2);
+            assert(B8 == 9);
+            assert(B9 == 4);
+            assert(S::ASSOC == 0);
+        }
+        fn exec_reads() {
+            let a = B1;
+            let b = B5;
+            assert(a == 0 && b == 3);
+        }
+        fn wrong() {
+            assert(B5 == 4); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a `match` whose scrutinee reads an exec-only const is rejected, as the read is
+    #[test] dual_const_match_on_exec_only_value_rejected verus_code! {
+        use vstd::prelude::*;
+        exec const E: u8 = 3;
+        const M: u8 = match E { 0 => 1, _ => 2 };
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode exec")
+}
+
+test_verify_one_file! {
+    // a `match` with an arm that calls an exec function is rejected, as the call is
+    #[test] dual_const_match_arm_calls_exec_fn_rejected verus_code! {
+        use vstd::prelude::*;
+        const fn ex() -> u8 { 3 }
+        const N: u8 = match 1u8 { 0 => ex(), _ => 1 };
+    } => Err(err) => assert_vir_error_msg(err, "with mode exec")
+}
+
+test_verify_one_file! {
+    // a `let` whose initializer calls an exec function is rejected, as the call is
+    #[test] dual_const_let_of_exec_fn_rejected verus_code! {
+        use vstd::prelude::*;
+        const fn ex() -> u8 { 3 }
+        const L: u8 = { let x = ex(); x };
+    } => Err(err) => assert_vir_error_msg(err, "with mode exec")
+}
+
+test_verify_one_file! {
+    // a `let` and a `match` in the initializer of an associated const of an inherent impl: the
+    // value is readable, and the initializer is verified as that of a free const is
+    #[test] inherent_assoc_const_let_initializer_spec_readable verus_code! {
+        pub struct S;
+        impl S {
+            const LEN: usize = 3;
+            const BITS: usize = {
+                let shift = Self::LEN - 1;
+                shift + 4
+            };
+            const INHERENT: usize = { let n = 2usize; n * 3 };
+            const M: usize = match Self::LEN { 3 => 10, _ => 0 };
+        }
+        fn uses() -> usize {
+            S::BITS + S::INHERENT + S::M
+        }
+        proof fn spec_reads() {
+            assert(S::BITS == 6);
+            assert(S::INHERENT == 6);
+            assert(S::M == 10);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] inherent_assoc_const_let_initializer_is_verified verus_code! {
+        pub struct S;
+        impl S {
+            const LEN: usize = 3;
+            const BITS: usize = {
+                let shift = 1usize << (Self::LEN - 1);
+                shift | (shift - 1) // FAILS
+            };
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // an associated const of a type with const generic parameters, defined by a `match` on them
+    #[test] inherent_assoc_const_match_const_generics verus_code! {
+        pub struct S<const MIN: u8, const MAX: u8>(pub u8);
+        impl<const MIN: u8, const MAX: u8> S<MIN, MAX> {
+            pub const NICHE: u8 = match (MIN, MAX) {
+                (u8::MIN, _) => u8::MAX,
+                (_, u8::MAX) => 7,
+                _ => u8::MIN,
+            };
+            pub fn is_niche(&self) -> (r: bool)
+                ensures r == (self.0 == Self::NICHE),
+            { self.0 == Self::NICHE }
+        }
+        proof fn values() {
+            assert(S::<0, 5>::NICHE == 255);
+            assert(S::<1, 255>::NICHE == 7);
+            assert(S::<1, 5>::NICHE == 0);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // arithmetic in an inherent associated const of a generic impl is checked, as on main
+    #[test] inherent_assoc_const_arithmetic_checked verus_code! {
+        pub struct G<const N: u8>;
+        impl<const N: u8> G<N> {
+            pub const K: u8 = N * 2; // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a `let` in a trait const is still rejected
+    #[test] trait_impl_const_let_initializer_rejected verus_code! {
+        pub trait Pack { const LEN: usize; const BITS: usize; }
+        pub struct S;
+        impl Pack for S {
+            const LEN: usize = 3;
+            const BITS: usize = { let shift = Self::LEN - 1; shift + 4 };
+        }
+    } => Err(err) => assert_vir_error_msg(err, "exec code cannot initialize non-exec variables")
+}
+
+test_verify_one_file! {
+    // the arithmetic of trait consts is not checked, as without the match/let rule
+    #[test] trait_const_arithmetic_not_checked verus_code! {
+        pub trait Tr {
+            const T: u8;
+            const D: u8 = Self::T + 1;
+        }
+        pub struct G<const N: u8>;
+        impl<const N: u8> Tr for G<N> {
+            const T: u8 = N + 1;
+        }
+        pub trait Tr2: Tr { const K: u8; const E: u8 = Self::K - 1; }
+        impl<const N: u8> Tr2 for G<N> { const K: u8 = N * 2; }
+    } => Ok(())
+}
