@@ -12,8 +12,9 @@
 //!
 //! The bounds are computed by rustc: the types are given to its `implied_outlives_bounds`
 //! query (the well-formedness obligations of the type, normalized), the same query that rustc's
-//! borrow checker calls. Every check fails closed: a failing query or normalization, a region
-//! that the computation cannot place and a type it cannot handle are errors.
+//! borrow checker calls. The computation fails closed (a failing query or normalization, a region
+//! that the computation cannot place and a type it cannot handle are errors), and the shapes that
+//! the rules recognize are rejected. The list of shapes is not complete.
 use rustc_data_structures::smallvec::SmallVec;
 use rustc_infer::infer::canonical::OriginalQueryValues;
 use rustc_infer::infer::{InferCtxt, InferOk, TyCtxtInferExt};
@@ -96,13 +97,65 @@ fn show_bound<'tcx>(tcx: TyCtxt<'tcx>, b: &Bound<'tcx>) -> String {
     }
 }
 
-/// The environment of the item without the trait and projection predicates that mention no type
-/// or const parameter (`for<'a, 'b> &'a &'b (): Trait`): a caller proves them by impls for its
-/// own types, so it normalizes with the impls, where the item can see the predicate instead.
-fn caller_env<'tcx>(tcx: TyCtxt<'tcx>, param_env: ParamEnv<'tcx>) -> ParamEnv<'tcx> {
+/// A type parameter, or a projection whose self type is one (`T`, `<T as Trait>::A`)
+fn is_param_rooted<'tcx>(ty: Ty<'tcx>) -> bool {
+    match ty.kind() {
+        TyKind::Param(_) => true,
+        TyKind::Alias(_, a) if matches!(a.kind, ty::AliasTyKind::Projection { .. }) => {
+            is_param_rooted(a.self_ty())
+        }
+        _ => false,
+    }
+}
+
+struct MentionsRegion(bool);
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for MentionsRegion {
+    fn visit_region(&mut self, r: Region<'tcx>) {
+        if !matches!(r.kind(), RegionKind::ReStatic) {
+            self.0 = true;
+        }
+    }
+}
+
+/// The environment in which a caller normalizes: the predicates of the item that a caller
+/// cannot discharge by an impl, and that the item can rely on.
+///
+/// A caller instantiates the type parameters of the item with its own types and proves each
+/// trait and projection predicate of the item by impls. Inside the item such a predicate can
+/// make a projection rigid (rustc prefers where-clauses to impls) that the caller normalizes
+/// (rust-lang/rust#100051). Dropping a predicate only makes the check stricter. Kept are:
+/// * the predicates other than trait and projection predicates (outlives, well-formedness);
+/// * the trait and projection predicates that mention no lifetime (`[T]: Index<I>`): such a
+///   predicate makes rigid only projections whose arguments are the types and parameters of
+///   the predicate, which contain no lifetime, so the item and a caller (which proves the
+///   well-formedness of the types it passes) cannot differ in the outlives bounds of the
+///   projection. (A predicate that mentions a lifetime, also a bound one, can make a
+///   projection with lifetimes rigid, which is the hole.)
+/// * the trait and projection predicates whose self type is a type parameter or a projection on
+///   one (`T: Trait`, `<T as Trait>::A == X`), without them a projection on a type parameter
+///   cannot be normalized in any environment, and only if the types of the predicate imply no
+///   outlives bound that the explicit bounds of the item and the input types of an `Fn` trait
+///   reference of the predicate do not state: a caller does not prove the bound that the
+///   arguments imply either (`T: Trait<&'b &'a ()>` with a blanket impl; plain rustc accepts
+///   this and reads freed memory).
+/// Every other trait or projection predicate (`for<'a, 'b> &'a &'b T: Trait`, `Vec<&'a T>:
+/// Trait`) is dropped, also when it mentions a type parameter.
+fn caller_env<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    infcx: &InferCtxt<'tcx>,
+    param_env: ParamEnv<'tcx>,
+) -> ParamEnv<'tcx> {
     let keep = param_env.caller_bounds().filter(|c| {
-        !matches!(c.kind().skip_binder(), ClauseKind::Trait(_) | ClauseKind::Projection(_))
-            || c.has_type_flags(ty::TypeFlags::HAS_TY_PARAM | ty::TypeFlags::HAS_CT_PARAM)
+        let self_ty = match c.kind().skip_binder() {
+            ClauseKind::Trait(p) => p.trait_ref.self_ty(),
+            ClauseKind::Projection(p) => p.projection_term.self_ty(),
+            _ => return true,
+        };
+        let mut m = MentionsRegion(false);
+        c.kind().visit_with(&mut m);
+        !m.0 || (is_param_rooted(self_ty)
+            && matches!(unproven_clause_bounds(tcx, infcx, param_env, *c, false), Ok(v) if v.is_empty()))
     });
     ParamEnv::new(tcx, keep)
 }
@@ -263,7 +316,7 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
         };
         unnormalized_bounds.push((ty, unnormalized));
     }
-    for normalization_env in [param_env, caller_env(tcx, param_env)] {
+    for normalization_env in [param_env, caller_env(tcx, &infcx, param_env)] {
         let mut known = env_bounds(tcx, param_env);
         for (ty, unnormalized) in &unnormalized_bounds {
             let ty = *ty;
@@ -376,6 +429,65 @@ fn clause_bounds<'tcx>(
     Ok(out)
 }
 
+/// The input types of a clause that is a trait or projection predicate of `Fn`, `FnMut` or
+/// `FnOnce` (the tuple of the arguments)
+fn fn_input_tuple<'tcx>(tcx: TyCtxt<'tcx>, kind: ClauseKind<'tcx>) -> Option<Ty<'tcx>> {
+    match kind {
+        ClauseKind::Trait(p) => {
+            tcx.fn_trait_kind_from_def_id(p.trait_ref.def_id).map(|_| p.trait_ref.args.type_at(1))
+        }
+        ClauseKind::Projection(p) => {
+            let trait_id = p.projection_term.trait_def_id(tcx);
+            tcx.fn_trait_kind_from_def_id(trait_id).map(|_| p.projection_term.args.type_at(1))
+        }
+        _ => None,
+    }
+}
+
+/// The non-trivial outlives bounds that the types of the trait or projection predicate `clause`
+/// imply (its binder liberated; with `only_own`, only those that involve a lifetime of the
+/// binder) and that follow neither from the explicit outlives predicates of `param_env` nor
+/// from the bounds that the input types of an `Fn`/`FnMut`/`FnOnce` trait reference in the
+/// predicate imply.
+///
+/// Why the input types of an `Fn` trait reference are exempt: `for<'a> F: Fn<(&'a T,)>` implies
+/// `T: 'a` for every instance of `'a`. Every use of the predicate for a lifetime `'x` is a
+/// call or a projection `<F as FnOnce<(&'x T,)>>::Output` that names the input type `&'x T`,
+/// and rustc checks a named type for well-formedness, so the code that uses the predicate has
+/// `T: 'x` proven. (The output types are not exempt: `Fn(&'a ()) -> &'a &'b ()` implies `'b:
+/// 'a` through the output, which nobody names.) The exemption is for the bounds of the
+/// predicate's own input types only, so it does not help a different predicate in the item.
+/// Returns an error when the bounds cannot be computed.
+fn unproven_clause_bounds<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    infcx: &InferCtxt<'tcx>,
+    param_env: ParamEnv<'tcx>,
+    clause: ty::Clause<'tcx>,
+    only_own: bool,
+) -> Result<Vec<Bound<'tcx>>, ()> {
+    let own_scope = rustc_span::def_id::CRATE_DEF_ID.to_def_id();
+    let kind = tcx.liberate_late_bound_regions(own_scope, clause.kind());
+    if clause_types(kind).is_none() {
+        return Ok(Vec::new());
+    }
+    let mut bounds = clause_bounds(infcx, param_env, kind)?;
+    bounds.retain(|b| !is_trivial(b) && (!only_own || involves_own(b)));
+    if bounds.is_empty() {
+        return Ok(bounds);
+    }
+    let mut known = env_bounds(tcx, param_env);
+    if let Some(tuple) = fn_input_tuple(tcx, kind) {
+        if tuple.has_escaping_bound_vars() || tuple.has_non_region_infer() {
+            return Err(());
+        }
+        if tuple.has_free_regions() {
+            known.extend(query_bounds(infcx, param_env, tuple)?);
+        }
+    }
+    bounds.retain(|b| !implied_by(&known, b));
+    Ok(bounds)
+}
+
 /// rust-lang/rust#84591: `S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>` implies the bound
 /// `'a: 'b` by its arguments, and rustc elaborates the predicate to
 /// `S: for<'a, 'b> Supertrait<'a, 'b>` (under the same binder), whose arguments imply nothing.
@@ -413,6 +525,29 @@ pub(crate) fn higher_ranked_elaboration_loses_bound<'tcx>(
              cannot be computed ({why}); this is rejected (rust-lang/rust#84591)"
         ))
     };
+    // Every higher-ranked predicate: a bound that its types imply for the bound lifetimes must
+    // be stated by the item or implied by the input types of an `Fn` trait reference of the
+    // predicate. Callers prove the predicate by an impl or a closure type without proving the
+    // implied bound for each instance of the binder, so nothing else proves it
+    // (rust-lang/rust#84591, #152489).
+    match unproven_clause_bounds(tcx, &infcx, param_env, clause, true) {
+        Err(()) => return fail("the query failed"),
+        Ok(unproven) => {
+            if let Some(b) = unproven.first() {
+                return Some(format!(
+                    "{what}: the higher-ranked predicate `{clause}` implies the outlives bound {} \
+                     through its arguments, which involves a lifetime bound by the predicate. A \
+                     caller proves the predicate without proving the bound for each instance of \
+                     the bound lifetimes (and rustc may normalize a closure or trait object type \
+                     to a type that is not well-formed), and code that uses the predicate can \
+                     assume a bound that nobody proves (rust-lang/rust#84591 and rust-lang/rust#152489). State the \
+                     bound in a where-clause, or write the argument types so that they do not \
+                     imply it. Verus relies on rustc's lifetime check and rejects such a predicate",
+                    show_bound(tcx, b)
+                ));
+            }
+        }
+    }
     let Ok(orig_bounds) = clause_bounds(&infcx, param_env, liberate(clause)) else {
         return fail("the query failed");
     };

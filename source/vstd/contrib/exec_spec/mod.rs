@@ -60,7 +60,6 @@ pub trait DeepViewClone: Sized + DeepView {
 /// must implement this trait to indicate
 /// the corresponding exec type (owned and borrowed versions).
 pub trait ExecSpecType where
-    for <'a>&'a Self::ExecOwnedType: ToRef<Self::ExecRefType<'a>>,
     for <'a>Self::ExecRefType<'a>: ToOwned<Self::ExecOwnedType>,
  {
     /// Owned version of the exec type.

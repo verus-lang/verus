@@ -220,3 +220,106 @@ test_verify_one_file! {
         fn f<T>(x: <T as Trait>::Type) -> <T as Trait>::Type { x }
     } => Ok(())
 }
+
+// Round 2. #100051 with a where-clause that mentions a type parameter: a caller discharges the
+// clause `for<'x, 'y> &'x &'y T: Trait` by the blanket impl, and normalizes the projection
+test_verify_one_file! {
+    #[test] impl_clause_with_type_parameter_100051 verus_code! {
+        pub trait Trait { type Type; }
+        impl<T> Trait for T { type Type = (); }
+        pub trait Extend<'a, 'b, T> {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) ensures *r == *s;
+        }
+        impl<'a, 'b, T> Extend<'a, 'b, T> for <&'b &'a T as Trait>::Type
+        where for<'what, 'ever> &'what &'ever T: Trait, T: 'a,
+        {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) { s }
+        }
+        fn dangling() -> (r: &'static u32) ensures *r == 7 {
+            let b = Box::new(7u32);
+            <() as Extend<'_, '_, ()>>::extend((), &*b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#100051")
+}
+
+// the where-clause has a type parameter as its self type, and its argument implies `'a: 'b`;
+// the caller proves the clause by the blanket impl without proving the bound
+test_verify_one_file! {
+    #[test] impl_clause_with_parameter_self_type_100051 verus_code! {
+        pub trait Tr<X> { type Type; }
+        impl<T, X> Tr<X> for T { type Type = (); }
+        pub trait Extend<'a, 'b, T> {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) ensures *r == *s;
+        }
+        impl<'a, 'b, T> Extend<'a, 'b, T> for <T as Tr<&'b &'a ()>>::Type
+        where T: Tr<&'b &'a ()>,
+        {
+            fn extend(self, s: &'a u32) -> (r: &'b u32) { s }
+        }
+        fn dangling() -> (r: &'static u32) ensures *r == 7 {
+            let b = Box::new(7u32);
+            <() as Extend<'_, '_, ()>>::extend((), &*b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#100051")
+}
+
+// rust-lang/rust#152489 and #84591 through a closure bound: a higher-ranked clause whose
+// types imply `'hr: 'a` and `'b: 'hr`, and no supertrait to lose it
+test_verify_one_file! {
+    #[test] closure_higher_ranked_clause_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> {
+            fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x;
+        }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        fn extend_via<'a, 'b, F>(_f: F, x: &'b u32) -> (r: &'a u32)
+        where
+            F: for<'hr> Fn(&'hr ()) -> W<&'a &'hr (), &'hr &'b ()>,
+            for<'hr> W<&'a &'hr (), &'hr &'b ()>: Extend<'a, 'b>,
+            ensures *r == *x,
+        {
+            <<F as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#152489")
+}
+
+// the same with a type-outlives bound (`T: 'hr`) as the only lost bound
+test_verify_one_file! {
+    #[test] higher_ranked_clause_type_outlives_bound verus_code! {
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        pub struct Wp<'hr, T>(&'hr T);
+        pub trait Ext<T> { fn ext(t: T) -> Box<dyn Show>; }
+        impl<'hr, T: Show> Ext<T> for Wp<'hr, T> {
+            fn ext(t: T) -> Box<dyn Show> { Box::new(t) }
+        }
+        fn go<T, F>(_f: F, t: T) -> Box<dyn Show>
+        where
+            T: Show,
+            for<'hr> Wp<'hr, T>: Ext<T>,
+        {
+            <Wp<'static, T> as Ext<T>>::ext(t)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`T: 'hr`")
+}
+
+// the bounds that the input types of an `Fn`, `FnMut` or `FnOnce` bound imply are not rejected
+test_verify_one_file_with_options! {
+    #[test] benign_fn_family_bounds ["vstd"] => verus_code! {
+        fn f1<T, F: Fn(&T)>(_f: F) {}
+        fn f2<T, F: for<'a> Fn(&'a T) -> &'a T>(_f: F) {}
+        fn f3<T, F: FnMut(&T, &T) -> bool>(_f: F) {}
+        fn f4<T, U, F: FnOnce(&T) -> U>(_f: F) {}
+        fn f5<'b, T, F: for<'a> FnOnce(&'a T, &'b T) -> &'a T>(_f: F) {}
+        trait Tr { fn m<G: Fn(&Self) -> bool>(&self, _g: G); }
+    } => Ok(())
+}
+
+// the output of an `Fn` bound is not exempt: `'b: 'hr` is implied by the output only
+test_verify_one_file_with_options! {
+    #[test] fn_output_bound_not_exempt ["vstd"] => verus_code! {
+        fn f<'b, F: for<'hr> Fn(&'hr ()) -> &'hr &'b ()>(_f: F) {}
+    } => Err(err) => assert_vir_error_msg(err, "'b: 'hr")
+}
