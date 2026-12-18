@@ -982,9 +982,8 @@ pub(crate) mod parsing {
     use crate::ident::Ident;
     use crate::item::{
         FnArg, ForeignItem, ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType,
-        ImplItem, ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction,
-        Item, ItemConst,
-        ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod,
+        ImplItem, ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction, Item,
+        ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod,
         ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver,
         Signature, StaticMutability, TraitItem, TraitItemConst, TraitItemFn, TraitItemMacro,
         TraitItemType, UseGlob, UseGroup, UseName, UsePath, UseRename, UseTree, Variadic,
@@ -2414,7 +2413,12 @@ pub(crate) mod parsing {
             let impl_token = input.parse()?;
             let (paren_token, in_token, path) = Visibility::parse_restricted(input)?
                 .ok_or_else(|| input.error("expected a restricted module path"))?;
-            Ok(ImplRestriction { impl_token, paren_token, in_token, path })
+            Ok(ImplRestriction {
+                impl_token,
+                paren_token,
+                in_token,
+                path,
+            })
         }
     }
 
@@ -2454,7 +2458,10 @@ pub(crate) mod parsing {
         fn parse(input: ParseStream) -> Result<Self> {
             let outer_attrs = input.call(Attribute::parse_outer)?;
             let vis: Visibility = input.parse()?;
-            let restriction = input.peek(Token![impl]).then(|| input.parse()).transpose()?;
+            let restriction = input
+                .peek(Token![impl])
+                .then(|| input.parse())
+                .transpose()?;
             let constness: Option<Token![const]> = input.parse()?;
             let unsafety: Option<Token![unsafe]> = input.parse()?;
             let auto_token: Option<Token![auto]> = input.parse()?;
@@ -3250,11 +3257,11 @@ pub(crate) mod printing {
     use crate::data::Fields;
     use crate::item::{
         ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType, ImplItemConst,
-        ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction, ItemConst, ItemEnum, ItemExternCrate, ItemFn,
-        ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
-        ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver, Signature, StaticMutability,
-        TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType, UseGlob, UseGroup, UseName,
-        UsePath, UseRename, Variadic,
+        ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction, ItemConst, ItemEnum,
+        ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic,
+        ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver, Signature,
+        StaticMutability, TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType, UseGlob,
+        UseGroup, UseName, UsePath, UseRename, Variadic,
     };
     use crate::mac::MacroDelimiter;
     use crate::path;
