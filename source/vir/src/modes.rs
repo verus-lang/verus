@@ -3589,9 +3589,9 @@ fn check_expr(
             }
             Ok((mode, Proph::No))
         }
-        ExprX::Nondeterministic => {
-            panic!("Nondeterministic is not created by user code right now");
-        }
+        // Not created by user code; currently only used to initialize the `_task_context`
+        // of an async function (see rust_to_vir_func::async_task_context_decl).
+        ExprX::Nondeterministic => Ok((Mode::Exec, Proph::No)),
         ExprX::ImplicitReborrowOrSpecRead(place, _, _)
             if expect.0 == Mode::Spec || outer_mode == Mode::Spec || typing.in_pure =>
         {

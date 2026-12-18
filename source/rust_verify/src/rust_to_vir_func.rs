@@ -508,7 +508,7 @@ fn body_to_vir<'tcx>(
 
 /// The body of an async function is a coroutine closure `|mut _task_context: ResumeTy| ...`.
 /// The desugared `.await` expressions read and assign `_task_context`, so declare it
-/// (uninitialized, so its initial value is arbitrary) at the start of the async function's body.
+/// (initialized to an arbitrary value) at the start of the async function's body.
 fn async_task_context_decl<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -534,12 +534,17 @@ fn async_task_context_decl<'tcx>(
         }
     };
     let pattern = crate::rust_to_vir_expr::pattern_to_vir(bctx, param.pat)?;
+    let span = param.pat.span;
+    let init = bctx.spanned_typed_new(span, &pattern.typ, vir::ast::ExprX::Nondeterministic);
+    let init = bctx.spanned_typed_new(span, &pattern.typ, vir::ast::PlaceX::Temporary(init));
+    // Generated initializer has no corresponding source HIR node.
+    bctx.erasure_info.borrow_mut().local_hir_vir_ids.push((None, init.span.id));
     Ok(bctx.spanned_new(
-        param.pat.span,
+        span,
         vir::ast::StmtX::Decl {
             pattern,
             mode: Some((Mode::Exec, vir::ast::DeclProph::Default)),
-            init: None,
+            init: Some(init),
             els: None,
             assert_irrefutable: false,
         },
