@@ -32,7 +32,8 @@ extra_verus_args = ["--crate-type=dylib"]
 
 [[project]]
 name = "verified-storage"
-git_url = "https://github.com/microsoft/verified-storage.git"
+git_url = "https://github.com/parno/verified-storage.git"
+#git_url = "https://github.com/microsoft/verified-storage.git"
 refspec = "main"
 cargo_verus = true
 extra_cargo_args = ["--no-default-features"]
@@ -52,9 +53,9 @@ extra_verus_args = [
 prepare_script = """
 pushd test_libc
 cargo clean
-cargo +1.100.0 build --release
+cargo +1.100.1 build --release
 popd
-LIBC_RLIB_NAME=$(find ./test_libc/target/release/deps/ -name 'liblibc-*.rlib')
+LIBC_RLIB_NAME=$(find ./test_libc/target/release/build/ -name 'liblibc-*.rlib')
 mkdir -p build
 cp $LIBC_RLIB_NAME build/liblibc.rlib
 """
@@ -62,17 +63,20 @@ prepare_script_windows = """
 $ErrorActionPreference = 'Stop'
 Push-Location test_libc
 cargo clean
-cargo +1.100.0 build --release
+cargo +1.100.1 build --release
 Pop-Location
-$libcRlib = Get-ChildItem -Path "./test_libc/target/release/deps/" -Filter "liblibc-*.rlib" | Select-Object -First 1
+$libcRlib = Get-ChildItem -Path "./test_libc/target/release/build/" -Filter "liblibc-*.rlib" | Select-Object -First 1
 New-Item -ItemType Directory -Path "build" -Force | Out-Null
 Copy-Item -Path $libcRlib.FullName -Destination "build/liblibc.rlib"
 """
 
 [[project]]
 name = "vest"
-git_url = "https://github.com/secure-foundations/vest.git"
-refspec = "origin/main"
+#TODO: restore this when updates are merged into it:
+#git_url = "https://github.com/secure-foundations/vest.git"
+#refspec = "origin/main"
+git_url = "https://github.com/Chris-Hawblitzel/vest.git"
+refspec = "origin/verita3"
 cargo_verus = true
 crate_roots = ["vest_lib"]
 extra_verus_args = ["--rlimit", "100"]
@@ -117,7 +121,7 @@ prepare_script = """
 git submodule init
 git submodule update
 cargo update
-rustup target add x86_64-unknown-none --toolchain 1.100.0
+rustup target add x86_64-unknown-none --toolchain 1.100.1
 """
 
 [[project]]
@@ -142,7 +146,10 @@ extra_verus_args = [
 
 [[project]]
 name = "verismo"
-git_url = "https://github.com/microsoft/verismo.git"
-refspec = "main"
+#TODO: restore this when updates are merged into it:
+#git_url = "https://github.com/microsoft/verismo.git"
+#refspec = "origin/main"
+git_url = "https://github.com/Chris-Hawblitzel/verismo.git"
+refspec = "origin/verita-fix1"
 cargo_verus = true
 crate_roots = ["source/bitflags_verus/src", "source/verismo_tspec/src", "source/verismo/src"]

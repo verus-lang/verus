@@ -1,5 +1,8 @@
 #![allow(unused_macros)]
+use std::collections::BTreeSet;
+
 use crate::EraseGhost;
+use crate::internal_attrs::VERUS_INTERNAL;
 use crate::rustdoc::env_rustdoc;
 use crate::{VstdKind, vstd_kind};
 use convert_case::{Case, Casing};
@@ -12,9 +15,6 @@ use quote::format_ident;
 use quote::{quote, quote_spanned};
 use syn::token::Comma;
 use syn::visit::Visit as SynVisit;
-use verus_syn::BroadcastUse;
-use verus_syn::DefaultEnsures;
-use verus_syn::ExprBlock;
 use verus_syn::ExprForLoop;
 use verus_syn::Generics;
 use verus_syn::parse::{Parse, ParseStream};
@@ -31,17 +31,19 @@ use verus_syn::visit_mut::{
     visit_item_union_mut, visit_local_mut, visit_specification_mut, visit_trait_item_fn_mut,
 };
 use verus_syn::{
-    AssumeSpecification, AtomicSpec, AtomicallyBlock, Attribute, BareFnArg, BinOp, Block, DataMode,
-    Decreases, Ensures, Expr, ExprBinary, ExprCall, ExprLit, ExprLoop, ExprMatches, ExprMethodCall,
-    ExprTuple, ExprUnary, ExprWhile, Field, FnArg, FnArgKind, FnMode, GenericParam, Global, Ident,
+    AssumeSpecification, AtomicSpec, AtomicallyBlock, Attribute, BareFnArg, BinOp, Block,
+    BoundLifetimes, BroadcastUse, DataMode, Decreases, DefaultEnsures, Ensures, Expr, ExprBinary,
+    ExprBlock, ExprCall, ExprLit, ExprLoop, ExprMatches, ExprMethodCall, ExprTuple, ExprUnary,
+    ExprWhile, Field, FnArg, FnArgKind, FnMode, GenericArgument, GenericParam, Global, Ident,
     ImplItem, ImplItemFn, Invariant, InvariantEnsures, InvariantExceptBreak, InvariantNameSet,
     InvariantNameSetList, InvariantNameSetListCompl, InvariantNameSetSet, Item, ItemBroadcastGroup,
     ItemConst, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemUnion,
-    Lit, Local, MatchesOpExpr, MatchesOpToken, Meta, MetaList, ModeSpec, ModeSpecChecked, Pat,
-    PatIdent, PatType, Path, PathArguments, Publish, Receiver, Recommends, Requires, ReturnType,
-    Returns, Signature, SignatureDecreases, SignatureInvariants, SignatureSpec, SignatureSpecAttr,
-    SignatureUnwind, Stmt, Token, TraitItem, TraitItemFn, Type, TypeFnProof, TypeFnSpec, TypePath,
-    TypeReference, UnOp, Visibility, braced, bracketed, parenthesized, parse_macro_input,
+    Lifetime, Lit, Local, MatchesOpExpr, MatchesOpToken, Meta, MetaList, ModeSpec, ModeSpecChecked,
+    Pat, PatIdent, PatType, Path, PathArguments, Publish, Receiver, Recommends, Requires,
+    ReturnType, Returns, Signature, SignatureDecreases, SignatureInvariants, SignatureSpec,
+    SignatureSpecAttr, SignatureUnwind, Stmt, Token, TraitItem, TraitItemFn, Type, TypeFnProof,
+    TypeFnSpec, TypeParamBound, TypePath, TypeReference, UnOp, Visibility, braced, bracketed,
+    parenthesized, parse_macro_input,
 };
 
 pub(crate) const VERUS_SPEC: &str = "VERUS_SPEC__";
@@ -108,6 +110,8 @@ pub(crate) struct Visitor {
     pub(crate) rustdoc: bool,
     // The current `Self` type taken from the surrounding impl block
     inside_impl: Option<Box<(Generics, Box<Type>)>>,
+    // The current trait as `<Self as Trait<..>>`, taken from the surrounding trait declaration
+    inside_trait: Option<TokenStream>,
     // A place to put items that are emitted while visiting
     additional_items: Vec<Item>,
     pub(crate) source_erasure: Option<crate::source_erase::SourceErasure>,
@@ -600,7 +604,7 @@ pub(crate) fn rewrite_args_unwrap_ghost_tracked(
             *pat = lowered;
             if erase_ghost.keep() {
                 unwrap_ghost_tracked.push(stmt_with_semi!(
-                    span => #[verus::internal(header_unwrap_parameter)] let #x));
+                    span => #[#VERUS_INTERNAL(header_unwrap_parameter)] let #x));
                 if tracked_wrapper {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
                         span => #[verifier::proof_block] { #x = #tmp_id.get() }));
@@ -612,6 +616,220 @@ pub(crate) fn rewrite_args_unwrap_ghost_tracked(
         }
     }
     unwrap_ghost_tracked
+}
+
+/// Remove lifetime parameters from types for spec-mode code
+///
+/// Verus does not check the lifetimes in spec-mode code, but every lifetime
+/// annotation used in a type must still resolve to a binder. This means, even
+/// in spec-mode code, types like `&'a T` or `Foo<'a>` can only be used when
+/// a binder for `'a` is in scope.
+///
+/// This helper rewrites types such that they can be used freely in spec-mode
+/// code, either by removing lifetimes or replacing them with `'static`.
+struct GhostLifetimeRewriter {
+    scopes: Vec<BTreeSet<Lifetime>>,
+    removed: BTreeSet<Lifetime>,
+    error_spans: Vec<Span>,
+}
+
+impl GhostLifetimeRewriter {
+    fn new() -> Self {
+        Self { scopes: Vec::new(), removed: BTreeSet::new(), error_spans: Vec::new() }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(Default::default());
+    }
+
+    fn pop_scope(&mut self) {
+        debug_assert!(self.scopes.pop().is_some());
+    }
+
+    fn bind(&mut self, lifetime: Lifetime) {
+        self.scopes.last_mut().unwrap().insert(lifetime);
+    }
+
+    fn has_bound_for(&self, lifetime: &Lifetime) -> bool {
+        self.scopes.iter().any(|set| set.contains(&lifetime))
+    }
+
+    fn handle_bound_lifetimes(&mut self, bound_lifetimes: &mut BoundLifetimes) {
+        for generic_param in bound_lifetimes.lifetimes.iter_mut() {
+            let GenericParam::Lifetime(lifetime_param) = generic_param else {
+                // The `for<..>` binder only supports lifetime parameters in Rust
+                // https://doc.rust-lang.org/stable/reference/trait-bounds.html#higher-ranked-trait-bounds
+                continue;
+            };
+
+            lifetime_param.bounds.clear();
+            lifetime_param.colon_token = None;
+            self.bind(lifetime_param.lifetime.clone());
+        }
+    }
+
+    fn rewrite_type_param_bounds<P>(&mut self, bounds: &mut Punctuated<TypeParamBound, P>) {
+        bounds.retain_mut(|bound, _| match bound {
+            TypeParamBound::Trait(trait_bound) => {
+                self.push_scope();
+                if let Some(bound_lifetimes) = &mut trait_bound.lifetimes {
+                    self.handle_bound_lifetimes(bound_lifetimes);
+                }
+                self.rewrite_path(&mut trait_bound.path);
+                self.pop_scope();
+                true
+            }
+            TypeParamBound::Lifetime(_) | TypeParamBound::PreciseCapture(_) => {
+                // We can simply remove extraneous lifetime bounds
+                false
+            }
+            TypeParamBound::Verbatim(_) => {
+                // Since this could contain macro calls,
+                // there is not much we can do here.
+                self.error_spans.push(bound.span());
+                true
+            }
+            _ => unreachable!(),
+        });
+    }
+
+    fn rewrite_generic_arguments<P>(
+        &mut self,
+        generic_arguments: &mut Punctuated<GenericArgument, P>,
+    ) {
+        for generic_argument in generic_arguments.iter_mut() {
+            match generic_argument {
+                GenericArgument::Lifetime(lifetime) => {
+                    if !self.has_bound_for(lifetime) {
+                        self.removed.insert(lifetime.clone());
+                        *lifetime = parse_quote_spanned!(lifetime.span() => 'static);
+                    }
+                }
+                GenericArgument::Type(ty) => self.rewrite_type(ty),
+                GenericArgument::Const(_) => {}
+                GenericArgument::AssocType(assoc_type) => self.rewrite_type(&mut assoc_type.ty),
+                GenericArgument::AssocConst(_) => {}
+                GenericArgument::Constraint(constraint) => {
+                    self.rewrite_type_param_bounds(&mut constraint.bounds)
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn rewrite_path(&mut self, path: &mut Path) {
+        for path_segment in &mut path.segments {
+            match &mut path_segment.arguments {
+                PathArguments::None => continue,
+                PathArguments::AngleBracketed(inner) => {
+                    self.rewrite_generic_arguments(&mut inner.args)
+                }
+                PathArguments::Parenthesized(inner) => {
+                    for arg_ty in inner.inputs.iter_mut() {
+                        self.rewrite_type(arg_ty);
+                    }
+                    if let ReturnType::Type(.., ret_ty) = &mut inner.output {
+                        self.rewrite_type(ret_ty);
+                    }
+                }
+            }
+        }
+    }
+
+    fn rewrite_type(&mut self, ty: &mut Type) {
+        match ty {
+            Type::Array(type_array) => self.rewrite_type(&mut type_array.elem),
+            Type::BareFn(type_bare_fn) => {
+                self.push_scope();
+                if let Some(bound_lifetimes) = &mut type_bare_fn.lifetimes {
+                    self.handle_bound_lifetimes(bound_lifetimes);
+                }
+                for arg in type_bare_fn.inputs.iter_mut() {
+                    self.rewrite_type(&mut arg.ty);
+                }
+                if let ReturnType::Type(.., ret_ty) = &mut type_bare_fn.output {
+                    self.rewrite_type(ret_ty);
+                }
+                self.pop_scope();
+            }
+            Type::Group(type_group) => self.rewrite_type(&mut type_group.elem),
+            Type::ImplTrait(type_impl_trait) => {
+                self.rewrite_type_param_bounds(&mut type_impl_trait.bounds);
+            }
+            Type::Infer(_) => {}
+            Type::Macro(_) => {
+                // There is nothing we can realistically do here, because macros are
+                // not hygienic for lifetimes, i.e. the following is valid Rust code:
+                // ```
+                // macro_rules! my_type {
+                //     () => { &'a () }
+                // }
+                //
+                // fn example<'a>(_x: my_type!()) {}
+                // ```
+                // and because the arguments to a macro call could be a completely
+                // arbitrary token stream that uses the lifetime-or-label token
+                // for something other than lifetimes.
+                self.error_spans.push(ty.span());
+            }
+            Type::Never(_) => {}
+            Type::Paren(type_paren) => self.rewrite_type(&mut type_paren.elem),
+            Type::Path(type_path) => {
+                if let Some(qself) = &mut type_path.qself {
+                    self.rewrite_type(&mut qself.ty);
+                }
+                self.rewrite_path(&mut type_path.path);
+            }
+            Type::Ptr(type_ptr) => self.rewrite_type(&mut type_ptr.elem),
+            Type::Reference(type_reference) => {
+                if type_reference.lifetime.as_ref().is_none_or(|lt| !self.has_bound_for(lt)) {
+                    if let Some(lifetime) = type_reference.lifetime.clone() {
+                        self.removed.insert(lifetime.clone());
+                    }
+
+                    let span = type_reference.and_token.span();
+                    type_reference.lifetime = Some(parse_quote_spanned!(span => 'static));
+                }
+                self.rewrite_type(&mut type_reference.elem)
+            }
+            Type::Slice(type_slice) => self.rewrite_type(&mut type_slice.elem),
+            Type::TraitObject(type_trait_object) => {
+                self.rewrite_type_param_bounds(&mut type_trait_object.bounds);
+            }
+            Type::Tuple(type_tuple) => {
+                for elem in type_tuple.elems.iter_mut() {
+                    self.rewrite_type(elem);
+                }
+            }
+            Type::Verbatim(_) => {
+                // Since this could contain macro calls,
+                // there is once again nothing we can do here.
+                self.error_spans.push(ty.span());
+            }
+            Type::FnSpec(type_fn_spec) => {
+                for arg in type_fn_spec.inputs.iter_mut() {
+                    self.rewrite_type(&mut arg.ty);
+                }
+                if let ReturnType::Type(.., ret_ty) = &mut type_fn_spec.output {
+                    self.rewrite_type(ret_ty);
+                }
+            }
+            Type::FnProof(type_fn_proof) => {
+                self.push_scope();
+                if let Some(generics) = &mut type_fn_proof.generics {
+                    self.rewrite_generic_arguments(&mut generics.args);
+                }
+                for arg in type_fn_proof.inputs.iter_mut() {
+                    self.rewrite_type(&mut arg.arg.ty);
+                }
+                if let ReturnType::Type(.., ret_ty) = &mut type_fn_proof.output {
+                    self.rewrite_type(ret_ty);
+                }
+                self.pop_scope();
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 impl Visitor {
@@ -807,18 +1025,35 @@ impl Visitor {
         let mut args_full_tokens = TokenStream::new();
 
         let mut self_ident = None;
-        for pair in sig.inputs.pairs() {
+        let mut rewriter = GhostLifetimeRewriter::new();
+        for (k, pair) in sig.inputs.pairs().enumerate() {
             let (fn_arg, comma) = pair.into_tuple();
             match &fn_arg.kind {
                 FnArgKind::Typed(pat_type) => {
+                    let mut pat_ty = pat_type.ty.clone();
+                    rewriter.rewrite_type(&mut pat_ty);
+
+                    if let Type::ImplTrait(..) = &*pat_ty {
+                        let error_span = pat_ty.span();
+                        let name = format!("_IMPL_TRAIT_ERROR_{k}");
+                        let ident = Ident::new(&name, error_span);
+                        self.additional_items.push(parse_quote_spanned!(
+                            error_span => const #ident: () = compile_error!(
+                                "impl-trait in argument position is not \
+                                supported for logically atomic functions; \
+                                please use generics and trait bounds instead"
+                            );
+                        ));
+                    }
+
                     pat_type.pat.to_tokens(&mut args_use_tokens);
                     pat_type.pat.to_tokens(&mut args_pat_tokens);
                     pat_type.pat.to_tokens(&mut args_full_tokens);
 
                     pat_type.colon_token.to_tokens(&mut args_full_tokens);
 
-                    pat_type.ty.to_tokens(&mut args_ty_tokens);
-                    pat_type.ty.to_tokens(&mut args_full_tokens);
+                    pat_ty.to_tokens(&mut args_ty_tokens);
+                    pat_ty.to_tokens(&mut args_full_tokens);
                 }
 
                 FnArgKind::Receiver(receiver) => {
@@ -834,7 +1069,8 @@ impl Visitor {
                     }
 
                     let ident = Ident::new("this", receiver.self_token.span());
-                    let pat_type = self.resolve_receiver(receiver, &ident);
+                    let mut pat_type = self.resolve_receiver(receiver, &ident);
+                    rewriter.rewrite_type(&mut pat_type.ty);
                     self_ident = Some(ident);
 
                     receiver.self_token.to_tokens(&mut args_use_tokens);
@@ -854,43 +1090,52 @@ impl Visitor {
             comma.to_tokens(&mut args_full_tokens);
         }
 
-        let mut generics =
-            self.inside_impl.as_deref().map(|(generics, _)| generics.clone()).unwrap_or_default();
+        let mut generics = self
+            .inside_impl
+            .as_deref()
+            .map(|(generics, _type)| generics.clone())
+            .unwrap_or_default();
         generics.params.extend(sig.generics.params.clone());
         if let Some(where_clause) = &sig.generics.where_clause {
             generics.make_where_clause().predicates.extend(where_clause.predicates.clone());
         }
-        let generic_params = generics.params.iter().cloned().collect::<Vec<_>>();
-        generics.params = generic_params
-            .iter()
-            .filter(|param| matches!(param, GenericParam::Lifetime(_)))
-            .chain(
-                generic_params.iter().filter(|param| !matches!(param, GenericParam::Lifetime(_))),
-            )
-            .cloned()
-            .collect();
 
-        let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-        let marker_types = generics.params.iter().filter_map(|param| match param {
-            GenericParam::Lifetime(param) => {
-                let lifetime = &param.lifetime;
-                Some(quote_spanned_vstd!(vstd, param.span() =>
-                    #vstd::atomic::AtomicUpdateLifetimeMarker<#lifetime>
-                ))
+        let mut generics_stripped = generics.clone();
+        let mut residual_lifetimes_count = 0;
+        generics_stripped.params.retain_mut(|param, _| match param {
+            GenericParam::Lifetime(lifetime_param) => {
+                let removed = rewriter.removed.contains(&lifetime_param.lifetime);
+                residual_lifetimes_count += usize::from(!removed);
+                false
             }
-            GenericParam::Type(param) => {
-                let ident = &param.ident;
-                Some(quote! { #ident })
+            GenericParam::Type(type_param) => {
+                type_param.bounds.clear();
+                true
             }
-            GenericParam::Const(_) => None,
+            GenericParam::Const(_) => true,
         });
-        let type_params = generics.type_params().map(|param| &param.ident);
+
+        if residual_lifetimes_count > 0 {
+            for (k, error_span) in rewriter.error_spans.into_iter().enumerate() {
+                let name = format!("_LIFETIME_REWRITE_ERROR_{k}");
+                let ident = Ident::new(&name, error_span);
+                self.additional_items.push(parse_quote_spanned!(
+                    error_span => const #ident: () = compile_error!(
+                        "failed to remove lifetimes from type"
+                    );
+                ));
+            }
+        }
+
+        let (impl_generics, _, where_clause) = generics.split_for_impl();
+        let (impl_generics_stripped, ty_generics_stripped, _) = generics_stripped.split_for_impl();
+        let type_params = generics.type_params().map(|param| &param.ident).collect::<Vec<_>>();
 
         self.additional_items.push(parse_quote_spanned!(full_span =>
             #[verifier::external_body]
             #(#[verifier::reject_recursive_types(#type_params)])*
-            #vis struct #pred_ident #impl_generics #where_clause {
-                _marker: ::core::marker::PhantomData<( #(#marker_types,)* )>,
+            #vis struct #pred_ident #impl_generics_stripped {
+                _marker: ::core::marker::PhantomData<( #(#type_params,)* )>,
             }
         ));
 
@@ -922,7 +1167,7 @@ impl Visitor {
         }
 
         self.additional_items.push(parse_quote_spanned_vstd!(vstd, full_span =>
-            impl #impl_generics #pred_ident #ty_generics #where_clause {
+            impl #impl_generics #pred_ident #ty_generics_stripped #where_clause {
                 #[allow(private_interfaces)]
                 pub open spec fn args(self, #args_full_tokens ) -> ::core::primitive::bool {
                     #vstd::atomic::pred_args::< Self, ( #args_ty_tokens ) >(self)
@@ -933,12 +1178,12 @@ impl Visitor {
 
         let mut impl_members = quote_spanned_vstd!(vstd, full_span =>
             open spec fn req(self, #old_pat: #old_ty) -> ::core::primitive::bool {
-                let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics , ( #args_ty_tokens ) >(self);
+                let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics_stripped , ( #args_ty_tokens ) >(self);
                 #atomic_req
             }
 
             open spec fn ens(self, #old_pat: #old_ty, #new_pat: #new_ty) -> ::core::primitive::bool {
-                let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics , ( #args_ty_tokens ) >(self);
+                let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics_stripped , ( #args_ty_tokens ) >(self);
                 #atomic_ens
             }
         );
@@ -950,7 +1195,7 @@ impl Visitor {
             let mask_expr = self.inv_name_set_to_mask_expr(outer_mask.set);
             let fn_tokens = &quote_spanned_vstd!(vstd, outer_mask.token.span =>
                 open spec fn outer_mask(self) -> #vstd::iset::ISet<#vstd::prelude::int> {
-                    let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics , ( #args_ty_tokens ) >(self);
+                    let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics_stripped , ( #args_ty_tokens ) >(self);
                     #mask_expr
                 }
             );
@@ -962,7 +1207,7 @@ impl Visitor {
             let mask_expr = self.inv_name_set_to_mask_expr(inner_mask.set);
             let fn_tokens = &quote_spanned_vstd!(vstd, inner_mask.token.span =>
                 open spec fn inner_mask(self) -> #vstd::iset::ISet<#vstd::prelude::int> {
-                    let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics , ( #args_ty_tokens ) >(self);
+                    let ( #args_pat_tokens ) = #vstd::atomic::pred_args::< #pred_ident #ty_generics_stripped , ( #args_ty_tokens ) >(self);
                     #mask_expr
                 }
             );
@@ -972,13 +1217,13 @@ impl Visitor {
 
         self.additional_items.push(parse_quote_spanned_vstd!(vstd, full_span =>
             impl #impl_generics #vstd::atomic::UpdatePredicate<#old_ty, #new_ty>
-            for #pred_ident #ty_generics #where_clause { #impl_members }
+            for #pred_ident #ty_generics_stripped #where_clause { #impl_members }
         ));
 
         // This is desugared by `rewrite_args_unwrap_ghost_tracked` later.
         sig.inputs.push(parse_quote_spanned_vstd!(vstd, full_span =>
             Tracked(#atomic_update): Tracked<#vstd::atomic::AtomicUpdate<
-                #old_ty, #new_ty, #pred_ident #ty_generics>>
+                #old_ty, #new_ty, #pred_ident #ty_generics_stripped>>
         ));
 
         if self.erase_ghost == EraseGhost::Keep {
@@ -1005,6 +1250,8 @@ impl Visitor {
         is_closure: bool,
         // function name
         fn_ident: &Ident,
+        // `<Self as Trait<..>>` if the function must be called through its trait
+        trait_self: Option<&TokenStream>,
         generics: Option<impl ToTokens>,
         inputs: (Option<impl ToTokens>, impl ToTokens), // optional self and args
         is_async_fn: bool,                              // is the function an async function
@@ -1022,9 +1269,9 @@ impl Visitor {
 
         let (self_token_op, args) = inputs;
 
-        // Either the single identifier in the return pattern, or a fresh identifier.
+        // Either the single identifier in the return pattern, or a fresh one if it shadows fn_ident
         let ret_val_ident: &Ident = match ret_pat {
-            Some(Pat::Ident(pat)) if pat.ident != *fn_ident => &pat.ident,
+            Some(Pat::Ident(pat)) if trait_self.is_some() || pat.ident != *fn_ident => &pat.ident,
             _ => &Ident::new("_VERUS_ret_ident", Span::call_site()),
         };
 
@@ -1130,12 +1377,12 @@ impl Visitor {
                             match found {
                                 ExtractQuantTriggersFound::Auto => {
                                     exprs.exprs[0] = Expr::Verbatim(
-                                        quote_spanned!(span => #[verus::internal(auto_trigger)] (#e)),
+                                        quote_spanned!(span => #[#VERUS_INTERNAL(auto_trigger)] (#e)),
                                     );
                                 }
                                 ExtractQuantTriggersFound::AllTriggers => {
                                     exprs.exprs[0] = Expr::Verbatim(
-                                        quote_spanned!(span => #[verus::internal(all_triggers)] (#e)),
+                                        quote_spanned!(span => #[#VERUS_INTERNAL(all_triggers)] (#e)),
                                     );
                                 }
                                 ExtractQuantTriggersFound::Triggers(tuple) => {
@@ -1194,7 +1441,7 @@ impl Visitor {
                                     }
                                 };
                                 let receiver_token = {
-                                    match (is_impl_fn, self_token_op) {
+                                    match (is_impl_fn, &self_token_op) {
                                         (true, None) => Some(quote_spanned!(token.span => Self::)),
                                         (true, Some(self_token)) => {
                                             Some(quote_spanned!(token.span => #self_token.))
@@ -1205,10 +1452,21 @@ impl Visitor {
                                         }
                                     }
                                 };
+                                let call = match (trait_self, &self_token_op) {
+                                    (Some(trait_self), None) => {
+                                        quote_spanned!(token.span => #trait_self::#fn_ident #generics_token(#args))
+                                    }
+                                    (Some(trait_self), Some(self_token)) => {
+                                        quote_spanned!(token.span => #trait_self::#fn_ident #generics_token(#self_token, #args))
+                                    }
+                                    (None, _) => {
+                                        quote_spanned!(token.span => #receiver_token #fn_ident #generics_token(#args))
+                                    }
+                                };
                                 if is_async_fn {
-                                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::constrain_type(#ret_val_ident, #verus_builtin::get_future_output_type(#receiver_token #fn_ident #generics_token(#args))))
+                                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::constrain_type(#ret_val_ident, #verus_builtin::get_future_output_type(#call)))
                                 } else {
-                                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::constrain_type(#ret_val_ident, #receiver_token #fn_ident #generics_token(#args)))
+                                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::constrain_type(#ret_val_ident, #call))
                                 }
                             };
                             let contrain_typ_expr = Expr::Verbatim(constrain_type);
@@ -1359,12 +1617,19 @@ impl Visitor {
 
             arg.tracked = None;
         }
+        // The VERUS_SPEC__ copy of a trait method (see split_trait_method) holds only the specs
+        // of the method, so it gets no return type, return mode, or async-ness of its own
+        let specified_method = if is_trait {
+            sig.ident.to_string().strip_prefix(VERUS_SPEC).map(|x| Ident::new(x, sig.ident.span()))
+        } else {
+            None
+        };
         let (ret_pat, ret_ty) = match &mut sig.output {
             ReturnType::Default => (None, None),
             ReturnType::Type(_, ref mut tracked, ref mut ret_opt, ref mut ty) => {
                 self.visit_type_mut(ty);
                 if let Some(token) = tracked {
-                    if !self.erase_ghost.erase_all() {
+                    if !self.erase_ghost.erase_all() && specified_method.is_none() {
                         attrs.push(mk_verus_attr(token.span, quote! { returns(proof) }));
                     }
                     *tracked = None;
@@ -1453,7 +1718,7 @@ impl Visitor {
                 let p = &o.path;
                 stmts.push(stmt_with_semi!(
                     o.path.span() =>
-                    #[verus::internal(open_visibility_qualifier)]
+                    #[#VERUS_INTERNAL(open_visibility_qualifier)]
                     pub(#in_token #p) use crate as _
                 ));
                 vec![mk_verus_attr(o.open_token.span, quote! { open })]
@@ -1531,6 +1796,8 @@ impl Visitor {
             name_verus_params(&mut sig.inputs);
         }
 
+        // Call the method through the trait in case a supertrait has a method of the same name
+        let trait_self = if specified_method.is_some() { self.inside_trait.clone() } else { None };
         let spec_stmts = self.take_sig_specs(
             &mut sig.spec,
             ret_pat.as_ref(),
@@ -1538,12 +1805,17 @@ impl Visitor {
             sig_span,
             is_impl_fn,
             false,
-            &sig.ident,
+            specified_method.as_ref().unwrap_or(&sig.ident),
+            trait_self.as_ref(),
             verus_generic_to_tokens(&sig.generics),
             verus_inputs_to_tokens(&sig.inputs),
             sig.asyncness.is_some(),
             atomic_perm_clause,
         );
+        if specified_method.is_some() {
+            sig.output = ReturnType::Default;
+            sig.asyncness = None;
+        }
         if !self.erase_ghost.erase() {
             // Rustdoc reads contracts from doc attributes (see rustdoc.rs), so skip them where
             // they wouldn't compile: in const fns, and with named returns and complex patterns
@@ -1646,14 +1918,14 @@ impl Visitor {
 
         let publish_attrs = match (&mode, vis, &publish) {
             (FnMode::Exec(_) | FnMode::Proof(_) | FnMode::ProofAxiom(_), _, _) => vec![],
-            (_, Some(Visibility::Inherited), _) => vec![],
-            (_, _, Publish::Default) => vec![mk_verus_attr(span, quote! { open })],
             (_, _, Publish::Closed(o)) => vec![mk_verus_attr(o.token.span, quote! { closed })],
             (_, _, Publish::Open(o)) => vec![mk_verus_attr(o.token.span, quote! { open })],
             (_, _, Publish::Uninterp(o)) => vec![mk_verus_attr(o.token.span, quote! { uninterp })],
             (_, _, Publish::OpenRestricted(_)) => {
                 unimplemented!("TODO: support open(...)")
             }
+            (_, Some(Visibility::Inherited), _) => vec![],
+            (_, _, Publish::Default) => vec![mk_verus_attr(span, quote! { open })],
         };
 
         let (inside_ghost, mode_attrs): (u32, Vec<Attribute>) = match &mode {
@@ -1731,21 +2003,22 @@ impl VisitMut for ExecGhostPatVisitor<'_> {
                     let mut x = id.clone();
                     x.mutability = None;
                     let span = id.span();
+                    let mutability = id.mutability;
                     let decl = if path_is_ident(&pts.path, "Tracked") {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let #mutability #x;)
                         } else if id.mutability.is_some() {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let mut #x = #tmp_x.get();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let mut #x = #tmp_x.get();)
                         } else {
-                            parse_quote_spanned!(span => #[verus::internal(proof)] let #x = #tmp_x.get();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] let #x = #tmp_x.get();)
                         }
                     } else {
                         if self.inside_ghost == 0 {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(infer_proph)] let mut #x;)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let #mutability #x;)
                         } else if id.mutability.is_some() {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] let mut #x = #tmp_x.view();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let mut #x = #tmp_x.view();)
                         } else {
-                            parse_quote_spanned!(span => #[verus::internal(spec)] let #x = #tmp_x.view();)
+                            parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let #x = #tmp_x.view();)
                         }
                     };
                     self.x_decls.push(decl);
@@ -1787,12 +2060,13 @@ impl VisitMut for ExecGhostPatVisitor<'_> {
                 }
                 let tmp_x = mk_ident_tmp(&id.ident);
                 let mut x = id.clone();
+                let mutability = x.mutability;
                 x.mutability = None;
                 let span = id.span();
                 let decl = if self.ghost.is_some() {
-                    parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(infer_proph)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(infer_proph)] let #mutability #x;)
                 } else {
-                    parse_quote_spanned!(span => #[verus::internal(infer_mode)] let mut #x;)
+                    parse_quote_spanned!(span => #[#VERUS_INTERNAL(infer_mode)] let #mutability #x;)
                 };
                 let assign = quote_spanned!(span => #x = #tmp_x);
                 id.ident = tmp_x;
@@ -1894,9 +2168,9 @@ impl Visitor {
         } else {
             let tmp = Ident::new("verus_tmp", Span::mixed_site().located_at(local.span()));
             let tmp_decl = if local.tracked.is_some() {
-                parse_quote_spanned!(span => #[verus::internal(proof)] #[verus::internal(unwrapped_binding)] let #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)] #[#VERUS_INTERNAL(unwrapped_binding)] let #tmp;)
             } else {
-                parse_quote_spanned!(span => #[verus::internal(spec)] #[verus::internal(unwrapped_binding)] #[verus::internal(infer_proph)] let mut #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] #[#VERUS_INTERNAL(unwrapped_binding)] #[#VERUS_INTERNAL(infer_proph)] let mut #tmp;)
             };
             stmts.push(tmp_decl);
             let pat = take_pat(&mut local.pat);
@@ -1905,9 +2179,9 @@ impl Visitor {
             stmts.push(Stmt::Expr(mk_proof_block(block1), Some(Semi { spans: [span] })));
             stmts.extend(visit_pat.x_decls);
             let let_pat = if local.tracked.is_some() {
-                parse_quote_spanned!(span => #[verus::internal(proof)]  let #pat = #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(proof)]  let #pat = #tmp;)
             } else {
-                parse_quote_spanned!(span => #[verus::internal(spec)] let #pat = #tmp;)
+                parse_quote_spanned!(span => #[#VERUS_INTERNAL(spec)] let #pat = #tmp;)
             };
             let mut block_stmts = vec![let_pat];
             block_stmts.extend(visit_pat.x_assigns);
@@ -1953,7 +2227,7 @@ impl Visitor {
                     (true, vec![])
                 } else {
                     let stmts: Vec<Stmt> = paths.iter().map(|path| Stmt::Expr(Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[verus::internal(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
+                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[#VERUS_INTERNAL(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
                     ), None)).collect();
                     let mut attrs = attrs.clone();
                     if self.inside_ghost == 0 {
@@ -2211,7 +2485,7 @@ impl Visitor {
                             *item = Item::Verbatim(
                                 quote_spanned_builtin_builtin_macros_vstd! { verus_builtin, verus_builtin_macros, vstd, span =>
                                 #(#pass_through_attrs)*
-                                #[verus::internal(size_of)] const _: () = {
+                                #[#VERUS_INTERNAL(size_of)] const _: () = {
                                     #verus_builtin::global_size_of::<#type_>(#size_lit);
 
                                     #static_assert_size
@@ -2221,7 +2495,7 @@ impl Visitor {
                                 #(#pass_through_attrs)*
                                 #verus_builtin_macros::verus! {
                                     #(#trust_attrs)*
-                                    #[verus::internal(size_of_broadcast_proof)]
+                                    #[#VERUS_INTERNAL(size_of_broadcast_proof)]
                                     #[verifier::external_body]
                                     #[allow(non_snake_case)]
                                     broadcast proof fn #lemma_ident()
@@ -2255,13 +2529,13 @@ impl Visitor {
                         *item = Item::Verbatim(quote! { const _: () = (); });
                     } else {
                         let stmts: Vec<Stmt> = paths.iter().map(|path| Stmt::Expr(Expr::Verbatim(
-                            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[verus::internal(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
+                            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } #[#VERUS_INTERNAL(broadcast_use_reveal)] __VERUS_REVEAL_INTERNAL__}, 1); )
                         ), None)).collect();
                         let block =
                             Block { brace_token: token::Brace { span: into_spans(span) }, stmts };
                         *item = Item::Verbatim(quote_spanned! { span =>
-                            #[verus::internal(verus_macro)]
-                            #[verus::internal(item_broadcast_use)]
+                            #[#VERUS_INTERNAL(verus_macro)]
+                            #[#VERUS_INTERNAL(item_broadcast_use)]
                             const _: () = #block;
                         });
                     }
@@ -2319,6 +2593,19 @@ impl Visitor {
             semi,
         } = assume_specification.clone();
         let ex_ident = get_ex_ident_mangle_path(&qself, &path);
+        // The proxy function's `unsafe`, `fn`, visibility and braces, and those of the `unsafe`
+        // block that calls the specified function, have the item's location and this macro's
+        // syntax context: rustc's `unsafe_code` lint does not report code from another crate's
+        // macro, so that a crate with `#![forbid(unsafe_code)]` can state an
+        // `assume_specification`. The proxy stays an `unsafe fn`: calling it still needs
+        // `unsafe` (the specified function may be an `unsafe fn`).
+        let macro_span = span.resolved_at(Span::mixed_site());
+        let mut vis = vis;
+        match &mut vis {
+            Visibility::Public(token) => token.span = macro_span,
+            Visibility::Restricted(restricted) => restricted.pub_token.span = macro_span,
+            _ => {}
+        }
 
         let (is_const, paren_token, inputs) = match inputs {
             None => (true, token::Paren { span: into_spans(span) }, Punctuated::new()),
@@ -2329,11 +2616,11 @@ impl Visitor {
             publish: Publish::Default,
             constness: None,
             asyncness: None,
-            unsafety: Some(token::Unsafe { span }),
+            unsafety: Some(token::Unsafe { span: macro_span }),
             abi: None,
             broadcast: None,
             mode: FnMode::Default,
-            fn_token: token::Fn { span },
+            fn_token: token::Fn { span: macro_span },
             ident: ex_ident,
             generics: generics,
             paren_token,
@@ -2374,8 +2661,10 @@ impl Visitor {
             quote! { non_snake_case },
         ));
 
-        let block =
-            Box::new(Block { brace_token: token::Brace { span: into_spans(span) }, stmts: vec![] });
+        let block = Box::new(Block {
+            brace_token: token::Brace { span: into_spans(macro_span) },
+            stmts: vec![],
+        });
         let mut item_fn = ItemFn { attrs, vis, sig, block, semi_token: None };
 
         if self.rustdoc {
@@ -2436,9 +2725,9 @@ impl Visitor {
         // We wrap the function call in an 'unsafe' block, since the user might be applying
         // a specification to an unsafe function.
         let e = if is_const {
-            Expr::Verbatim(quote_spanned!(span => unsafe { #callee }))
+            Expr::Verbatim(quote_spanned!(macro_span => unsafe { #callee }))
         } else {
-            Expr::Verbatim(quote_spanned! { span =>
+            Expr::Verbatim(quote_spanned! { macro_span =>
                 unsafe { #callee(#(#args),*) }
             })
         };
@@ -2492,7 +2781,7 @@ impl Visitor {
                         }
                     }
                     let block = Expr::Verbatim(quote_spanned_builtin!(verus_builtin, span => {
-                        #[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() {
+                        #[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() {
                             #verus_builtin::reveal_hide_internal_path_(#path)
                         } __VERUS_REVEAL_INTERNAL__
                     }));
@@ -2507,9 +2796,9 @@ impl Visitor {
                 .collect();
             let block = Block { brace_token: token::Brace { span: into_spans(span) }, stmts };
             let mut item_fn: ItemFn = parse_quote_spanned! { span =>
-                #[verus::internal(reveal_group)]
-                #[verus::internal(verus_macro)]
-                #[verus::internal(proof)]
+                #[#VERUS_INTERNAL(reveal_group)]
+                #[#VERUS_INTERNAL(verus_macro)]
+                #[#VERUS_INTERNAL(proof)]
                 #vis fn #ident() #block
             };
             item_fn.attrs.extend(attrs.into_iter().cloned());
@@ -2849,7 +3138,7 @@ impl Visitor {
                 Expr::Closure(closure) => {
                     let body = take_expr(&mut closure.body);
                     *closure.body = Expr::Verbatim(
-                        quote_spanned!(span => #[verus::internal(auto_trigger)] (#body)),
+                        quote_spanned!(span => #[#VERUS_INTERNAL(auto_trigger)] (#body)),
                     );
                 }
                 _ => panic!("expected closure for quantifier"),
@@ -2858,7 +3147,7 @@ impl Visitor {
                 Expr::Closure(closure) => {
                     let body = take_expr(&mut closure.body);
                     *closure.body = Expr::Verbatim(
-                        quote_spanned!(span => #[verus::internal(all_triggers)] (#body)),
+                        quote_spanned!(span => #[#VERUS_INTERNAL(all_triggers)] (#body)),
                     );
                 }
                 _ => panic!("expected closure for quantifier"),
@@ -3623,12 +3912,12 @@ impl Visitor {
         match self.extract_quant_triggers(assert.attrs, span) {
             Ok(ExtractQuantTriggersFound::Auto) => {
                 *arg = Expr::Verbatim(
-                    quote_spanned!(arg.span() => #[verus::internal(auto_trigger)] #arg),
+                    quote_spanned!(arg.span() => #[#VERUS_INTERNAL(auto_trigger)] #arg),
                 );
             }
             Ok(ExtractQuantTriggersFound::AllTriggers) => {
                 *arg = Expr::Verbatim(
-                    quote_spanned!(arg.span() => #[verus::internal(all_triggers)] #arg),
+                    quote_spanned!(arg.span() => #[#VERUS_INTERNAL(all_triggers)] #arg),
                 );
             }
             Ok(ExtractQuantTriggersFound::Triggers(tuple)) => {
@@ -3706,7 +3995,7 @@ impl Visitor {
             )
         } else {
             Expr::Verbatim(
-                quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[verus::internal(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } __VERUS_REVEAL_INTERNAL__}, #reveal_fuel) ),
+                quote_spanned_builtin!(verus_builtin, span => #verus_builtin::reveal_hide_({#[#VERUS_INTERNAL(reveal_fn)] fn __VERUS_REVEAL_INTERNAL__() { #verus_builtin::reveal_hide_internal_path_(#path) } __VERUS_REVEAL_INTERNAL__}, #reveal_fuel) ),
             )
         };
         if is_hide {
@@ -3807,7 +4096,7 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Tracked #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[verus::internal(ghost_wrapper)] #verus_builtin::tracked_exec #turbofish (#[verus::internal(tracked_block_wrapped)] #inner))
+                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::tracked_exec #turbofish (#[#VERUS_INTERNAL(tracked_block_wrapped)] #inner))
                 });
             } else {
                 // Ghost(...)
@@ -3817,7 +4106,7 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Ghost #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[verus::internal(ghost_wrapper)] #verus_builtin::ghost_exec #turbofish (#[verus::internal(ghost_block_wrapped)] #inner))
+                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::ghost_exec #turbofish (#[#VERUS_INTERNAL(ghost_block_wrapped)] #inner))
                 });
             }
         } else if let Expr::Unary(unary) = expr {
@@ -3922,11 +4211,6 @@ impl Visitor {
             let mut stmts: Vec<Stmt> = Vec::new();
             // TODO: wrap specs inside ghost blocks
             self.inside_ghost += 1;
-            if self.erase_ghost.keep() {
-                stmts.push(stmt_with_semi!(builtin, clos.span() =>
-                    #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures)
-                ));
-            }
             let span = clos.span();
             let output = match &clos.output {
                 ReturnType::Default => Type::Verbatim(quote_spanned!(span => _)),
@@ -4022,13 +4306,7 @@ impl Visitor {
                     ));
                 }
             }
-            *expr = if self.erase_ghost.keep() {
-                Expr::Verbatim(quote_spanned_builtin!(builtin, span =>
-                    { let _verus_internal_identifier_for_closures = #builtin::dummy_capture_new(); #new_expr }
-                ))
-            } else {
-                new_expr
-            }
+            *expr = new_expr
         }
 
         true
@@ -4067,7 +4345,7 @@ impl Visitor {
         };
 
         attrs.push(parse_quote_spanned!(span =>
-            #[verus::internal(logatom_function_call)]
+            #[#VERUS_INTERNAL(logatom_function_call)]
         ));
 
         // handle loop invariants
@@ -4153,7 +4431,7 @@ impl Visitor {
 
         let inner = match loop_token {
             Some(loop_token) => quote_spanned!(span =>
-                #[verus::internal(proof)]
+                #[#VERUS_INTERNAL(proof)]
                 #[verifier::assume_termination]
                 #label #loop_token {
                     #loop_header
@@ -4163,20 +4441,18 @@ impl Visitor {
             ),
 
             None => quote_spanned!(span =>
-                #[verus::internal(proof)] { #body }
+                #[#VERUS_INTERNAL(proof)] { #body }
             ),
         };
 
         let extra_arg = quote_spanned_builtin_builtin_macros_vstd!(builtin, _m, vstd, span =>
-            #vstd::atomic::atomically({
-                let _verus_internal_identifier_for_closures = #vstd::prelude::dummy_capture_new();
+            #vstd::atomic::atomically(
                 |#update_fn_binder, _verus_internal_ghost_atomic_update| {
-                    #builtin::dummy_capture_consume(_verus_internal_identifier_for_closures);
-                    #[verus::internal(spec)]
+                    #[#VERUS_INTERNAL(spec)]
                     let #au_binder = #builtin::Ghost::view(_verus_internal_ghost_atomic_update);
                     #inner
                 }
-            })
+            )
         );
 
         args.push(Expr::Verbatim(extra_arg));
@@ -4266,23 +4542,22 @@ impl Visitor {
         // we desugar the for-loop into a loop with a break here.
         // (See https://doc.rust-lang.org/reference/expressions/loop-expr.html for the
         // official definition of the desugaring that we follow.)
+        // As in that desugaring, `into_iter(e)` is the scrutinee of a `match`, so the
+        // temporaries of `e` live until the loop ends.
         // Specifically, we desugar:
         //  'label: for x in y: e invariant inv { body }
         // into:
         //  {
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter_init = e;
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter = VerusForLoopWrapper::new(
-        //          ::core::iter::IntoIterator::into_iter(VERUS_iter_init),
-        //      );
-        //      // Hold on to the initial value so that after the loop, we know it didn't change
         //      #[allow(non_snake_case)]
-        //      #[verus::internal(spec)]
-        //      let y = VERUS_OLD_y.snapshot.view();
-        //      #[allow(non_snake_case)]
-        //      let VERUS_loop_result = match VERUS_iter {
-        //         mut y => {
+        //      let VERUS_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(e) {
+        //         #[allow(non_snake_case)]
+        //         VERUS_exec_iter => {
+        //             #[allow(non_snake_case)]
+        //             let mut y = VerusForLoopWrapper::new(VERUS_exec_iter);
+        //             // Hold on to the initial value so that after the loop, we know it didn't change
+        //             #[allow(non_snake_case)]
+        //             #[verus::internal(spec)]
+        //             let VERUS_old_snap = y.snapshot.view();
         //             #[verifier::allow_complex_invariants]
         //             'label: loop
         //                  invariant_except_break
@@ -4379,6 +4654,13 @@ impl Visitor {
             });
         }
 
+        // `cfg` and `cfg_attr` apply to the `for` statement as a whole (`#[cfg(test)] for .. {}`,
+        // which rustc removes when the cfg is not set): they go on the desugared block, which
+        // takes the statement's place. On the inner `loop`, an arm of a `match`, rustc could not
+        // remove the expression.
+        let (cfg_attrs, mut attrs): (Vec<Attribute>, Vec<Attribute>) = attrs
+            .into_iter()
+            .partition(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
         attrs.push(mk_verus_attr(span, quote! { for_loop }));
         let decrease_is_some_msg = "Failed to prove that the iterator always returns a decreases metric.
             If you don't expect the iterator to provide such a metric, try adding #[verifier::exec_allows_no_decreases_clause].
@@ -4392,8 +4674,6 @@ impl Visitor {
 
         // Generated locals are hygienic so they can't capture or be captured by user names
         let hygienic = |name: &str| Ident::new(name, Span::mixed_site().located_at(span));
-        // Initial value of the expression (e)
-        let x_verus_iter_init = hygienic("VERUS_iter_init");
         // Name for the iterator (y)
         let x_iter_name = if let Some(x_ghost_iter_box) = expr_name {
             // user-provided name, visible to user invariants and body
@@ -4404,8 +4684,6 @@ impl Visitor {
         };
         // Name for the exec iterator we create from `e`
         let x_exec_iter = hygienic("VERUS_exec_iter");
-        // Name for the result of wrapping the original iterator in a VerusForLoopWrapper
-        let x_wrapped_iter = hygienic("VERUS_iter");
         // Name that "remembers" the initial snapshot
         let x_snapshot = hygienic("VERUS_old_snap");
         // Name that "remembers" the initial iterator at the start of the loop body
@@ -4421,7 +4699,6 @@ impl Visitor {
         // not `&mut { it }`), otherwise the iterator would be moved into a temporary
         // and never advance.
         let loop_spanned_arg = |e: TokenStream| quote_spanned!(span => { #e });
-        let x_iter_init_arg = loop_spanned_arg(quote_spanned!(span => #x_verus_iter_init));
         let x_exec_iter_arg = loop_spanned_arg(quote_spanned!(span => #x_exec_iter));
         let x_iter_decrease_arg = loop_spanned_arg(quote_spanned!(span => &#x_iter_name.iter));
         let x_iter_next_arg = loop_spanned_arg(quote_spanned!(span => &mut #x_iter_name));
@@ -4441,7 +4718,7 @@ impl Visitor {
         ));
         let some_inv: Expr = Expr::Verbatim(quote_spanned_vstd!(vstd, expr.span() =>
             #[verifier::custom_err(#decrease_is_some_msg)]
-            #[verus::internal(auto_decreases)]
+            #[#VERUS_INTERNAL(auto_decreases)]
             #vstd::prelude::is_variant(#vstd::std_specs::iter::IteratorSpec::decrease(#x_iter_decrease_arg), "Some")
         ));
         let invariant_for = if let Some(mut invariant) = invariant {
@@ -4504,10 +4781,10 @@ impl Visitor {
         let ensure = if no_loop_invariant.is_none() {
             let mut auto_ensures: Ensures = parse_quote_spanned_vstd!(vstd, span =>
                 ensures
-                    #[verus::internal(auto_loop_ensures)]
+                    #[#VERUS_INTERNAL(auto_loop_ensures)]
                     #vstd::std_specs::iter::IteratorSpec::produces(#x_iter_snapshot_arg)
                         .all(#vstd::prelude::closure_to_fn_spec(|p: bool| p)),
-                    #[verus::internal(auto_loop_ensures)]
+                    #[#VERUS_INTERNAL(auto_loop_ensures)]
                     #vstd::prelude::spec_eq(#x_iter_name.index.view(), #x_iter_name.seq().len()),
                     true,
             );
@@ -4525,8 +4802,8 @@ impl Visitor {
         };
         self.add_loop_specs(&mut stmts, inv_except_break, invariant_for, None, ensure, decreases);
         let body_exec = Expr::Verbatim(quote_spanned_vstd!(vstd, span => {
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_body_old;
             #[verifier::proof_block]
             {
@@ -4548,8 +4825,8 @@ impl Visitor {
                     #vstd::std_specs::iter::IteratorSpec::peek(#x_iter_body_old_snapshot_arg, #x_iter_body_old.index.view())
                 ));
             }
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
+            #[#VERUS_INTERNAL(spec)]
+            #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_name;
             #[verifier::proof_block]
             {
@@ -4563,35 +4840,35 @@ impl Visitor {
         let mut loop_expr: ExprLoop = parse_quote_spanned!(span => loop #body);
         loop_expr.label = label;
         loop_expr.attrs = attrs;
+        // The `_` in `<_ as IntoIterator>` has the loop's span, so when `e` is not an iterator,
+        // rustc reports "`T` is not an iterator" once, at the loop, for this call and for
+        // `VerusForLoopWrapper::new`, which needs the same bound.
         let f = Expr::Verbatim(quote_spanned_vstd!(vstd, span => {
             #[allow(non_snake_case)]
-            let #x_verus_iter_init = #expr;
-            #[allow(non_snake_case)]
-            let #x_exec_iter = ::core::iter::IntoIterator::into_iter(#x_iter_init_arg);
-            #[allow(non_snake_case)]
-            let #x_wrapped_iter = #vstd::std_specs::iter::VerusForLoopWrapper::new(
-                #x_exec_iter_arg,
-            );
-            // Hold on to the initial snapshot value so that after the loop, we know it didn't change
-            #[allow(non_snake_case)]
-            #[verus::internal(spec)]
-            #[verus::internal(unwrapped_binding)]
-            let #x_snapshot;
-            #[verifier::proof_block]
-            {
-                #x_snapshot = #x_wrapped_iter.snapshot.view();
-            }
-            #[allow(non_snake_case)]
-            let #x_loop_result = match #x_wrapped_iter {
+            let #x_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(#expr) {
                 #[allow(non_snake_case)]
-                mut #x_iter_name =>
+                #x_exec_iter => {
+                    #[allow(non_snake_case)]
+                    let mut #x_iter_name = #vstd::std_specs::iter::VerusForLoopWrapper::new(
+                        #x_exec_iter_arg,
+                    );
+                    // Hold on to the initial snapshot value so that after the loop, we know it didn't change
+                    #[allow(non_snake_case)]
+                    #[#VERUS_INTERNAL(spec)]
+                    #[#VERUS_INTERNAL(unwrapped_binding)]
+                    let #x_snapshot;
+                    #[verifier::proof_block]
+                    {
+                        #x_snapshot = #x_iter_name.snapshot.view();
+                    }
                     #[verifier::allow_complex_invariants]
                     #loop_expr
+                }
             };
             #x_loop_result
         }));
-        let f = Expr::Verbatim(quote_spanned!(span => {
-            #[verus::internal(loop_isolation_boundary)]
+        let f = Expr::Verbatim(quote_spanned!(span => #(#cfg_attrs)* {
+            #[#VERUS_INTERNAL(loop_isolation_boundary)]
             #f
         }));
         //eprintln!("{}", verus_prettyplease::unparse_expr(&f));
@@ -5700,7 +5977,7 @@ impl VisitMut for Visitor {
         self.inside_type -= 1;
     }
 
-    fn visit_generic_argument_mut(&mut self, arg: &mut verus_syn::GenericArgument) {
+    fn visit_generic_argument_mut(&mut self, arg: &mut GenericArgument) {
         self.inside_type += 1;
         verus_syn::visit_mut::visit_generic_argument_mut(self, arg);
         self.inside_type -= 1;
@@ -5750,12 +6027,15 @@ impl VisitMut for Visitor {
             verus_syn::visit_mut::visit_item_trait_mut(self, tr);
             return;
         }
-        if self.source_erasure.is_none() {
-            tr.attrs.push(mk_verus_attr(tr.span(), quote! { verus_macro }));
-        }
+        let ident = &tr.ident;
+        let (_, ty_generics, _) = tr.generics.split_for_impl();
+        let trait_self = quote_spanned!(ident.span() => <Self as #ident #ty_generics>);
+        let outer_trait = self.inside_trait.replace(trait_self);
+        tr.attrs.push(mk_verus_attr(tr.span(), quote! { verus_macro }));
         self.visit_trait_items_prefilter(&mut tr.items);
         self.filter_attrs(&mut tr.attrs);
         verus_syn::visit_mut::visit_item_trait_mut(self, tr);
+        self.inside_trait = outer_trait;
     }
 
     fn visit_reveal_hide_mut(&mut self, _i: &mut verus_syn::RevealHide) {
@@ -6151,6 +6431,7 @@ pub(crate) fn rewrite_items_tokens(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6167,10 +6448,58 @@ pub(crate) fn rewrite_items_tokens(
     }
     visitor.visit_items_post(items);
     let mut new_stream = TokenStream::new();
-    for item in items {
+    for item in items.iter() {
+        if visitor.erase_ghost.keep() {
+            if let Item::Macro(item_macro) = item {
+                if item_macro.ident.is_none() {
+                    let (begin, end) = item_macro_call_markers(item_macro);
+                    new_stream.extend(begin);
+                    item.to_tokens(&mut new_stream);
+                    new_stream.extend(end);
+                    continue;
+                }
+            }
+        }
         item.to_tokens(&mut new_stream);
     }
     new_stream
+}
+
+/// The verus! macro cannot see the expansion of a macro call in item position,
+/// so the items produced by the call do not get the verus_macro attribute.
+/// Surround the call with begin and end markers so that rust_verify can recognize
+/// (and reject) the items between them, rather than silently treating them as external.
+/// The begin marker's first token is spanned at the start of the call and its last
+/// token at the end of the call, so that the begin marker's span covers the call
+/// (rust_verify uses this span to point at the call in error messages).
+fn item_macro_call_markers(item_macro: &verus_syn::ItemMacro) -> (TokenStream, TokenStream) {
+    let start = match &item_macro.mac.path.leading_colon {
+        Some(colon) => colon.spans[0],
+        None => match item_macro.mac.path.segments.first() {
+            Some(segment) => segment.ident.span(),
+            None => item_macro.mac.path.span(),
+        },
+    };
+    let end = match &item_macro.semi_token {
+        Some(semi) => semi.span,
+        None => match &item_macro.mac.delimiter {
+            verus_syn::MacroDelimiter::Paren(p) => p.span.close(),
+            verus_syn::MacroDelimiter::Brace(b) => b.span.close(),
+            verus_syn::MacroDelimiter::Bracket(b) => b.span.close(),
+        },
+    };
+    let mut begin = quote_spanned! { start =>
+        #[#VERUS_INTERNAL(item_macro_call_begin)]
+        #[verifier::external]
+        const _: () = ()
+    };
+    begin.extend(quote_spanned! { end => ; });
+    let end = quote_spanned! { end =>
+        #[#VERUS_INTERNAL(item_macro_call_end)]
+        #[verifier::external]
+        const _: () = ();
+    };
+    (begin, end)
 }
 
 pub(crate) fn rewrite_impl_items(
@@ -6194,6 +6523,7 @@ pub(crate) fn rewrite_impl_items(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6231,6 +6561,7 @@ pub(crate) fn rewrite_expr(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6266,6 +6597,7 @@ pub(crate) fn rewrite_proof_decl(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6323,6 +6655,7 @@ pub(crate) fn rewrite_expr_node(erase_ghost: EraseGhost, inside_ghost: bool, exp
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6344,7 +6677,7 @@ fn take_sig_with_spec(
         }
     }
     // ret.0 is executable returns.
-    // ret.1.. is the tracked/ghost returns.
+    // ret.1 is the tuple of tracked/ghost returns.
     if let Some((token, extra_ret)) = outputs {
         if extra_ret.len() > 0 {
             let span = extra_ret.span();
@@ -6358,8 +6691,20 @@ fn take_sig_with_spec(
                     underscore_token: Token![_](span),
                 }));
             }
+            let mut extra_elems: Punctuated<Pat, Token![,]> = Punctuated::new();
             for pt in extra_ret {
-                elems.push(pt.pat.as_ref().clone());
+                extra_elems.push(pt.pat.as_ref().clone());
+            }
+            // A single extra output stays unwrapped, since `(T)` is `T` and a
+            // one-element pattern tuple would be printed as `(p,)` instead.
+            if extra_elems.len() == 1 {
+                elems.push(extra_elems.pop().unwrap().into_value());
+            } else {
+                elems.push(Pat::Tuple(verus_syn::PatTuple {
+                    attrs: vec![],
+                    paren_token: Paren::default(),
+                    elems: extra_elems,
+                }));
             }
             *ret_pat = Some(Pat::Tuple(verus_syn::PatTuple {
                 attrs: vec![],
@@ -6369,13 +6714,13 @@ fn take_sig_with_spec(
             match &mut sig.output {
                 syn::ReturnType::Default => {
                     let ty = syn::Type::Verbatim(quote_spanned!(
-                        sig.output.span() => (() #(,#extra_ret_typs)*)
+                        sig.output.span() => ((), (#(#extra_ret_typs),*))
                     ));
                     sig.output = syn::ReturnType::Type(syn::Token![->](token.span()), Box::new(ty));
                 }
                 syn::ReturnType::Type(_, ty) => {
                     **ty = syn::Type::Verbatim(quote_spanned!(
-                        ty.span() => (#ty #(,#extra_ret_typs)*)
+                        ty.span() => (#ty, (#(#extra_ret_typs),*))
                     ));
                 }
             }
@@ -6499,17 +6844,17 @@ pub(crate) fn verus_generic_to_tokens(generic: &Generics) -> Option<TokenStream>
     }
     let mut ret = TokenStream::new();
     generic.lt_token.to_tokens(&mut ret);
-    let mut params: Punctuated<verus_syn::GenericArgument, Comma> = Punctuated::new();
+    let mut params: Punctuated<GenericArgument, Comma> = Punctuated::new();
     for gen_arg in generic.params.iter() {
         match gen_arg {
             verus_syn::GenericParam::Lifetime(_) => {}
             verus_syn::GenericParam::Type(type_param) => {
-                params.push(verus_syn::GenericArgument::Type(Type::Verbatim(
+                params.push(GenericArgument::Type(Type::Verbatim(
                     type_param.ident.to_token_stream(),
                 )));
             }
             verus_syn::GenericParam::Const(const_param) => {
-                params.push(verus_syn::GenericArgument::Const(Expr::Verbatim(
+                params.push(GenericArgument::Const(Expr::Verbatim(
                     const_param.ident.to_token_stream(),
                 )));
             }
@@ -6573,6 +6918,7 @@ pub(crate) fn sig_specs_attr(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6601,6 +6947,7 @@ pub(crate) fn sig_specs_attr(
         is_impl_fn,
         is_closure,
         &sig.ident,
+        None,
         generic_to_tokens(&sig.generics),
         inputs_to_tokens(&sig.inputs),
         sig.asyncness.is_some(),
@@ -6625,6 +6972,7 @@ pub(crate) fn while_loop_spec_attr(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6661,6 +7009,7 @@ pub(crate) fn for_loop_spec_attr(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6723,6 +7072,7 @@ pub(crate) fn proof_block(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6751,6 +7101,7 @@ pub(crate) fn proof_macro_exprs(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6785,6 +7136,7 @@ pub(crate) fn inv_au_macro_exprs(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6830,6 +7182,7 @@ pub(crate) fn proof_macro_explicit_exprs(
         assign_to: false,
         rustdoc: env_rustdoc(),
         inside_impl: None,
+        inside_trait: None,
         additional_items: Vec::new(),
         source_erasure: None,
     };
@@ -6971,14 +7324,23 @@ declare_mk_rust_attr!(mk_rust_attr_syn, syn);
 /// Constructs #[verus::internal(tokens)] and #[verifier::tokens]
 macro_rules! declare_mk_verus_attr {
     ($name:ident, $name2:ident, $s:ident) => {
+        /// Constructs `#[verus::internal(tokens)]`, with the path marked as generated by this
+        /// macro (see `internal_attrs`).
+        ///
+        /// rust_verify accepts this attribute because the macro generated its path, so it
+        /// trusts `tokens` as well. Never forward user tokens (e.g. a `Meta` or raw
+        /// `TokenStream`) into `tokens`: parse them into a fixed shape (an `Ident`, a path
+        /// checked against a list of allowed names, ...) and emit only what was parsed, so
+        /// the macro, not the user, determines the structure of the attribute.
         pub(crate) fn $name(span: Span, tokens: TokenStream) -> $s::Attribute {
+            let path_span = crate::internal_attrs::expansion_span(span);
             let mut path_segments = $s::punctuated::Punctuated::new();
             path_segments.push($s::PathSegment {
-                ident: $s::Ident::new("verus", span),
+                ident: $s::Ident::new("verus", path_span),
                 arguments: $s::PathArguments::None,
             });
             path_segments.push($s::PathSegment {
-                ident: $s::Ident::new("internal", span),
+                ident: $s::Ident::new("internal", path_span),
                 arguments: $s::PathArguments::None,
             });
             let path = $s::Path { leading_colon: None, segments: path_segments };

@@ -3,7 +3,7 @@ use super::super::seq::{
     group_seq_lemmas, lemma_seq_empty, lemma_seq_subrange_index, lemma_seq_subrange_len,
 };
 use super::control_flow::{TrySpec, try_laws};
-use core::iter::{Enumerate, Filter, FromIterator, Iterator, Rev, Skip, Take, Zip};
+use core::iter::{Enumerate, Filter, FilterMap, FromIterator, Iterator, Rev, Skip, Sum, Take, Zip};
 use core::num::NonZero;
 use core::ops::{ControlFlow, Try};
 
@@ -104,6 +104,7 @@ pub trait ExIterator {
 
     // If we can make a useful guess as to what the i-th value will be, return it.
     // Otherwise, return None.
+    #[verifier::prophetic]
     spec fn peek(&self, index: int) -> Option<Self::Item>;
 
     /******* Provided methods (in alphabetical order) *********/
@@ -234,6 +235,20 @@ pub trait ExIterator {
             !self.obeys_prophetic_iter_laws() ==> forall |x: &Self::Item| #[trigger] predicate.requires((x, )),
         ensures
             self.obeys_prophetic_iter_laws() ==> filter_post(self, predicate, r),
+    ;
+
+    fn filter_map<B, F>(self, mapping: F) -> (r: core::iter::FilterMap<Self, F>)
+        where
+            Self: Sized,
+            F: FnMut(Self::Item) -> Option<B>,
+        requires
+            self.decrease() is Some,
+            self.obeys_prophetic_iter_laws() ==> forall |k| 0 <= k < self.remaining().len() && self.produces()[k] ==> mapping.requires((#[trigger] self.remaining()[k], )),
+            !self.obeys_prophetic_iter_laws() ==> forall |x: Self::Item| #[trigger] mapping.requires((x, )),
+        ensures
+            filter_map_iter(r) == self,
+            filter_map_fun(r) == mapping,
+            self.obeys_prophetic_iter_laws() ==> filter_map_post::<B, Self, F>(self, mapping, r),
     ;
 
     fn find<P>(&mut self, predicate: P) -> (r: Option<Self::Item>)
@@ -419,6 +434,21 @@ pub trait ExIterator {
             self.obeys_prophetic_iter_laws() ==> skip_post(self, n, s),
     ;
 
+    fn sum<S>(self) -> (sum: S)
+        where
+            Self: Sized,
+            S: Sum<Self::Item>,
+        requires
+            self.obeys_prophetic_iter_laws(),
+            <S as SumSpec<Self::Item>>::sum_requires(self.remaining(), self.produces()),
+        ensures
+            <S as SumSpec<Self::Item>>::sum_ensures(self.remaining(), sum),
+            <S as SumSpec<Self::Item>>::sum_consumes_all() ==> {
+                &&& self.produces().len() == self.remaining().len()
+                &&& self.produces().all(|p: bool| p)
+            },
+    ;
+
     fn take(self, n: usize) -> (t: Take<Self>)
         where Self: Sized,
         ensures
@@ -450,6 +480,55 @@ pub trait ExIterator {
             U: IntoIterator,
         ensures
             self.obeys_prophetic_iter_laws() ==> zip_post(self, other, r),
+    ;
+
+    fn count(self) -> (ret: usize)
+        where Self: Sized,
+        requires
+            // without the laws, `remaining()` doesn't bound how many elements are counted
+            self.obeys_prophetic_iter_laws(),
+            // counting more than `usize::MAX` elements overflows,
+            // which panics with overflow checks and otherwise wraps `ret` around.
+            self.remaining().len() <= usize::MAX,
+            // On an infinite iterator, `count` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::count`), so here we rule out infinite iterators
+            self.decrease() is Some,
+        ensures
+            ret == self.remaining().len(),
+    ;
+
+    fn last(self) -> (ret: Option<Self::Item>)
+        where Self: Sized,
+        requires
+            self.obeys_prophetic_iter_laws(),
+            // On an infinite iterator, `last` either loops forever (the default implementation)
+            // or panics (e.g., `Repeat::last`), so here we rule out infinite iterators
+            self.decrease() is Some,
+        ensures
+            ret == if self.remaining().len() == 0 { None } else { Some(self.remaining().last()) },
+    ;
+
+    // Gated behind `verus_verify_core` bc this is unstable
+    #[cfg(verus_verify_core)]
+    fn next_chunk<const N: usize>(&mut self) -> (ret: Result<[Self::Item; N], core::array::IntoIter<Self::Item, N>>)
+        where Self: Sized,
+        ensures
+            iter_state_preserved!(old(self), final(self)),
+            old(self).obeys_prophetic_iter_laws() ==> match ret {
+                Ok(a) => {
+                    &&& old(self).remaining().len() >= N
+                    &&& a@ == old(self).remaining().take(N as int)
+                    &&& forall |k| 0 <= k < N ==> #[trigger] old(self).produces()[k]
+                    &&& final(self).remaining() == old(self).remaining().skip(N as int)
+                    &&& final(self).produces() == old(self).produces().skip(N as int)
+                },
+                Err(it) => {
+                    &&& old(self).remaining().len() < N
+                    &&& super::array::array_into_iter_elts(it) == old(self).remaining()
+                    &&& forall |k| 0 <= k < old(self).remaining().len() ==> #[trigger] old(self).produces()[k]
+                    &&& final(self).remaining() == Seq::<Self::Item>::empty()
+                },
+            },
     ;
 }
 
@@ -494,6 +573,7 @@ pub trait ExDoubleEndedIterator : Iterator {
 
     // If we can make a useful guess as to what the i-th value from the back will be, return it.
     // Otherwise, return None.
+    #[verifier::prophetic]
     spec fn peek_back(&self, index: int) -> Option<Self::Item>;
 
     /******* Provided methods (in alphabetical order) *********/
@@ -661,6 +741,37 @@ pub trait ExFromIterator<A>: Sized {
 }
 
 /********************************************************************************
+ * Definitions for `Sum`
+ ********************************************************************************/
+
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(SumSpec via SumSpecImpl)]
+pub trait ExSum<A>: Sized {
+    type ExternalTraitSpecificationFor: Sum<A>;
+
+    spec fn sum_requires(remaining: Seq<A>, produces: Seq<bool>) -> bool;
+
+    spec fn sum_ensures(remaining: Seq<A>, sum: Self) -> bool;
+
+    spec fn sum_consumes_all() -> bool;
+
+    #[verifier::impls_cannot_extend_spec]
+    fn sum<I>(iter: I) -> (sum: Self)
+        where
+            I: Iterator<Item = A>,
+        requires
+            iter.obeys_prophetic_iter_laws(),
+            Self::sum_requires(iter.remaining(), iter.produces()),
+        ensures
+            Self::sum_ensures(iter.remaining(), sum),
+            Self::sum_consumes_all() ==> {
+                &&& iter.produces().len() == iter.remaining().len()
+                &&& iter.produces().all(|p: bool| p)
+            },
+    ;
+}
+
+/********************************************************************************
  * Definitions for `&mut I`
  ********************************************************************************/
 // Forwarding spec impl for the Rust-supplied blanket `impl<I> Iterator for &mut I`.
@@ -687,6 +798,7 @@ impl <I> IteratorSpecImpl for &mut I
         <I as IteratorSpec>::decrease(*self)
     }
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         <I as IteratorSpec>::peek(*self, index)
     }
@@ -737,6 +849,7 @@ impl <I> IteratorSpecImpl for Enumerate<I>
 
     uninterp spec fn decrease(&self) -> Option<nat>;
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         match enumerate_iter(*self).peek(index) {
             Some(x) => Some((index as usize, x)),
@@ -833,9 +946,100 @@ impl <I, P> IteratorSpecImpl for core::iter::Filter<I, P>
 }
 
 /********************************************************************************
+ * Definitions for `filter_map()`
+ ********************************************************************************/
+#[verifier::external_body]
+#[verifier::external_type_specification]
+#[verifier::reject_recursive_types(I)]
+#[verifier::reject_recursive_types(F)]
+pub struct ExFilterMap<I, F>(FilterMap<I, F>);
+
+// Ghost accessor for the inner iterator
+pub uninterp spec fn filter_map_iter<I, F>(r: FilterMap<I, F>) -> I;
+
+// Ghost accessor for the inner mapping function
+pub uninterp spec fn filter_map_fun<I, F>(r: FilterMap<I, F>) -> F;
+
+// Ghost accessor for the decisions at every inner position.
+#[verifier::prophetic]
+pub uninterp spec fn filter_map_keep<I, F>(r: FilterMap<I, F>) -> Seq<bool>;
+
+// Define Iter::filter_map's postcondition
+pub uninterp spec fn filter_map_post<B, I, F>(i: I, f: F, r: FilterMap<I, F>) -> bool;
+
+pub broadcast axiom fn filter_map_postcondition<B, I, F>(i: I, f: F, r: core::iter::FilterMap<I, F>)
+    where
+        I: IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+    requires
+        #[trigger] filter_map_post::<B, I, F>(i, f, r),
+    ensures
+        {
+            let keep = filter_map_keep(r);
+            {
+            // Discarding a position requires producing its value and a None result.
+            // A position that gets stuck is retained, with a false production flag.
+            &&& keep.len() == i.remaining().len()
+            &&& forall |j| 0 <= j < keep.len() && !(#[trigger] keep[j]) ==>
+                i.produces()[j] && f.ensures((i.remaining()[j],), None::<B>)
+            &&& forall |j| 0 <= j < keep.len() && #[trigger] keep[j] ==> {
+                let k = i.remaining()[..j].filter_index(|idx: int| keep[idx]).len() as int;
+                IteratorSpec::produces(&r)[k] ==>
+                    i.produces()[j] && f.ensures((i.remaining()[j],), Some(IteratorSpec::remaining(&r)[k]))
+            }
+            // Every kept source position has one output, in source order.
+            &&& IteratorSpec::remaining(&r).len() == i.remaining().filter_index(|j: int| keep[j]).len()
+            // Expose the size bound and source positions directly for convenience.
+            &&& IteratorSpec::produces(&r).len() == IteratorSpec::remaining(&r).len()
+            &&& IteratorSpec::remaining(&r).len() <= i.remaining().len()
+            &&& forall |k| #![trigger IteratorSpec::remaining(&r)[k]] 0 <= k < IteratorSpec::remaining(&r).len() ==>
+                    exists |j| 0 <= j < i.remaining().len()
+                        && keep[j]
+                        && k == i.remaining()[..j].filter_index(|idx: int| keep[idx]).len()
+                        && (IteratorSpec::produces(&r)[k] ==>
+                            i.produces()[j] && f.ensures((#[trigger] i.remaining()[j],), Some(IteratorSpec::remaining(&r)[k])))
+            &&& IteratorSpec::decrease(&r) is Some == i.decrease() is Some
+            }
+        },
+;
+
+impl <B, I, F> IteratorSpecImpl for core::iter::FilterMap<I, F>
+    where
+        I: Iterator + IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+{
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+        filter_map_iter(*self).obeys_prophetic_iter_laws()
+    }
+
+    #[verifier::prophetic]
+    uninterp spec fn remaining(&self) -> Seq<B>;
+
+    #[verifier::prophetic]
+    uninterp spec fn produces(&self) -> Seq<bool>;
+
+    uninterp spec fn decrease(&self) -> Option<nat>;
+
+    open spec fn peek(&self, index: int) -> Option<B> {
+        None
+    }
+}
+
+impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::FilterMap<I, F>
+    where
+        I: DoubleEndedIterator + IteratorSpec,
+        F: FnMut(I::Item) -> Option<B>,
+{
+    open spec fn peek_back(&self, index: int) -> Option<B> {
+        None
+    }
+}
+
+/********************************************************************************
  * Definitions for fold and try_fold
  ********************************************************************************/
 
+#[verifier::prophetic]
 pub open spec fn fold_prefix<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, bs: Seq<B>,
 ) -> bool {
@@ -847,6 +1051,7 @@ pub open spec fn fold_prefix<A, B, F: FnMut(B, A) -> B>(
         && f.ensures((bs[j], items[j]), bs[j + 1])
 }
 
+#[verifier::prophetic]
 pub open spec fn fold_requires<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F,
 ) -> bool {
@@ -860,6 +1065,7 @@ pub open spec fn fold_requires<A, B, F: FnMut(B, A) -> B>(
             f.requires((bs.last(), items[bs.len() - 1]))
 }
 
+#[verifier::prophetic]
 pub open spec fn fold_post<A, B, F: FnMut(B, A) -> B>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, result: B,
 ) -> bool {
@@ -869,6 +1075,7 @@ pub open spec fn fold_post<A, B, F: FnMut(B, A) -> B>(
         && bs.len() == items.len() + 1 && result == bs.last()
 }
 
+#[verifier::prophetic]
 pub open spec fn try_fold_prefix<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, bs: Seq<B>, results: Seq<R>,
 ) -> bool {
@@ -882,6 +1089,7 @@ pub open spec fn try_fold_prefix<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
         && results[j].branch_model() == ControlFlow::Continue(bs[j + 1])
 }
 
+#[verifier::prophetic]
 pub open spec fn try_fold_requires<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F,
 ) -> bool {
@@ -896,6 +1104,7 @@ pub open spec fn try_fold_requires<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R
 }
 
 /// `consumed` counts items up to and including the failing item
+#[verifier::prophetic]
 pub open spec fn try_fold_post<A, B, R: Try<Output = B>, F: FnMut(B, A) -> R>(
     items: Seq<A>, produces: Seq<bool>, init: B, f: F, result: R, consumed: int,
     remaining_produces: Seq<bool>,
@@ -978,6 +1187,7 @@ impl <B, I, F> IteratorSpecImpl for core::iter::Map<I, F>
 
     uninterp spec fn decrease(&self) -> Option<nat>;
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<B> {
         match map_iter(*self).peek(index) {
             Some(v) => {
@@ -993,6 +1203,7 @@ impl <B, I, F> DoubleEndedIteratorSpecImpl for core::iter::Map<I, F>
     where I: DoubleEndedIterator + IteratorSpec,
           F: FnMut(I::Item) -> B,
 {
+    #[verifier::prophetic]
     open spec fn peek_back(&self, index: int) -> Option<B> {
         match map_iter(*self).peek_back(index) {
             Some(v) => {
@@ -1047,6 +1258,7 @@ impl <I> IteratorSpecImpl for Rev<I>
         rev_iter(*self).decrease()
     }
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         rev_iter(*self).peek_back(index)
     }
@@ -1055,6 +1267,7 @@ impl <I> IteratorSpecImpl for Rev<I>
 impl <I> DoubleEndedIteratorSpecImpl for Rev<I>
     where I: DoubleEndedIterator + IteratorSpec {
 
+    #[verifier::prophetic]
     open spec fn peek_back(&self, index: int) -> Option<Self::Item> {
         rev_iter(*self).peek(index)
     }
@@ -1103,6 +1316,7 @@ impl <I> IteratorSpecImpl for Skip<I>
 
     uninterp spec fn decrease(&self) -> Option<nat>;
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         skip_iter(*self).peek(skip_init_n(*self) + index)
     }
@@ -1111,6 +1325,7 @@ impl <I> IteratorSpecImpl for Skip<I>
 impl <I> DoubleEndedIteratorSpecImpl for Skip<I>
     where I: DoubleEndedIteratorSpec + ExactSizeIteratorSpec
 {
+    #[verifier::prophetic]
     open spec fn peek_back(&self, index: int) -> Option<Self::Item> {
         // Skip only drops elements from the front, so the back of the skipped
         // sequence coincides with the back of the inner iterator, as long as
@@ -1169,6 +1384,7 @@ impl <I> IteratorSpecImpl for Take<I>
 
     uninterp spec fn decrease(&self) -> Option<nat>;
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         take_iter(*self).peek(index)
     }
@@ -1177,6 +1393,7 @@ impl <I> IteratorSpecImpl for Take<I>
 impl <I> DoubleEndedIteratorSpecImpl for Take<I>
     where I: DoubleEndedIteratorSpec + ExactSizeIteratorSpec
 {
+    #[verifier::prophetic]
     open spec fn peek_back(&self, index: int) -> Option<Self::Item> {
         let len = take_iter(*self).exact_len();
         if len < take_count(*self) {
@@ -1229,6 +1446,7 @@ impl<A, B> IteratorSpecImpl for Zip<A, B>
         }
     }
 
+    #[verifier::prophetic]
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
         match (zip_iter_fst(*self).peek(index), zip_iter_snd(*self).peek(index)) {
             (Some(a), Some(b)) => Some((a, b)),
@@ -1408,9 +1626,103 @@ pub broadcast group group_iter_axioms {
     rev_postcondition,
     zip_postcondition,
     filter_postcondition,
+    filter_map_postcondition,
     take_postcondition,
     skip_postcondition,
     map_postcondition,
 }
 
 } // verus!
+
+/********************************************************************************
+ * Concrete `Sum` models for the primitive integer types
+ ********************************************************************************/
+
+macro_rules! int_sum_spec {
+    (by_ref $t:ty) => {
+        verus_skip_verusfmt! {
+
+        impl<'a> SumSpecImpl<&'a $t> for $t {
+            open spec fn sum_requires(remaining: Seq<&'a $t>, produces: Seq<bool>) -> bool {
+                <$t as SumSpec<$t>>::sum_requires(remaining.unref(), produces)
+            }
+
+            open spec fn sum_ensures(remaining: Seq<&'a $t>, sum: Self) -> bool {
+                <$t as SumSpec<$t>>::sum_ensures(remaining.unref(), sum)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                <$t as SumSpec<$t>>::sum_consumes_all()
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+
+    ($t:ty, $sum_fn:ident, $max:expr) => {
+        int_sum_spec!(by_ref $t);
+        verus_skip_verusfmt! {
+
+        pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
+            remaining.fold_left(0, |sum: int, value: $t| sum + value)
+        }
+
+        impl SumSpecImpl<$t> for $t {
+            open spec fn sum_requires(remaining: Seq<$t>, produces: Seq<bool>) -> bool {
+                // Callers with a bound on the unsigned total can skip the quantified prefix proof.
+                $sum_fn(remaining) <= $max || (forall |i: int|
+                    0 < i <= remaining.len() && produces.take(i).all(|p: bool| p) ==>
+                        #[trigger] $sum_fn(remaining.take(i)) <= $max)
+            }
+
+            open spec fn sum_ensures(remaining: Seq<$t>, sum: Self) -> bool {
+                sum as int == $sum_fn(remaining)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                true
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+
+    ($t:ty, $sum_fn:ident, $min:expr, $max:expr) => {
+        int_sum_spec!(by_ref $t);
+        verus_skip_verusfmt! {
+
+        pub open spec fn $sum_fn(remaining: Seq<$t>) -> int {
+            remaining.fold_left(0, |sum: int, value: $t| sum + value)
+        }
+
+        impl SumSpecImpl<$t> for $t {
+            open spec fn sum_requires(remaining: Seq<$t>, produces: Seq<bool>) -> bool {
+                forall |i: int| 0 < i <= remaining.len() && produces.take(i).all(|p: bool| p) ==>
+                    $min <= #[trigger] $sum_fn(remaining.take(i)) <= $max
+            }
+
+            open spec fn sum_ensures(remaining: Seq<$t>, sum: Self) -> bool {
+                sum as int == $sum_fn(remaining)
+            }
+
+            open spec fn sum_consumes_all() -> bool {
+                true
+            }
+        }
+
+        } // verus_skip_verusfmt!
+    };
+}
+
+int_sum_spec!(u8, u8_sum, u8::MAX);
+int_sum_spec!(u16, u16_sum, u16::MAX);
+int_sum_spec!(u32, u32_sum, u32::MAX);
+int_sum_spec!(u64, u64_sum, u64::MAX);
+int_sum_spec!(u128, u128_sum, u128::MAX);
+int_sum_spec!(usize, usize_sum, usize::MAX);
+int_sum_spec!(i8, i8_sum, i8::MIN, i8::MAX);
+int_sum_spec!(i16, i16_sum, i16::MIN, i16::MAX);
+int_sum_spec!(i32, i32_sum, i32::MIN, i32::MAX);
+int_sum_spec!(i64, i64_sum, i64::MIN, i64::MAX);
+int_sum_spec!(i128, i128_sum, i128::MIN, i128::MAX);
+int_sum_spec!(isize, isize_sum, isize::MIN, isize::MAX);

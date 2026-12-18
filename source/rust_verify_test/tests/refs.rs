@@ -407,7 +407,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_mut_ref_field_pass_1 verus_code! {
-        #[derive(PartialEq, Eq, Structural)]
         struct S {
             a: u32,
             b: i32,
@@ -436,7 +435,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_mut_ref_field_pass_2 verus_code! {
-        #[derive(PartialEq, Eq, Structural)]
         struct S<A> {
             a: A,
             b: bool,
@@ -459,7 +457,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_mut_ref_field_and_update_pass verus_code! {
-        #[derive(PartialEq, Eq, Structural)]
         struct S<A> {
             a: A,
             b: bool,
@@ -655,4 +652,28 @@ test_verify_one_file! {
             &**x
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    // `s as &str`, `x as &[u16]`: identity casts of shared references
+    #[test] identity_reference_cast verus_code! {
+        use vstd::prelude::*;
+        fn f(s: &str) -> (r: &str)
+            ensures r@ == s@,
+        {
+            s as &str
+        }
+        fn g(x: &[u16]) -> (r: usize)
+            ensures r == x@.len(),
+        {
+            let y = x as &[u16];
+            y.len()
+        }
+        fn wrong(x: &[u16]) -> (r: usize)
+            ensures r == x@.len() + 1, // FAILS
+        {
+            let y = x as &[u16];
+            y.len()
+        }
+    } => Err(err) => assert_one_fails(err)
 }
