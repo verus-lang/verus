@@ -14,9 +14,16 @@ pub const VERUS_DRIVER_IS_BUILTIN: &str = " __VERUS_DRIVER_IS_BUILTIN_";
 pub const VERUS_DRIVER_IS_BUILTIN_MACROS: &str = " __VERUS_DRIVER_IS_BUILTIN_MACROS_";
 pub const VERUS_DRIVER_VERIFY: &str = "__VERUS_DRIVER_VERIFY_";
 pub const VERUS_DRIVER_VIA_CARGO: &str = "__VERUS_DRIVER_VIA_CARGO__";
+pub const VERUS_DRIVER_WRAPPED: &str = "__VERUS_DRIVER_WRAPPED__";
 
 fn is_cargo_probling(rustc_args: &Vec<String>) -> bool {
     rustc_args.windows(2).any(|window| window[0] == "--crate-name" && window[1] == "___")
+}
+
+// e.g. `--print=cfg` from a workspace wrapper, which has no input file
+fn is_print_query(rustc_args: &Vec<String>) -> bool {
+    rustc_args.iter().any(|arg| arg == "--print" || arg.starts_with("--print="))
+        && !rustc_args.iter().any(|arg| arg.ends_with(".rs"))
 }
 
 fn is_build_script(dep_tracker: &mut DepTracker) -> bool {
@@ -31,7 +38,7 @@ pub fn extend_args_and_check_is_direct_rustc_call(
     rustc_args: &mut Vec<String>,
     dep_tracker: &mut DepTracker,
 ) -> bool {
-    if is_cargo_probling(rustc_args) {
+    if is_cargo_probling(rustc_args) || is_print_query(rustc_args) {
         return true;
     }
     if is_build_script(dep_tracker) {
