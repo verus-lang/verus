@@ -1168,7 +1168,8 @@ test_verify_one_file! {
         fn rewrap(Tracked(r#type): Tracked<Token>, Ghost(r#match): Ghost<int>)
             -> (Tracked<Token>, Ghost<int>)
         {
-            let (Tracked(r#loop), Ghost(r#return)) = (Tracked(r#type), Ghost(r#match));
+            let (Tracked(r#loop), Ghost(r#return)): (Tracked<Token>, Ghost<int>) =
+                (Tracked(r#type), Ghost(r#match));
             (Tracked(r#loop), Ghost(r#return))
         }
     } => Ok(())
