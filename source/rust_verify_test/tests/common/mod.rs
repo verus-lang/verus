@@ -397,6 +397,7 @@ pub fn run_verus_with_crate_args(
     let mut verus_args = Vec::new();
     let mut no_external_by_default = false;
     let mut is_core = false;
+    let mut no_vstd_option = false;
     let mut use_internal_test_mode = true;
     let mut allow_hand_written_internal_attrs = false;
     let mut crate_name = "test_crate";
@@ -430,6 +431,10 @@ pub fn run_verus_with_crate_args(
             verus_args.push("--no-report-long-running".to_string());
         } else if *option == "--no-cheating" {
             verus_args.push("--no-cheating".to_string());
+        } else if *option == "--no-vstd" {
+            // (the harness then leaves the cfg `verus_no_vstd` to Verus)
+            verus_args.push("--no-vstd".to_string());
+            no_vstd_option = true;
         } else if *option == "--no-trait-conflicts" {
             verus_args.push("--no-trait-conflicts".to_string());
         } else if *option == "--output-json" {
@@ -583,7 +588,7 @@ pub fn run_verus_with_crate_args(
         ]);
     }
 
-    if !import_vstd {
+    if !import_vstd && !no_vstd_option {
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
     }
 
