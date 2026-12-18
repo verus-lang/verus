@@ -2458,8 +2458,9 @@ fn check_expr(
                 LogicalOp::Implies => Mode::Spec,
                 _ => outer_mode,
             };
+            let expect = Expect(expect.join(op_mode));
             let (mode1, proph1) =
-                check_expr(ctxt, record, typing, outer_mode, Expect(op_mode), e1, outer_proph)?;
+                check_expr(ctxt, record, typing, outer_mode, expect, e1, outer_proph)?;
             // Join mode into the outer mode due to short-circuiting.
             // However, if in_pure is true, then we can treat the operation as
             // non-short-circuiting, so there is no need to join.
@@ -2469,7 +2470,7 @@ fn check_expr(
                 outer_proph.clone().join(proph1.clone())
             };
             let (mode2, proph2) =
-                check_expr(ctxt, record, typing, outer_mode, Expect(op_mode), e2, &outer_proph2)?;
+                check_expr(ctxt, record, typing, outer_mode, expect, e2, &outer_proph2)?;
             Ok((mode_join(op_mode, mode_join(mode1, mode2)), proph1.join(proph2)))
         }
         ExprX::Binary(op, e1, e2) => {
@@ -2482,10 +2483,11 @@ fn check_expr(
                 BinaryOp::HeightCompare { .. } => Mode::Spec,
                 _ => outer_mode,
             };
+            let expect = Expect(expect.join(op_mode));
             let (mode1, proph1) =
-                check_expr(ctxt, record, typing, outer_mode, Expect(op_mode), e1, outer_proph)?;
+                check_expr(ctxt, record, typing, outer_mode, expect, e1, outer_proph)?;
             let (mode2, proph2) =
-                check_expr(ctxt, record, typing, outer_mode, Expect(op_mode), e2, outer_proph)?;
+                check_expr(ctxt, record, typing, outer_mode, expect, e2, outer_proph)?;
             Ok((mode_join(op_mode, mode_join(mode1, mode2)), proph1.join(proph2)))
         }
         ExprX::BinaryOpr(crate::ast::BinaryOpr::ExtEq(..), e1, e2) => {
