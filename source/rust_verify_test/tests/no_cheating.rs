@@ -820,12 +820,13 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "Tr` that Verus does not verify")
 }
 
-// derive output builds a value without maintaining the type invariant
+// derive output builds a value without maintaining the type invariant; with the derive handled by
+// Verus itself (not `external_derive`, which --no-cheating now rejects unless trusted), this is reported
+// where the value is constructed
 test_verify_one_file_with_options! {
     #[test] test_no_cheating_derive_default_type_invariant ["--no-cheating"] => code! {
         use vstd::prelude::*;
         verus! {
-        #[verifier::external_derive(Default)]
         #[derive(Default)]
         pub struct S { x: u8 }
         impl S {
@@ -836,7 +837,7 @@ test_verify_one_file_with_options! {
         fn mk<T: Default>() -> T { T::default() }
         fn test() -> (r: u8) ensures r == 1 { let s: S = mk::<S>(); s.get() }
         }
-    } => Err(err) => assert_vir_error_msg(err, "Default` that Verus does not verify")
+    } => Err(err) => assert_vir_error_msg(err, "constructed value may fail to meet its declared type invariant")
 }
 
 // derived code calls the impls of the field types, which are uses of the derived impl
@@ -845,7 +846,6 @@ test_verify_one_file_with_options! {
         use vstd::prelude::*;
         verus! {
         pub struct F { x: u8 }
-        #[verifier::external_derive(Clone)]
         #[derive(Clone)]
         pub struct W { f: F }
         fn dup<T: Clone>(t: &T) -> T { t.clone() }
@@ -860,9 +860,13 @@ test_verify_one_file_with_options! {
     #[test] test_no_cheating_derive_clone_plain_type_ok ["--no-cheating"] => code! {
         use vstd::prelude::*;
         verus! {
-        #[verifier::external_derive(Clone)]
-        #[derive(Clone)]
-        pub struct W { f: u8 }
+        #[verus::trusted]
+        mod m {
+            #[verifier::external_derive(Clone)]
+            #[derive(Clone)]
+            pub struct W { pub f: u8 }
+        }
+        pub use m::W;
         fn dup<T: Clone>(t: &T) -> T { t.clone() }
         fn use_it(w: &W) { let _ = dup(w); }
         }
@@ -891,12 +895,16 @@ test_verify_one_file_with_options! {
         pub enum A { X(Box<B>), N }
         #[derive(Hash)]
         pub enum B { Y(Box<A>), Z }
-        #[verifier::external_derive(Clone)]
-        #[derive(Clone)]
-        pub enum C { X(Box<D>), N }
-        #[verifier::external_derive(Clone)]
-        #[derive(Clone)]
-        pub enum D { Y(Box<C>), Z }
+        #[verus::trusted]
+        mod m {
+            #[verifier::external_derive(Clone)]
+            #[derive(Clone)]
+            pub enum C { X(Box<D>), N }
+            #[verifier::external_derive(Clone)]
+            #[derive(Clone)]
+            pub enum D { Y(Box<C>), Z }
+        }
+        pub use m::{C, D};
         fn f(a: A, c: C) -> (A, C) { (a, c) }
         }
     } => Ok(())
