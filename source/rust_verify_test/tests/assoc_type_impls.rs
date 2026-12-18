@@ -1041,3 +1041,13 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] assoc_type_bound_default_method_cycle verus_code! {
+        trait T { proof fn lemma() ensures false; }
+        trait U { type A: T; proof fn g() ensures false { <Self::A as T>::lemma() } }
+        struct S;
+        impl U for S { type A = S; }
+        impl T for S { proof fn lemma() { <S as U>::g() } }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
