@@ -573,7 +573,7 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
             // to
             //   fn f(verus_tmp_x: Tracked<T>) {
             //       #[verus::internal(header_unwrap_parameter)] let t;
-            //       #[verifier::proof_block] { t = verus_tmp_x.get() };
+            //       #[verus::internal(proof_block)] { t = verus_tmp_x.get() };
             let span = pat.span();
             let x = wrapped_pat_id.ident;
             let tmp_id =
@@ -585,10 +585,10 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
                     span => #[#VERUS_INTERNAL(header_unwrap_parameter)] let #x));
                 if tracked_wrapper {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
-                        span => #[verifier::proof_block] { #x = #tmp_id.get() }));
+                        span => #[#VERUS_INTERNAL(proof_block)] { #x = #tmp_id.get() }));
                 } else {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
-                        span => #[verifier::proof_block] { #x = #tmp_id.view() }));
+                        span => #[#VERUS_INTERNAL(proof_block)] { #x = #tmp_id.view() }));
                 }
             }
         }
@@ -3894,7 +3894,7 @@ impl Visitor {
             *expr = self.maybe_erase_expr(
                 span,
                 Expr::Verbatim(
-                    quote_spanned!(span => #[verifier::proof_block] /* vattr */ { {#inner}; } ),
+                    quote_spanned!(span => #[#VERUS_INTERNAL(proof_block)] { {#inner}; } ),
                 ),
             );
         }
@@ -3977,7 +3977,7 @@ impl Visitor {
                     let e = if is_inside_ghost {
                         quote_spanned!(span => #[verifier::proof_in_spec] /* vattr */ #inner)
                     } else {
-                        quote_spanned!(span => #[verifier::proof_block] /* vattr */ #inner)
+                        quote_spanned!(span => #[#VERUS_INTERNAL(proof_block)] #inner)
                     };
                     *expr = self.maybe_erase_expr(span, Expr::Verbatim(e));
                 }
@@ -4660,7 +4660,7 @@ impl Visitor {
             #[#VERUS_INTERNAL(spec)]
             #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_body_old;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 #x_iter_body_old = #x_iter_name;
             }
@@ -4673,7 +4673,7 @@ impl Visitor {
                 ::core::option::Option::None => break,
             };
             let #pat = #x_loop_next;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 // This assertion helps add the results of the peek operation into Z3's context
                 #vstd::prelude::assert_(#vstd::std_specs::iter::trigger_peek_implications(
@@ -4683,7 +4683,7 @@ impl Visitor {
             #[#VERUS_INTERNAL(spec)]
             #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_name;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 #x_iter_name = #x_iter_body_old;
             }
@@ -4712,7 +4712,7 @@ impl Visitor {
                     #[#VERUS_INTERNAL(spec)]
                     #[#VERUS_INTERNAL(unwrapped_binding)]
                     let #x_snapshot;
-                    #[verifier::proof_block]
+                    #[#VERUS_INTERNAL(proof_block)]
                     {
                         #x_snapshot = #x_iter_name.snapshot.view();
                     }
