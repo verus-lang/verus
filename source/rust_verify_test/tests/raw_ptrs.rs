@@ -840,9 +840,12 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // a `Context` that verified code makes from a `Waker` counts when it passes to the `poll` of a
-    // future that Verus does not verify; one that the body received (a parameter that it passes
-    // on, the resume argument of an `async` body, as in `.await`) does not
+    // a `Context` counts as received, and is not handed over, only where an executor that Verus
+    // does not verify supplies it: the `cx` of a verified `Future::poll` impl that passes it on
+    // to `poll` calls, the resume argument of an `async` body (as in `.await`). Any other
+    // `Context` (a helper's or a closure's parameter, a field of a parameter, the result of
+    // `Context::from_waker`) counts as made, and so does a call of `poll` with one, also of a
+    // `poll` that Verus verifies: it passes the `Context` on unchecked
     #[test] raw_ptr_handover_poll_context verus_code! {
         use vstd::prelude::*;
         use std::future::Future;
@@ -858,12 +861,132 @@ test_verify_one_file! {
             type Output = u8;
             fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { Poll::Ready(1) }
         }
-        fn ok(cx: &mut Context<'_>, p: Pin<&mut F>) { let _ = p.poll(cx); }
+        pub struct V;
+        impl Future for V {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> {
+                let mut f = F;
+                let r = Pin::new(&mut f).poll(cx);
+                proof { admit(); }
+                r
+            }
+        }
+        pub struct S<'a> { pub cx: Context<'a> }
+        async fn add(a: u8) -> u8 { a }
+        async fn twice(a: u8) -> u8 { let x = add(a).await; add(x).await }
+        fn helper(cx: &mut Context<'_>, p: Pin<&mut F>) {
+            let _ = p.poll(cx); // FAILS
+        }
+        fn helper_struct(s: &mut S<'_>, p: Pin<&mut F>) {
+            let _ = p.poll(&mut s.cx); // FAILS
+        }
+        fn closure(w: &Waker, p: Pin<&mut F>) {
+            let c = |cx: &mut Context<'_>, q: Pin<&mut F>| { let _ = q.poll(cx); }; // FAILS
+            let mut cx = Context::from_waker(w);
+            c(&mut cx, p);
+        }
         fn bad(w: &Waker, p: Pin<&mut F>) {
             let mut cx = Context::from_waker(w);
             let _ = p.poll(&mut cx); // FAILS
         }
-    } => Err(err) => assert_handover_at(err, &["p.poll(&mut cx)"])
+        fn bad_verified_poll(w: &Waker) {
+            let mut cx = Context::from_waker(w);
+            let mut v = V;
+            let _ = Pin::new(&mut v).poll(&mut cx); // FAILS
+        }
+        fn bad_async_body(w: &Waker) {
+            let mut cx = Context::from_waker(w);
+            let mut fut = add(1);
+            let _ = unsafe { Pin::new_unchecked(&mut fut) }.poll(&mut cx); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["p.poll(cx)", "p.poll(&mut s.cx)", "q.poll(cx)", "p.poll(&mut cx)", "Pin::new(&mut v).poll(&mut cx)", "unsafe { Pin::new_unchecked(&mut fut) }.poll(&mut cx)"])
+}
+
+test_verify_one_file! {
+    // the `Context` that a verified `poll` impl or `async` body received is checked where it is
+    // received, whether or not the body polls: writing through it, keeping it, or passing it to
+    // anything but a `poll` call is rejected. Shared uses (`cx.waker()`, `wake_by_ref`) are accepted
+    #[test] raw_ptr_handover_poll_context_received_confined verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::from_waker ](w: &'a Waker) -> Context<'a>;
+        pub assume_specification<'a>[ Context::<'a>::waker ](cx: &Context<'a>) -> &'a Waker;
+        pub assume_specification[ Waker::wake_by_ref ](w: &Waker);
+        pub struct B { pub w: &'static Waker }
+        impl Future for B {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                let this = self.get_mut();
+                *cx = Context::from_waker(this.w); // FAILS
+                Poll::Ready(())
+            }
+        }
+        fn overwrite(cx: &mut Context<'_>, w: &'static Waker) {
+            *cx = Context::from_waker(w);
+        }
+        pub struct C { pub w: &'static Waker }
+        impl Future for C {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                let this = self.get_mut();
+                overwrite(cx, this.w); // FAILS
+                Poll::Ready(())
+            }
+        }
+        pub struct D;
+        impl Future for D {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+        async fn awaits_d() { D.await; }
+    } => Err(err) => assert_handover_at(err, &["*cx = Context::from_waker(this.w)", "overwrite(cx, this.w)", "*cx = Context::from_waker(w)"])
+}
+
+test_verify_one_file! {
+    // a verified function that is not a root and has a parameter that holds a `&mut Context` (also
+    // in a field, a tuple, a reference, a trait impl method) is checked like a received `Context`,
+    // whoever calls it: unverified code can call it with the executor's `Context`. Writing through
+    // it, keeping it, or passing it on to anything but a `poll` call is rejected; shared uses are
+    // accepted (a `poll` call with it is rejected as before: it counts as a made `Context`)
+    #[test] raw_ptr_handover_context_param_confined verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::from_waker ](w: &'a Waker) -> Context<'a>;
+        pub assume_specification<'a>[ Context::<'a>::waker ](cx: &Context<'a>) -> &'a Waker;
+        pub assume_specification[ Waker::wake_by_ref ](w: &Waker);
+        pub struct S<'a, 'b> { pub cx: &'a mut Context<'b> }
+        pub trait Over { fn over(c: &mut Context<'_>, w: &'static Waker); }
+        pub struct O;
+        impl Over for O {
+            fn over(c: &mut Context<'_>, w: &'static Waker) {
+                *c = Context::from_waker(w); // FAILS
+            }
+        }
+        fn in_field(s: S<'_, '_>, w: &'static Waker) {
+            *s.cx = Context::from_waker(w); // FAILS
+        }
+        fn in_tuple(t: (u8, &mut Context<'_>), w: &'static Waker) {
+            *t.1 = Context::from_waker(w); // FAILS
+        }
+        fn swaps<'a, 'b>(c: &mut Context<'a>, d: &mut Context<'a>) {
+            std::mem::swap(c, d); // FAILS
+        }
+        fn shared(c: &mut Context<'_>) { c.waker().wake_by_ref(); }
+        fn shared_in_field(s: S<'_, '_>) { s.cx.waker().wake_by_ref(); }
+    } => Err(err) => assert_handover_at(err, &["*c = Context::from_waker(w)", "*s.cx = Context::from_waker(w)", "*t.1 = Context::from_waker(w)", "std::mem::swap(c, d)"])
 }
 
 test_verify_one_file! {
@@ -886,6 +1009,14 @@ test_verify_one_file! {
         fn t2(x: u8) { show(x); }
         async fn add(a: u8) -> u8 { a }
         async fn twice(a: u8) -> u8 { let x = add(a).await; add(x).await }
+        // (a `Backtrace` is not marked: it holds only addresses that std captured, in a `Vec`,
+        // whose type argument is not followed)
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExBacktrace(std::backtrace::Backtrace);
+        #[verifier::external_body]
+        fn show_backtrace(b: &std::backtrace::Backtrace) { println!("{}", b); }
+        fn t3(b: &std::backtrace::Backtrace) { show_backtrace(b); }
     } => Ok(())
 }
 

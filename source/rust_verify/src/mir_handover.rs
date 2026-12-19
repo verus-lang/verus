@@ -169,6 +169,53 @@ type R = Result<(), Why>;
 /// How deep `check_impl`, `check_instantiation` and `check_drop_glue` nest before they fail
 const MAX_DEPTH: usize = 8;
 
+/// Is `ty` a reference to a `Context`?
+fn is_context_ref<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    matches!(ty.kind(), TyKind::Ref(_, inner, _)
+        if matches!(inner.kind(), TyKind::Adt(adt, _)
+            if tcx.is_lang_item(adt.did(), rustc_hir::attrs::lang_items::LangItem::Context)))
+}
+
+/// Does the place only dereference its local, or take the pointer field of a `ResumeTy` (no
+/// other field, no index)?
+fn only_derefs<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    pl: &rustc_middle::mir::Place<'tcx>,
+) -> bool {
+    pl.projection.iter().enumerate().all(|(i, e)| match e {
+        rustc_middle::mir::ProjectionElem::Deref => true,
+        rustc_middle::mir::ProjectionElem::Field(..) => {
+            let base =
+                rustc_middle::mir::Place::ty_from(pl.local, &pl.projection[..i], body, tcx).ty;
+            matches!(base.kind(), TyKind::Adt(adt, _)
+                if tcx.is_lang_item(adt.did(), rustc_hir::attrs::lang_items::LangItem::ResumeTy))
+        }
+        _ => false,
+    })
+}
+
+/// The locals of a `visit_*` that are in `fam` (a use, not a `StorageLive`/`StorageDead`)
+struct Mentions<'a> {
+    fam: &'a HashSet<rustc_middle::mir::Local>,
+    hit: bool,
+}
+
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for Mentions<'_> {
+    fn visit_local(
+        &mut self,
+        local: rustc_middle::mir::Local,
+        context: rustc_middle::mir::visit::PlaceContext,
+        _: rustc_middle::mir::Location,
+    ) {
+        if !matches!(context, rustc_middle::mir::visit::PlaceContext::NonUse(_))
+            && self.fam.contains(&local)
+        {
+            self.hit = true;
+        }
+    }
+}
+
 /// The message of a finding (`what` says how the pointer is handed over)
 fn err<A>(what: &str) -> Result<A, Why> {
     err_with(HELP, what)
@@ -2422,9 +2469,34 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
-    /// Does the local `l` of `body` hold a `Context` that the body received (a parameter, or the
-    /// `get_context` of an `async` body's resume argument), as opposed to one that the body made
-    /// (`Context::from_waker`)? Every assignment to `l` must copy or borrow such a local.
+    /// The local of `body` that holds a `Context` supplied by an executor that Verus does not
+    /// verify: the `cx` parameter of a verified `Future::poll` impl, the resume argument of a
+    /// verified `async` body. A parameter of any other function, of a closure, or a field of a
+    /// parameter does not count: verified code may call those with a `Context` that it made.
+    fn context_root(&self, body: &Body<'tcx>) -> Option<rustc_middle::mir::Local> {
+        let tcx = self.tcx;
+        let def = body.source.def_id();
+        let n = body.arg_count;
+        if n < 2 {
+            return None;
+        }
+        let l = rustc_middle::mir::Local::from_usize(n);
+        let is_async = tcx.is_coroutine(def) && tcx.coroutine_is_async(def);
+        let is_poll_impl = n == 2
+            && matches!(tcx.def_kind(def), DefKind::AssocFn)
+            && tcx.opt_associated_item(def).is_some_and(|i| {
+                i.trait_item_def_id().is_some_and(|t| {
+                    tcx.is_lang_item(t, rustc_hir::attrs::lang_items::LangItem::FuturePoll)
+                })
+            })
+            && is_context_ref(tcx, body.local_decls[l].ty);
+        (is_async || is_poll_impl).then_some(l)
+    }
+
+    /// Does the local `l` of `body` hold a `Context` that an executor supplied (`context_root`,
+    /// or the `get_context` of an `async` body's resume argument), as opposed to one that the
+    /// body or its caller made (`Context::from_waker`)? Every assignment to `l` must copy or
+    /// borrow such a local, and the root must not escape (`context_root_confined`).
     fn received_context(
         &self,
         body: &Body<'tcx>,
@@ -2447,7 +2519,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         visiting: &mut HashSet<rustc_middle::mir::Local>,
     ) -> bool {
         let tcx = self.tcx;
-        let is_arg = l.as_usize() >= 1 && l.as_usize() <= body.arg_count;
+        let is_root = self.context_root(body) == Some(l);
         let mut defined = false;
         for (_, data) in body.basic_blocks.iter_enumerated() {
             for stmt in data.statements.iter() {
@@ -2461,7 +2533,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     let ops: Vec<&Operand<'tcx>> = match &assign.1 {
                         Rvalue::Use(op, ..) | Rvalue::Cast(_, op, _) => vec![op],
                         Rvalue::Ref(_, _, pl) => {
-                            if !self.received_context(body, pl.local, visiting) {
+                            if !only_derefs(tcx, body, pl)
+                                || !self.received_context(body, pl.local, visiting)
+                            {
                                 return false;
                             }
                             vec![]
@@ -2473,7 +2547,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     for op in ops {
                         match op {
                             Operand::Copy(pl) | Operand::Move(pl) => {
-                                if !self.received_context(body, pl.local, visiting) {
+                                if !only_derefs(tcx, body, pl)
+                                    || !self.received_context(body, pl.local, visiting)
+                                {
                                     return false;
                                 }
                             }
@@ -2486,13 +2562,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 && destination.local == l
             {
                 defined = true;
-                match func.ty(body, tcx).kind() {
+                // (`get_context(resume argument)`; the ties of Verus's lifetime check return
+                // their first argument)
+                let passes_first = match func.ty(body, tcx).kind() {
                     TyKind::FnDef(f, _)
                         if tcx.is_lang_item(
                             *f,
                             rustc_hir::attrs::lang_items::LangItem::GetContext,
-                        ) => {}
-                    // (the ties of Verus's lifetime check return their first argument)
+                        ) =>
+                    {
+                        true
+                    }
                     TyKind::FnDef(f, _)
                         if matches!(
                             self.verus_items.id_to_name.get(f),
@@ -2500,17 +2580,192 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 | Some(VerusItem::TwoPhaseMutableReferenceTie)
                         ) =>
                     {
-                        match args.first().map(|a| &a.node) {
-                            Some(Operand::Copy(pl) | Operand::Move(pl))
-                                if self.received_context(body, pl.local, visiting) => {}
-                            _ => return false,
-                        }
+                        true
                     }
+                    _ => false,
+                };
+                match args.first().map(|a| &a.node) {
+                    Some(Operand::Copy(pl) | Operand::Move(pl))
+                        if passes_first
+                            && only_derefs(tcx, body, pl)
+                            && self.received_context(body, pl.local, visiting) => {}
                     _ => return false,
                 }
             }
         }
-        is_arg || defined
+        is_root || defined
+    }
+
+    /// Does the received `Context` of `body` (`context_root`) only flow where `received_context`
+    /// follows it, and end as the `Context` argument of a call of `Future::poll`? Anything else
+    /// (a call of another function, which may write a `Context` that it made through it, a store
+    /// through it, a use that this does not know) makes it not received: fail closed.
+    ///
+    /// With `shared_ok`, a shared reborrow of the `Context` (`&*cx`: `cx.waker()`) is not followed:
+    /// nothing can be written through it.
+    fn context_root_confined(&self, body: &Body<'tcx>, shared_ok: bool) -> bool {
+        match self.context_root(body) {
+            Some(root) => self.confined_from(body, root, shared_ok),
+            None => false,
+        }
+    }
+
+    /// `context_root_confined` with the parameter `root` of `body` as the root
+    fn confined_from(
+        &self,
+        body: &Body<'tcx>,
+        root: rustc_middle::mir::Local,
+        shared_ok: bool,
+    ) -> bool {
+        let tcx = self.tcx;
+        let mut fam: HashSet<rustc_middle::mir::Local> = HashSet::new();
+        fam.insert(root);
+        let mentions = |fam: &HashSet<rustc_middle::mir::Local>,
+                        f: &mut dyn FnMut(&mut Mentions<'_>)| {
+            let mut m = Mentions { fam, hit: false };
+            f(&mut m);
+            m.hit
+        };
+        loop {
+            let before = fam.len();
+            let mut new = vec![];
+            for (bb, data) in body.basic_blocks.iter_enumerated() {
+                for (i, stmt) in data.statements.iter().enumerate() {
+                    let loc = rustc_middle::mir::Location { block: bb, statement_index: i };
+                    if !mentions(&fam, &mut |m| {
+                        rustc_middle::mir::visit::Visitor::visit_statement(m, stmt, loc)
+                    }) {
+                        continue;
+                    }
+                    match &stmt.kind {
+                        StatementKind::Assign(assign)
+                            if shared_ok
+                                && assign.0.projection.is_empty()
+                                && matches!(
+                                    &assign.1,
+                                    Rvalue::Ref(_, rustc_middle::mir::BorrowKind::Shared, pl)
+                                        if only_derefs(tcx, body, pl)
+                                            && fam.contains(&pl.local)
+                                ) => {}
+                        StatementKind::Assign(assign)
+                            if assign.0.projection.is_empty()
+                                && matches!(
+                                    &assign.1,
+                                    Rvalue::Use(..)
+                                        | Rvalue::Cast(..)
+                                        | Rvalue::Ref(..)
+                                        | Rvalue::Aggregate(..)
+                                ) =>
+                        {
+                            new.push(assign.0.local)
+                        }
+                        // (a `yield`'s resume argument, copied back: `_2 = move _N` is the
+                        // assignment above)
+                        _ => return false,
+                    }
+                }
+                let term = data.terminator();
+                let loc = rustc_middle::mir::Location {
+                    block: bb,
+                    statement_index: data.statements.len(),
+                };
+                if !mentions(&fam, &mut |m| {
+                    rustc_middle::mir::visit::Visitor::visit_terminator(m, term, loc)
+                }) {
+                    continue;
+                }
+                match &term.kind {
+                    TerminatorKind::Call { func, args, destination, .. } => {
+                        let fam_arg = |a: &rustc_span::Spanned<Operand<'tcx>>| {
+                            matches!(&a.node, Operand::Copy(pl) | Operand::Move(pl)
+                                if only_derefs(tcx, body, pl) && fam.contains(&pl.local))
+                        };
+                        let kind = match func.ty(body, tcx).kind() {
+                            TyKind::FnDef(f, _)
+                                if tcx.is_lang_item(
+                                    *f,
+                                    rustc_hir::attrs::lang_items::LangItem::GetContext,
+                                ) || matches!(
+                                    self.verus_items.id_to_name.get(f),
+                                    Some(VerusItem::MutableReferenceTie)
+                                        | Some(VerusItem::TwoPhaseMutableReferenceTie)
+                                ) =>
+                            {
+                                1
+                            }
+                            TyKind::FnDef(f, _)
+                                if tcx.is_lang_item(
+                                    *f,
+                                    rustc_hir::attrs::lang_items::LangItem::FuturePoll,
+                                ) =>
+                            {
+                                2
+                            }
+                            _ => return false,
+                        };
+                        let only_at = if kind == 1 { 0 } else { 1 };
+                        if args.len() <= only_at
+                            || !fam_arg(&args[only_at])
+                            || args.iter().enumerate().any(|(i, a)| {
+                                i != only_at
+                                    && mentions(&fam, &mut |m| {
+                                        rustc_middle::mir::visit::Visitor::visit_operand(
+                                            m, &a.node, loc,
+                                        )
+                                    })
+                            })
+                            || (kind == 2 && fam.contains(&destination.local))
+                        {
+                            return false;
+                        }
+                        if kind == 1 {
+                            new.push(destination.local);
+                        }
+                    }
+                    // (the argument that an executor passes in)
+                    TerminatorKind::Yield { value, resume_arg, .. }
+                        if !mentions(&fam, &mut |m| {
+                            rustc_middle::mir::visit::Visitor::visit_operand(m, value, loc)
+                        }) && resume_arg.projection.is_empty() => {}
+                    _ => return false,
+                }
+            }
+            fam.extend(new);
+            if fam.len() == before {
+                return true;
+            }
+        }
+    }
+
+    /// Does a value of type `ty` hold a `&mut Context`: is it one, or does it contain one in a
+    /// type argument, a field (also of a closure or `async` body's captures), a tuple or a
+    /// reference?
+    fn holds_mut_context(&self, ty: Ty<'tcx>, seen: &mut HashSet<Ty<'tcx>>) -> bool {
+        let tcx = self.tcx;
+        if !seen.insert(ty) {
+            return false;
+        }
+        if is_context_ref(tcx, ty) && matches!(ty.kind(), TyKind::Ref(_, _, Mutability::Mut)) {
+            return true;
+        }
+        match ty.kind() {
+            TyKind::Adt(adt, args) => {
+                args.types().any(|t| self.holds_mut_context(t, seen))
+                    || adt.all_fields().any(|f| {
+                        let fty = f.ty(tcx, args).skip_norm_wip();
+                        self.holds_mut_context(fty, seen)
+                    })
+            }
+            TyKind::Ref(_, t, _)
+            | TyKind::RawPtr(t, _)
+            | TyKind::Slice(t)
+            | TyKind::Array(t, _) => self.holds_mut_context(*t, seen),
+            TyKind::Tuple(ts) => ts.iter().any(|t| self.holds_mut_context(t, seen)),
+            TyKind::Closure(_, args) | TyKind::Coroutine(_, args) => {
+                args.types().any(|t| self.holds_mut_context(t, seen))
+            }
+            _ => false,
+        }
     }
 
     /// The argument types of a call in `body`: for `Future::poll`, a `Context` argument that the
@@ -2530,17 +2785,38 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             .map(|a| {
                 let ty = a.node.ty(body, tcx);
                 if is_poll
-                    && let TyKind::Ref(_, inner, _) = ty.kind()
-                    && matches!(inner.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), rustc_hir::attrs::lang_items::LangItem::Context))
+                    && is_context_ref(tcx, ty)
                     && let Operand::Copy(pl) | Operand::Move(pl) = &a.node
-                    && pl.projection.is_empty()
+                    && only_derefs(tcx, body, pl)
                     && self.received_context(body, pl.local, &mut HashSet::new())
+                    && self.context_root_confined(body, false)
                 {
                     return tcx.types.unit;
                 }
                 ty
             })
             .collect()
+    }
+
+    /// A call of `Future::poll` whose `Context` argument is one that was made (it is not the
+    /// received one): the callee may be a `poll` that Verus verifies, which passes the `Context` on
+    /// to code that it does not verify, so the call counts as handing the `Context` over
+    fn poll_made_context(
+        &self,
+        body: &Body<'tcx>,
+        func: &Operand<'tcx>,
+        arg_tys: &[Ty<'tcx>],
+    ) -> R {
+        let tcx = self.tcx;
+        if let TyKind::FnDef(f, _) = func.ty(body, tcx).kind()
+            && tcx.is_lang_item(*f, rustc_hir::attrs::lang_items::LangItem::FuturePoll)
+            && arg_tys.iter().any(|t| is_context_ref(tcx, *t) && self.hands(*t, Unknown::Yes))
+        {
+            return err(
+                "handing a raw pointer to `Future::poll` here: its `Context` is one that verified code made or got from a verified function, and the `poll` that runs may pass it on to code that Verus does not verify",
+            );
+        }
+        Ok(())
     }
 
     /// The checks in the MIR `body`
@@ -2551,6 +2827,37 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 out.push(HandoverFinding { span, msg: why.msg, help: why.help });
             }
         };
+        // The `Context` that an executor supplied must stay what it was, whether or not this body
+        // polls with it: a verified `poll` or `async` body that writes a made `Context` through
+        // it, or keeps it, would make the executor (or a later `poll`) hold a pointer that
+        // verified code tracks
+        if self.context_root(body).is_some() && !self.context_root_confined(body, true) {
+            report(
+                body.span,
+                err(
+                    "a verified `Future::poll` or `async` body that writes through the `Context` it received, keeps it, or hands it to anything but the `Context` argument of `Future::poll`: the code that runs next (the executor, a later `poll`) may then hold a `Context` that verified code made",
+                ),
+            );
+        }
+        // A verified function that is not a root, with a parameter that holds a `&mut Context`
+        // (also in a field, a tuple or a reference): unverified code may call it with the
+        // `Context` that the executor supplied, so the parameter is confined the same way
+        if self.context_root(body).is_none() {
+            for i in 1..=body.arg_count {
+                let l = rustc_middle::mir::Local::from_usize(i);
+                if self.holds_mut_context(body.local_decls[l].ty, &mut HashSet::new())
+                    && !self.confined_from(body, l, true)
+                {
+                    report(
+                        body.span,
+                        err(
+                            "a verified function with a parameter that holds a `&mut Context` and that writes through it, keeps it, or hands it to anything but the `Context` argument of `Future::poll`: code that Verus does not verify may call it with the `Context` that the executor supplied, and then the executor (or a later `poll`) may hold a `Context` that verified code made",
+                        ),
+                    );
+                    break;
+                }
+            }
+        }
         for (_, data) in body.basic_blocks.iter_enumerated() {
             for stmt in data.statements.iter() {
                 if let StatementKind::Assign(assign) = &stmt.kind
@@ -2584,7 +2891,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             }
                         }
                     };
-                    report(span, r);
+                    report(span, r.and_then(|_| self.poll_made_context(body, func, &arg_tys)));
                 }
                 TerminatorKind::TailCall { func, args, .. } => {
                     let arg_tys = self.call_arg_tys(body, func, args);
@@ -2603,7 +2910,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             }
                         }
                     };
-                    report(span, r);
+                    report(span, r.and_then(|_| self.poll_made_context(body, func, &arg_tys)));
                 }
                 TerminatorKind::Drop { place, .. } => {
                     report(span, self.check_drop_glue(place.ty(body, tcx).ty, 0));
