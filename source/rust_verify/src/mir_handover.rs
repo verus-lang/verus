@@ -2836,7 +2836,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     && let Operand::Copy(pl) | Operand::Move(pl) = &a.node
                     && only_derefs(tcx, body, pl)
                     && self.received_context(body, pl.local, &mut HashSet::new())
-                    && self.context_root_confined(body, false)
+                    // (a shared reborrow of the root, `cx.waker()`, writes nothing: it does not
+                    // count against the `Context` that is handed on)
+                    && self.context_root_confined(body, true)
                 {
                     return tcx.types.unit;
                 }

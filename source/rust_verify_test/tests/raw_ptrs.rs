@@ -2597,3 +2597,37 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_handover_at(err, &["with_t::<Holder>", "with_t::<Option<Holder>>"])
 }
+
+test_verify_one_file! {
+    // a shared use of the received `Context` earlier in the body (`cx.waker().wake_by_ref()`, the
+    // way a wrapper future re-arms itself) does not count against the `Context` that a later `poll`
+    // call gets: a shared reborrow writes nothing
+    #[test] raw_ptr_handover_poll_cx_waker_then_poll_ok verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::waker ](cx: &Context<'a>) -> &'a Waker;
+        pub assume_specification[ Waker::wake_by_ref ](w: &Waker);
+        pub struct F;
+        #[verifier::external]
+        impl Future for F {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { Poll::Ready(1) }
+        }
+        pub struct A;
+        impl Future for A {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> {
+                cx.waker().wake_by_ref();
+                let mut f = F;
+                let r = Pin::new(&mut f).poll(cx);
+                proof { admit(); }
+                r
+            }
+        }
+    } => Ok(())
+}

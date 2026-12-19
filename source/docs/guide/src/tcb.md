@@ -114,9 +114,8 @@ A verified function that is not one of those, with a parameter whose type holds 
 tuple or a reference; a trait impl method or a closure as well), is checked the same way with that parameter as the
 root, whoever calls it, since code that Verus does not verify can call it with the `Context` that the executor
 supplied. A `Context` that a verified function received through such a parameter is otherwise a made one (above).
-One known false rejection of the received-`Context` rules: a verified `poll` that calls `cx.waker()` and then polls an
-unverified future with `cx` is rejected at that `poll` call, although a shared use alone is accepted; a `poll`
-without the `cx.waker()` call is accepted.
+A shared use of the received `Context` (`cx.waker().wake_by_ref()`, `cx.waker().clone()`) before a `poll` call
+that passes it on does not count against that call: nothing can be written through a shared reborrow.
 The check is part of the lifetime pass: a run with `--no-lifetime` does not do it at all, and assumes that no verified
 code hands a raw pointer to code that Verus does not verify, as in the rules above.
 Only std's functions are not checked for these types in their declared parameter types (they take `dyn`
