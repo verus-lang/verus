@@ -503,8 +503,10 @@ enum AstPosition {
     AfterBool(AstId, bool),
     /// For a PlaceX::Temporary node, this is right after assignment to that temporary.
     AfterTempAssignment(AstId),
-    /// Extra place generated during Match that doesn't go anywhere nice
-    MatchIntermediate,
+    /// For an ExprX::Match node, right before the pattern check of the arm with the given
+    /// index (i.e., after all previous arms have failed to match).
+    /// This corresponds to the `pre_check` field of the ArmX.
+    MatchIntermediate(AstId, usize),
 }
 
 struct Instruction {
@@ -1802,7 +1804,8 @@ impl<'a> Builder<'a> {
                 }
                 match continue_bb {
                     Maybe::Some(continue_bb) => {
-                        let next_bb = self.new_bb(AstPosition::MatchIntermediate, false);
+                        let next_bb =
+                            self.new_bb(AstPosition::MatchIntermediate(expr.span.id, i + 1), false);
                         self.basic_blocks[continue_bb].successors.push(next_bb);
                         self.basic_blocks[cur_bb].successors.push(next_bb);
                         cur_bb = next_bb;
@@ -3710,14 +3713,6 @@ fn get_resolutions_for_place(
 }
 
 /// Emit a resolution at instruction `i` of `bb`.
-///
-/// We special case the `MatchIntermediate` position because there's otherwise no good place
-/// to put it in the AST. To deal with it, we try to forward it to the successor blocks,
-/// which is sound to do if the successor block only has a single predecessor.
-/// (This can be seen from the dataflow equations.)
-/// However, this criterion doesn't always hold (See the
-/// `test_match_guard_asymmetric_mutation_no_panic` case)
-/// TODO (new_mut_ref) (completeness): Find a different solutio that works in all cases
 fn push_resolution(
     cfg: &CFG,
     place: &FlattenedPlace,
@@ -3726,20 +3721,7 @@ fn push_resolution(
     output: &mut Vec<ResolutionToInsert>,
 ) {
     let position = cfg.basic_blocks[bb].position(i);
-    if matches!(position, AstPosition::MatchIntermediate)
-        && i == 0
-        && cfg.basic_blocks[bb].instructions.is_empty()
-        && cfg.basic_blocks[bb].successors.iter().all(|succ| {
-            cfg.basic_blocks[*succ].predecessors.as_slice() == [bb]
-                && !cfg.basic_blocks[*succ].is_entry
-        })
-    {
-        for succ in cfg.basic_blocks[bb].successors.iter() {
-            push_resolution(cfg, place, *succ, 0, output);
-        }
-    } else {
-        output.push(ResolutionToInsert { place: place.clone(), position });
-    }
+    output.push(ResolutionToInsert { place: place.clone(), position });
 }
 
 impl BasicBlock {
@@ -3769,6 +3751,9 @@ fn apply_resolutions(
     // All the resolutions that apply to PlaceX::Temporary nodes
     let mut temp_map = HashMap::<AstId, (Vec<FlattenedPlace>, bool)>::new();
     let mut typ_inv_map = HashMap::<AstId, (FunWithVis, bool)>::new();
+    // All the resolutions that apply to the `pre_check` of match arms,
+    // keyed by the AstId of the ExprX::Match node and then by arm index
+    let mut match_map = HashMap::<AstId, (HashMap<usize, Vec<FlattenedPlace>>, bool)>::new();
 
     // All the resolutions that apply to Expr and Stmt nodes
     let mut id_map = HashMap::<
@@ -3799,7 +3784,9 @@ fn apply_resolutions(
                 // advanced unwind-related stuff?
                 continue;
             }
-            AstPosition::MatchIntermediate => {
+            AstPosition::MatchIntermediate(ast_id, arm_idx) => {
+                let entry = match_map.entry(ast_id).or_insert_with_key(|_| (HashMap::new(), false));
+                entry.0.entry(arm_idx).or_insert_with(Vec::new).push(r.place);
                 continue;
             }
             AstPosition::AfterBool(ast_id, _b) => ast_id,
@@ -3825,7 +3812,7 @@ fn apply_resolutions(
             }
             AstPosition::OnUnwind(_) => unreachable!(),
             AstPosition::AfterTempAssignment(_) => unreachable!(),
-            AstPosition::MatchIntermediate => unreachable!(),
+            AstPosition::MatchIntermediate(..) => unreachable!(),
             AstPosition::AfterBool(_ast_id, false) => {
                 entry.3.push(r.place);
             }
@@ -3848,7 +3835,7 @@ fn apply_resolutions(
         assert!(found.is_none());
     }
 
-    let mut maps = (id_map, temp_map, typ_inv_map);
+    let mut maps = (id_map, temp_map, typ_inv_map, match_map);
 
     let mut scope_map = VisitorScopeMap::new();
     scope_map.push_scope(true);
@@ -3865,7 +3852,7 @@ fn apply_resolutions(
         body,
         &mut scope_map,
         &mut maps,
-        &|(id_map, _, _), scope_map, expr: &Expr| {
+        &|(id_map, _, _, match_map), scope_map, expr: &Expr| {
             let expr2 = crate::user_defined_type_invariants::annotate_one(
                 expr,
                 typ_inv_info,
@@ -3874,6 +3861,15 @@ fn apply_resolutions(
                 module,
             )?;
             let expr2 = maybe_set_loop_no_back_edge(expr2, &loops_with_no_back_edges);
+            let expr2 = if let Some((arm_map, seen_yet)) = match_map.get_mut(&expr.span.id) {
+                if *seen_yet {
+                    panic!("Verus internal error: duplicate AstId {:?}", expr.span);
+                }
+                *seen_yet = true;
+                apply_match_pre_checks(cfg, &expr2, scope_map, arm_map)
+            } else {
+                expr2
+            };
 
             if let Some((befores, afters, after_args, after_f, after_t, assn, seen_yet)) =
                 id_map.get_mut(&expr.span.id)
@@ -3905,7 +3901,7 @@ fn apply_resolutions(
                 Ok(expr2.clone())
             }
         },
-        &|(id_map, _, _), scope_map, stmt| {
+        &|(id_map, _, _, _), scope_map, stmt| {
             if let Some((befores, afters, after_args, after_f, after_t, assn, seen_yet)) =
                 id_map.get_mut(&stmt.span.id)
             {
@@ -3944,7 +3940,7 @@ fn apply_resolutions(
             }
         },
         &|_, t| Ok(t.clone()),
-        &|(_, temp_map, typ_inv_map), scope_map, p| {
+        &|(_, temp_map, typ_inv_map, _), scope_map, p| {
             let p1 = if matches!(&p.x, PlaceX::Temporary(_)) {
                 if let Some((afters, seen_yet)) = temp_map.get_mut(&p.span.id) {
                     if *seen_yet {
@@ -3977,7 +3973,7 @@ fn apply_resolutions(
         &|_, _, pattern| Ok(pattern.clone()),
     )?;
 
-    let (id_map, temp_map, typ_inv_map) = maps;
+    let (id_map, temp_map, typ_inv_map, match_map) = maps;
 
     for (_, (_, _, _, _, _, _, found)) in id_map.iter() {
         if !*found {
@@ -3992,6 +3988,12 @@ fn apply_resolutions(
     }
 
     for (_, (_, found)) in typ_inv_map.iter() {
+        if !*found {
+            panic!("resolution_inference: bad run for apply_resolutions");
+        }
+    }
+
+    for (_, (_, found)) in match_map.iter() {
         if !*found {
             panic!("resolution_inference: bad run for apply_resolutions");
         }
@@ -4113,6 +4115,32 @@ fn condition_on_enum_variants(
 
 fn exprs_to_stmts(exprs: Vec<Expr>) -> Vec<Stmt> {
     exprs.into_iter().map(|e| Spanned::new(e.span.clone(), StmtX::Expr(e.clone()))).collect()
+}
+
+/// Set the `pre_check` of the arms of the given ExprX::Match expression
+fn apply_match_pre_checks(
+    cfg: &CFG,
+    expr: &Expr,
+    scope_map: &VisitorScopeMap,
+    arm_map: &HashMap<usize, Vec<FlattenedPlace>>,
+) -> Expr {
+    let ExprX::Match(place, arms, assert_irrefutable) = &expr.x else {
+        panic!("Verus internal error: MatchIntermediate should only apply to Match");
+    };
+    let mut arms = (**arms).clone();
+    for (arm_idx, places) in arm_map.iter() {
+        let arm = &mut arms[*arm_idx];
+        let exprs = filter_and_make_assumes(cfg, &arm.span, scope_map, places);
+        if exprs.len() == 0 {
+            continue;
+        }
+        assert!(arm.x.pre_check.is_none());
+        let stmts = exprs_to_stmts(exprs);
+        let block = ExprX::Block(Arc::new(stmts), None);
+        Arc::make_mut(arm).x.pre_check = Some(SpannedTyped::new(&arm.span, &unit_typ(), block));
+    }
+    let x = ExprX::Match(place.clone(), Arc::new(arms), *assert_irrefutable);
+    SpannedTyped::new(&expr.span, &expr.typ, x)
 }
 
 fn apply_before_exprs(expr: Expr, before_exprs: Vec<Expr>) -> Expr {
