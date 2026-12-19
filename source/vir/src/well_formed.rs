@@ -37,21 +37,22 @@ struct Ctxt<'a> {
 
 impl<'a> Ctxt<'a> {
     fn assumptions_allowed(&self, function: &Function) -> bool {
-        if function.x.attrs.no_cheating_trusted {
-            return true;
-        }
-        let Some(path) = &function.x.owning_module else {
-            return false;
-        };
-        // vstd is trusted, whether it is its own crate or embedded in core
-        // (along with verus_builtin) via `Vstd::IsCore`
-        path.is_vstd_path()
-            || (path.krate == crate::ast::CrateId::Core
-                && path
-                    .segments
-                    .first()
-                    .is_some_and(|s| s.is_name("vstd") || s.is_name("verus_builtin")))
+        function.x.attrs.no_cheating_trusted || in_vstd(function)
     }
+}
+
+/// Is `function` vstd's (or verus_builtin's), whether vstd is its own crate or embedded in core
+/// (along with verus_builtin) via `Vstd::IsCore`?
+fn in_vstd(function: &Function) -> bool {
+    let Some(path) = &function.x.owning_module else {
+        return false;
+    };
+    path.is_vstd_path()
+        || (path.krate == crate::ast::CrateId::Core
+            && path
+                .segments
+                .first()
+                .is_some_and(|s| s.is_name("vstd") || s.is_name("verus_builtin")))
 }
 
 pub type DynCompatabilityChecks = Arc<IndexMap<Path, Span>>;
@@ -1820,6 +1821,7 @@ fn check_function_inner(
     for (claimed, name) in [
         (function.x.attrs.writes_no_tracked_memory, "writes_no_tracked_memory"),
         (function.x.attrs.returns_permission_place, "returns_permission_place"),
+        (function.x.attrs.only_runs_its_closure, "only_runs_its_closure"),
     ] {
         if !claimed {
             continue;
@@ -1843,6 +1845,14 @@ fn check_function_inner(
                 format!(
                     "`#[verifier::{name}]` is only allowed on an `exec` function that is not a trait method declaration and whose body Verus does not verify (an `assume_specification`, or an `external_body` function or impl method)"
                 ),
+            ));
+        }
+        // (a claim about vstd's `thread::spawn` and `JoinHandle::join`, which tcb.md describes and
+        // which a reader can check against those functions: not for other crates' functions)
+        if name == "only_runs_its_closure" && !in_vstd(function) {
+            return Err(error(
+                &function.span,
+                "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd (`thread::spawn` and `JoinHandle::join`)",
             ));
         }
         if ctxt.no_cheating && !ctxt.assumptions_allowed(function) {

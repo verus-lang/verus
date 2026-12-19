@@ -120,7 +120,7 @@ signature. Verus checks this wherever such a value passes to code that it does n
    This list is what the check collects. It is not proved complete: trusted code that builds a
    value of a type that verified code defines, or a `dyn` value, and runs or returns it, is
    covered only by the assumption below.
- * statics whose type holds a raw pointer.
+ * statics whose type holds a raw pointer (verified code could store one in it).
 
 A function whose result is a reference into memory that a permission argument tracks (vstd's
 `ptr_mut_ref`, `ptr_ref`, `ptr_ref2`, and `borrow` and `borrow_mut` of `PCell`) is marked
@@ -162,8 +162,20 @@ pointer types, and std's `Drop` impls, write through no raw pointer; and that a 
 std function returns points into memory that its arguments reach. vstd marks its specifications
 of std functions that take raw pointers and write through none (`<*mut T>::addr`, `NonNull::new`,
 ...) with `#[verifier::writes_no_tracked_memory]`. vstd's `thread::spawn` and `JoinHandle::join`
-carry the claim too: they pass the closure and its result between threads, and the drop glue of
-both is still checked where `spawn` is called.
+carry the claim too, and a second one,
+[`#[verifier::only_runs_its_closure]`](./reference-attributes.md#verifieronly_runs_its_closure):
+`spawn` moves its closure to a new thread, runs it and returns a handle, `join` returns the
+closure's result (or `Err(())` if the thread panicked, dropping the panic's payload; both abort
+if `catch_unwind` itself fails), and neither keeps anything that it was given or reads or writes
+the closure's captures itself. This can be checked by reading the two functions and std's `thread::spawn` and
+`JoinHandle::join`, which they call. Under the claim, the closure is a callable that the
+function runs, not a value that it owns: the closure's parameters and result are checked as for
+any callback (a closure that gets a place that holds a raw pointer, or returns a value that
+lends one, is still rejected), the handle that `spawn` returns stands for the closure's result,
+and `join`'s result is checked as the closure's result. The captures of the closure do not count
+as values that the function owns, so a closure that captures an `Arc` of a struct with a vstd
+atomic may be passed to `spawn`. The claim is rejected on every function that is not vstd's (also in trusted code), and on a
+vstd function that takes no closure or handle. The drop glue of the closure's result is still checked where `spawn` is called.
 
 This leaves these assumptions about code that Verus does not verify. Each can be checked by
 reading that code alone.
@@ -201,17 +213,23 @@ permission or claims `writes_no_tracked_memory`, and keeps it in verified code o
 marks its cells (`PCell`) and atomics (`PAtomic*`) the same way: a permission tracks their
 contents, and code that gets a shared reference to one can write through it, so verified code
 hands such a value or a reference to one only to code that takes a permission or claims
-`writes_no_tracked_memory`. Known cost: a value that holds one counts as holding a raw pointer
-everywhere, so a closure that captures an `Arc` of a struct with a `PAtomicU32`, passed to
-`vstd::thread::spawn`, is rejected (its captured value lends), and so is a static whose type holds
-a `PCell`. Six tests fail for this reason: the examples `resource_count_to_two`,
-`state_machines/tutorial/counting_to_2`, `counting_to_n` and `fifo`, and `statics`, and the cargo
-test `verified_state_machine_macro_usage`.
+`writes_no_tracked_memory`. A value that holds one counts as holding a raw pointer, with one
+exception that carries a claim that can be read: a closure that captures an `Arc` of a struct
+with a `PAtomicU32` may be passed to vstd's `thread::spawn` (`only_runs_its_closure`, see
+above). Known cost: a static whose type holds a cell or atomic is rejected, as any static that
+holds a raw pointer, so the example `statics` (a `static Lazy<X>` whose `Lazy` holds a `PCell`)
+fails. Accepting such a static when no code of the crate that Verus does not verify names it
+would not be enough: a verified function can return a reference to the static (also inside a
+struct, an `Option` or from a trait impl, and to another crate) to such code, and a symbol name
+(`#[link_name]`, `#[link_section]`) reaches a private static without naming it.
 
 Two cases are open (the question of what to assume about them is undecided). Code that takes a
 permission or claims `writes_no_tracked_memory` can build a value of a type that verified code
 defines from the pointers that it is handed (a struct whose verified `Drop` impl stores a pointer
-into a place), and drop it, or return it as a `dyn` value that verified code drops. No assumption
+into a place), and drop it, or return it as a `dyn` value that verified code drops (a `dyn` value
+whose trait's methods mention a raw pointer in a signature, such as `dyn Make` with
+`fn make(&self) -> Holder`, is rejected, wherever it comes from; one that hides the type behind
+another `dyn` whose signatures mention none is the open case). No assumption
 above excludes this, and no check sees it: Verus does not look at what the code builds, and
 nothing flows back to the call. And such code can store a pointer that it is handed where code that
 Verus does not verify reads it later. The first assumption excludes this, but no check sees it.

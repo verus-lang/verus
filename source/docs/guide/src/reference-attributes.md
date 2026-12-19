@@ -32,6 +32,7 @@
  - [`assume_unsupported_attributes`](#verifierassume_unsupported_attributes)
  - [`writes_no_tracked_memory`](#verifierwrites_no_tracked_memory)
  - [`returns_permission_place`](#verifierreturns_permission_place)
+ - [`only_runs_its_closure`](#verifieronly_runs_its_closure)
  - [`holds_raw_ptr`](#verifierholds_raw_ptr)
 
 ## `#![all_triggers]`
@@ -422,6 +423,27 @@ claims it for `raw_ptr::ptr_mut_ref`, `ptr_ref`, `ptr_ref2` and `borrow` and `bo
 Because the claim is an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly)
 [annotated as trusted](./tcb.md).
+
+## `#[verifier::only_runs_its_closure]`
+
+Applies only to functions of vstd (`thread::spawn` and `JoinHandle::join`), whose bodies Verus
+does not verify and which take a closure (a type parameter with a `Fn` bound, a function
+pointer, a `dyn Fn`) or a handle (an opaque `external_body` datatype by value, with a type
+argument); it is rejected on any other function, also in trusted code. It claims that the function
+moves the closure to a new thread, runs it and returns its result (a handle gives the result of
+the closure that its thread ran), keeps nothing that it was given (no pointer, no reference, no
+value of the closure's captures) after that, and does not read or write the closure's captures
+itself. The [hand-over check](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify) then
+treats the closure as a callable that the function runs, not as a value that the function owns:
+the closure's parameters and result are checked as for any callback (a closure that gets a place
+that holds a raw pointer, or returns a value that lends one, is rejected), and a handle that the
+function returns, or consumes, stands for that result (`join`'s result is checked as the
+closure's result). The captures of the closure do not count as values that the function owns, so
+a closure that captures a vstd atomic may be passed to it. The claim does not replace
+`writes_no_tracked_memory`, which says what the function does with the raw pointers it is
+handed. Both claims can be checked by reading vstd's `thread::spawn` and `JoinHandle::join` and
+std's `thread::spawn` and `JoinHandle::join`, which they call (`join` also maps a panic of the
+thread to `Err(())`, dropping the panic's payload, which the closure did not capture).
 
 ## `#[verifier::holds_raw_ptr]`
 

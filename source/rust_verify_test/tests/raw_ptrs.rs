@@ -1930,3 +1930,205 @@ test_verify_one_file! {
         fn ok_own(p: *mut u8) { let mut v: Vec<*mut u8> = Vec::new(); v.push(p); }
     } => Err(err) => assert_handover_at(err, &["let b = get_box()", "let r = get_rc()"])
 }
+
+// `#[verifier::only_runs_its_closure]` (vstd's `spawn` and `join` carry it): the function moves
+// its closure to a new thread, runs it and returns its result, and keeps nothing. The closure is
+// then a callable that it runs, not a value that it owns: a closure that captures an `Arc` of a
+// struct with an atomic (a vstd atomic counts as a raw pointer) may be spawned. Without the
+// claim, the same function owns its closure, which lends that atomic, and is rejected.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_spawn verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        use std::sync::Arc;
+        pub struct Shared { pub a: PAtomicU32 }
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn owns<F: FnOnce() + Send + 'static>(f: F) { unimplemented!() }
+        fn spawns() {
+            let (a, Tracked(perm)) = PAtomicU32::new(0);
+            let s = Arc::new(Shared { a });
+            let h = vstd::thread::spawn(move || { let t = s; });
+            let r = h.join();
+        }
+        fn owns_it() {
+            let (a, Tracked(perm)) = PAtomicU32::new(0);
+            let s = Arc::new(Shared { a });
+            owns(move || { let t = s; }); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["owns(move"])
+}
+
+// The claim is only for vstd's two functions: it is rejected on any other function, also in
+// trusted code and with a closure argument, and also without one
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_vstd_only verus_code! {
+        use vstd::prelude::*;
+        #[verifier::only_runs_its_closure]
+        #[verifier::external_body]
+        fn f<F: FnOnce()>(g: F) { unimplemented!() }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd")
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_needs_closure verus_code! {
+        use vstd::prelude::*;
+        #[verifier::only_runs_its_closure]
+        #[verifier::external_body]
+        fn f(x: u8) { unimplemented!() }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd")
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_needs_unverified_body verus_code! {
+        use vstd::prelude::*;
+        #[verifier::only_runs_its_closure]
+        fn f<F: FnOnce()>(g: F) { }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::only_runs_its_closure]` is only allowed on an `exec` function")
+}
+
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_only_runs_closure_no_cheating ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::only_runs_its_closure]
+        #[verifier::external_body]
+        fn f<F: FnOnce()>(g: F) { unimplemented!() }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd")
+}
+
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_only_runs_closure_no_cheating_trusted ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[verus::trusted]
+        #[verifier::only_runs_its_closure]
+        #[verifier::external_body]
+        fn f<F: FnOnce()>(g: F) { unimplemented!() }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd")
+}
+
+// vstd's `spawn` and `join` under `--no-cheating`: vstd is trusted
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_only_runs_closure_vstd_no_cheating ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        fn go() {
+            let h = vstd::thread::spawn(move || -> u8 { 3 });
+            let r = h.join();
+        }
+    } => Ok(())
+}
+
+// `join`'s result is checked as the closure's result: a handle whose result lends a place is
+// rejected at `join`; one whose result is a raw pointer (a value that moves) is accepted
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_join_result verus_code! {
+        use vstd::prelude::*;
+        use vstd::thread::JoinHandle;
+        pub struct SendPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for SendPtr {}
+        fn bad_join(h: JoinHandle<Vec<SendPtr>>) {
+            let v = h.join(); // FAILS
+        }
+        fn ok_join(h: JoinHandle<*mut u8>, p: *mut u8) {
+            let q = h.join();
+            let h2 = vstd::thread::spawn(move || -> u8 { 3 });
+            let r = h2.join();
+        }
+    } => Err(err) => assert_handover_at(err, &["let v = h.join()"])
+}
+
+// vstd's `spawn` with a closure whose result lends a place is still rejected
+test_verify_one_file! {
+    #[test] raw_ptr_handover_only_runs_closure_spawn_result_lends verus_code! {
+        use vstd::prelude::*;
+        pub struct SendPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for SendPtr {}
+        fn bad() {
+            let h = vstd::thread::spawn(move || -> Vec<SendPtr> { Vec::new() }); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["vstd::thread::spawn(move"])
+}
+
+// A static whose type holds a vstd cell or atomic counts as holding a raw pointer and is rejected
+// (a known false rejection: the example `statics`). Accepting one that no code that Verus does
+// not verify names is not enough: a verified function can return a reference to it to such code.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_static_cell_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::pcell::PCell;
+        pub struct Holder { pub c: PCell<u8> }
+        #[verifier::external]
+        unsafe impl Sync for Holder {}
+        exec static S: Holder ensures true {
+            let (c, Tracked(pc)) = PCell::new(0u8);
+            Holder { c }
+        }
+        fn user() -> &'static Holder { &S }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `Holder` in verified code")
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_static_atomic_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::PAtomicU32;
+        pub struct HolderA { pub a: PAtomicU32 }
+        #[verifier::external]
+        unsafe impl Sync for HolderA {}
+        exec static A: HolderA ensures true {
+            let (a, Tracked(pa)) = PAtomicU32::new(0);
+            HolderA { a }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `HolderA` in verified code")
+}
+
+test_verify_one_file! {
+    // a raw pointer in a cell's type argument still counts
+    #[test] raw_ptr_handover_static_cell_of_ptr verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::pcell::PCell;
+        pub struct Holder { pub c: PCell<*mut u8> }
+        #[verifier::external]
+        unsafe impl Sync for Holder {}
+        exec static S: Holder ensures true {
+            let (c, Tracked(pc)) = PCell::new(core::ptr::null_mut());
+            Holder { c }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `Holder` in verified code: verified code could store a raw pointer in it")
+}
+
+test_verify_one_file! {
+    // an address with a type (`PPtr`) in a static still counts
+    #[test] raw_ptr_handover_static_pptr verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::PPtr;
+        pub struct Holder { pub p: Option<PPtr<u8>> }
+        #[verifier::external]
+        unsafe impl Sync for Holder {}
+        exec static S: Holder ensures true { Holder { p: None } }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `Holder` in verified code: verified code could store a raw pointer in it")
+}
+
+// A `dyn` value of a trait whose methods' signatures mention a raw pointer (`dyn Make`, not a
+// `Fn` trait) lends a place wherever it passes to or comes from trusted code: the code can call
+// its methods, and the hidden impl's results are values that it owns, or that it gives back.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_trusted_dyn_trait_methods verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub struct Holder { pub slot: Option<&'static mut *mut u8> }
+        pub trait Make { fn make(&self) -> Holder; }
+        pub struct M {}
+        impl Make for M { fn make(&self) -> Holder { Holder { slot: None } } }
+        #[verifier::external_body]
+        fn mk(Tracked(perm): Tracked<&PointsTo<u8>>) -> Box<dyn Make> { unimplemented!() }
+        #[verifier::external_body]
+        fn consume(Tracked(perm): Tracked<&PointsTo<u8>>, m: Box<dyn Make>) { unimplemented!() }
+        fn bad_returned(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let b = mk(Tracked(perm)); // FAILS
+        }
+        fn bad_passed(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            consume(Tracked(perm), Box::new(M {})); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["let b = mk(", "consume(Tracked(perm), Box::new"])
+}
