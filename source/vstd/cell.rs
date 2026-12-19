@@ -244,6 +244,7 @@ impl<V> PCell<V> {
     // to outlive the returned borrow.
     #[inline(always)]
     #[verifier::external_body]
+    #[verifier::returns_permission_place]
     pub fn borrow<'a>(&'a self, Tracked(perm): Tracked<&'a PointsTo<V>>) -> (v: &'a V)
         requires
             self.id() == perm@.pcell,
@@ -275,6 +276,7 @@ impl<V> PCell<V> {
     #[doc(hidden)]
     #[inline(always)]
     #[verifier::external_body]
+    #[verifier::returns_permission_place]
     pub fn borrow_mut<'a>(&'a self, Tracked(perm): Tracked<&'a mut PointsTo<V>>) -> (v: &'a mut V)
         requires
             self.id() == perm@.pcell,

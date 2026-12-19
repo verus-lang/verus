@@ -516,6 +516,7 @@ fn mk_spec_function_stub(
                 has_trivial_clone: false,
                 is_pin_new_unchecked: false,
                 writes_no_tracked_memory: false,
+                returns_permission_place: false,
                 assume_compatibility_with_trait_spec: false,
             }),
         },

@@ -1704,6 +1704,12 @@ pub struct FunctionAttrsX {
     /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
     /// Only for a function whose body Verus does not verify (see `mir_handover`).
     pub writes_no_tracked_memory: bool,
+    /// Trusted: the reference that the function's result is points into memory that a
+    /// permission argument of the function tracks, so that verified code reaches what it stores
+    /// there only through that permission; `#[verifier::returns_permission_place]`. Only for a
+    /// function that takes a permission and whose body Verus does not verify (see
+    /// `mir_handover`).
+    pub returns_permission_place: bool,
 }
 
 /// Function specification of its invariant mask

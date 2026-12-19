@@ -3381,8 +3381,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             if !findings.is_empty() {
                 let reporter = Reporter::new(&spans, compiler);
                 for f in findings {
-                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg)
-                        .help(crate::mir_handover::HELP);
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg).help(f.help);
                     reporter.report_as(&msg.to_any(), MessageLevel::Error);
                 }
                 self.verifier.encountered_vir_error = true;

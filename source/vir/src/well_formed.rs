@@ -1817,7 +1817,13 @@ fn check_function_inner(
         }
     }
 
-    if function.x.attrs.writes_no_tracked_memory {
+    for (claimed, name) in [
+        (function.x.attrs.writes_no_tracked_memory, "writes_no_tracked_memory"),
+        (function.x.attrs.returns_permission_place, "returns_permission_place"),
+    ] {
+        if !claimed {
+            continue;
+        }
         // A trusted claim about a body that Verus does not verify, like the rest of such a
         // function's specification (an impl's method claims it for that impl; a trait's method
         // declaration cannot claim it for all impls)
@@ -1834,13 +1840,15 @@ fn check_function_inner(
         {
             return Err(error(
                 &function.span,
-                "`#[verifier::writes_no_tracked_memory]` is only allowed on an `exec` function that is not a trait method declaration and whose body Verus does not verify (an `assume_specification`, or an `external_body` function or impl method)",
+                format!(
+                    "`#[verifier::{name}]` is only allowed on an `exec` function that is not a trait method declaration and whose body Verus does not verify (an `assume_specification`, or an `external_body` function or impl method)"
+                ),
             ));
         }
         if ctxt.no_cheating && !ctxt.assumptions_allowed(function) {
             let msg = error(
                 &function.span,
-                "`#[verifier::writes_no_tracked_memory]` not allowed with `--no-cheating`",
+                format!("`#[verifier::{name}]` not allowed with `--no-cheating`"),
             );
             emit.emit_deferred_err(msg);
         }

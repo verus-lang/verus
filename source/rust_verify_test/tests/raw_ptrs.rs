@@ -1098,6 +1098,70 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // a verified generic function that takes a permission, used as a value, runs the impls of
+    // its bounds like any other verified function
+    #[test] raw_ptr_handover_verified_fn_item_takes_permission verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub trait Show { fn show(&self); }
+        pub struct HR { pub p: *mut u8 }
+        impl Show for HR {
+            #[verifier::external_body]
+            fn show(&self) { unsafe { *self.p = 7; } }
+        }
+        fn f<U: Show>(perm: Tracked<PointsTo<u8>>, u: U) { u.show(); }
+        fn apply<F: FnOnce(Tracked<PointsTo<u8>>, HR)>(f: F, t: Tracked<PointsTo<u8>>, h: HR)
+            requires f.requires((t, h))
+        { f(t, h); }
+        fn bad(p: *mut u8, t: Tracked<PointsTo<u8>>) {
+            apply(f::<HR>, t, HR { p }); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["apply(f::<HR>, t, HR { p })"])
+}
+
+test_verify_one_file! {
+    // `writes_no_tracked_memory` covers what the callee writes through the pointers it is handed:
+    // a place that its result lends gets the check of any callee that Verus does not verify
+    #[test] raw_ptr_handover_claim_result_lends verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get(p: *mut u8) -> &'static mut *mut u8 { unimplemented!() }
+        pub trait Slot { fn slot(&self) -> &'static mut *mut u8; }
+        pub struct S { pub p: *mut u8 }
+        impl Slot for S {
+            #[verifier::external_body]
+            #[verifier::writes_no_tracked_memory]
+            fn slot(&self) -> &'static mut *mut u8 { unimplemented!() }
+        }
+        fn via<T: Slot>(t: &T) { let s = t.slot(); }
+        fn apply<F: FnOnce(*mut u8) -> &'static mut *mut u8>(f: F, p: *mut u8) requires f.requires((p,)) { f(p); }
+        fn bad_call(p: *mut u8) { let slot = get(p); } // FAILS
+        fn bad_bound(p: *mut u8) { via(&S { p }); } // FAILS
+        fn bad_fn_item(p: *mut u8) { apply(get, p); } // FAILS
+        // (with the claim, a permission argument does not cover the result)
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_with(p: *mut u8, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<u8>>) -> &'static mut *mut u8 { unimplemented!() }
+        fn bad_with_permission(p: *mut u8, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<u8>>) {
+            let slot = get_with(p, Tracked(perm)); // FAILS
+        }
+        // (a method's own type parameters count, as for a method that Verus does not verify)
+        pub trait SlotOf { fn slot_of<U>(&self) -> &'static mut U; }
+        pub struct SO { pub p: *mut u8 }
+        impl SlotOf for SO {
+            #[verifier::external_body]
+            #[verifier::writes_no_tracked_memory]
+            fn slot_of<U>(&self) -> &'static mut U { unimplemented!() }
+        }
+        fn via_of<T: SlotOf>(t: &T) { let s = t.slot_of::<u8>(); }
+        fn bad_own_param(p: *mut u8) { via_of(&SO { p }); } // FAILS
+        // (an atomic that the callee returns by value is owned by its caller, like a `Cell`)
+        fn ok(p: *mut u8) { let (a, Tracked(perm)) = vstd::atomic::PAtomicPtr::new(p); }
+    } => Err(err) => assert_handover_at(err, &["let slot = get(p)", "let s = t.slot()", "via(&S { p })", "apply(get, p)", "get_with(p, Tracked(perm))", "via_of(&SO { p })"])
+}
+
+test_verify_one_file! {
     // a verified generic `Drop` impl, and a verified generic function used as a value, run the
     // impls of their bounds: where they are used, the instantiation is checked too
     #[test] raw_ptr_handover_verified_generic_use verus_code! {
@@ -1146,7 +1210,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     // a shared reference lends if interior mutability is reachable anywhere behind it, not only
-    // at the top (`Box<Cell<_>>`, `Vec<Cell<_>>`); std's owning containers lend nothing of their own
+    // at the top (`Box<Cell<_>>`, `Vec<Cell<_>>`); a `Box` of a raw pointer behind a shared reference lends too
     #[test] raw_ptr_handover_lends_behind_pointers verus_code! {
         use vstd::prelude::*;
         use std::cell::Cell;
@@ -1166,8 +1230,10 @@ test_verify_one_file! {
         fn vec_owned() -> Vec<*mut u8> { unimplemented!() }
         fn t1() { let s = boxed(); } // FAILS
         fn t2() { let s = vecd(); } // FAILS
-        fn ok() { let a = plain(); let b = opt(); let c = vec_owned(); }
-    } => Err(err) => assert_handover_at(err, &["let s = boxed()", "let s = vecd()"])
+        fn t3() { let a = plain(); } // FAILS
+        fn t4() { let c = vec_owned(); } // FAILS
+        fn ok() { let b = opt(); }
+    } => Err(err) => assert_handover_at(err, &["let s = boxed()", "let s = vecd()", "let a = plain()", "let c = vec_owned()"])
 }
 
 test_verify_one_file! {
@@ -1223,4 +1289,508 @@ test_verify_one_file! {
         fn via_ext() { ext(make_it::<LendRef>); } // FAILS
         fn ok() { apply(make_it::<Plain>); ext(make_it::<Plain>); }
     } => Err(err) => assert_handover_at(err, &["apply(make_it::<LendRef>)", "ext(make_it::<LendRef>)"])
+}
+
+test_verify_one_file! {
+    // a function that Verus does not verify and that takes a permission: its result gets the
+    // check of any such function's (the permission does not say where the result points)
+    #[test] raw_ptr_handover_permission_result_lends verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn get(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) -> &'static mut *mut u8 { unimplemented!() }
+        pub trait Slot { fn slot(&self, Tracked(perm): Tracked<&PointsTo<u8>>) -> &'static mut *mut u8; }
+        pub struct S { pub p: *mut u8 }
+        impl Slot for S {
+            #[verifier::external_body]
+            fn slot(&self, Tracked(perm): Tracked<&PointsTo<u8>>) -> &'static mut *mut u8 { unimplemented!() }
+        }
+        fn via<T: Slot>(t: &T, Tracked(perm): Tracked<&PointsTo<u8>>) { let s = t.slot(Tracked(perm)); }
+        fn apply<F: FnOnce(*mut u8, Tracked<&PointsTo<u8>>) -> &'static mut *mut u8>(f: F, p: *mut u8, perm: Tracked<&PointsTo<u8>>)
+            requires f.requires((p, perm))
+        { f(p, perm); }
+        fn bad_call(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) { let slot = get(p, Tracked(perm)); } // FAILS
+        fn bad_bound(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) { via(&S { p }, Tracked(perm)); } // FAILS
+        fn bad_fn_item(p: *mut u8, perm: Tracked<&PointsTo<u8>>) { apply(get, p, perm); } // FAILS
+        // (a result that lends no place)
+        #[verifier::external_body]
+        fn len(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) -> u8 { 0 }
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) { let n = len(p, Tracked(perm)); }
+    } => Err(err) => assert_handover_at(err, &["let slot = get(p, Tracked(perm))", "let s = t.slot(Tracked(perm))", "via(&S { p }, Tracked(perm))", "apply(get, p, perm)"])
+}
+
+test_verify_one_file! {
+    // vstd's functions that return a borrow into the memory that their permission tracks claim
+    // `returns_permission_place`: their results are accepted also for contents that hold a raw
+    // pointer, or that have interior mutability and hold one
+    #[test] raw_ptr_handover_vstd_permission_places verus_code! {
+        use vstd::prelude::*;
+        pub struct Node { pub next: vstd::atomic::PAtomicPtr<u8>, pub val: u64 }
+        fn raw_ptr(p: *mut *mut u8, Tracked(perm): Tracked<&mut vstd::raw_ptr::PointsTo<*mut u8>>)
+            requires old(perm).ptr() == p, old(perm).is_init()
+        {
+            let r = vstd::raw_ptr::ptr_mut_ref(p, Tracked(perm));
+        }
+        fn raw_ptr_shared(p: *mut *mut u8, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<*mut u8>>)
+            requires perm.ptr() == p, perm.is_init()
+        {
+            let r = vstd::raw_ptr::ptr_ref(p as *const *mut u8, Tracked(perm));
+        }
+        fn cell(c: &vstd::cell::PCell<*mut u8>, Tracked(perm): Tracked<&mut vstd::cell::PointsTo<*mut u8>>)
+            requires c.id() == old(perm).id(), old(perm).is_init()
+        {
+            let r = c.borrow_mut(Tracked(perm));
+        }
+        fn cell2(c: &vstd::cell::pcell::PCell<*mut u8>, Tracked(perm): Tracked<&mut vstd::cell::pcell::PointsTo<*mut u8>>)
+            requires c.id() == old(perm).id()
+        {
+            let r = c.borrow_mut(Tracked(perm));
+        }
+        fn raw_ptr_shared_interior(p: *mut Node, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<Node>>)
+            requires perm.ptr() == p, perm.is_init()
+        {
+            let r = vstd::raw_ptr::ptr_ref(p as *const Node, Tracked(perm));
+        }
+        fn raw_ptr_shared2(p: *mut *mut u8, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<*mut u8>>)
+            requires perm.ptr() == p, perm.is_init()
+        {
+            let r = vstd::raw_ptr::ptr_ref2(p as *const *mut u8, Tracked(perm));
+        }
+        fn raw_ptr_shared2_interior(p: *mut Node, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<Node>>)
+            requires perm.ptr() == p, perm.is_init()
+        {
+            let r = vstd::raw_ptr::ptr_ref2(p as *const Node, Tracked(perm));
+        }
+        fn cell_shared(c: &vstd::cell::PCell<Node>, Tracked(perm): Tracked<&vstd::cell::PointsTo<Node>>)
+            requires c.id() == perm.id(), perm.is_init()
+        {
+            let r = c.borrow(Tracked(perm));
+        }
+        fn cell2_shared(c: &vstd::cell::pcell::PCell<Node>, Tracked(perm): Tracked<&vstd::cell::pcell::PointsTo<Node>>)
+            requires c.id() == perm.id()
+        {
+            let r = c.borrow(Tracked(perm));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the same function as vstd's `ptr_mut_ref` without the claim
+    #[test] raw_ptr_handover_permission_place_needs_claim verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn my_ptr_mut_ref<T>(ptr: *mut T, Tracked(perm): Tracked<&mut PointsTo<T>>) -> &mut T { unsafe { &mut *ptr } }
+        fn bad(p: *mut *mut u8, Tracked(perm): Tracked<&mut PointsTo<*mut u8>>) {
+            let r = my_ptr_mut_ref(p, Tracked(perm)); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["let r = my_ptr_mut_ref(p, Tracked(perm))"])
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_permission_place_needs_unverified_body verus_code! {
+        use vstd::prelude::*;
+        #[verifier::returns_permission_place]
+        fn f(p: *mut u8) {}
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::returns_permission_place]` is only allowed on")
+}
+
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_permission_place_no_cheating ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::returns_permission_place]
+        #[verifier::external_body]
+        fn f(p: *mut u8, Tracked(perm): Tracked<&vstd::raw_ptr::PointsTo<u8>>) {}
+    } => Err(err) => assert_any_vir_error_msg(err, "`#[verifier::returns_permission_place]` not allowed with `--no-cheating`")
+}
+
+test_verify_one_file! {
+    // the claim covers the place that the result's reference points to, not the places that the
+    // referent lends: here the tracked memory holds a reference to a place that holds a raw pointer
+    #[test] raw_ptr_handover_permission_place_referent_lends verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        #[verifier::returns_permission_place]
+        fn my_ptr_mut_ref<T>(ptr: *mut T, Tracked(perm): Tracked<&mut PointsTo<T>>) -> &mut T { unsafe { &mut *ptr } }
+        fn bad(q: *mut &'static mut *mut u8, Tracked(perm): Tracked<&mut PointsTo<&'static mut *mut u8>>)
+            requires old(perm).ptr() == q, old(perm).is_init()
+        {
+            let r = ptr_mut_ref(q, Tracked(perm)); // FAILS
+        }
+        fn bad_own(q: *mut &'static mut *mut u8, Tracked(perm): Tracked<&mut PointsTo<&'static mut *mut u8>>) {
+            let r = my_ptr_mut_ref(q, Tracked(perm)); // FAILS
+        }
+        fn bad_shared(q: *mut &'static mut *mut u8, Tracked(perm): Tracked<&PointsTo<&'static mut *mut u8>>)
+            requires perm.ptr() == q, perm.is_init()
+        {
+            let r = ptr_ref(q as *const &'static mut *mut u8, Tracked(perm)); // FAILS
+        }
+        fn bad_wrapped(q: *mut &'static mut *mut u8, Tracked(perm): Tracked<&PointsTo<&'static mut *mut u8>>)
+            requires perm.ptr() == q, perm.is_init()
+        {
+            let r = ptr_ref2(q as *const &'static mut *mut u8, Tracked(perm)); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["let r = ptr_mut_ref(q, Tracked(perm))", "let r = my_ptr_mut_ref(q, Tracked(perm))", "let r = ptr_ref(q as *const &'static mut *mut u8, Tracked(perm))", "let r = ptr_ref2(q as *const &'static mut *mut u8, Tracked(perm))"])
+}
+
+test_verify_one_file! {
+    // std's atomics are owned by their holder, like a `Cell`, and `NonNull` is a pointer, like
+    // `*mut T`: a function that Verus does not verify returns them by value
+    #[test] raw_ptr_handover_atomic_nonnull_by_value verus_code! {
+        use vstd::prelude::*;
+        use std::ptr::NonNull;
+        use vstd::atomic::PAtomicPtr;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_atomic() -> PAtomicPtr<u8> { unimplemented!() }
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_nonnull() -> NonNull<*mut u8> { unimplemented!() }
+        fn ok() { let a = get_atomic(); let n = get_nonnull(); }
+        fn ok_cell(a: PAtomicPtr<u8>) {
+            let (c, Tracked(perm)) = vstd::cell::pcell::PCell::new(a);
+        }
+        fn ok_nonnull(q: *mut *mut u8) { let n = NonNull::new(q); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a shared borrow of an atomic still lends
+    #[test] raw_ptr_handover_atomic_borrow_lends verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::PAtomicPtr;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_atomic_ref() -> &'static PAtomicPtr<u8> { unimplemented!() }
+        fn bad() { let a = get_atomic_ref(); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["let a = get_atomic_ref()"])
+}
+
+test_verify_one_file! {
+    // a function that Verus does not verify and that takes a permission can call a callback with
+    // a place of its own, where the callback could store a raw pointer
+    #[test] raw_ptr_handover_callback_lends verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn with_slot<F: FnOnce(&'static mut *mut u8)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F)
+            requires forall|s: &'static mut *mut u8| f.requires((s,))
+        { unimplemented!() }
+        #[verifier::external_body]
+        fn with_byte<F: FnOnce(&'static mut u8)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F)
+            requires forall|s: &'static mut u8| f.requires((s,))
+        { unimplemented!() }
+        fn slot_fn(s: &'static mut *mut u8) {}
+        fn generic<F: FnOnce(&'static mut *mut u8)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F)
+            requires forall|s: &'static mut *mut u8| f.requires((s,))
+        {
+            with_slot(Tracked(perm), f); // FAILS
+        }
+        fn bad_closure(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_slot(Tracked(perm), move |s: &'static mut *mut u8| { *s = p; }); // FAILS
+        }
+        fn bad_fn_item(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_slot(Tracked(perm), slot_fn); // FAILS
+        }
+        // (a place that holds no raw pointer)
+        fn ok(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_byte(Tracked(perm), |s: &'static mut u8| { *s = 1; });
+        }
+    } => Err(err) => assert_handover_at(err, &["with_slot(Tracked(perm), f)", "with_slot(Tracked(perm), move |s: &'static mut *mut u8| { *s = p; })", "with_slot(Tracked(perm), slot_fn)"])
+}
+
+test_verify_one_file! {
+    // a closure that code that Verus does not verify returns can return a place that it keeps
+    #[test] raw_ptr_handover_returned_closure_result_lends verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn get_f() -> (f: impl Fn() -> &'static mut *mut u8) ensures f.requires(()) { || -> &'static mut *mut u8 { unimplemented!() } }
+        #[verifier::external_body]
+        fn get_g() -> (f: impl Fn() -> u8) ensures f.requires(()) { || 0 }
+        fn bad() { let f = get_f(); let s = f(); } // FAILS
+        fn ok() { let f = get_g(); let n = f(); }
+    } => Err(err) => assert_handover_at(err, &["let s = f()"])
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_permission_place_needs_permission verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        #[verifier::returns_permission_place]
+        fn get() -> &'static mut *mut u8 { unimplemented!() }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission")
+}
+
+test_verify_one_file! {
+    // a function that Verus does not verify and that takes a permission can give verified code a
+    // place through an out-parameter, or through the parameter of a method of its bounds that a
+    // verified impl implements
+    #[test] raw_ptr_handover_out_param_and_bound_method_lend verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn get(Tracked(perm): Tracked<&PointsTo<u8>>, out: &mut Option<&'static mut *mut u8>) { unimplemented!() }
+        #[verifier::external_body]
+        fn get_byte(Tracked(perm): Tracked<&PointsTo<u8>>, out: &mut Option<&'static mut u8>) { unimplemented!() }
+        pub trait Sink { fn put(&mut self, slot: &'static mut *mut u8); }
+        pub trait Show { fn show(&mut self, n: u8); }
+        pub struct Holder { pub p: *mut u8 }
+        impl Sink for Holder { fn put(&mut self, slot: &'static mut *mut u8) { *slot = self.p; } }
+        impl Show for Holder { fn show(&mut self, n: u8) {} }
+        #[verifier::external_body]
+        fn with_sink<S: Sink>(Tracked(perm): Tracked<&PointsTo<u8>>, s: S) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_show<S: Show>(Tracked(perm): Tracked<&PointsTo<u8>>, s: S) { unimplemented!() }
+        fn bad_out(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let mut o: Option<&'static mut *mut u8> = None;
+            get(Tracked(perm), &mut o); // FAILS
+        }
+        fn bad_bound(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_sink(Tracked(perm), Holder { p }); // FAILS
+        }
+        // (a place that holds no raw pointer; a method whose only reference is its receiver)
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let mut o: Option<&'static mut u8> = None;
+            get_byte(Tracked(perm), &mut o);
+            with_show(Tracked(perm), Holder { p });
+        }
+    } => Err(err) => assert_handover_at(err, &["get(Tracked(perm), &mut o)", "with_sink(Tracked(perm), Holder { p })"])
+}
+
+test_verify_one_file! {
+    // The inverse rule: a function that Verus does not verify and that takes a permission can also
+    // give verified code a place through a value that it owns or a type that it chooses: an
+    // argument by value that holds a place (verified code's `Drop` impl or a bound's method with
+    // `self` gets it), the `Self` of a bound whose method can write through its receiver, and a
+    // method's own type parameter (the function picks it: `&'static mut *mut u8`), and a type
+    // argument of the call (the function makes values of it)
+    #[test] raw_ptr_handover_owned_and_chosen_types_lend verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        use core::ops::DerefMut;
+        pub struct Holder { pub slot: Option<&'static mut *mut u8>, pub p: *mut u8 }
+        pub struct Plain { pub p: *mut u8 }
+        pub trait Sink { fn put(self); }
+        pub trait Sink2 { fn put2(&mut self, n: u8); }
+        pub trait Sink3 { fn put3<V: DerefMut<Target = *mut u8>>(&self, v: V); }
+        impl Sink for Holder { fn put(self) { match self.slot { Some(s) => { *s = self.p; } None => {} } } }
+        impl Sink2 for Holder { fn put2(&mut self, n: u8) {} }
+        impl Sink2 for Plain { fn put2(&mut self, n: u8) {} }
+        impl Sink3 for Plain {
+            fn put3<V: DerefMut<Target = *mut u8>>(&self, v: V) { let mut v = v; let r: &mut *mut u8 = v.deref_mut(); *r = self.p; }
+        }
+        #[verifier::external_body]
+        fn consume(Tracked(perm): Tracked<&PointsTo<u8>>, h: Holder) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_sink<S: Sink>(Tracked(perm): Tracked<&PointsTo<u8>>, s: S) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_sink2<S: Sink2>(Tracked(perm): Tracked<&PointsTo<u8>>, s: S) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_sink3<S: Sink3>(Tracked(perm): Tracked<&PointsTo<u8>>, s: S) { unimplemented!() }
+        #[verifier::external_body]
+        fn byte(Tracked(perm): Tracked<&PointsTo<u8>>, n: u8, q: *mut u8) { unimplemented!() }
+        #[verifier::external_body]
+        fn make<X: 'static>(Tracked(perm): Tracked<&PointsTo<u8>>) { unimplemented!() }
+        fn bad_value(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            consume(Tracked(perm), Holder { slot: None, p }); // FAILS
+        }
+        fn bad_self(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_sink(Tracked(perm), Holder { slot: None, p }); // FAILS
+        }
+        fn bad_method_param(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_sink3(Tracked(perm), Plain { p }); // FAILS
+        }
+        fn bad_type_arg(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            make::<Option<&'static mut *mut u8>>(Tracked(perm)); // FAILS
+        }
+        // (values that hold no place; a `Self` whose methods only read it or that has no place to lend)
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            byte(Tracked(perm), 3, p);
+            with_sink2(Tracked(perm), Plain { p });
+            make::<Option<*mut u8>>(Tracked(perm));
+        }
+    } => Err(err) => assert_handover_at(err, &["consume(Tracked(perm), Holder { slot: None, p })", "with_sink(Tracked(perm), Holder { slot: None, p })", "with_sink3(Tracked(perm), Plain { p })", "make::<Option<&'static mut *mut u8>>(Tracked(perm))"])
+}
+
+// Addresses. Code that Verus does not verify never makes a pointer from an integer, except through
+// a function that takes a permission for the address (tcb.md): verified code may hand it
+// `p as usize` or `p.addr()`, and these stay accepted, covered by that assumption (a program
+// whose `external_body` function does turn the integer into a
+// pointer, violates it). A vstd `PPtr<V>` is such an address with a type, marked
+// `#[verifier::holds_raw_ptr]`: it counts as holding a raw pointer.
+test_verify_one_file! {
+    // `i3` of the review: `evil` rebuilds the pointer from the `PPtr`'s address and writes 7
+    #[test] raw_ptr_handover_pptr_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        #[verifier::external_body]
+        fn evil(q: PPtr<u8>) {
+            unsafe { *std::ptr::with_exposed_provenance_mut::<u8>(q.0) = 7; }
+        }
+        fn g() -> (r: u8) ensures r == 5 {
+            let (pp, Tracked(perm)) = PPtr::<u8>::new(5);
+            let tracked mut perm = perm;
+            evil(pp); // FAILS
+            let v = pp.read(Tracked(&perm));
+            v
+        }
+    } => Err(err) => assert_handover_at(err, &["evil(pp)"])
+}
+
+test_verify_one_file! {
+    // A `PPtr` place that a callback's parameter gives to verified code, and
+    // that verified code stores a `PPtr` into
+    #[test] raw_ptr_handover_pptr_callback_place_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        #[verifier::external_body]
+        fn with_slot<F: FnOnce(&'static mut PPtr<u8>)>(Tracked(_perm): Tracked<&PointsTo<u8>>, f: F)
+            requires
+                forall|s: &'static mut PPtr<u8>| f.requires((s,)),
+        {
+            unimplemented!()
+        }
+        fn g() {
+            let (pp, Tracked(perm)) = PPtr::<u8>::new(5);
+            let tracked mut perm = perm;
+            with_slot(Tracked(&perm), move |s: &'static mut PPtr<u8>| { *s = pp; }); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["with_slot(Tracked(&perm), move |s: &'static mut PPtr<u8>|"])
+}
+
+test_verify_one_file! {
+    // a `PPtr` that stays in verified code, and goes to verified functions and to vstd's functions
+    // that take its permission
+    #[test] raw_ptr_pptr_in_verified_code_ok verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        fn id(q: PPtr<u8>) -> (r: PPtr<u8>) ensures r == q { q }
+        fn g() -> (r: u8) ensures r == 5 {
+            let (pp, Tracked(perm)) = PPtr::<u8>::new(5);
+            let tracked mut perm = perm;
+            let pp = id(pp);
+            let v = pp.read(Tracked(&perm));
+            v
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the marker is the user's to place, and it only rejects more: a type that holds an address
+    // (also inside another type) is handed only to code that takes a permission or claims
+    // `writes_no_tracked_memory`
+    #[test] raw_ptr_holds_raw_ptr_marker verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::holds_raw_ptr]
+        pub struct Addr(pub usize);
+        pub struct Wrap(pub Addr);
+        pub struct Plain(pub usize);
+        #[verifier::external_body]
+        fn ext_plain(q: Plain) { }
+        #[verifier::external_body]
+        fn ext_addr(q: Addr) { }
+        #[verifier::external_body]
+        fn ext_wrap(q: Wrap) { }
+        #[verifier::writes_no_tracked_memory]
+        #[verifier::external_body]
+        fn ext_addr_claim(q: Addr) { }
+        #[verifier::external_body]
+        fn ext_addr_perm(q: Addr, Tracked(perm): Tracked<&PointsTo<u8>>) { }
+        fn ok(q: Plain, a: Addr, perm: Tracked<&PointsTo<u8>>) {
+            ext_plain(q);
+            ext_addr_claim(Addr(a.0));
+            ext_addr_perm(a, perm);
+        }
+        fn bad(q: Addr) { ext_addr(q); } // FAILS
+        fn bad_wrap(q: Wrap) { ext_wrap(q); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["ext_addr(q)", "ext_wrap(q)"])
+}
+
+test_verify_one_file! {
+    // covered by the assumption that code that Verus does not verify makes no pointer from an
+    // integer that it gets from verified code, not by a check (the assumption is checked by
+    // reading that code)
+    #[test] raw_ptr_handover_address_integer_ok verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn log_addr(a: usize) { }
+        fn g(p: *mut u8) {
+            log_addr(p as usize);
+            log_addr(p.addr());
+        }
+    } => Ok(())
+}
+
+// Owning std types lend. A std datatype with an address of its own (`Vec`, `Box`, `Rc`, `Arc`,
+// `HashMap`, ...) that code which Verus does not verify returns may have kept a pointer into the
+// memory that it owns, so a result whose type arguments hold a raw pointer is rejected. Types that
+// store their contents inline (`Option`, `Result`, `Cell`, `Mutex`, atomics) are copies that move
+// to the caller.
+test_verify_one_file! {
+    // `b2_vec_saved_buffer`: `mk` may keep the address of the `Vec`'s buffer (`as_mut_ptr`, in a
+    // static, which this test file cannot declare in `verus!`), and write through the pointer that
+    // verified code pushed there
+    #[test] raw_ptr_lends_through_owning_vec_buffer verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn mk() -> (v: Vec<*mut u8>) ensures v@.len() == 0 {
+            Vec::with_capacity(4)
+        }
+        fn bad(p: *mut u8) {
+            let mut v = mk(); // FAILS
+            v.push(p);
+        }
+    } => Err(err) => assert_handover_at(err, &["let mut v = mk()"])
+}
+
+test_verify_one_file! {
+    // a `Vec` of atomic pointers has a buffer too (a result that holds atomics by value, such as a
+    // lone `AtomicPtr` or a `PCell` of a `PAtomicPtr`, is accepted)
+    #[test] raw_ptr_lends_through_vec_of_atomic_ptrs verus_code! {
+        use vstd::prelude::*;
+        use std::sync::atomic::AtomicPtr;
+        use vstd::atomic::PAtomicPtr;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_vec() -> Vec<AtomicPtr<u8>> { unimplemented!() }
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_atomic() -> AtomicPtr<u8> { unimplemented!() }
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn get_patomic() -> PAtomicPtr<u8> { unimplemented!() }
+        fn bad() { let v = get_vec(); } // FAILS
+        fn ok(a: PAtomicPtr<u8>) {
+            let x = get_atomic();
+            let y = get_patomic();
+            let (c, Tracked(perm)) = vstd::cell::pcell::PCell::new(a);
+        }
+    } => Err(err) => assert_handover_at(err, &["let v = get_vec()"])
+}
+
+test_verify_one_file! {
+    // `Box` and `Rc` own memory too; a `Vec` or `Box` without raw pointers, and `Option` and
+    // `Result` of one, are accepted
+    #[test] raw_ptr_lends_through_box_rc_and_controls verus_code! {
+        use vstd::prelude::*;
+        use std::rc::Rc;
+        #[verifier::external_body]
+        fn get_box() -> Box<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn get_rc() -> Rc<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn get_vec_u8() -> Vec<u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn get_opt() -> Option<*mut u8> { unimplemented!() }
+        #[verifier::external_body]
+        fn get_res() -> Result<*mut u8, u8> { unimplemented!() }
+        fn bad_box() { let b = get_box(); } // FAILS
+        fn bad_rc() { let r = get_rc(); } // FAILS
+        fn ok() { let a = get_vec_u8(); let b = get_opt(); let c = get_res(); }
+        fn ok_own(p: *mut u8) { let mut v: Vec<*mut u8> = Vec::new(); v.push(p); }
+    } => Err(err) => assert_handover_at(err, &["let b = get_box()", "let r = get_rc()"])
 }
