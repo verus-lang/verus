@@ -284,6 +284,462 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] async_fn_from_one_macro_in_two_modules COMMON.to_string() + code_str! {
+        macro_rules! mk {
+            ($t:ty) => {
+                verus! {
+                    pub async fn f() -> u64 {
+                        let tracked t = get_t::<$t>();
+                        g().await;
+                        proof { use_t(&t); }
+                        0
+                    }
+                }
+            };
+        }
+
+        pub mod a { use super::*; mk!(Rc<u64>); }
+        pub mod b { use super::*; mk!(u64); }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `a::f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] async_method_from_one_macro_on_two_types COMMON.to_string() + code_str! {
+        macro_rules! mk {
+            ($s:ident, $t:ty) => {
+                verus! {
+                    pub struct $s {}
+
+                    impl $s {
+                        pub async fn m() -> u64 {
+                            let tracked t = get_t::<$t>();
+                            g().await;
+                            proof { use_t(&t); }
+                            0
+                        }
+                    }
+                }
+            };
+        }
+
+        mk!(A, Rc<u64>);
+        mk!(B, u64);
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `A::m` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] async_method_from_one_macro_on_two_const_arguments COMMON.to_string() + verus_code_str! {
+        pub struct C<const N: u8> {}
+    } + code_str! {
+        macro_rules! mk {
+            ($n:literal, $t:ty) => {
+                verus! {
+                    impl C<$n> {
+                        pub async fn m() -> u64 {
+                            let tracked t = get_t::<$t>();
+                            g().await;
+                            proof { use_t(&t); }
+                            0
+                        }
+                    }
+                }
+            };
+        }
+
+        mk!(1, Rc<u64>);
+        mk!(2, u64);
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `C::<1>::m` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] async_method_from_one_macro_only_when_compiled_warns COMMON.to_string() + code_str! {
+        macro_rules! mk {
+            ($s:ident, $t:ty) => {
+                verus! {
+                    pub struct $s {}
+
+                    impl $s {
+                        pub async fn m(t: $t) -> u64 {
+                            g().await;
+                            let _ = t;
+                            0
+                        }
+                    }
+                }
+            };
+        }
+
+        mk!(A, u64);
+        #[cfg(not(verus_keep_ghost_body))]
+        mk!(B, Rc<u64>);
+    } => Ok(err) => assert_auto_trait_warning(
+        err,
+        "Verus cannot check that the auto traits of the future returned by `B::m` match before and after ghost code is erased",
+        "Verus cannot find the verified future returned by `B::m`",
+    )
+}
+
+test_verify_one_file! {
+    #[test] associated_type_from_one_macro_in_two_modules COMMON.to_string() + code_str! {
+        macro_rules! mk {
+            () => {
+                verus! {
+                    pub trait Tr {
+                        type Assoc;
+                    }
+                }
+            };
+        }
+
+        pub mod a { use super::*; mk!(); }
+        pub mod b { use super::*; mk!(); }
+    } + verus_code_str! {
+        pub async fn f<T: a::Tr>() -> u64 {
+            let tracked x = get_t::<T::Assoc>();
+            g().await;
+            proof { use_t(&x); }
+            0
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `f` differ before and after ghost code is erased: `Send`, `Sync`, `UnwindSafe`, `RefUnwindSafe`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] associated_type_from_one_macro_in_two_traits COMMON.to_string() + code_str! {
+        macro_rules! mk {
+            ($tr:ident) => {
+                verus! {
+                    pub trait $tr {
+                        type Assoc;
+                    }
+                }
+            };
+        }
+
+        mk!(Tr1);
+        mk!(Tr2);
+    } + verus_code_str! {
+        pub async fn f<T: Tr1>() -> u64 {
+            let tracked x = get_t::<T::Assoc>();
+            g().await;
+            proof { use_t(&x); }
+            0
+        }
+
+        pub async fn h<T: Tr2>(x: T::Assoc) -> u64 {
+            g().await;
+            let _ = x;
+            0
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `f` differ before and after ghost code is erased: `Send`, `Sync`, `UnwindSafe`, `RefUnwindSafe`",
+            &[],
+        )
+    }
+}
+
+// Verus rejects `impl Trait` in trait declarations inside `verus!`, but accepts impls of traits
+// declared outside it
+const OPAQUE_TRAITS: &str = code_str! {
+    pub trait Tr {
+        fn f(&self) -> impl Fn();
+    }
+
+    #[allow(async_fn_in_trait)]
+    pub trait Tr2 {
+        async fn h(&self) -> u64;
+    }
+};
+
+test_verify_one_file! {
+    #[test] trait_impl_closure_captures_tracked_only_in_proof COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct S;
+
+        impl Tr for S {
+            fn f(&self) -> impl Fn() {
+                let t: Tracked<Rc<u64>> = Tracked(get_rc());
+                move || { proof { use_rc(t.borrow()); } }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `<S as Tr>::f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &["`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code"],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_async_tracked_local_across_await COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct S;
+
+        impl Tr2 for S {
+            async fn h(&self) -> u64 {
+                let tracked r = get_rc();
+                g().await;
+                proof { use_rc(&r); }
+                0
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `<S as Tr2>::h` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`r` (type `Rc<u64>`) is held across an `.await` only by ghost code",
+                "`let r: Tracked<Rc<u64>> = Tracked(r);`",
+            ],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_without_ghost_code COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct S;
+
+        impl Tr for S {
+            fn f(&self) -> impl Fn() {
+                move || {}
+            }
+        }
+
+        impl Tr2 for S {
+            async fn h(&self) -> u64 {
+                g().await;
+                0
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_tracked_used_in_exec COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct S;
+
+        impl Tr for S {
+            fn f(&self) -> impl Fn() {
+                let t: Tracked<Rc<u64>> = Tracked(get_rc());
+                move || { let _ = &t; proof { use_rc(t.borrow()); } }
+            }
+        }
+
+        impl Tr2 for S {
+            async fn h(&self) -> u64 {
+                let r: Tracked<Rc<u64>> = Tracked(get_rc());
+                g().await;
+                proof { use_rc(r.borrow()); }
+                let _ = r;
+                0
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] generic_trait_impl_closure_captures_tracked_generic COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct W<T>(pub T);
+
+        impl<T: Send> Tr for W<T> {
+            fn f(&self) -> impl Fn() {
+                let t: Tracked<T> = Tracked(get_t::<T>());
+                move || { proof { use_t(t.borrow()); } }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `<W<T> as Tr>::f` differ before and after ghost code is erased: `Sync`, `Unpin`, `UnwindSafe`, `RefUnwindSafe`",
+            &["`t` (type `Tracked<T>`) is captured only by ghost code"],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_from_one_macro_on_two_types COMMON.to_string() + OPAQUE_TRAITS + code_str! {
+        macro_rules! mk {
+            ($s:ident, $t:ty) => {
+                verus! {
+                    pub struct $s {}
+
+                    impl Tr for $s {
+                        fn f(&self) -> impl Fn() {
+                            let t: Tracked<$t> = Tracked(get_t::<$t>());
+                            move || { proof { use_t(t.borrow()); } }
+                        }
+                    }
+                }
+            };
+        }
+
+        mk!(A, Rc<u64>);
+        mk!(B, u64);
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `<A as Tr>::f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_from_one_macro_on_two_trait_arguments COMMON.to_string() + code_str! {
+        pub trait Tr<X> {
+            fn f(&self) -> impl Fn();
+        }
+    } + verus_code_str! {
+        pub struct S {}
+    } + code_str! {
+        macro_rules! mk {
+            ($x:ty, $t:ty) => {
+                verus! {
+                    impl Tr<$x> for S {
+                        fn f(&self) -> impl Fn() {
+                            let t: Tracked<$t> = Tracked(get_t::<$t>());
+                            move || { proof { use_t(t.borrow()); } }
+                        }
+                    }
+                }
+            };
+        }
+
+        mk!(u8, Rc<u64>);
+        mk!(u16, u64);
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `<S as Tr<u8>>::f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_impl_async_after_ghost_only_impl COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        pub struct S {}
+
+        // This impl shifts the numbering of the later impls in the GHOST pass only
+        #[cfg(verus_keep_ghost_body)]
+        impl S {
+            fn ghost_only() {}
+        }
+
+        pub struct T {}
+
+        impl Tr2 for T {
+            async fn h(&self) -> u64 {
+                let r: Tracked<Rc<u64>> = Tracked(get_rc());
+                g().await;
+                proof { use_rc(r.borrow()); }
+                0
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the future returned by `<T as Tr2>::h` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] returns_private_trait_impl_closure_capturing_tracked COMMON.to_string() + OPAQUE_TRAITS + verus_code_str! {
+        struct P {}
+
+        impl Tr for P {
+            fn f(&self) -> impl Fn() {
+                let t: Tracked<Rc<u64>> = Tracked(get_rc());
+                move || { proof { use_rc(t.borrow()); } }
+            }
+        }
+
+        pub fn f() -> impl Fn() {
+            P {}.f()
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `<P as Tr>::f`)",
+            ],
+        )
+    }
+}
+
+// `proof!` adds ghost code outside `verus!`, also to the default bodies of trait methods
+test_verify_one_file! {
+    #[test] trait_default_closure_captures_tracked_only_in_proof COMMON.to_string() + code_str! {
+        pub trait Tr {
+            fn f(&self) -> impl Fn() {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the return type of `Tr::f` differ before and after ghost code is erased: `Send`, `Sync`",
+            &["`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code"],
+        )
+    }
+}
+
+test_verify_one_file! {
+    #[test] trait_default_without_ghost_code COMMON.to_string() + code_str! {
+        pub trait Tr {
+            fn f(&self) -> impl Fn() {
+                move || {}
+            }
+        }
+    } + verus_code_str! {
+        pub struct S;
+
+        impl Tr for S {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] closure_captures_rc_only_when_compiled COMMON.to_string() + verus_code_str! {
         // The verified closure is `Send` and `Sync`, but the compiled one is not
         pub fn f() -> impl Fn() {

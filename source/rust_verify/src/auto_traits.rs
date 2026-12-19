@@ -1,12 +1,13 @@
 //! Check that erasing ghost code does not change the auto traits of opaque return types.
 //!
-//! The checked roots are the opaque return types of functions that other crates can reach, such
-//! as the future of `pub async fn f`. Both passes reduce each auto trait of a root to a condition.
+//! The checked roots are the opaque return types of functions that other crates can reach,
+//! including trait methods with a body, such as the future of `pub async fn f` or of
+//! `async fn h` in `impl Tr for S`. Both passes reduce each auto trait of a root to a condition.
 //! The verified and compiled conditions must match. A definite mismatch is an error; an unknown
 //! comparison is a warning.
 //!
-//! Futures under `--no-lifetime` and trait methods are not checked. Values that only spec code
-//! uses still count as captured or held across an `.await`.
+//! Futures under `--no-lifetime` are not checked. Values that only spec code uses still count as
+//! captured or held across an `.await`.
 
 use crate::auto_trait_requirements::{
     AutoTraitCondition, Comparison, Constituent, ConstituentKind, LocalDefinitionKey,
@@ -16,8 +17,8 @@ use crate::auto_trait_requirements::{
 use crate::external::CrateItems;
 use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
 use rustc_errors::ErrorGuaranteed;
-use rustc_hir::OpaqueTyOrigin;
 use rustc_hir::def_id::{DefId, LocalDefId};
+use rustc_hir::{OpaqueTyOrigin, RpitContext};
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_span::{Span, sym};
 use std::collections::{HashMap, HashSet};
@@ -133,7 +134,7 @@ pub(crate) fn clear() {
     *GHOST_RECORDS.write().unwrap() = None;
 }
 
-/// Builds the source-based key that matches one root opaque type across the two passes.
+/// Builds the key that matches one root opaque type across the two passes.
 /// For example, the future of `pub async fn f` has the key of `f` and the future's position.
 fn root_key(tcx: TyCtxt<'_>, opaque: LocalDefId) -> (LocalDefinitionKey, SourcePosition) {
     let parent = opaque_parent(tcx, opaque);
@@ -144,13 +145,19 @@ fn root_key(tcx: TyCtxt<'_>, opaque: LocalDefId) -> (LocalDefinitionKey, SourceP
 }
 
 /// Finds opaque return types whose parent function is reachable from another crate.
-/// For example, the future of `pub async fn f<T>`, but not one returned by a trait method.
+/// For example, the future of `pub async fn f<T>` or of `async fn h` in `impl Tr for S`.
 fn root_opaques(tcx: TyCtxt<'_>) -> Vec<LocalDefId> {
     let effective_visibilities = tcx.effective_visibilities(());
     let is_root = |opaque: &LocalDefId| match tcx.opaque_ty_origin(opaque.to_def_id()) {
-        OpaqueTyOrigin::FnReturn { parent, in_trait_or_impl: None }
-        | OpaqueTyOrigin::AsyncFn { parent, in_trait_or_impl: None } => {
-            parent.as_local().is_some_and(|parent| effective_visibilities.is_reachable(parent))
+        OpaqueTyOrigin::FnReturn { parent, in_trait_or_impl }
+        | OpaqueTyOrigin::AsyncFn { parent, in_trait_or_impl } => {
+            let has_hidden_type = match in_trait_or_impl {
+                Some(RpitContext::Trait) => tcx.defaultness(parent).has_value(),
+                None | Some(RpitContext::TraitImpl) => true,
+            };
+            let is_reachable =
+                parent.as_local().is_some_and(|parent| effective_visibilities.is_reachable(parent));
+            has_hidden_type && is_reachable
         }
         _ => false,
     };

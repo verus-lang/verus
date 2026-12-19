@@ -42,7 +42,7 @@ pub(crate) struct SourcePosition {
 enum DefinitionKind {
     /// One free-function root
     Function,
-    /// One inherent-method root
+    /// One method root
     AssociatedFunction,
     Struct,
     Enum,
@@ -74,9 +74,12 @@ impl DefinitionKind {
 }
 
 /// Identifies one named definition in the current crate across the two compiler passes.
-/// Source position, definition kind, and name together disambiguate macro-generated definitions.
+/// A key can still repeat, e.g. for a struct that one macro declares in two function bodies.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct LocalDefinitionKey {
+    /// `m` for `m::Foo`, `Tr` for `Tr::Assoc`, `Foo<T>` for a method of `impl<T> Foo<T>`, and
+    /// `<Foo<T> as Tr>` for a method of `impl<T> Tr for Foo<T>`
+    owner: DefinitionOwner,
     /// `(lib.rs, 200)` for `struct Foo<T>` at byte offset 200 of `lib.rs`
     position: SourcePosition,
     /// `DefinitionKind::Struct` for `struct Foo<T>`, `DefinitionKind::AssociatedType` for
@@ -86,9 +89,24 @@ pub(crate) struct LocalDefinitionKey {
     name: String,
 }
 
+/// The module, trait, or impl that contains one local definition.
+/// A method's own `DefPathHash` can differ between the passes, because a ghost-only `impl`
+/// block renumbers the later ones.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum DefinitionOwner {
+    /// The `DefPathHash` of `m` for `m::Foo`, also when `Foo` is declared in a function body
+    Module(DefPathHash),
+    /// `Tr` for `Tr::Assoc`
+    Trait(Box<LocalDefinitionKey>),
+    /// The self type `Foo<T>` for a method of `impl<T> Foo<T>`
+    InherentImpl(Box<StableTypeKey>),
+    /// The trait reference `<Foo<T> as Tr>` for a method of `impl<T> Tr for Foo<T>`
+    TraitImpl(Box<StableTypeKey>),
+}
+
 /// Identifies one named definition across the two compiler passes.
 /// External definitions use their `DefPathHash`, local ones a `LocalDefinitionKey`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum DefinitionKey {
     /// `core::marker::Send`, keyed by its `DefPathHash`
     External(DefPathHash),
@@ -98,7 +116,7 @@ enum DefinitionKey {
 
 /// A structural representation of a requirement type that can be compared across passes.
 /// Types that cannot be represented safely make the condition `Unknown`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum StableTypeKey {
     Primitive(String),
     /// One named type or projection with its arguments
@@ -132,6 +150,8 @@ enum StableTypeKey {
         var: u32,
     },
     Usize(u64),
+    /// `3u8` in `Foo<3u8>`, as its type and bits
+    Scalar(String, u128),
     /// One erased region under `--no-lifetime`
     ErasedRegion,
 }
@@ -325,14 +345,51 @@ pub(crate) fn source_position(tcx: TyCtxt<'_>, def_id: LocalDefId) -> SourcePosi
 }
 
 /// Builds a cross-pass key for one named and supported local definition.
-/// For example, `struct Foo<T>` at byte 200 of `lib.rs` has `((lib.rs, 200), Struct, "Foo")`.
+/// For example, `struct Foo<T>` at byte 200 of `lib.rs` in module `m` has
+/// `(Module(m), (lib.rs, 200), Struct, "Foo")`.
 pub(crate) fn local_definition_key(
     tcx: TyCtxt<'_>,
     def_id: LocalDefId,
 ) -> Option<LocalDefinitionKey> {
     let kind = DefinitionKind::of(tcx.def_kind(def_id))?;
     let name = tcx.opt_item_name(def_id.to_def_id())?.to_string();
-    Some(LocalDefinitionKey { position: source_position(tcx, def_id), kind, name })
+    let owner = definition_owner(tcx, def_id)?;
+    Some(LocalDefinitionKey { owner, position: source_position(tcx, def_id), kind, name })
+}
+
+/// The owner of one local definition.
+/// For example, a method of `impl<T> Tr for Foo<T>` has `TraitImpl(<Foo<T> as Tr>)`.
+fn definition_owner(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Option<DefinitionOwner> {
+    let module = tcx.def_path_hash(tcx.parent_module_from_def_id(def_id).to_def_id());
+    let owner = match tcx.assoc_parent(def_id.to_def_id()) {
+        None => DefinitionOwner::Module(module),
+        Some((trait_def_id, DefKind::Trait)) => {
+            let trait_key = local_definition_key(tcx, trait_def_id.expect_local())?;
+            DefinitionOwner::Trait(Box::new(trait_key))
+        }
+        Some((impl_def_id, DefKind::Impl { of_trait: false })) => {
+            let self_ty = tcx.type_of(impl_def_id).instantiate_identity().skip_normalization();
+            match KeyBuilder::new(tcx, None, false).ty_key(self_ty) {
+                Some(key) => DefinitionOwner::InherentImpl(Box::new(key)),
+                // A self type without a key, such as `Foo<fn()>`, falls back to the module
+                None => DefinitionOwner::Module(module),
+            }
+        }
+        Some((impl_def_id, DefKind::Impl { of_trait: true })) => {
+            let trait_ref =
+                tcx.impl_trait_ref(impl_def_id).instantiate_identity().skip_normalization();
+            let mut builder = KeyBuilder::new(tcx, None, false);
+            match (builder.definition_key(trait_ref.def_id), builder.arg_keys(trait_ref.args)) {
+                (Some(trait_key), Some(args)) => {
+                    DefinitionOwner::TraitImpl(Box::new(StableTypeKey::Named(trait_key, args)))
+                }
+                // A trait reference without a key, such as `<fn() as Tr>`, uses the module
+                _ => DefinitionOwner::Module(module),
+            }
+        }
+        _ => return None,
+    };
+    Some(owner)
 }
 
 /// Renders a type for diagnostics with trimmed paths and erased regions, e.g. `Rc<u64>`.
@@ -746,14 +803,8 @@ impl<'a, 'tcx> RequirementCollector<'a, 'tcx> {
         if self.never_holds(ty, trait_def_id) {
             return AutoTraitCondition::Never;
         }
-        let mut builder = KeyBuilder {
-            tcx: self.tcx,
-            local_definitions: self.local_definitions,
-            erase_regions: self.erase_regions,
-            witness_regions: FxIndexSet::default(),
-            binder_depth: 0,
-            size: 0,
-        };
+        let mut builder =
+            KeyBuilder::new(self.tcx, Some(self.local_definitions), self.erase_regions);
         let auto_trait = self.local_definitions.key(trait_def_id);
         match (auto_trait, builder.ty_key(ty)) {
             (Some(auto_trait), Some(ty)) => {
@@ -784,10 +835,13 @@ impl<'a, 'tcx> RequirementCollector<'a, 'tcx> {
     }
 }
 
-/// Converts one requirement type into its cross-pass structural key.
+/// Converts one requirement type, impl self type, or impl trait reference into its cross-pass
+/// structural key.
 struct KeyBuilder<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
-    local_definitions: &'a LocalDefinitions<'tcx>,
+    /// `None` for an impl self type or trait reference, which is part of the keys that
+    /// `LocalDefinitions` counts
+    local_definitions: Option<&'a LocalDefinitions<'tcx>>,
     erase_regions: bool,
     witness_regions: FxIndexSet<ty::BoundVar>,
     binder_depth: u32,
@@ -795,6 +849,33 @@ struct KeyBuilder<'a, 'tcx> {
 }
 
 impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
+    /// Starts a key with no witness regions and no size used
+    fn new(
+        tcx: TyCtxt<'tcx>,
+        local_definitions: Option<&'a LocalDefinitions<'tcx>>,
+        erase_regions: bool,
+    ) -> Self {
+        KeyBuilder {
+            tcx,
+            local_definitions,
+            erase_regions,
+            witness_regions: FxIndexSet::default(),
+            binder_depth: 0,
+            size: 0,
+        }
+    }
+
+    /// The key of one definition, e.g. `External(..)` for `Send`
+    fn definition_key(&self, def_id: DefId) -> Option<DefinitionKey> {
+        if let Some(local_definitions) = self.local_definitions {
+            return local_definitions.key(def_id);
+        }
+        match def_id.as_local() {
+            Some(def_id) => Some(DefinitionKey::Local(local_definition_key(self.tcx, def_id)?)),
+            None => Some(DefinitionKey::External(self.tcx.def_path_hash(def_id))),
+        }
+    }
+
     /// The key of one type, or `None` if it is unsupported or too large
     /// For example, `Foo<T>` is `Named(Local(Foo), [TypeParam { name: "T", .. }])`
     fn ty_key(&mut self, ty: Ty<'tcx>) -> Option<StableTypeKey> {
@@ -807,13 +888,11 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
                 StableTypeKey::Primitive(ty.to_string())
             }
             ty::Adt(def, args) => {
-                StableTypeKey::Named(self.local_definitions.key(def.did())?, self.arg_keys(args)?)
+                StableTypeKey::Named(self.definition_key(def.did())?, self.arg_keys(args)?)
             }
-            ty::Foreign(def_id) => {
-                StableTypeKey::Named(self.local_definitions.key(def_id)?, vec![])
-            }
+            ty::Foreign(def_id) => StableTypeKey::Named(self.definition_key(def_id)?, vec![]),
             ty::Alias(_, ty::AliasTy { kind: ty::Projection { def_id }, args, .. }) => {
-                StableTypeKey::Named(self.local_definitions.key(def_id)?, self.arg_keys(args)?)
+                StableTypeKey::Named(self.definition_key(def_id)?, self.arg_keys(args)?)
             }
             ty::Tuple(tys) => {
                 StableTypeKey::Tuple(tys.iter().map(|ty| self.ty_key(ty)).collect::<Option<_>>()?)
@@ -854,7 +933,7 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
     ) -> Option<StableTypeKey> {
         let key = match predicate {
             ty::ExistentialPredicate::Trait(trait_ref) => StableTypeKey::Named(
-                self.local_definitions.key(trait_ref.def_id)?,
+                self.definition_key(trait_ref.def_id)?,
                 self.arg_keys(trait_ref.args)?,
             ),
             ty::ExistentialPredicate::Projection(projection) => {
@@ -863,13 +942,13 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
                     ty::TermKind::Const(constant) => self.const_key(constant)?,
                 };
                 StableTypeKey::DynProjection(
-                    self.local_definitions.key(projection.def_id)?,
+                    self.definition_key(projection.def_id)?,
                     self.arg_keys(projection.args)?,
                     Box::new(term),
                 )
             }
             ty::ExistentialPredicate::AutoTrait(def_id) => {
-                StableTypeKey::Named(self.local_definitions.key(def_id)?, vec![])
+                StableTypeKey::Named(self.definition_key(def_id)?, vec![])
             }
         };
         Some(key)
@@ -912,14 +991,21 @@ impl<'a, 'tcx> KeyBuilder<'a, 'tcx> {
         Some(key)
     }
 
-    /// The key of one const, e.g. `ConstParam { name: "N", .. }` for `N` and `Usize(3)` for `3`
+    /// The key of one const, e.g. `ConstParam { name: "N", .. }` for `N`, `Usize(3)` for `3usize`,
+    /// and `Scalar("u8", 3)` for `3u8`
     fn const_key(&mut self, constant: ty::Const<'tcx>) -> Option<StableTypeKey> {
         match constant.kind() {
             ty::ConstKind::Param(param) => {
                 Some(StableTypeKey::ConstParam { index: param.index, name: param.name.to_string() })
             }
-            ty::ConstKind::Value(value) => {
+            ty::ConstKind::Value(value) if value.ty.is_usize() => {
                 value.try_to_target_usize(self.tcx).map(StableTypeKey::Usize)
+            }
+            ty::ConstKind::Value(value)
+                if matches!(value.ty.kind(), ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_)) =>
+            {
+                let bits = value.try_to_leaf()?.to_bits_unchecked();
+                Some(StableTypeKey::Scalar(value.ty.to_string(), bits))
             }
             _ => None,
         }
