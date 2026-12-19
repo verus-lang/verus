@@ -404,6 +404,9 @@ pub fn run_verus_with_crate_args(
     for option in options.iter() {
         if let Some(name) = option.strip_prefix("--crate-name=") {
             crate_name = name;
+        } else if let Some(level) = option.strip_prefix("-Copt-level=") {
+            verus_args.push("-C".to_string());
+            verus_args.push(format!("opt-level={level}"));
         } else if let Some(metadata) = option.strip_prefix("-Cmetadata=") {
             verus_args.push("-C".to_string());
             verus_args.push(format!("metadata={metadata}"));
@@ -420,6 +423,9 @@ pub fn run_verus_with_crate_args(
             no_external_by_default = true;
         } else if *option == "--no-lifetime" {
             verus_args.push("--no-lifetime".to_string());
+        } else if *option == "--emit=metadata" {
+            // (with an exported crate: only its metadata, as `cargo check` builds)
+            verus_args.push("--emit=metadata".to_string());
         } else if *option == "--no-erasure-check" {
             verus_args.push("--no-erasure-check".to_string());
         } else if *option == "--build-sst" {
@@ -587,6 +593,11 @@ pub fn run_verus_with_crate_args(
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
     }
 
+    if !crate_args.deps.is_empty() {
+        // (a dependency's own dependencies: another crate may be found only there)
+        verus_args.push("-L".to_string());
+        verus_args.push(format!("dependency={}", test_dir.to_str().expect("valid path")));
+    }
     for (dep_name, rlib, vir) in crate_args.deps.iter() {
         verus_args.push("--extern".to_string());
         verus_args.push(format!("{dep_name}={}", rlib.to_str().expect("valid path")));
@@ -898,11 +909,12 @@ pub fn verify_crates_with_crate_options(
         options_of_crate
             .extend(crate_options.iter().filter(|(n, _)| *n == crate_name).map(|(_, o)| *o));
         options_of_crate.push(&crate_name_opt);
+        let ext = if options_of_crate.contains(&"--emit=metadata") { "rmeta" } else { "rlib" };
         let export = if is_last {
             None
         } else {
             Some((
-                test_input_dir.join(format!("lib{crate_name}.rlib")),
+                test_input_dir.join(format!("lib{crate_name}.{ext}")),
                 test_input_dir.join(format!("{crate_name}.vir")),
             ))
         };

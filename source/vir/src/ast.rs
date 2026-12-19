@@ -1619,37 +1619,6 @@ pub struct AutoExtEqual {
     pub invariant: bool,
 }
 
-/// A type that a function gets from code that Verus does not verify, written in the function's
-/// type parameters, in a lending summary (`FunctionAttrsX::raw_ptr_lent_types`). It has the
-/// structure that the raw-pointer check's measures look at; what they do not look at is dropped
-/// (lifetimes, constants). Where Verus does not describe a type, `Opaque` and `Lends` stand for
-/// it, stricter than the type.
-#[derive(Clone, Debug, Serialize, Deserialize, ToDebugSNode, PartialEq, Eq)]
-pub enum RawPtrLentTy {
-    /// the type parameter with this index
-    Param(u32),
-    /// `&T` (false) or `&mut T` (true)
-    Ref(bool, Arc<RawPtrLentTy>),
-    /// `*const T` (false) or `*mut T` (true)
-    RawPtr(bool, Arc<RawPtrLentTy>),
-    Tuple(Vec<RawPtrLentTy>),
-    /// an array or a slice
-    Slice(Arc<RawPtrLentTy>),
-    /// a type that holds nothing and lends nothing: a scalar, `str`, `!`, `Ghost`, `Tracked`,
-    /// `PhantomData`, a type that no type parameter reaches and that holds no raw pointer
-    Plain,
-    /// a datatype: the high and low half of its stable path hash, and its type arguments
-    /// (lifetime and constant arguments are not recorded)
-    Adt(u64, u64, Vec<RawPtrLentTy>),
-    /// a type that Verus does not describe and that mentions these type parameters: a use is
-    /// rejected if one of them is instantiated with a type that hands a raw pointer or lends a
-    /// place
-    Opaque(Vec<u32>),
-    /// a type that Verus does not describe, that mentions no type parameter and may hold a raw
-    /// pointer: every use is rejected
-    Lends,
-}
-
 pub type FunctionAttrs = Arc<FunctionAttrsX>;
 #[derive(Debug, Serialize, Deserialize, ToDebugSNode, Default, Clone)]
 pub struct FunctionAttrsX {
@@ -1735,23 +1704,6 @@ pub struct FunctionAttrsX {
     /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
     /// Only for a function whose body Verus does not verify (see `mir_handover`).
     pub writes_no_tracked_memory: bool,
-    /// The type parameters (by index among all the function's generic parameters, lifetimes
-    /// included) whose values the function's body hands to code that Verus does not verify (other
-    /// than std), directly or through the verified functions it calls: a call may not instantiate
-    /// one of them with a type that holds a raw pointer. Computed for verified functions by
-    /// `mir_handover` and exported with them. `None` if the function's crate computed no summary
-    /// (it was built with `--no-lifetime`): every type parameter counts as handed.
-    pub type_params_handed_to_unverified: Option<Arc<Vec<u32>>>,
-    /// The types, written in the function's own type parameters (by index, as above), that the
-    /// function's body gets from code that Verus does not verify (code that takes a permission or
-    /// claims `writes_no_tracked_memory`) and that may lend a place where verified code could store
-    /// a raw pointer that code may read later: results, the parameters of callbacks and of methods
-    /// of bounds, the referents of `&mut` arguments, and values that such code owns or chooses the
-    /// type of (directly or through the verified functions that the body calls). A use evaluates
-    /// the check's measure on each, after substituting its type arguments. Computed for verified
-    /// functions by `mir_handover` and exported with them. `None` if the function's crate computed
-    /// no summary (it was built with `--no-lifetime`): every type parameter may lend.
-    pub raw_ptr_lent_types: Option<Arc<Vec<RawPtrLentTy>>>,
     /// Trusted: the reference that the function's result is points into memory that a
     /// permission argument of the function tracks, so that verified code reaches what it stores
     /// there only through that permission; `#[verifier::returns_permission_place]`. Only for a

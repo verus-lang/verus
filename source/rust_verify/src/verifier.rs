@@ -348,8 +348,11 @@ pub struct Verifier {
     dep_tracker: Option<crate::cargo_verus_dep_tracker::DepTracker>,
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
-    /// The crate to export, until the hand-over check (`mir_handover`) has added its summaries
-    pending_export: Option<(crate::import_export::CrateMetadata, vir::ast::Krate)>,
+    /// What the erased pass needs to know about the functions (see `mir_handover`)
+    pub(crate) handover_facts: Option<Arc<crate::mir_handover::HandoverFacts>>,
+    /// the local crate and the imported crates before pruning (the functions that the hand-over
+    /// check knows)
+    pub(crate) handover_crates: Vec<Krate>,
     pub(crate) compile: bool,
     /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
     pub allow_hand_written_internal_attrs: bool,
@@ -358,9 +361,6 @@ pub struct Verifier {
     created_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     created_solver_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     vir_crate: Option<Krate>,
-    /// the local crate and the imported crates before pruning (the functions that the hand-over
-    /// check knows)
-    handover_crates: Vec<Krate>,
     crate_id: Option<CrateId>,
     air_no_span: Option<vir::messages::Span>,
     span_resolver: Option<vir::vir_observer::SpanResolver>,
@@ -551,14 +551,14 @@ impl Verifier {
             via_cargo_args,
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
-            pending_export: None,
+            handover_facts: None,
+            handover_crates: vec![],
             compile,
             allow_hand_written_internal_attrs: false,
 
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
             created_solver_log_dir: Arc::new(std::sync::Mutex::new(None)),
             vir_crate: None,
-            handover_crates: vec![],
             crate_id: None,
             air_no_span: None,
             span_resolver: None,
@@ -604,14 +604,14 @@ impl Verifier {
             dep_tracker: None,
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
-            pending_export: None,
+            handover_facts: None,
+            handover_crates: vec![],
             compile: self.compile,
             allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
             created_log_dir: self.created_log_dir.clone(),
             created_solver_log_dir: self.created_solver_log_dir.clone(),
             vir_crate: self.vir_crate.clone(),
-            handover_crates: vec![],
             crate_id: self.crate_id.clone(),
             air_no_span: self.air_no_span.clone(),
             span_resolver: self.span_resolver.clone(),
@@ -2838,8 +2838,7 @@ impl Verifier {
             return Ok(false);
         }
 
-        // Export crate if requested: after the hand-over check, which adds its summaries
-        // (`export_pending_crate`)
+        // Export crate if requested.
         let local_crate = query.get_exportable_crate().map_err(map_query_err)?;
 
         let time2 = Instant::now();
@@ -2848,7 +2847,13 @@ impl Verifier {
             crate_id: spans.local_crate.as_u64(),
             original_files: spans.local_files.clone(),
         };
-        self.pending_export = Some((crate_metadata, local_crate.clone()));
+        crate::import_export::export_crate(
+            &self.args,
+            &self.export_vir_path_via_cargo,
+            crate_metadata,
+            local_crate.clone(),
+        )
+        .map_err(map_err_diagnostics)?;
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
         self.maybe_log_impl_names(&merged_crate).map_err(map_err_diagnostics)?;
@@ -3372,16 +3377,15 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             }
         }
 
-        // (none with `--no-lifetime`, which skips the check)
-        let mut summaries = None;
         if !self.verifier.args.no_lifetime {
             // after borrowck, as for the drop check: raw pointers that verified code hands to
             // code that Verus does not verify
             let verus_items = self.verifier.verus_items.clone().expect("verus_items");
-            let (findings, hands, lent) = crate::mir_handover::check_handover(
+            let findings = crate::mir_handover::check_handover(
                 tcx,
                 self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
                 &self.verifier.handover_crates,
+                self.verifier.has_second_compile_pass(),
                 &verus_items,
                 matches!(self.verifier.args.vstd, crate::config::Vstd::IsCore),
                 |d| {
@@ -3396,42 +3400,21 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             if !findings.is_empty() {
                 let reporter = Reporter::new(&spans, compiler);
                 for f in findings {
-                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg).help(f.help);
+                    let help = crate::mir_handover::help_applies(&f.msg);
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                    let msg = if help { msg.help(f.help) } else { msg };
                     reporter.report_as(&msg.to_any(), MessageLevel::Error);
                 }
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
-            summaries = Some((hands, lent));
+            self.verifier.handover_facts = Some(Arc::new(crate::mir_handover::handover_facts(
+                tcx,
+                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &self.verifier.handover_crates,
+                matches!(self.verifier.args.vstd, crate::config::Vstd::IsCore),
+            )));
         }
-        if let Some((metadata, krate)) = self.verifier.pending_export.take() {
-            // the hand-over summaries go with the exported functions
-            let mut kratex = (*krate).clone();
-            if let Some((summaries, lent)) = &summaries {
-                for func in kratex.functions.iter_mut() {
-                    let ps = summaries.get(&func.x.name.path).cloned().unwrap_or_default();
-                    let ls = lent.get(&func.x.name.path).cloned().unwrap_or_default();
-                    let mut functionx = func.x.clone();
-                    let mut attrs = (*functionx.attrs).clone();
-                    attrs.type_params_handed_to_unverified = Some(Arc::new(ps));
-                    attrs.raw_ptr_lent_types = Some(Arc::new(ls));
-                    functionx.attrs = Arc::new(attrs);
-                    *func = func.new_x(functionx);
-                }
-            }
-            if let Err(err) = crate::import_export::export_crate(
-                &self.verifier.args,
-                &self.verifier.export_vir_path_via_cargo,
-                metadata,
-                Arc::new(kratex),
-            ) {
-                let reporter = Reporter::new(&spans, compiler);
-                reporter.report_as(&err.to_any(), MessageLevel::Error);
-                self.verifier.encountered_vir_error = true;
-                return rustc_driver::Compilation::Stop;
-            }
-        }
-
         self.spans = Some(spans);
         self.finish_verus(compiler);
 

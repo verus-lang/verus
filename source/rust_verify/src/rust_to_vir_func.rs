@@ -312,8 +312,6 @@ fn handle_autospec<'tcx>(
                     has_trivial_clone: false,
                     is_pin_new_unchecked: false,
                     writes_no_tracked_memory: false,
-                    type_params_handed_to_unverified: None,
-                    raw_ptr_lent_types: None,
                     returns_permission_place: false,
                     only_runs_its_closure: false,
                 }),
@@ -1625,8 +1623,6 @@ fn make_attributes<'tcx>(
         has_trivial_clone: false, // set later, see rust_to_vir_impl::set_trivial_clone_attrs
         is_pin_new_unchecked: false,
         writes_no_tracked_memory: vattrs.writes_no_tracked_memory,
-        type_params_handed_to_unverified: None,
-        raw_ptr_lent_types: None,
         returns_permission_place: vattrs.returns_permission_place,
         only_runs_its_closure: vattrs.only_runs_its_closure,
     };

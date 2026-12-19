@@ -235,42 +235,78 @@ returns lends the places of its type arguments that hold a raw pointer (`Vec<*mu
 Std datatypes that store their contents inline (`Option`, `Result`, `Cell`, `Mutex`, atomics) do
 not: a value of one is a copy that has moved to the caller.
 
-In generic code, Verus computes for each verified function which of its type parameters it
-hands to such code (other than std's), directly or through the verified functions that it calls,
-also across crates, and rejects a call that instantiates one of them with a type that holds a raw
-pointer: for `fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is
-fine and `g(p)` with `p: *mut u8` is rejected. For the places that a function that takes a
-permission or claims `writes_no_tracked_memory` can give verified code (its result
-(`get::<T>(perm) -> &'static mut T`), a callback's parameter, an out-parameter's referent, a
-parameter of a method of its bounds, a value that it owns, a type argument of the call or a type
-that it chooses), Verus
-computes the types that mention the function's type parameters (`&'static mut T`,
-`Option<&'static mut T>`, `T`), directly or through the verified functions that it calls, also
-across crates. A use of the function evaluates the check that a direct call gets on each, after
-substituting its type arguments: `g::<*mut u8>` is rejected for `&'static mut T` and accepted for
-`&'static T`, and `g::<&'static mut *mut u8>` is rejected for `T`, as a direct call of the trusted
-function with those types would be. (For a trusted method that a bound selects, the use is read
-with the stand-in `&'static mut *mut u8` for the method's own type parameters, which the calling
-code chooses, so such a method is rejected.) The referent of the result of a function that claims
-`returns_permission_place` is measured too: `fn f<T: DerefMut<Target = *mut u8>>(p: *mut T, perm)
-{ let r = ptr_mut_ref(p, perm); }` is rejected where a caller instantiates `T` with a type that
-lends a place, such as `&'static mut *mut u8`. A type that the exported summary cannot describe (a
-projection, an opaque type, a `dyn` or function type, a datatype with a const parameter) counts
-as lending: every use of the function from another crate is rejected, also where the concrete
-type would be accepted. A type argument that is a std datatype that hides a pointer (a `Waker`)
-counts as holding one where the function hands that type parameter on, in the crate that uses the
-function as in the crate that defines it. Where an associated type of a bound supplies a raw pointer (`T: Tr` with
-`T::A: Tr2` and `<T::A as Tr2>::B = *mut u8`), the bounds of the associated types are followed
-(transitively, to a depth limit; deeper counts as holding one). Exports with another export
-format number are rejected; the number changes when the encoding does, and two versions of Verus
-with the same number read each other's files. Where no caller can check the code that runs (the `Drop`
-impl of a generic type, the impls behind a coercion to `dyn` or an opaque type, the impl that a
-call through a `dyn` value runs, the impls of a callee's bounds, the drop glue of its type
-arguments), the type parameters that the type mentions count as handed if that code is not
-verified, also where the function only passes them on to another generic function. A verified
-impl method that hands values of its own type parameters to such code is rejected where a trait
-bound runs it for a type that holds a raw pointer, since Verus does not see the method's type
-arguments there.
+In generic code, Verus checks each instance of a verified generic function that verified code
+reaches, with the type arguments of the instance, as it checks code that has none: for
+`fn g<T>(t: T) { log(t) }` with an `external_body fn log<T>(t: T)`, `g(5u8)` is fine and `g(p)`
+with `p: *mut u8` is rejected, also where `g` is another crate's. A call of a method of a bound
+runs the impl that the instance selects, and a verified callee, `Drop` impl, closure or function
+value is checked as an instance in turn. The erased compilation does this, after verification. It
+starts at each verified function that has no type parameters, and at each verified generic
+function with its type parameters left as they are, where it follows the verified functions that
+the function uses with arguments that do not depend on the type parameters. So a hand-over that
+does not depend on the type parameters is rejected in the crate that contains it. The
+instances of a generic function with other type arguments are checked where they are made, also
+in other crates, from the function's MIR, if the crate that makes them is compiled by Verus with
+the check (see the end of the next paragraph). A crate that Verus verifies keeps the MIR of all its
+functions in its metadata, also when only the metadata is built (as `cargo verus verify` does);
+a use of a verified generic function of a crate that has no MIR for it (built by another
+version of Verus, or without it) is an error that names the crate. The MIR is the code as
+written, unless the crate was compiled with `-C opt-level=2` or `3` (without incremental
+compilation), where rustc inlines small callees, including ones that Verus does not verify. Verus
+checks the code that was inlined from a function that it does not verify as a call of that
+function with the arguments of the call. It finds that code by the source scopes that rustc
+keeps in MIR for inlined code, and assumes that rustc keeps them.
+
+The rules for what holds a raw pointer are the same in the verification pass and in the instance
+check: a std datatype that hides a pointer (a `Waker`) counts as holding one where the function
+hands such a type argument on or an instance gives one to a callee that Verus does not verify,
+with the same exemptions (method signatures of a bound, a `Context` that the body received and
+passes to `Future::poll`, closures and futures in a std field). The check of the received
+`Context` runs on the instance's MIR too; a use that it cannot follow counts.
+
+The functions that run are rustc's mono items: the functions with the type arguments that the
+crate's code instantiates, which rustc's collector finds from the crate's functions. Verus takes
+them in every run that checks, also when no code is generated (`verus` without `--compile`, or
+`cargo verus verify`); then the collector starts at the same functions as in a build that
+generates code: the entry point and the non-generic functions that the crate exports (for a
+library that only builds metadata, those that a crate that uses it can reach). Verus reads the
+MIR of each mono item of a function that it does not verify (std's too) with its type arguments,
+and checks the verified instances that this function runs, wherever their code lives: one that it
+calls, makes or drops, and one that rustc inlined into it (`-C opt-level=2` or `3`, also in a
+release build). A generic instance that the crate uses and that rustc does not make but takes from
+another crate's shared generics (also when plain rustc compiled that crate) is read from its MIR
+in turn, with the instances that it uses; for a crate without that MIR, the run stops with an
+error. What such a function does with pointers itself is not checked if Verus does not verify
+it. Each verified mono item that nothing reaches this way is checked from its optimized MIR too.
+The collector needs the MIR of the generic functions of the other crates; under `cargo verus`,
+every crate is built with it (also the ones that Verus does not verify), and for a crate without
+it (built by plain cargo, for example) the run stops with rustc's error that names the crate and
+Verus's note to rebuild it. rustc's own errors after monomorphization (for example a recursion
+that makes ever larger types) are reported in runs without code generation too, unless the check
+above already rejected the program. They are those of the functions that a build that generates
+code collects, so that code that nothing runs and that a library does not export is not
+collected.
+
+What this does not check: Verus checks the verified instances that the code it compiles makes,
+and takes it that every other crate that runs verified code was compiled by Verus with the
+check. A function of another crate that has no type parameters is not read: Verus assumes that the
+crate checked it. So a verified instance that code compiled by plain rustc makes is not checked:
+a crate without Verus metadata (under `cargo verus`, one that is not `verify = true`), a build
+script or a proc-macro crate (`cargo verus` compiles them with plain rustc), and a crate that was
+compiled with `--no-lifetime` (or with `--no-erasure-check`, which skips the check of instances
+too). If such a crate has a non-generic function that instantiates a verified generic function
+with a raw pointer type, and a crate that Verus checks only calls that function, nothing checks
+the instance. Verus does not detect these crates. A crate that Verus checks reads the generic
+functions of such crates that it instantiates (from their MIR), but not their other functions.
+
+The check depends on the options. With `--no-erasure-check`, only the verification pass checks:
+it checks each verified body, with the function's own type parameters counting as holding no
+raw pointer, and no instance is checked. That pass then knows only the verified functions that
+the crate uses (the facts of the crate's pruned VIR, not of the unpruned crates that the
+default run takes), so a use of a verified function that the crate does not mention counts as a
+use of one that Verus does not verify, and the pass rejects it where the default run leaves it to
+the instance check: the mode is stricter there, and cannot generate code. With `--no-lifetime`, nothing is checked, also when the
+crate is compiled with `--compile`.
 
 Functions of std count by their declared parameter types. Verus assumes that std is parametric in
 its own type parameters (it writes through no raw pointer that it gets through them, also from

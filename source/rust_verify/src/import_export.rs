@@ -9,9 +9,9 @@ use vir::ast::{Krate, Mode, VirErr};
 /// An exported library file starts with this magic string and the format version, then the
 /// bincode of `CrateWithMetadata`. Bump the version whenever the serialized `Krate` changes (an
 /// older file would otherwise decode as garbage, or abort with a huge allocation: bincode's
-/// legacy configuration has no size limit). Version 1: the hand-over check's lending summaries
-/// record types (`FunctionAttrsX::raw_ptr_lent_types`). Version 2: undescribed types are
-/// `Lends`. Version 3: `FunctionAttrsX::only_runs_its_closure`.
+/// legacy configuration has no size limit). Version 1: the first versioned format. Version 3:
+/// `FunctionAttrsX::only_runs_its_closure` (version 2 was a format of the hand-over check's lending
+/// summaries, which the check after monomorphization replaces).
 const EXPORT_MAGIC: &[u8; 12] = b"VERUS-VIR\0\0\0";
 const EXPORT_FORMAT_VERSION: u32 = 3;
 

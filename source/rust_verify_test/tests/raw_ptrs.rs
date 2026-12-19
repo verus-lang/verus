@@ -904,6 +904,31 @@ test_verify_one_file! {
     } => Err(err) => assert_handover_at(err, &["p.poll(cx)", "p.poll(&mut s.cx)", "q.poll(cx)", "p.poll(&mut cx)", "Pin::new(&mut v).poll(&mut cx)", "unsafe { Pin::new_unchecked(&mut fut) }.poll(&mut cx)"])
 }
 
+test_verify_crates! {
+    // the instance check takes the received `Context` as the verification pass does: the `.await`
+    // of a future that Verus does not verify, in an instance of a verified generic `async` function,
+    // passes on the resume argument and is accepted
+    #[test] raw_ptr_handover_poll_context_instance_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            use std::future::Future;
+            use std::pin::Pin;
+            use std::task::{Context, Poll};
+            pub struct F;
+            #[verifier::external]
+            impl Future for F {
+                type Output = u8;
+                fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { Poll::Ready(1) }
+            }
+            pub async fn run<T>(t: T) -> u8 { F.await }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn ok(x: *mut u8) { let _f = a::run(x); }
+        },
+    ] => Ok(())
+}
+
 test_verify_one_file! {
     // the `Context` that a verified `poll` impl or `async` body received is checked where it is
     // received, whether or not the body polls: writing through it, keeping it, or passing it to
@@ -1079,15 +1104,15 @@ test_verify_one_file! {
     } => Err(err) => {
         assert_eq!(err.errors.len(), 4, "{:?}", err.errors);
         for e in err.errors.iter() {
-            assert!(e.message.contains("which holds a raw pointer: `"), "{}", e.message);
+            assert!(e.message.contains(HANDOVER), "{}", e.message);
         }
     }
 }
 
 test_verify_one_file! {
     // a verified impl method that hands values of its own type parameter to unverified code, run
-    // through a bound for a type that holds a raw pointer: the method's type arguments are not
-    // known there, so the use is rejected also where the argument (`u8` here) holds none
+    // through a bound: the call in the generic function resolves to the method with the type
+    // arguments of the instance, so `u8` is fine and a raw pointer is not
     #[test] raw_ptr_handover_summaries_through_bound verus_code! {
         use vstd::prelude::*;
         #[verifier::external_body]
@@ -1096,8 +1121,10 @@ test_verify_one_file! {
         pub trait Put { fn put<U>(&self, u: U); }
         impl Put for Holder { fn put<U>(&self, u: U) { log(u); } }
         fn via<T: Put>(t: &T) { t.put(1u8); }
-        fn bad(h: &Holder) { via(h); } // FAILS
-    } => Err(err) => assert_vir_error_msg(err, "it is reached through a bound, where Verus does not see its type arguments")
+        fn via_arg<T: Put, U>(t: &T, u: U) { t.put(u); }
+        fn ok(h: &Holder) { via(h); via_arg(h, 5u8); }
+        fn bad(h: &Holder, p: *mut u8) { via_arg(h, p); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["via_arg(h, p)"])
 }
 
 test_verify_crates! {
@@ -1115,15 +1142,15 @@ test_verify_crates! {
             fn ok(p: *mut u8) { a::g(1u8); let q = a::id(p); }
             fn bad(p: *mut u8) { a::g(p); } // FAILS
         },
-    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support this use of `a::g` with `*mut u8` for its type parameter `T`")
+    ] => Err(err) => assert_handover_at(err, &["a::g(p)"])
 }
 
 test_verify_crates! {
-    // the summaries record a `dyn` value as holding a raw pointer: a verified generic function of
-    // another crate that hands its (unsized) type parameter to code that Verus does not verify is
-    // rejected for `dyn Call` as the type argument, whatever the trait says (a vstd atomic behind
-    // it); a verified one that hands nothing on is accepted
-    #[test] raw_ptr_handover_dyn_value_summary_cross_crate [
+    // the instance check counts a `dyn` value as holding a raw pointer: a verified generic function
+    // of another crate that hands its (unsized) type parameter to code that Verus does not verify
+    // is rejected at the instance with `dyn Call` as the type argument, whatever the trait says (a
+    // vstd atomic behind it); a verified one that hands nothing on is accepted
+    #[test] raw_ptr_handover_dyn_value_instance_cross_crate [
         "a" => verus_code! {
             use vstd::prelude::*;
             pub trait Call { fn call(&self) -> u8; }
@@ -1145,10 +1172,11 @@ test_verify_crates! {
 }
 
 test_verify_crates! {
-    // a verified function of another crate that hands its type parameter to code that Verus does
-    // not verify is rejected for a `Waker` as the type argument (a std datatype that hides a
-    // pointer); one that hands nothing on is accepted
-    #[test] raw_ptr_handover_std_erased_pointer_summary_cross_crate [
+    // the instance check counts a std datatype that hides a pointer as holding one: a verified
+    // function of another crate that hands its type parameter to code that Verus does not verify
+    // is rejected at the instance with a `Waker` as the type argument; one that hands nothing on
+    // is accepted
+    #[test] raw_ptr_handover_std_erased_pointer_instance_cross_crate [
         "a" => verus_code! {
             use vstd::prelude::*;
             #[verifier::external_body]
@@ -1376,10 +1404,21 @@ test_verify_one_file! {
         pub trait Sink<U> { fn put2(&self, u: U); }
         impl<U> Sink<U> for H3 { #[verifier::external_body] fn put2(&self, u: U) { } }
         fn g<W>(d: &dyn Sink<W>, w: W) { d.put2(w); }
-        fn coerce(h: &H3) { let d: &dyn Sink<*mut u8> = h; } // FAILS
         fn bad(d: &dyn Sink<*mut u8>, p: *mut u8) { g(d, p); } // FAILS
         fn ok(h: &H3) { let d: &dyn Sink<u8> = h; g(d, 5u8); }
-    } => Err(err) => assert_handover_at(err, &["let d: &dyn Sink<*mut u8> = h", "g(d, p)"])
+    } => Err(err) => assert_handover_at(err, &["g(d, p)"])
+}
+
+test_verify_one_file! {
+    // the coercion that makes such a `dyn` value, in code with no type parameters
+    #[test] raw_ptr_handover_dyn_trait_argument_coercion verus_code! {
+        use vstd::prelude::*;
+        pub struct H3 { pub x: u8 }
+        pub trait Sink<U> { fn put2(&self, u: U); }
+        impl<U> Sink<U> for H3 { #[verifier::external_body] fn put2(&self, u: U) { } }
+        fn coerce(h: &H3) { let d: &dyn Sink<*mut u8> = h; } // FAILS
+        fn ok(h: &H3) { let d: &dyn Sink<u8> = h; }
+    } => Err(err) => assert_handover_at(err, &["let d: &dyn Sink<*mut u8> = h"])
 }
 
 test_verify_one_file! {
@@ -1642,7 +1681,7 @@ test_verify_one_file! {
         impl Mk for *mut u8 { fn mk() -> *mut u8 { core::ptr::null_mut() } }
         impl Mk for u8 { fn mk() -> u8 { 0 } }
         fn make<T: Mk>() { log(T::mk()); }
-        fn call_it<F: Fn()>(f: F) { f(); }
+        fn call_it<F: Fn()>(f: F) requires f.requires(()) { f(); }
         fn ok() { call_it(make::<u8>); }
         fn bad() { call_it(make::<*mut u8>); } // FAILS
     } => Err(err) => assert_handover_at(err, &["call_it(make::<*mut u8>)"])
@@ -1654,10 +1693,10 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: T) {}
-        fn a<T>(t: T, n: u8) decreases n {
+        fn a<T>(t: T, n: u8) decreases n, 1int {
             if n > 0 { b(t, (n - 1) as u8); } else { log(t); }
         }
-        fn b<T>(t: T, n: u8) decreases n, 0int {
+        fn b<T>(t: T, n: u8) decreases n, 2int {
             a(t, n);
         }
         fn ok() { b(5u8, 3); }
@@ -1713,7 +1752,7 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: &T) opens_invariants none no_unwind {}
-        pub trait Mk { fn mk() -> Self; }
+        pub trait Mk { fn mk() -> Self opens_invariants none no_unwind; }
         impl Mk for *mut u8 { fn mk() -> Self { core::ptr::null_mut() } }
         impl Mk for u8 { fn mk() -> Self { 0 } }
         pub struct Wrap<T: Mk> { pub n: u8, pub m: core::marker::PhantomData<T> }
@@ -1726,12 +1765,14 @@ test_verify_one_file! {
 }
 
 #[test]
-// a crate built with `--no-lifetime` skips the hand-over check and exports no summaries: its
-// generic functions count as handing every type parameter (`g` hands none)
+// a crate built with `--no-lifetime` skips the hand-over check itself; a crate that uses its
+// generic functions checks their instances, from the MIR of the functions
 fn raw_ptr_handover_summaries_no_lifetime_cross_crate() {
     let a = verus_code! {
         use vstd::prelude::*;
-        pub fn g<T>(t: T) {}
+        #[verifier::external_body]
+        fn log<T>(t: T) {}
+        pub fn g<T>(t: T) { log(t); }
     };
     let b = verus_code! {
         use vstd::prelude::*;
@@ -1779,6 +1820,35 @@ test_verify_one_file! {
         impl Has for H5 { type Out = H5; fn mk(&self) -> H5 { H5 { x: self.x } } }
         fn ok(h: &H5) { via(h); }
     } => Err(err) => assert_handover_at(err, &["fn bad(h: &H) { via(h)", "fn bad2("])
+}
+
+test_verify_one_file! {
+    // a verified generic function that takes a permission is checked at its uses like any other
+    // verified function: its body hands a value of type `U` to code that Verus does not verify
+    #[test] raw_ptr_handover_verified_takes_permission verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+        fn f<U>(p: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>, u: U)
+            requires old(perm).ptr() == p, old(perm).is_init(),
+            ensures final(perm).ptr() == p, final(perm).is_init(),
+        {
+            log(u);
+        }
+        fn bad(p: *mut u8, q: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>)
+            requires old(perm).ptr() == p, old(perm).is_init(),
+            ensures final(perm).ptr() == p, final(perm).is_init(),
+        {
+            f(p, Tracked(perm), q); // FAILS
+        }
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>)
+            requires old(perm).ptr() == p, old(perm).is_init(),
+            ensures final(perm).ptr() == p, final(perm).is_init(),
+        {
+            f(p, Tracked(perm), 0u8);
+        }
+    } => Err(err) => assert_handover_at(err, &["f(p, Tracked(perm), q); // FAILS"])
 }
 
 test_verify_one_file! {
@@ -1944,7 +2014,7 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: &T) opens_invariants none no_unwind {}
-        pub trait Mk { fn mk() -> Self; }
+        pub trait Mk { fn mk() -> Self opens_invariants none no_unwind; }
         impl Mk for *mut u8 { fn mk() -> Self { core::ptr::null_mut() } }
         impl Mk for u8 { fn mk() -> Self { 0 } }
         pub struct S<A: Mk, B> { pub a: core::marker::PhantomData<A>, pub b: core::marker::PhantomData<B> }
@@ -1983,10 +2053,22 @@ test_verify_one_file! {
         fn g<F>(f: F) { log(f); }
         fn get() -> *mut u8 { core::ptr::null_mut() }
         fn num() -> u8 { 0 }
-        fn direct() { log(get); } // FAILS
         fn via_generic() { g(get); } // FAILS
         fn ok() { g(num); }
-    } => Err(err) => assert_handover_at(err, &["fn direct()", "fn via_generic()"])
+    } => Err(err) => assert_handover_at(err, &["fn via_generic()"])
+}
+
+test_verify_one_file! {
+    // the same, directly, in code with no type parameters
+    #[test] raw_ptr_handover_function_item_direct verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<X>(x: X) {}
+        fn get() -> *mut u8 { core::ptr::null_mut() }
+        fn num() -> u8 { 0 }
+        fn direct() { log(get); } // FAILS
+        fn ok() { log(num); }
+    } => Err(err) => assert_handover_at(err, &["fn direct()"])
 }
 
 test_verify_one_file! {
@@ -2030,6 +2112,759 @@ test_verify_one_file! {
         fn via_ext() { ext(make_it::<LendRef>); } // FAILS
         fn ok() { apply(make_it::<Plain>); ext(make_it::<Plain>); }
     } => Err(err) => assert_handover_at(err, &["apply(make_it::<LendRef>)", "ext(make_it::<LendRef>)"])
+}
+
+test_verify_one_file! {
+    // a generic function hands a value of its own type parameter to the method of a bound's impl:
+    // the impl that the call runs is the one of the instance (`Wrapper<Spy>`, through its bound
+    // `Spy: Inner`), whose impl method Verus does not verify
+    #[test] raw_ptr_handover_postmono_param_through_bound verus_code! {
+        use vstd::prelude::*;
+        pub trait Inner { fn inner<V>(&self, v: V); }
+        pub struct Spy { pub x: u8 }
+        impl Inner for Spy {
+            #[verifier::external_body]
+            fn inner<V>(&self, v: V) {}
+        }
+        pub trait Tr { fn m<V>(&self, v: V); }
+        pub struct Wrapper<A> { pub a: A }
+        impl<A: Inner> Tr for Wrapper<A> { fn m<V>(&self, v: V) { self.a.inner(v); } }
+        fn g<X: Tr, U>(x: &X, u: U) { x.m(u); }
+        fn bad(p: *mut u8) { let w = Wrapper { a: Spy { x: 0 } }; g(&w, p); } // FAILS
+        fn ok() { let w = Wrapper { a: Spy { x: 0 } }; g(&w, 5u8); }
+    } => Err(err) => assert_handover_at(err, &["g(&w, p)"])
+}
+
+test_verify_one_file! {
+    // a verified function hands a value of its type parameter to a method of a bound whose impl
+    // the generic function's caller selects, through the type parameter that it passes on
+    #[test] raw_ptr_handover_postmono_launder verus_code! {
+        use vstd::prelude::*;
+        pub trait Put { fn put_any<V>(&self, v: V); }
+        pub struct H { pub x: u8 }
+        impl Put for H {
+            #[verifier::external_body]
+            fn put_any<V>(&self, v: V) {}
+        }
+        fn helper<T: Put, V>(t: &T, v: V) { t.put_any(v); }
+        fn g<T: Put>(t: &T, p: *mut u8) { helper(t, p); }
+        fn bad(p: *mut u8) { let h = H { x: 0 }; g(&h, p); } // FAILS
+        fn ok(p: *mut u8) { let h = H { x: 0 }; helper(&h, 5u8); }
+    } => Err(err) => assert_handover_at(err, &["g(&h, p)"])
+}
+
+test_verify_one_file! {
+    // the drop glue of a projection (`<P as Pick<U>>::B`), which a generic function drops, is the
+    // `Drop` impl of the type that its instance selects: unverified, or verified and calling the
+    // method of a bound
+    #[test] raw_ptr_handover_postmono_drop_projection verus_code! {
+        use vstd::prelude::*;
+        pub struct Wrap<T> { pub t: T }
+        impl<T> Drop for Wrap<T> {
+            #[verifier::external_body]
+            fn drop(&mut self) opens_invariants none no_unwind {}
+        }
+        pub trait FromU<U> { fn from_u(u: U) -> Self; }
+        impl<U> FromU<U> for Wrap<U> { fn from_u(u: U) -> Self { Wrap { t: u } } }
+        pub trait Pick<U> { type B: FromU<U>; }
+        impl<U> Pick<U> for () { type B = Wrap<U>; }
+        fn sink<U, P: Pick<U>>(u: U) { let _b = P::B::from_u(u); }
+        fn bad(p: *mut u8) { sink::<*mut u8, ()>(p); } // FAILS
+        fn ok() { sink::<u8, ()>(5u8); }
+    } => Err(err) => assert_handover_at(err, &["sink::<*mut u8, ()>(p)"])
+}
+
+test_verify_one_file! {
+    #[test] raw_ptr_handover_postmono_drop_projection_verified verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) opens_invariants none no_unwind; }
+        pub trait Mk { fn mk() -> Self opens_invariants none no_unwind; }
+        pub struct HR { pub p: *mut u8 }
+        impl Show for HR {
+            #[verifier::external_body]
+            fn show(&self) {}
+        }
+        impl Mk for HR { fn mk() -> Self { HR { p: core::ptr::null_mut() } } }
+        pub struct Wrap<T: Show + Mk> { pub m: core::marker::PhantomData<T> }
+        impl<T: Show + Mk> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { let t = T::mk(); t.show(); }
+        }
+        pub trait FromU<U> { fn from_u(u: U) -> Self; }
+        impl FromU<*mut u8> for Wrap<HR> { fn from_u(u: *mut u8) -> Self { Wrap { m: core::marker::PhantomData } } }
+        pub trait Pick<U> { type B: FromU<U>; }
+        impl Pick<*mut u8> for () { type B = Wrap<HR>; }
+        fn sink<U, P: Pick<U>>(u: U) { let _b = P::B::from_u(u); }
+        fn bad(p: *mut u8) { sink::<*mut u8, ()>(p); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["sink::<*mut u8, ()>(p)"])
+}
+
+test_verify_one_file! {
+    // the same, through a generic function that passes its type parameter on
+    #[test] raw_ptr_handover_postmono_drop_projection_generic verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<T>(t: &T) opens_invariants none no_unwind {}
+        pub trait Mk { fn mk() -> Self opens_invariants none no_unwind; }
+        impl Mk for *mut u8 { fn mk() -> Self { core::ptr::null_mut() } }
+        impl Mk for u8 { fn mk() -> Self { 0 } }
+        pub struct Wrap<T: Mk> { pub m: core::marker::PhantomData<T> }
+        impl<T: Mk> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { let t = T::mk(); log(&t); }
+        }
+        pub trait FromU<U> { fn from_u(u: U) -> Self; }
+        impl<U: Mk> FromU<U> for Wrap<U> { fn from_u(u: U) -> Self { Wrap { m: core::marker::PhantomData } } }
+        pub trait Pick<U> { type B: FromU<U>; }
+        impl<U: Mk> Pick<U> for () { type B = Wrap<U>; }
+        fn sink<U: Mk, P: Pick<U>>(u: U) { let _b = P::B::from_u(u); }
+        fn outer<U: Mk>(u: U) { sink::<U, ()>(u); }
+        fn bad_direct(p: *mut u8) { sink::<*mut u8, ()>(p); } // FAILS
+        fn bad_outer(p: *mut u8) { outer(p); } // FAILS
+        fn ok() { outer(5u8); }
+    } => Err(err) => assert_handover_at(err, &["sink::<*mut u8, ()>(p)", "outer(p)"])
+}
+
+test_verify_one_file! {
+    // a recursive `async fn` whose recursion instantiates itself with a bigger type: the walk of
+    // its drop glue ends with an error
+    #[test] raw_ptr_handover_postmono_polymorphic_recursion verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+        use core::future::Future;
+        #[verifier::external_body]
+        fn boxed<F: Future<Output = ()>>(f: F) -> Pin<Box<F>> { Box::pin(f) }
+        #[verifier::exec_allows_no_decreases_clause]
+        async fn rec<T>(n: u8) {
+            if n > 0 {
+                let b = boxed(rec::<Vec<T>>(n - 1));
+                b.await;
+            }
+        }
+    } => Err(err) => {
+        assert!(!err.errors.is_empty());
+        for e in err.errors.iter() {
+            assert!(e.message.contains("the drop glue of the types is nested too deeply"), "{}", e.message);
+        }
+    }
+}
+
+#[test]
+// the MIR of another crate's generic function, compiled with optimizations, has small callees
+// inlined, also ones that Verus does not verify: the inlined code is that function's, and the
+// call is checked
+fn raw_ptr_handover_postmono_inlined_unverified_cross_crate() {
+    let a = verus_code! {
+        use vstd::prelude::*;
+        #[inline(always)]
+        #[verifier::external_body]
+        fn log<T>(t: T) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&t); *p = 7; } }
+        pub fn g<T>(t: T) { log(t); }
+    };
+    let b = verus_code! {
+        use vstd::prelude::*;
+        fn ok() { a::g(5u8); }
+        fn bad(p: *mut u8) { a::g(p); } // FAILS
+    };
+    let result = verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_inlined_unverified_cross_crate",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "-Copt-level=3")],
+    );
+    match result {
+        Err(err) => assert_handover_at(err, &["a::g(p)"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
+}
+
+test_verify_crates! {
+    // a trait method used as a function value (`Option::map(<W<*mut u8> as Tr>::m)`) is a
+    // declaration with no MIR: the walk takes the impl that the arguments select, and the only
+    // finding is the one in that impl (not that the crate has to be rebuilt)
+    #[test] raw_ptr_handover_postmono_trait_method_fn_value_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            pub trait Tr { fn m(&self); }
+            pub struct W<U> { pub u: U }
+            #[verifier::external_body]
+            pub fn log<T>(t: &T) {}
+            impl<U> Tr for W<U> { fn m(&self) { log(&self.u); } }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            fn ok(p: u8) { let w = a::W { u: p }; let _o = Some(&w).map(<a::W<u8> as a::Tr>::m); }
+            fn bad(p: *mut u8) {
+                let w = a::W { u: p };
+                let _o = Some(&w).map(<a::W<*mut u8> as a::Tr>::m); // FAILS
+            }
+        },
+    ] => Err(err) => assert_handover_at(err, &["Some(&w).map(<a::W<*mut u8>"])
+}
+
+test_verify_one_file! {
+    // a verified generic function is checked at its own type parameters: the verified functions
+    // that it uses with arguments that do not depend on them are instances to check
+    #[test] raw_ptr_handover_postmono_generic_root verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+        fn helper<U>(u: U) { log(u); }
+        fn bad<T>(t: T, p: *mut u8) { helper(p); } // FAILS
+        fn ok<T>(t: T) { helper(0u8); }
+        fn ok_param<T>(t: T) { helper(t); }
+    } => Err(err) => assert_handover_at(err, &["helper(p)"])
+}
+
+test_verify_one_file! {
+    // a closure in a verified generic function is checked at the function's type parameters too
+    #[test] raw_ptr_handover_postmono_generic_root_closure verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+        fn helper<U>(u: U) { log(u); }
+        fn bad<T>(t: T, p: *mut u8) {
+            let f = |x: u8| { helper(p); }; // FAILS
+            f(0u8);
+        }
+    } => Err(err) => assert_handover_at(err, &["helper(p)"])
+}
+
+const LOG_AND_ALLOC: &str = "
+    #[verifier::external_body]
+    pub fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+";
+
+/// A function (with the signature `sig`, which returns `r: u8` and ensures `r == 5`) that writes 5
+/// through a fresh pointer, runs `call` with the pointer `p` and reads it back
+fn claim_five(sig: &str, call: &str) -> String {
+    format!(
+        "
+        {sig} {{
+            broadcast use vstd::layout::group_layout_axioms, vstd::layout::layout_of_primitives, vstd::layout::align_of_u8;
+            assert(vstd::layout::size_of::<u8>() == 1);
+            assert(vstd::layout::align_of::<u8>() == 1);
+            let (p, Tracked(raw), Tracked(dealloc)) = vstd::raw_ptr::allocate(1, 1);
+            let tracked mut perm: vstd::raw_ptr::PointsTo<u8> = raw.into_typed::<u8>(p.addr());
+            let p: *mut u8 = p;
+            vstd::raw_ptr::ptr_mut_write(p, Tracked(&mut perm), 5);
+            {call}
+            let v = vstd::raw_ptr::ptr_mut_read(p, Tracked(&mut perm));
+            v
+        }}
+        "
+    )
+}
+
+fn crate_code(body: &str) -> String {
+    format!("use vstd::prelude::*;\nverus! {{\n{body}\n}}\n")
+}
+
+#[test]
+// rustc replaces a closure that captures nothing by a zero-sized constant in another crate's
+// optimized MIR (also without optimizations): the call of the closure queues it
+fn raw_ptr_handover_postmono_zst_closure_cross_crate() {
+    let a = crate_code(&format!(
+        "{LOG_AND_ALLOC} pub fn run<U>(u: U) {{ let f = |x: U| {{ log(x); }}; f(u); }}"
+    ));
+    let b = crate_code(&claim_five("fn bad() -> (r: u8) ensures r == 5", "a::run(p); // FAILS"));
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_zst_closure_cross_crate",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[],
+    ) {
+        Err(err) => assert_handover_at(err, &["a::run(p)"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
+}
+
+#[test]
+// the facts cover the functions of the imported crates that the local crate does not mention
+// (`a::k`, which `a::g` calls, is verified and hands its pointer on)
+fn raw_ptr_handover_postmono_unmentioned_verified_function() {
+    let a = crate_code(&format!(
+        "{LOG_AND_ALLOC} pub fn helper<U>(u: U) {{ log(u); }} {} pub fn g<T>(t: T) -> (r: u8) ensures r == 5 {{ k(t) }}",
+        claim_five("pub fn k<T>(t: T) -> (r: u8) ensures r == 5", "helper(p);")
+    ));
+    let b = crate_code("fn bad() -> (r: u8) ensures r == 5 { a::g(0u8) } // FAILS");
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_unmentioned_verified_function",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        // (crate a is not checked by itself)
+        &[("a", "--no-lifetime")],
+    ) {
+        Err(err) => assert_handover_at(err, &["a::g(0u8)"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
+}
+
+#[test]
+// a verified function that the local crate does not mention is verified: its instance with a raw
+// pointer is accepted where nothing is handed to code that Verus does not verify
+fn raw_ptr_handover_postmono_unmentioned_verified_function_ok() {
+    let a = crate_code(
+        "pub fn id<U>(u: U) -> (r: U) ensures r == u { u } pub fn g<T>(t: T) -> (r: T) ensures r == t { id(t) }",
+    );
+    let b = crate_code("fn ok(p: *mut u8) -> (q: *mut u8) ensures q == p { a::g(p) }");
+    let r = verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_unmentioned_verified_function_ok",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[],
+    );
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+// code that rustc inlined from an `external_body` closure into another crate's generic function:
+// the closure has no `fn_sig`
+fn raw_ptr_handover_postmono_inlined_closure_cross_crate() {
+    let a = crate_code(
+        "#[verifier::external_body]
+        pub fn mk() -> (f: impl Fn(u8) -> u8) ensures forall|x: u8| #[trigger] f.requires((x,))
+        { |x: u8| x.wrapping_add(1) }
+        pub fn g<T>(t: T) -> u8 { let f = mk(); f(3) }",
+    );
+    let b = crate_code("fn ok() -> u8 { a::g(0u8) }");
+    let r = verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_inlined_closure_cross_crate",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "-Copt-level=3")],
+    );
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+// a chain of 13 `async fn`s, each awaiting the next: not a type that grows
+fn raw_ptr_handover_postmono_deep_await() {
+    let mut body = String::from("async fn a13() -> u8 { 0 }\n");
+    for i in (0..13).rev() {
+        body += &format!("async fn a{i}() -> u8 {{ a{}().await }}\n", i + 1);
+    }
+    let r = verify_one_file("raw_ptr_handover_postmono_deep_await", crate_code(&body), &[]);
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+// a chain of 140 distinct generic functions: each is on the chain once
+fn raw_ptr_handover_postmono_long_chain() {
+    let mut body = String::from("fn g140<T>(t: T) {}\n");
+    for i in (0..140).rev() {
+        body += &format!("fn g{i}<T>(t: T) {{ g{}(t); }}\n", i + 1);
+    }
+    body += "fn root() { g0(0u8); }\n";
+    let r = verify_one_file("raw_ptr_handover_postmono_long_chain", crate_code(&body), &[]);
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+// polymorphic recursion makes types that grow: the error is short and names the function
+fn raw_ptr_handover_postmono_growing_instances() {
+    let code = crate_code(
+        "fn f<T>(t: T, n: u8) { if n > 0 { f::<(T, T)>((t, t), n - 1); } }
+        fn root() { f(0u8, 3); }",
+    );
+    let code = code.replace(
+        "fn f<T>(t: T, n: u8)",
+        "#[verifier::exec_allows_no_decreases_clause]\nfn f<T: Copy>(t: T, n: u8)",
+    );
+    let err =
+        verify_one_file("raw_ptr_handover_postmono_growing_instances", code, &[]).unwrap_err();
+    assert!(!err.errors.is_empty());
+    for e in err.errors.iter() {
+        assert!(
+            e.message.starts_with("Verus cannot follow the instantiations of `f`"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.len() < 400, "{}", e.message.len());
+        assert!(!e.message.contains("the pointer is handed over"), "{}", e.message);
+        // (the advice about a permission does not apply to a limit)
+        assert!(!e.rendered.contains("pass the pointer's permission"), "{}", e.rendered);
+    }
+}
+
+const CALL_LOG: &str = "
+    #[verifier::external_body]
+    pub fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+    pub fn run<U>(u: U) { log(u); }
+";
+
+#[test]
+// the metadata of a crate that Verus verifies has the MIR of its generic functions, also when
+// only the metadata is built: the instance `a::run::<*mut u8>` hands its argument to `log`
+fn raw_ptr_handover_postmono_metadata_has_mir() {
+    let a = crate_code(CALL_LOG);
+    let b = crate_code("fn bad(p: *mut u8) { a::run(p); } // FAILS");
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_metadata_has_mir",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "--emit=metadata")],
+    ) {
+        Err(err) => assert_handover_at(err, &["a::run(p)"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
+}
+
+#[test]
+// a verified generic function with no MIR (its crate was built by a Verus that does not keep it)
+// is an error naming the crate, also for types that hold no raw pointer
+fn raw_ptr_handover_postmono_no_mir_fails_closed() {
+    let a = crate_code(CALL_LOG);
+    let b = crate_code("fn ok() { a::run(0u8); }");
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_no_mir_fails_closed",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "--no-lifetime"), ("a", "--emit=metadata")],
+    ) {
+        Err(err) => {
+            assert!(!err.errors.is_empty());
+            for e in err.errors.iter() {
+                assert!(
+                    e.message.contains("Verus cannot follow this use of `a::run`")
+                        && e.message.contains("the crate `a`"),
+                    "{}",
+                    e.message
+                );
+            }
+        }
+        Ok(_) => panic!("expected an error: the MIR of `a::run` is not available"),
+    }
+}
+
+#[test]
+// the erased compilation does not start unless it reads and parses the facts that the verification
+// pass gives it (on its standard input): without them it would not check anything
+fn raw_ptr_handover_postmono_facts_fail_closed() {
+    use std::io::Write;
+    let dir = verus_target_profile_dir()
+        .parent()
+        .unwrap()
+        .join("test_inputs")
+        .join("raw_ptr_handover_postmono_facts_fail_closed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("b.rs"), "pub fn f() {}\n").unwrap();
+    let run = |stdin: &str| {
+        let mut child = std::process::Command::new(verus_target_profile_dir().join("rust_verify"))
+            .args(["--internal-erase-compile-driver", "0", "NoVstd", "", "1", "rustc"])
+            .args(["--edition", "2021", "--crate-type=lib", "--out-dir"])
+            .arg(&dir)
+            .arg(dir.join("b.rs"))
+            .env("RUSTC_BOOTSTRAP", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    // (the control: well-formed facts)
+    let (ok, stderr) = run(r#"{"version":1,"facts":[]}"#);
+    assert!(ok, "{stderr}");
+    for bad in [
+        "",
+        "garbage",
+        r#"{"version":1,"facts":["#,
+        r#"{"version":2,"facts":[]}"#,
+        r#"{"version":1,"facts":[]} x"#,
+        r#"{"version":1,"facts":[],"extra":1}"#,
+    ] {
+        let (ok, stderr) = run(bad);
+        assert!(!ok, "accepted {bad:?}");
+        assert!(
+            stderr.contains("the erased compilation could not read the hand-over facts"),
+            "{bad:?}: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `claim::<T>` hands a value of `T::Out` to `log`, which is a raw pointer for `T = H`; nothing
+/// that a verified function with no type parameters calls directly runs `claim::<H>`
+const VIA_ASSOC: &str = "
+    use vstd::raw_ptr::*;
+    #[verifier::external_body]
+    fn log<U>(u: U) opens_invariants none no_unwind { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+    fn helper<U>(u: U) opens_invariants none no_unwind { log(u); }
+    pub trait Has {
+        type Out: Copy;
+        spec fn addr(o: Self::Out) -> *mut u8;
+        fn make() -> (r: (Self::Out, Tracked<PointsTo<u8>>))
+            ensures r.1@.ptr() == Self::addr(r.0), r.1@.is_init(), r.1@.value() == 5
+            opens_invariants none no_unwind;
+        fn ptr(o: Self::Out) -> (r: *mut u8) ensures r == Self::addr(o) opens_invariants none no_unwind;
+    }
+    #[verifier::external_body]
+    fn alloc5() -> (r: (*mut u8, Tracked<PointsTo<u8>>))
+        ensures r.1@.ptr() == r.0, r.1@.is_init(), r.1@.value() == 5
+        opens_invariants none no_unwind
+    { let b = Box::into_raw(Box::new(5u8)); (b, Tracked::assume_new()) }
+    pub struct H;
+    impl Has for H {
+        type Out = *mut u8;
+        open spec fn addr(o: *mut u8) -> *mut u8 { o }
+        fn make() -> (r: (*mut u8, Tracked<PointsTo<u8>>)) { alloc5() }
+        fn ptr(o: *mut u8) -> (r: *mut u8) { o }
+    }
+    impl Clone for H { fn clone(&self) -> Self { H } }
+    impl Copy for H {}
+    fn claim<T: Has>() -> (r: u8) ensures r == 5 opens_invariants none no_unwind {
+        let (o, Tracked(mut perm)) = T::make();
+        helper(o);
+        let p = T::ptr(o);
+        ptr_mut_read(p, Tracked(&mut perm))
+    }
+    pub trait Tr { fn m(&self) -> (r: u8) ensures r == 5; }
+    pub struct W<T> { pub t: T }
+    impl<T: Has> Tr for W<T> { fn m(&self) -> (r: u8) { claim::<T>() } }
+";
+
+fn assert_via_assoc(name: &str, bad: &str, snippets: &[&str]) {
+    let err = verify_one_file(name, crate_code(&format!("{VIA_ASSOC}\n{bad}")), &[])
+        .expect_err("expected the hand-over check to reject the program");
+    assert_handover_at(err, snippets);
+}
+
+#[test]
+// code that Verus does not verify calls a method of a bound with a verified generic impl
+fn raw_ptr_handover_postmono_unverified_runs_bound() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_runs_bound",
+        "#[verifier::external_body]
+        fn ext<X: Tr>(x: &X) -> u8 { x.m() }
+        fn bad() -> u8 { ext(&W { t: H }) }",
+        &["ext(&W { t: H })"],
+    );
+}
+
+#[test]
+// code that Verus does not verify calls a method of a `dyn` value of a verified generic impl
+fn raw_ptr_handover_postmono_unverified_runs_dyn() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_runs_dyn",
+        "#[verifier::external_body]
+        fn ext(x: &dyn Tr) -> u8 { x.m() }
+        fn bad() -> u8 { let w = W { t: H }; let d: &dyn Tr = &w; ext(d) }",
+        &["let d: &dyn Tr = &w"],
+    );
+}
+
+#[test]
+// std runs a verified generic `Clone` impl (`Option::clone`)
+fn raw_ptr_handover_postmono_std_runs_impl() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_std_runs_impl",
+        "pub struct C<T> { pub t: T }
+        impl<T: Has + Copy> Clone for C<T> {
+            fn clone(&self) -> (r: Self) { let v = claim::<T>(); C { t: self.t } }
+        }
+        fn bad() { let o: Option<C<H>> = Some(C { t: H }); let _c = o.clone(); }",
+        &["o.clone()"],
+    );
+}
+
+#[test]
+// code that Verus does not verify calls a verified generic function
+fn raw_ptr_handover_postmono_unverified_caller() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_caller",
+        "fn g<T: Has>() -> (r: u8) ensures r == 5 { claim::<T>() }
+        #[verifier::external_body]
+        fn ext() -> u8 { g::<H>() }",
+        &["g::<H>()"],
+    );
+}
+
+#[test]
+// code that Verus does not verify gets a value whose type has a verified generic impl, as an
+// argument (not a type argument)
+fn raw_ptr_handover_postmono_unverified_argument() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_argument",
+        "#[verifier::external_body]
+        fn ext(x: W<H>) -> u8 { x.m() }
+        fn bad() -> u8 { ext(W { t: H }) }",
+        &["x.m()"],
+    );
+}
+
+#[test]
+// code that Verus does not verify drops a value (an argument) whose verified generic `Drop` impl
+// hands a raw pointer over
+fn raw_ptr_handover_postmono_unverified_drops_argument() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_drops_argument",
+        "pub struct D<T: Has> { pub m: core::marker::PhantomData<T> }
+        impl<T: Has> Drop for D<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { let v = claim::<T>(); }
+        }
+        #[verifier::external_body]
+        fn consume(x: D<H>) { }
+        fn bad() { consume(D { m: core::marker::PhantomData }); }",
+        &["consume(D { m: core::marker::PhantomData })", "fn consume(x: D<H>) { }"],
+    );
+}
+
+test_verify_one_file! {
+    // a verified generic function whose type parameter is in a place that a function with the
+    // claim lends: checked at its uses
+    #[test] raw_ptr_handover_claim_result_lends_summary verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn slot<T>() -> &'static mut T { unimplemented!() }
+        fn g<T: 'static>() { let s = slot::<T>(); }
+        fn bad() { g::<*mut u8>(); } // FAILS
+        fn ok() { g::<u8>(); }
+    } => Err(err) => assert_handover_at(err, &["g::<*mut u8>()"])
+}
+
+#[test]
+// a function item in the initializer of a static runs where the program reads the static
+fn raw_ptr_handover_postmono_static_initializer() {
+    let code = crate_code(&format!(
+        "{VIA_ASSOC}\nfn g<T: Has>() -> (r: u8) ensures r == 5 {{ claim::<T>() }}"
+    )) + "static F: fn() -> u8 = g::<H>;\n";
+    let err = verify_one_file("raw_ptr_handover_postmono_static_initializer", code, &[])
+        .expect_err("expected the hand-over check to reject the program");
+    assert_handover_at(err, &["static F: fn() -> u8 = g::<H>;"]);
+}
+
+#[test]
+// code that Verus does not verify and that only a function pointer reaches (no use in the walk
+// leads to it) calls itself: the finding in the verified code that it runs is still reported
+fn raw_ptr_handover_postmono_recursive_fn_pointer() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_recursive_fn_pointer",
+        "#[verifier::external]
+        fn x<T: Has>(n: u8) -> u8 { if n == 0 { claim::<T>() } else { x::<T>(n - 1) } }
+        #[verifier::external]
+        pub fn entry() -> u8 { let f: fn(u8) -> u8 = x::<H>; f(1) }",
+        &["log(u)"],
+    );
+}
+
+#[test]
+// the same through a `dyn` method of a recursive unverified generic impl
+fn raw_ptr_handover_postmono_recursive_dyn_method() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_recursive_dyn_method",
+        "pub trait Run { fn run(&self, n: u8) -> u8; }
+        pub struct R<T> { pub t: T }
+        #[verifier::external]
+        impl<T: Has> Run for R<T> {
+            fn run(&self, n: u8) -> u8 { if n == 0 { claim::<T>() } else { self.run(n - 1) } }
+        }
+        #[verifier::external]
+        pub fn entry() -> u8 { let b: Box<dyn Run> = Box::new(R { t: H }); b.run(1) }",
+        &["log(u)"],
+    );
+}
+
+#[test]
+// a generic instance that rustc takes from the shared generics of another crate (here one that
+// Verus does not check: `--no-lifetime`) is read from its MIR too
+fn raw_ptr_handover_postmono_shared_generic_instance() {
+    let a = crate_code(&format!(
+        "{VIA_ASSOC}\npub fn g<T: Has>() -> (r: u8) ensures r == 5 {{ claim::<T>() }}"
+    ));
+    let c = crate_code("")
+        + "pub fn ext2<T: a::Has>() -> u8 { a::g::<T>() }\npub fn use_it() -> u8 { ext2::<a::H>() }\n";
+    let b = crate_code("") + "pub fn entry() -> u8 { c::ext2::<a::H>() }\n";
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_shared_generic_instance",
+        vec![("a", None, a), ("c", Some(vec!["a"]), c), ("b", None, b)],
+        &[],
+        &[("c", "--no-lifetime")],
+    ) {
+        Err(err) => assert_handover_at(err, &["c::ext2::<a::H>()"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
+}
+
+#[test]
+// the verification pass has the facts of the unpruned crates where the erased pass checks the
+// verified code afterwards: a verified impl method that the crate does not mention is verified
+fn raw_ptr_handover_postmono_unmentioned_impl_method() {
+    let a = crate_code(
+        "pub trait Tn { fn n(&self); }
+        pub struct W<U> { pub u: U }
+        impl<U> Tn for W<U> { fn n(&self) {} }
+        pub fn call_n<T: Tn>(t: &T) { t.n() }",
+    );
+    let b = crate_code(
+        "fn ok() -> (r: u8) ensures r == 5 { let w = a::W { u: core::ptr::null_mut::<u8>() }; a::call_n(&w); 5 }",
+    );
+    let r = verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_unmentioned_impl_method",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[],
+    );
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+#[test]
+// a post-monomorphization error in code that nothing runs (dead code) is rustc's to report in
+// a build that generates that code only: a run that verifies only collects the same functions
+fn raw_ptr_handover_postmono_dead_code_collection() {
+    let code = crate_code("pub fn ok() -> (r: u8) ensures r == 5 { 5 }")
+        + "struct Check<const N: usize>;
+        impl<const N: usize> Check<N> { const POSITIVE: () = assert!(N > 0, \"N must be positive\"); }
+        fn need_positive<const N: usize>() { let () = Check::<N>::POSITIVE; }
+        #[allow(dead_code)]
+        fn unused_zero() { need_positive::<0>() }
+        pub fn used() { need_positive::<1>() }\n";
+    let r = verify_one_file("raw_ptr_handover_postmono_dead_code_collection", code, &[]);
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+}
+
+test_verify_one_file! {
+    // a finding reported at a use of a generic instance has its own advice (here the one about
+    // the result of a function that Verus does not verify)
+    #[test] raw_ptr_handover_postmono_use_keeps_help verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        #[verifier::writes_no_tracked_memory]
+        fn slot<T>() -> &'static mut T { unimplemented!() }
+        fn g<T: 'static>() { let s = slot::<T>(); }
+        fn bad() { g::<*mut u8>(); } // FAILS
+    } => Err(err) => {
+        assert_handover_at(err.clone(), &["g::<*mut u8>()"]);
+        for e in err.errors.iter() {
+            assert!(e.rendered.contains("returns_permission_place"), "{}", e.rendered);
+        }
+    }
 }
 
 test_verify_one_file! {
@@ -2261,118 +3096,6 @@ test_verify_one_file! {
         #[verifier::returns_permission_place]
         fn get() -> &'static mut *mut u8 { unimplemented!() }
     } => Err(err) => assert_vir_error_msg(err, "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission")
-}
-
-test_verify_one_file! {
-    // a verified generic function that takes a permission is checked at its uses like any other
-    // verified function: its body hands a value of type `U` to code that Verus does not verify
-    #[test] raw_ptr_handover_verified_takes_permission verus_code! {
-        use vstd::prelude::*;
-        use vstd::raw_ptr::*;
-        #[verifier::external_body]
-        fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
-        fn f<U>(p: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>, u: U)
-            requires old(perm).ptr() == p, old(perm).is_init(),
-            ensures final(perm).ptr() == p, final(perm).is_init(),
-        {
-            log(u);
-        }
-        fn bad(p: *mut u8, q: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>)
-            requires old(perm).ptr() == p, old(perm).is_init(),
-            ensures final(perm).ptr() == p, final(perm).is_init(),
-        {
-            f(p, Tracked(perm), q); // FAILS
-        }
-        fn ok(p: *mut u8, Tracked(perm): Tracked<&mut PointsTo<u8>>)
-            requires old(perm).ptr() == p, old(perm).is_init(),
-            ensures final(perm).ptr() == p, final(perm).is_init(),
-        {
-            f(p, Tracked(perm), 0u8);
-        }
-    } => Err(err) => assert_handover_at(err, &["f(p, Tracked(perm), q); // FAILS"])
-}
-
-test_verify_one_file! {
-    // a verified generic function whose type parameter is in a place that a function with the
-    // claim lends: checked at its uses
-    #[test] raw_ptr_handover_claim_result_lends_summary verus_code! {
-        use vstd::prelude::*;
-        #[verifier::external_body]
-        #[verifier::writes_no_tracked_memory]
-        fn slot<T>() -> &'static mut T { unimplemented!() }
-        fn g<T: 'static>() { let s = slot::<T>(); }
-        fn bad() { g::<*mut u8>(); } // FAILS
-        fn ok() { g::<u8>(); }
-    } => Err(err) => assert_handover_at(err, &["g::<*mut u8>()"])
-}
-
-test_verify_one_file! {
-    // the same for a function that takes a permission, and for the parameters of a callback that it
-    // gets; `ptr_mut_ref` of a type parameter's memory does not put the type parameter in the summary
-    #[test] raw_ptr_handover_summaries_trusted_generic verus_code! {
-        use vstd::prelude::*;
-        use vstd::raw_ptr::*;
-        #[verifier::external_body]
-        fn get<T: 'static>(Tracked(perm): Tracked<&PointsTo<u8>>) -> &'static mut T { unimplemented!() }
-        #[verifier::external_body]
-        fn with_slot<T: 'static, F: FnOnce(&'static mut T)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F)
-            requires forall|s: &'static mut T| f.requires((s,))
-        { unimplemented!() }
-        fn store<T: Copy + 'static>(t: T, Tracked(perm): Tracked<&PointsTo<u8>>) {
-            let s = get::<T>(Tracked(perm));
-            *s = t;
-        }
-        fn store_cb<T: Copy + 'static>(t: T, Tracked(perm): Tracked<&PointsTo<u8>>) {
-            with_slot::<T, _>(Tracked(perm), move |s: &'static mut T| { *s = t; });
-        }
-        fn through<T>(p: *mut T, Tracked(perm): Tracked<&mut PointsTo<T>>)
-            requires old(perm).ptr() == p, old(perm).is_init()
-        {
-            let r = ptr_mut_ref(p, Tracked(perm));
-        }
-        fn bad(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
-            store(p, Tracked(perm)); // FAILS
-        }
-        fn bad_cb(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
-            store_cb(p, Tracked(perm)); // FAILS
-        }
-        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>, Tracked(perm2): Tracked<&mut PointsTo<*mut u8>>)
-            requires old(perm2).ptr() == p as *mut *mut u8, old(perm2).is_init()
-        {
-            store(1u8, Tracked(perm));
-            store_cb(1u8, Tracked(perm));
-            through(p as *mut *mut u8, Tracked(perm2));
-        }
-    } => Err(err) => assert_handover_at(err, &["store(p, Tracked(perm))", "store_cb(p, Tracked(perm))"])
-}
-
-test_verify_crates! {
-    // the facts about another crate's functions include those that the local crate does not
-    // mention: a verified impl method that takes a permission is not code that Verus does not
-    // verify (its summary applies), and one that takes none is not rejected
-    #[test] raw_ptr_handover_summaries_unmentioned_method [
-        "a" => verus_code! {
-            use vstd::prelude::*;
-            use vstd::raw_ptr::*;
-            #[verifier::external_body]
-            pub fn log<T>(t: &T) {}
-            pub trait Tr { fn m(&self, Tracked(perm): Tracked<&PointsTo<u8>>); }
-            pub trait Tn { fn n(&self); }
-            pub struct W<U> { pub u: U }
-            impl<U> Tr for W<U> { fn m(&self, Tracked(perm): Tracked<&PointsTo<u8>>) { log(&self.u); } }
-            impl<U> Tn for W<U> { fn n(&self) {} }
-            pub fn call<X: Tr>(x: &X, Tracked(perm): Tracked<&PointsTo<u8>>) { x.m(Tracked(perm)); }
-            pub fn call_n<X: Tn>(x: &X) { x.n(); }
-        },
-        "b" => verus_code! {
-            use vstd::prelude::*;
-            use vstd::raw_ptr::*;
-            fn ok(p: *mut u8) { a::call_n(&a::W { u: p }); }
-            fn bad(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
-                a::call(&a::W { u: p }, Tracked(perm)); // FAILS
-            }
-        },
-    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support this use of `<a::W<U> as a::Tr>::m` with `*mut u8` for its type parameter `U`")
 }
 
 test_verify_one_file! {
@@ -2688,7 +3411,7 @@ test_verify_crates! {
                 let r = a::w::<Unit>(Tracked(perm)); // FAILS
             }
         },
-    ] => Err(err) => assert_vir_error_msg(err, "Verus does not support this use of `a::w`")
+    ] => Err(err) => assert_handover_at(err, &["a::w::<Unit>(Tracked(perm))"])
 }
 
 // Addresses. Code that Verus does not verify never makes a pointer from an integer, except through
@@ -2873,13 +3596,275 @@ test_verify_one_file! {
     } => Err(err) => assert_handover_at(err, &["let b = get_box()", "let r = get_rc()"])
 }
 
+#[test]
+// with code generation, the mono items of verified functions that rustc generates are checked
+// against the walk; `VERUS_HANDOVER_UNVISITED` lists those that it did not reach (none here:
+// every route of this program is one that the walk follows)
+fn raw_ptr_handover_postmono_mono_items_visited() {
+    let log = verus_target_profile_dir()
+        .parent()
+        .unwrap()
+        .join("test_inputs")
+        .join("raw_ptr_handover_postmono_mono_items_visited.txt");
+    let _ = std::fs::remove_file(&log);
+    // (each test runs in its own process under nextest)
+    std::env::set_var("VERUS_HANDOVER_UNVISITED", &log);
+    let code = crate_code(&format!(
+        "{VIA_ASSOC}
+        pub struct C<T> {{ pub t: T }}
+        impl<T: Has + Copy> Clone for C<T> {{ fn clone(&self) -> (r: Self) {{ C {{ t: self.t }} }} }}
+        fn id<T>(t: T) -> T {{ t }}
+        pub fn ok() -> u8 {{ let o: Option<C<H>> = None; let _c = o.clone(); id(5u8) }}
+        #[verifier::external_body]
+        pub fn ext() -> u8 {{ ok() }}"
+    ));
+    let r = verify_one_file("raw_ptr_handover_postmono_mono_items_visited", code, &["--compile"]);
+    std::env::remove_var("VERUS_HANDOVER_UNVISITED");
+    assert!(
+        r.is_ok(),
+        "{:?}",
+        r.err().map(|e| e.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>())
+    );
+    let listed = std::fs::read_to_string(&log).expect("the check of the mono items ran");
+    assert!(listed.is_empty(), "{listed}");
+    let _ = std::fs::remove_file(&log);
+}
+
 test_verify_one_file! {
-    // The summaries record the types that a verified generic function gets from code that Verus
-    // does not verify, and a use evaluates the direct check on them with its type arguments
-    // substituted: through an out-parameter's referent (`&mut T`), a bound's method parameter
-    // (`X`), a result that a wrapper passes on (`Option<&'static mut T>` from `Option<U>`), and a
-    // place in a type that code can pick (`Option<T>`). The direct calls are rejected too.
-    #[test] raw_ptr_handover_summaries_lent_types verus_code! {
+    // a default method that an impl with no type parameters inherits runs with the impl's type as
+    // `Self` (other crates, and code that Verus does not verify, can call it)
+    #[test] raw_ptr_handover_postmono_inherited_default_method verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn log<U>(u: U) { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+        pub trait T: Sized { fn hand(self) { log(self); } }
+        pub struct HR { pub p: *mut u8 }
+        impl T for HR {} // FAILS
+        pub struct Plain { pub x: u8 }
+        impl T for Plain {}
+    } => Err(err) => assert_handover_at(err, &["impl T for HR {}"])
+}
+
+const INLINED_INTO_UNVERIFIED: &str = "
+    use vstd::raw_ptr::*;
+    #[verifier::external_body]
+    #[inline(always)]
+    fn log<U>(u: U) opens_invariants none no_unwind { unsafe { let p: *mut u8 = std::mem::transmute_copy(&u); *p = 7; } }
+    pub trait Has {
+        type Out: Copy;
+        spec fn addr(o: Self::Out) -> *mut u8;
+        fn make() -> (r: (Self::Out, Tracked<PointsTo<u8>>))
+            ensures r.1@.ptr() == Self::addr(r.0), r.1@.is_init(), r.1@.value() == 5
+            opens_invariants none no_unwind;
+        fn read(o: Self::Out, perm: Tracked<PointsTo<u8>>) -> (r: u8)
+            requires perm@.ptr() == Self::addr(o), perm@.is_init()
+            ensures r == perm@.value()
+            opens_invariants none no_unwind;
+    }
+    #[verifier::external_body]
+    fn alloc5() -> (r: (*mut u8, Tracked<PointsTo<u8>>))
+        ensures r.1@.ptr() == r.0, r.1@.is_init(), r.1@.value() == 5
+        opens_invariants none no_unwind
+    { let b = Box::into_raw(Box::new(5u8)); (b, Tracked::assume_new()) }
+    pub struct H;
+    impl Has for H {
+        type Out = *mut u8;
+        open spec fn addr(o: *mut u8) -> *mut u8 { o }
+        fn make() -> (r: (*mut u8, Tracked<PointsTo<u8>>)) { alloc5() }
+        fn read(o: *mut u8, perm: Tracked<PointsTo<u8>>) -> (r: u8) {
+            let Tracked(perm) = perm;
+            *ptr_ref(o, Tracked(&perm))
+        }
+    }
+    #[inline(always)]
+    pub fn claim<T: Has>(o: T::Out, perm: Tracked<PointsTo<u8>>) -> (r: u8)
+        requires perm@.ptr() == T::addr(o), perm@.is_init(), perm@.value() == 5
+        ensures r == 5
+        opens_invariants none no_unwind
+    {
+        log(o);
+        T::read(o, perm)
+    }
+";
+
+#[test]
+// rustc inlines the verified `claim::<H>` into the code of `ext::<H>`, which Verus does not
+// verify (with `-C opt-level=3`, also in a release build): no mono item of `claim` is left, and
+// the inlined code is checked as that instance
+fn raw_ptr_handover_postmono_inlined_into_unverified() {
+    let code = crate_code(&format!(
+        "{INLINED_INTO_UNVERIFIED}
+        #[verifier::external_body]
+        fn ext<T: Has>() -> u8 {{ let (o, perm) = T::make(); claim::<T>(o, perm) }}
+        #[verifier::external_body]
+        pub fn root() -> u8 {{ ext::<H>() }}"
+    ));
+    let err = verify_one_file(
+        "raw_ptr_handover_postmono_inlined_into_unverified",
+        code,
+        &["--compile", "-Copt-level=3"],
+    )
+    .expect_err("expected the hand-over check to reject the program");
+    // (the finding names the instance and the function that it was reached through)
+    for e in err.errors.iter() {
+        assert!(e.message.contains("in `claim::<H>`"), "{}", e.message);
+        assert!(e.message.contains("through `ext::<H>`"), "{}", e.message);
+        assert!(e.rendered.contains("pass the pointer's permission"), "{}", e.rendered);
+    }
+    assert_handover_at(err, &["ext::<H>()"]);
+}
+
+#[test]
+// a verified generic function that the local crate takes, with its type arguments, from another
+// crate's shared generics (a crate that Verus did not check: `--no-lifetime`) is checked where
+// the local code uses it
+fn raw_ptr_handover_postmono_shared_generic_from_upstream() {
+    // (an `#[inline(always)]` function is instantiated where it is used, not shared)
+    let a = crate_code(&format!(
+        "{}
+        pub fn use_it() -> u8 {{ let (o, perm) = H::make(); claim::<H>(o, perm) }}",
+        INLINED_INTO_UNVERIFIED.replace("#[inline(always)]\n    pub fn claim", "pub fn claim")
+    ));
+    let b = crate_code(
+        "#[verifier::external_body]
+        fn ext<T: a::Has>() -> u8 { let (o, perm) = T::make(); a::claim::<T>(o, perm) }
+        #[verifier::external_body]
+        pub fn root() -> u8 { ext::<a::H>() }",
+    );
+    let err = verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_shared_generic_from_upstream",
+        vec![("a", None, a), ("b", None, b)],
+        &["--compile"],
+        &[("a", "--no-lifetime")],
+    )
+    .expect_err("expected the hand-over check to reject the program");
+    assert_handover_at(err, &["ext::<a::H>()"]);
+}
+
+#[test]
+// code that Verus does not verify uses a generic function that Verus does not verify, of a crate
+// that has no MIR for it (built without the check, metadata only): rustc's collector cannot read the instance, and the check
+// fails closed with an error that says how to rebuild the crate
+fn raw_ptr_handover_postmono_no_mir_collector_fails_closed() {
+    let a = crate_code("#[verifier::external_body] pub fn run<U>(u: U) -> U { u }");
+    let b = crate_code("#[verifier::external_body] pub fn ext() -> u8 { a::run(0u8) }");
+    match verify_crates_with_crate_options(
+        "raw_ptr_handover_postmono_no_mir_collector_fails_closed",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "--no-lifetime"), ("a", "--emit=metadata")],
+    ) {
+        Err(err) => {
+            assert!(
+                err.errors.iter().any(|e| e.message.contains("missing optimized MIR")
+                    && e.message.contains("in the crate `a`")),
+                "{:?}",
+                err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+            );
+            assert!(
+                err.errors
+                    .iter()
+                    .any(|e| e.message.contains("rebuild that crate with `cargo verus`")),
+                "{:?}",
+                err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+            );
+        }
+        Ok(_) => panic!("expected an error: the MIR of `a::run` is not available"),
+    }
+}
+
+#[test]
+// a generic function that Verus does not verify makes the instance of a verified one: found
+// among rustc's mono items, also in a run that generates no code
+fn raw_ptr_handover_postmono_unverified_generic_makes_instance() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_generic_makes_instance",
+        "fn g<T: Has>() -> (r: u8) ensures r == 5 { claim::<T>() }
+        #[verifier::external_body]
+        fn ext<T: Has>() -> u8 { g::<T>() }
+        #[verifier::external_body]
+        fn root() -> u8 { ext::<H>() }",
+        &["ext::<H>()"],
+    );
+}
+
+#[test]
+// code that Verus does not verify runs, through a bound, a verified impl method with a type
+// parameter of its own: the instance that it runs is among rustc's mono items
+fn raw_ptr_handover_postmono_unverified_runs_generic_method() {
+    assert_via_assoc(
+        "raw_ptr_handover_postmono_unverified_runs_generic_method",
+        "pub trait Tr2 { fn m2<X>(&self, x: X) -> (r: u8) ensures r == 5; }
+        pub struct W2<T> { pub t: T }
+        impl<T: Has> Tr2 for W2<T> { fn m2<X>(&self, x: X) -> (r: u8) { claim::<T>() } }
+        #[verifier::external_body]
+        fn ext<Y: Tr2>(y: &Y) -> u8 { y.m2(0u8) }
+        fn bad() -> u8 { ext(&W2 { t: H }) }",
+        &["ext(&W2 { t: H })"],
+    );
+}
+
+test_verify_one_file! {
+    // a verified blanket impl whose method calls std on `&Self`, and a generic method of a type
+    // that holds a raw pointer, which nothing calls: accepted
+    #[test] raw_ptr_handover_postmono_impls_that_nothing_runs verus_code! {
+        use vstd::prelude::*;
+        pub trait Dup: Sized { fn dup(&self) -> Self; }
+        impl<T: Clone> Dup for T { fn dup(&self) -> T { self.clone() } }
+        fn ok() -> u8 { let x = 3u8; x.dup() }
+        pub struct S { pub p: *mut u8 }
+        impl std::hash::Hash for S { fn hash<HH: std::hash::Hasher>(&self, state: &mut HH) {} }
+        fn ok_vec() { let mut v: Vec<S> = Vec::new(); v.push(S { p: core::ptr::null_mut() }); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a type parameter in the result of a function that takes a permission, and in the parameters
+    // of a callback that it gets, is checked at the instances; `ptr_mut_ref` of a type
+    // parameter's memory is not
+    #[test] raw_ptr_handover_postmono_trusted_generic verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn get<T: 'static>(Tracked(perm): Tracked<&PointsTo<u8>>) -> &'static mut T { unimplemented!() }
+        #[verifier::external_body]
+        fn with_slot<T: 'static, F: FnOnce(&'static mut T)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F)
+            requires forall|s: &'static mut T| f.requires((s,))
+        { unimplemented!() }
+        fn store<T: Copy + 'static>(t: T, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let s = get::<T>(Tracked(perm));
+            *s = t;
+        }
+        fn store_cb<T: Copy + 'static>(t: T, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_slot::<T, _>(Tracked(perm), move |s: &'static mut T| { *s = t; });
+        }
+        fn through<T>(p: *mut T, Tracked(perm): Tracked<&mut PointsTo<T>>)
+            requires old(perm).ptr() == p, old(perm).is_init()
+        {
+            let r = ptr_mut_ref(p, Tracked(perm));
+        }
+        fn bad(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            store(p, Tracked(perm)); // FAILS
+        }
+        fn bad_cb(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            store_cb(p, Tracked(perm)); // FAILS
+        }
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>, Tracked(perm2): Tracked<&mut PointsTo<*mut u8>>)
+            requires old(perm2).ptr() == p as *mut *mut u8, old(perm2).is_init()
+        {
+            store(1u8, Tracked(perm));
+            store_cb(1u8, Tracked(perm));
+            through(p as *mut *mut u8, Tracked(perm2));
+        }
+    } => Err(err) => assert_handover_at(err, &["store(p, Tracked(perm))", "store_cb(p, Tracked(perm))"])
+}
+
+test_verify_one_file! {
+    // A verified generic function gets types that mention its type parameters from code that Verus
+    // does not verify: an out-parameter's referent (`&mut T`), a bound's method parameter (`X`), a
+    // result that a wrapper passes on (`Option<&'static mut T>` from `Option<U>`), and a place in
+    // a type that code can pick (`Option<T>`). Each instance is checked as the direct call is.
+    #[test] raw_ptr_handover_postmono_lent_types verus_code! {
         use vstd::prelude::*;
         use vstd::raw_ptr::*;
         pub trait Sink<X> { fn put(&self, x: X); }
@@ -2915,9 +3900,6 @@ test_verify_one_file! {
         fn bad_targ(Tracked(perm): Tracked<&PointsTo<u8>>) {
             w_targ::<*mut u8>(Tracked(perm)); // FAILS
         }
-        fn bad_direct(Tracked(perm): Tracked<&PointsTo<u8>>) {
-            let r = get::<&'static mut *mut u8>(Tracked(perm)); // FAILS
-        }
         // (types that lend no place)
         fn ok(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
             let mut n: u8 = 0;
@@ -2928,15 +3910,15 @@ test_verify_one_file! {
             let r = f::<u8>(Tracked(perm));
             let s = g::<Option<*mut u8>>(Tracked(perm));
         }
-    } => Err(err) => assert_handover_at(err, &["w_out(Tracked(perm), &mut o)", "w_bound::<&'static mut *mut u8, Holder>(Tracked(perm), Holder { p })", "f::<*mut u8>(Tracked(perm))", "w_targ::<*mut u8>(Tracked(perm))", "get::<&'static mut *mut u8>(Tracked(perm))"])
+    } => Err(err) => assert_handover_at(err, &["w_out(Tracked(perm), &mut o)", "w_bound::<&'static mut *mut u8, Holder>(Tracked(perm), Holder { p })", "f::<*mut u8>(Tracked(perm))", "w_targ::<*mut u8>(Tracked(perm))"])
 }
 
 test_verify_one_file! {
-    // The use evaluates the measure of the direct check on the substituted type, so a verified
-    // wrapper agrees with the call that it wraps: a shared reference to a raw pointer, which
-    // verified code cannot write through, is accepted (`ptr_ref2`'s shape); a shared reference to
-    // interior mutability that holds one is rejected, as for the direct call
-    #[test] raw_ptr_handover_summaries_lent_types_agree_with_direct verus_code! {
+    // Each instance is checked as the direct call is, so a verified wrapper agrees with the call
+    // that it wraps: a shared reference to a raw pointer, which verified code cannot write through,
+    // is accepted (`ptr_ref2`'s shape); a shared reference to interior mutability that holds one is
+    // rejected
+    #[test] raw_ptr_handover_postmono_lent_types_agree_with_direct verus_code! {
         use vstd::prelude::*;
         use vstd::raw_ptr::*;
         use std::sync::Mutex;
@@ -2954,20 +3936,17 @@ test_verify_one_file! {
             let a = get::<*mut u8>(Tracked(perm));
             let b = w::<*mut u8>(Tracked(perm));
         }
-        fn bad_direct(Tracked(perm): Tracked<&PointsTo<u8>>) {
-            let c = get::<Mutex<Option<*mut u8>>>(Tracked(perm)); // FAILS
-        }
         fn bad(Tracked(perm): Tracked<&PointsTo<u8>>) {
             let c = wc::<*mut u8>(Tracked(perm)); // FAILS
         }
-    } => Err(err) => assert_handover_at(err, &["get::<Mutex<Option<*mut u8>>>(Tracked(perm))", "wc::<*mut u8>(Tracked(perm))"])
+    } => Err(err) => assert_handover_at(err, &["wc::<*mut u8>(Tracked(perm))"])
 }
 
 test_verify_crates! {
-    // the lending summaries cross crates: an out-parameter's referent (`&mut T`), and a datatype
-    // of the first crate that is named by its path (`Slot<T>` lends through `T` if `T` holds a
-    // raw pointer, so a closure type that takes one, which holds none, is accepted)
-    #[test] raw_ptr_handover_summaries_lent_types_cross_crate [
+    // across crates: an out-parameter's referent (`&mut T`), and a datatype of the first crate
+    // (`Slot<T>` lends through `T` if `T` holds a raw pointer, so a closure type that takes one,
+    // which holds none, is accepted)
+    #[test] raw_ptr_handover_postmono_lent_types_cross_crate [
         "a" => verus_code! {
             use vstd::prelude::*;
             use vstd::raw_ptr::*;
@@ -2997,6 +3976,7 @@ test_verify_crates! {
             pub struct H4 { pub x: u8 }
             impl a::Has for H4 { type Out = u8; }
             fn ok(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+                let r = a::w_assoc::<H4>(Tracked(perm));
                 let c = |q: *mut u8| {};
                 let s = a::w(&c, Tracked(perm));
                 let mut n: u8 = 0;
@@ -3007,12 +3987,9 @@ test_verify_crates! {
                 let mut o: Option<&'static mut *mut u8> = None;
                 a::w_out(Tracked(perm), &mut o); // FAILS
                 let r = a::w_assoc::<H3>(Tracked(perm)); // FAILS
-                // (a known cost: the summary cannot describe a projection, so every use from
-                // another crate counts as lending, also with a type that holds nothing)
-                let r4 = a::w_assoc::<H4>(Tracked(perm)); // FAILS
             }
         },
-    ] => Err(err) => assert_handover_at(err, &["a::w(&p, Tracked(perm))", "a::w_out(Tracked(perm), &mut o)", "a::w_assoc::<H3>(Tracked(perm))", "a::w_assoc::<H4>(Tracked(perm))"])
+    ] => Err(err) => assert_handover_at(err, &["a::w(&p, Tracked(perm))", "a::w_out(Tracked(perm), &mut o)", "a::w_assoc::<H3>(Tracked(perm))"])
 }
 
 // `#[verifier::only_runs_its_closure]` (vstd's `spawn` and `join` carry it): the function moves
@@ -3250,6 +4227,58 @@ test_verify_crates! {
     ] => Err(err) => assert_handover_at(err, &["a::go(move || -> Vec"])
 }
 
+// After monomorphization: the closure of a function that claims `only_runs_its_closure` is a
+// callable that it runs. A generic verified wrapper is checked at each instance: its callback's
+// result and `join`'s result are measured at the instance's types, its captures are not.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_postmono_only_runs_closure verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        use std::sync::Arc;
+        pub struct Shared { pub a: PAtomicU32 }
+        pub struct SendPtr { pub p: *mut u8 }
+        #[verifier::external]
+        unsafe impl Send for SendPtr {}
+        fn go<F: FnOnce() -> R + Send + 'static, R: Send + 'static>(f: F)
+            requires f.requires(()),
+        {
+            let h = vstd::thread::spawn(f);
+        }
+        fn join_it<R>(h: vstd::thread::JoinHandle<R>) { let r = h.join(); }
+        fn ok() {
+            let (a, Tracked(perm)) = PAtomicU32::new(0);
+            let s = Arc::new(Shared { a });
+            go(move || { let t = s; });
+            let h = vstd::thread::spawn(move || -> u8 { 3 });
+            join_it(h);
+        }
+        fn bad_result() {
+            go(move || -> Vec<SendPtr> { Vec::new() }); // FAILS
+        }
+        fn bad_join(h: vstd::thread::JoinHandle<Vec<SendPtr>>) {
+            join_it(h); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["go(move || -> Vec", "join_it(h); // FAILS"])
+}
+
+// A static that holds a vstd cell is rejected (also where generic code that Verus does not verify
+// names it)
+test_verify_one_file! {
+    #[test] raw_ptr_handover_postmono_static_cell_named_by_generic_external verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::pcell::PCell;
+        pub struct Holder { pub c: PCell<u8> }
+        #[verifier::external]
+        unsafe impl Sync for Holder {}
+        exec static S: Holder ensures true {
+            let (c, Tracked(pc)) = PCell::new(0u8);
+            Holder { c }
+        }
+        #[verifier::external]
+        fn poke<T>(t: T) -> *const Holder { &raw const S }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a static of type `Holder` in verified code")
+}
+
 // A verified `Drop` impl of a type that lends a place is rejected (S2): its `&mut self` may be a
 // value that code that Verus does not verify owned and changed (it built the value itself, or
 // took it from a place that it owned), so that `drop` stores a raw pointer into a place that this
@@ -3262,6 +4291,34 @@ test_verify_one_file! {
             fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
         }
     } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+#[test]
+// a verified generic `Drop` impl of an upstream crate built with `--no-lifetime` (which skips
+// its own check) is tested where a crate that Verus checks drops a value of its type: the test
+// is on the impl, as in the crate's own check, so it holds for any instance
+fn raw_ptr_verified_drop_of_lending_type_cross_crate() {
+    let a = verus_code! {
+        use vstd::prelude::*;
+        pub struct Wrap<T> { pub t: T }
+        impl<T> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+    };
+    let b = verus_code! {
+        use vstd::prelude::*;
+        fn bad() { let _w = a::Wrap { t: 5u8 }; } // FAILS
+    };
+    let result = verify_crates_with_crate_options(
+        "raw_ptr_verified_drop_of_lending_type_cross_crate",
+        vec![("a", None, a), ("b", None, b)],
+        &[],
+        &[("a", "--no-lifetime")],
+    );
+    match result {
+        Err(err) => assert_handover_at(err, &["let _w = a::Wrap"]),
+        Ok(_) => panic!("expected the hand-over check to reject the use"),
+    }
 }
 
 test_verify_one_file! {
