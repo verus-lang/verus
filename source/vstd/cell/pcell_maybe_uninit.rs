@@ -47,6 +47,7 @@ fn example_pcell_maybe_uninit() {
 } // verus!
 */
 
+#[verifier::holds_raw_ptr]
 pub struct PCell<V>(pc::PCell<MaybeUninit<V>>);
 
 /// Permission object associated with a [`PCell<V>`].

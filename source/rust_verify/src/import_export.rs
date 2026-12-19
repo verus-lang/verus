@@ -12,7 +12,7 @@ use vir::ast::{Krate, Mode, VirErr};
 /// legacy configuration has no size limit). Version 1: the hand-over check's lending summaries
 /// record types (`FunctionAttrsX::raw_ptr_lent_types`).
 const EXPORT_MAGIC: &[u8; 12] = b"VERUS-VIR\0\0\0";
-const EXPORT_FORMAT_VERSION: u32 = 1;
+const EXPORT_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct CrateMetadata {

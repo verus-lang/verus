@@ -78,6 +78,7 @@ fn example_pcell() {
 ```
 */
 
+#[verifier::holds_raw_ptr]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct PCell<T: ?Sized> {
