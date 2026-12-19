@@ -1352,15 +1352,17 @@ pub(crate) mod parsing {
             Expr::ForLoop(input.parse()?)
         } else if input.peek(Token![loop]) {
             Expr::Loop(input.parse()?)
-        } else if input.peek(Token![assume]) {
+        } else if input.peek(Token![assume]) && !input.peek2(Token![::]) {
             Expr::Assume(input.parse()?)
         } else if input.peek(Token![assert]) && input.peek2(Token![forall]) {
             Expr::AssertForall(input.parse()?)
-        } else if input.peek(Token![assert]) && !input.peek2(Token![!]) {
+        } else if input.peek(Token![assert]) && !input.peek2(Token![!]) && !input.peek2(Token![::])
+        {
             Expr::Assert(input.parse()?)
-        } else if input.peek(Token![reveal])
+        } else if (input.peek(Token![reveal])
             || input.peek(Token![reveal_with_fuel])
-            || input.peek(Token![hide])
+            || input.peek(Token![hide]))
+            && !input.peek2(Token![::])
         {
             Expr::RevealHide(input.parse()?)
         } else if input.peek(Token![match]) {
@@ -2039,15 +2041,17 @@ pub(crate) mod parsing {
             input.parse().map(Expr::ForLoop)
         } else if input.peek(Token![loop]) {
             input.parse().map(Expr::Loop)
-        } else if input.peek(Token![assume]) {
+        } else if input.peek(Token![assume]) && !input.peek2(Token![::]) {
             input.parse().map(Expr::Assume)
         } else if input.peek(Token![assert]) && input.peek2(Token![forall]) {
             input.parse().map(Expr::AssertForall)
-        } else if input.peek(Token![assert]) && !input.peek2(Token![!]) {
+        } else if input.peek(Token![assert]) && !input.peek2(Token![!]) && !input.peek2(Token![::])
+        {
             input.parse().map(Expr::Assert)
-        } else if input.peek(Token![reveal])
+        } else if (input.peek(Token![reveal])
             || input.peek(Token![reveal_with_fuel])
-            || input.peek(Token![hide])
+            || input.peek(Token![hide]))
+            && !input.peek2(Token![::])
         {
             input.parse().map(Expr::RevealHide)
         } else if input.peek(Token![match]) {
