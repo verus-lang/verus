@@ -1872,6 +1872,7 @@ pub fn merge_external_traits(
                     is_unsafe,
                     dyn_compatible,
                     mut external_trait_extension,
+                    mut external_trait_private_bounds,
                 } = prev.x.clone();
                 assert!(name == t.x.name);
                 if visibility != t.x.visibility {
@@ -1919,6 +1920,11 @@ pub fn merge_external_traits(
                         external_trait_extension.push(ext.clone());
                     }
                 }
+                for bound in t.x.external_trait_private_bounds.iter() {
+                    if !external_trait_private_bounds.contains(bound) {
+                        external_trait_private_bounds.push(bound.clone());
+                    }
+                }
                 let prevx = TraitX {
                     name,
                     proxy,
@@ -1931,6 +1937,7 @@ pub fn merge_external_traits(
                     is_unsafe,
                     dyn_compatible: dyn_compatible.clone(),
                     external_trait_extension,
+                    external_trait_private_bounds,
                 };
                 traits[*index] = prev.new_x(prevx);
             } else {
