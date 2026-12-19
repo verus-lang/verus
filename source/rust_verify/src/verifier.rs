@@ -2775,6 +2775,7 @@ impl Verifier {
             crate::attributes::check_no_hand_written_internal_attrs(ctxtx.tcx)
                 .map_err(map_errs_diagnostics)?;
         }
+        crate::attributes::check_attrs_parse(ctxtx.tcx).map_err(map_errs_diagnostics)?;
 
         let crate_items = crate::external::get_crate_items(&ctxtx).map_err(map_errs_diagnostics)?;
 

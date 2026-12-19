@@ -1606,3 +1606,51 @@ test_verify_one_file! {
         "`#[verus::internal(...)]` attributes must not be used directly",
     ])
 }
+
+test_verify_one_file! {
+    // an unknown attribute is reported wherever it is, rather than ignored together with the
+    // other attributes of its node, such as a `let` statement's mode (#3041)
+    #[test] let_unknown_verifier_attribute verus_code! {
+        fn test() {
+            #[verifier::abcd]
+            let y = 5u8;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unrecognized verifier attribute")
+}
+
+test_verify_one_file! {
+    #[test] let_tracked_unknown_verifier_attribute verus_code! {
+        use vstd::prelude::*;
+        fn test(Tracked(x): Tracked<bool>) {
+            #[verifier::abcd]
+            let tracked m = x;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unrecognized verifier attribute")
+}
+
+test_verify_one_file! {
+    #[test] field_unknown_verifier_attribute verus_code! {
+        struct S {
+            #[verifier::abcd]
+            f: u8,
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unrecognized verifier attribute")
+}
+
+test_verify_one_file! {
+    #[test] param_unknown_verifier_attribute verus_code! {
+        fn f(#[verifier::abcd] x: u8) {}
+    } => Err(err) => assert_vir_error_msg(err, "unrecognized verifier attribute")
+}
+
+test_verify_one_file! {
+    #[test] match_arm_unknown_verifier_attribute verus_code! {
+        fn f(x: u8) -> u8 {
+            match x {
+                #[verifier::abcd]
+                0 => 1,
+                _ => 2,
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unrecognized verifier attribute")
+}
