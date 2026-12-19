@@ -58,11 +58,12 @@ the function
 
  * takes a permission (a `Tracked` argument that holds a permission, such as
    `Tracked<&mut PointsTo<T>>`): Verus then assumes that it writes memory that a permission
-   tracks only through the permissions that it takes, and that it hands the raw pointers that it
-   is handed to no other code that Verus does not verify; or
+   tracks only through the permissions that it takes, and that it makes the raw pointers that it
+   is handed reachable to no other code that Verus does not verify (the first assumption, below); or
  * is marked [`#[verifier::writes_no_tracked_memory]`](./reference-attributes.md#verifierwrites_no_tracked_memory),
    a trusted claim that through the raw pointers it is handed it writes no memory that a
-   permission tracks, and that it hands them to no other such code.
+   permission tracks, and that it makes them reachable to no other such code (the first
+   assumption, below).
 
 For example, the call here is rejected:
 
@@ -169,9 +170,9 @@ Verus checks this wherever such a value passes to code that it does not verify:
    type's bounds, an opaque type that a verified function defines), and a type that it cannot
    normalize counts as lending. A call whose impl Verus does not know (a method of a type
    parameter's bound) is read with the trait's own type arguments and an unknown `Self`.
-   This list is what the check collects. It is not proved complete: trusted code that builds a
-   value of a type that verified code defines, or a `dyn` value, and runs it, is
-   covered only by the assumption below.
+   This list is what the check collects. It does not cover trusted code that builds a value of a
+   type that verified code defines, or a `dyn` value, and runs it, or that keeps a pointer that it
+   is handed where other code reads it: the first assumption below covers those.
  * statics whose type holds a raw pointer (verified code could store one in it).
 
 A verified `Drop` impl of a type that lends a place is rejected: its `&mut self` may be a value that
@@ -246,8 +247,36 @@ This leaves these assumptions about code that Verus does not verify. Each can be
 reading that code alone.
 
  * Code that takes a permission or claims `writes_no_tracked_memory` writes memory that a
-   permission tracks only through the permissions that it takes (none, for the claim). It hands
-   the raw pointers that it is handed to no other code that Verus does not verify.
+   permission tracks only through the permissions that it takes (none, for the claim). It does
+   not make a pointer that it is handed reachable to other code that Verus does not verify (code
+   that is not itself such code: std's functions are parametric, and a function that takes a
+   permission or claims `writes_no_tracked_memory` is read under this assumption too). It does
+   not do so itself: it keeps the pointer, or an address that it can turn back into one, in no
+   static, global, thread-local, channel or thread that other such code can read, and passes it
+   to no such function that does not satisfy this assumption. And it does not do so through
+   verified code: it builds no value of a type that verified code defines (a struct or enum,
+   with or without a verified `Drop` impl or method, a closure of verified code) from a pointer
+   that it is handed, and it calls no verified function or method by name with a value that holds
+   or came from one, whatever the value. The values that verified code made and handed to it
+   (the results, the callbacks' parameters, the out-parameters, the values that it owns or
+   chooses, above) stay the check's job: the check rejects those that lend a place, and a
+   verified `Drop` impl of a type that lends is rejected too.
+
+   A reader checks this in the code of each function that takes a permission or carries the
+   claim, and in what that code calls without Verus verifying it: (1) every `static`,
+   `thread_local!`, `Box::leak`, channel, `thread::spawn` and `OnceLock`/`Mutex` that a pointer
+   or value derived from one can reach; (2) every struct literal, enum constructor or closure of
+   a type that verified code defines, and every call of a verified function or method by name or
+   through a trait of verified code, and what its arguments hold. A function whose body never
+   names a type or function of the verified crates and keeps nothing outside its own frame and
+   the memory that it allocates passes. This covers a permission-taking function that
+   stores the pointer in a static for a later call, a function that calls a verified
+   method by name with a place, and that method stores the pointer in a static, a function that builds a verified
+   struct that stores the pointer in `drop`, and a claimed function
+   that keeps a `Waker` that verified code made, which erases a pointer to verified data, in a
+   static where an unverified future reads it). These are covered by the assumption, not by a
+   check: a function that does one of them breaks the assumption, and the program that uses it
+   is outside what Verus checks.
  * Other code (it takes no permission and makes no claim) writes memory that a permission tracks
    only through raw pointers that verified code handed it, or that it read from places where
    verified code stored them, and never through a pointer that it makes from an integer or
@@ -289,12 +318,10 @@ would not be enough: a verified function can return a reference to the static (a
 struct, an `Option` or from a trait impl, and to another crate) to such code, and a symbol name
 (`#[link_name]`, `#[link_section]`) reaches a private static without naming it.
 
-Two cases are open (the question of what to assume about them is undecided). Code that takes a
-permission or claims `writes_no_tracked_memory` can build a value of a type that verified code
-defines from the pointers that it is handed (a struct whose verified `Drop` impl stores a pointer
-into a place), and drop it. No assumption above excludes this, and no check sees it: Verus does not look at what the code builds, and
-nothing flows back to the call. And such code can store a pointer that it is handed where code that
-Verus does not verify reads it later. The first assumption excludes this, but no check sees it.
+No case is left undecided. What the check does not see is exactly what the first assumption
+excludes (a trusted function that keeps a pointer where other code reads it, or builds a value of
+a verified type from one), and a reader checks it in the code of the functions that take a
+permission or carry the claim.
 
 ## No-cheating mode
 

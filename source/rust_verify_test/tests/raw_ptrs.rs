@@ -2529,3 +2529,23 @@ test_verify_one_file! {
         fn user(p: *mut u8) { let n = Node { p, n: 0 }; let t: Tag<*mut u8> = Tag { n: 0, m: core::marker::PhantomData }; }
     } => Ok(())
 }
+
+// What the first assumption of tcb.md covers and no check sees: a function that takes a permission
+// and keeps the pointer that it is handed where other code reads it later. The program is
+// accepted: the assumption says that such a function does not exist, and a reader checks it in the
+// code of the functions that take a permission or claim `writes_no_tracked_memory`.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_trusted_keeps_pointer_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn keep(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            static SLOT: core::sync::atomic::AtomicPtr<u8> =
+                core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+            SLOT.store(p, core::sync::atomic::Ordering::Relaxed);
+        }
+        fn user(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            keep(Tracked(perm), p);
+        }
+    } => Ok(())
+}

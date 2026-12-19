@@ -109,15 +109,17 @@
 //! Three assumptions remain, all about code that Verus does not verify (tcb.md lists them and
 //! the cases that this pass does not cover). Code that takes a permission or claims
 //! `writes_no_tracked_memory` writes memory that a permission tracks only through the permissions
-//! that it takes, and hands the pointers that it is handed to no other code that Verus does not
-//! verify. Other code writes such memory only through pointers that verified code handed it or
+//! that it takes, and makes the pointers that it is handed reachable to no other code that Verus
+//! does not verify (it keeps them in no static or global, builds no value of a type that verified
+//! code defines from them, and calls no verified function by name with such a value). Other code writes such memory only through pointers that verified code handed it or
 //! that it read from places where verified code stored them, never through a pointer that it
 //! makes from an integer or from a reference into memory that a permission tracks. And no such
 //! code makes a pointer from an integer, whatever its origin (addresses that verified code hands
 //! it, `p as usize` and `p.addr()`, are not checked), except through a function that takes a
 //! permission for the address (vstd's `with_exposed_provenance`, which takes the `IsExposed`
-//! token). Not covered: trusted code that builds a value of a type that verified code defines, or
-//! a `dyn` value, and runs or returns it.
+//! token). The first assumption covers what this pass cannot see: trusted code that builds a value
+//! of a type that verified code defines, or a `dyn` value, and runs it, and trusted code that keeps
+//! a pointer where other code reads it.
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking (as `mir_drops`'s), which
 //! has no ghost variables; calls of spec and proof functions, which do not run, are skipped.

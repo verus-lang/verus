@@ -381,7 +381,10 @@ impl method, or an `assume_specification`. It claims that through the raw pointe
 code hands the function (in its arguments, or in values it gets from them, now or later), the
 function writes no memory whose contents verified code tracks through a permission (such as a
 `vstd::raw_ptr::PointsTo`), except through a permission that it takes, and that it hands such
-pointers to no other code that Verus does not verify. Without the claim (or a permission
+pointers reachable to no other code that Verus does not verify (it keeps them in no static or
+global, builds no value of a type that verified code defines from them, and calls no verified
+function by name with a value that holds one; see the first assumption
+[here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify)). Without the claim (or a permission
 argument), Verus rejects handing a raw pointer to the function; see
 [here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify). The claim says nothing about
 the function's result: a reference to a place that it returns (`-> &'static mut *mut u8`) is
