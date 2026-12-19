@@ -68,6 +68,8 @@
 //!   defined; making a `dyn Any` or `dyn Error` value, which can be downcast back to its type,
 //!   of a type that holds a raw pointer;
 //! - statics whose type holds a raw pointer (verified code could store one in it).
+//! - a verified `Drop` impl of a type that lends a place (`lends`, with each type parameter of the
+//!   impl counted as lending): its `&mut self` may be a value that trusted code owned and changed.
 //!
 //! std is judged by its declared parameter types: it is parametric in its own type parameters
 //! (it writes through no raw pointer that it gets through them, also from the methods of their
@@ -150,6 +152,9 @@ const HELP_CALLBACK: &str = "give the function no callback, out-parameter, by-va
 
 /// The help text for a function value whose result lends a place
 const HELP_FN_VALUE: &str = "call a function that Verus verifies, or return no reference to a place that holds a raw pointer";
+
+/// The help text for a verified `Drop` impl of a type that lends a place
+const HELP_DROP: &str = "give the type no field that holds or lends a place that holds a raw pointer (a `&mut` to one, `Option<&'static mut *mut u8>`, a `dyn` value), or implement `Drop` outside `verus!` (`#[verifier::external]`), where Verus does not verify it";
 
 /// The help text for a claim on a function that takes no permission
 const HELP_CLAIM: &str =
@@ -2819,6 +2824,39 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         Ok(())
     }
 
+    /// A verified `Drop` impl of a type that lends a place (the same measure as for the results of
+    /// trusted code, `lends`, with every own type parameter of the impl counted as lending): its
+    /// `&mut self` may be a value that code that Verus does not verify owned and changed, so that
+    /// the `Drop` impl stores a raw pointer into a place that this code reads later. The type that
+    /// the impl is for is measured as the impl declares it, so a hidden type (a projection that
+    /// rustc cannot normalize) lends too.
+    fn verified_drop_lends(&self, did: DefId) -> Option<HandoverFinding> {
+        let tcx = self.tcx;
+        let imp = tcx.trait_impl_of_assoc(did)?;
+        let trait_id = tcx.impl_trait_ref(imp).skip_binder().def_id;
+        if !tcx.is_lang_item(trait_id, rustc_hir::attrs::lang_items::LangItem::Drop) {
+            return None;
+        }
+        let lending = self.lending_place();
+        let args = tcx.mk_args_from_iter(
+            rustc_middle::ty::GenericArgs::identity_for_item(tcx, imp)
+                .iter()
+                .map(|a| if a.as_type().is_some() { lending.into() } else { a }),
+        );
+        let ty = tcx.type_of(imp).instantiate(tcx, args).skip_norm_wip();
+        if !self.lends(ty, true, &mut HashSet::new()) {
+            return None;
+        }
+        let ty = tcx.type_of(imp).instantiate_identity().skip_norm_wip();
+        Some(HandoverFinding {
+            span: tcx.def_span(did),
+            msg: format!(
+                "Verus does not support a `Drop` impl in verified code for `{ty}`, which lends a place (a mutable reference to, or a value with interior mutability that holds, a raw pointer, in a field or type argument, or a type parameter or hidden type that could be one): code that Verus does not verify may own a value of this type and change it, so that its `drop` stores a raw pointer where that code may read it later, and then that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`)"
+            ),
+            help: HELP_DROP,
+        })
+    }
+
     /// The checks in the MIR `body`
     fn check_body(&self, body: &Body<'tcx>, out: &mut Vec<HandoverFinding>) {
         let tcx = self.tcx;
@@ -2994,6 +3032,7 @@ pub(crate) fn check_handover<'tcx>(
                     continue;
                 }
                 cx.body_id = did;
+                findings.extend(cx.verified_drop_lends(did));
                 cx.check_opaque_defs(local, &mut findings);
             }
             DefKind::Closure => {

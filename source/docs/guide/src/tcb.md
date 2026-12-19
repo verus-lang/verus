@@ -174,6 +174,19 @@ Verus checks this wherever such a value passes to code that it does not verify:
    covered only by the assumption below.
  * statics whose type holds a raw pointer (verified code could store one in it).
 
+A verified `Drop` impl of a type that lends a place is rejected: its `&mut self` may be a value that
+code that Verus does not verify owned and changed (it built the value, or took it from a place that
+it owned), so that `drop` stores a raw pointer into a place that this code reads later, and nothing
+flows back to a call where the check could see it. The measure is the one for the places that such
+code gives back (above): a field or type argument that is a `&mut` to a value that holds a raw
+pointer (`Option<&'static mut *mut u8>`), a `dyn` value, or a value with interior mutability that
+holds one, with each type parameter of the impl counted as lending and a type that Verus cannot
+normalize counted as lending. A field of a raw pointer type, plain data, and `PhantomData<T>` do not
+lend. vstd and the examples have no verified `Drop` impl of a type that lends. Known false rejection:
+a verified `Drop` impl of a generic type with a field of a type parameter (`impl<T> Drop for
+Wrap<T>` with `t: T`); a `Drop` impl outside `verus!` is not verified, and its calls are checked
+as for any such code.
+
 A function whose result is a reference into memory that a permission argument tracks (vstd's
 `ptr_mut_ref`, `ptr_ref`, `ptr_ref2`, and `borrow` and `borrow_mut` of `PCell`) is marked
 [`#[verifier::returns_permission_place]`](./reference-attributes.md#verifierreturns_permission_place).

@@ -1504,18 +1504,23 @@ test_verify_one_file! {
     // impls of their bounds: where they are used, the instantiation is checked too
     #[test] raw_ptr_handover_verified_generic_use verus_code! {
         use vstd::prelude::*;
-        pub trait Show { fn show(&self) opens_invariants none no_unwind; }
+        pub trait Show {
+            fn show(&self) opens_invariants none no_unwind;
+            fn show_static() opens_invariants none no_unwind;
+        }
         pub struct HR { pub p: *mut u8 }
         impl Show for HR {
             #[verifier::external_body]
             fn show(&self) { unsafe { *self.p = 7; } }
+            #[verifier::external_body]
+            fn show_static() { }
         }
-        pub struct Wrap<T: Show> { pub t: T }
+        pub struct Wrap<T: Show> { pub n: u8, pub m: core::marker::PhantomData<T> }
         impl<T: Show> Drop for Wrap<T> {
-            fn drop(&mut self) opens_invariants none no_unwind { self.t.show(); }
+            fn drop(&mut self) opens_invariants none no_unwind { T::show_static(); }
         }
         fn bad_drop(p: *mut u8) {
-            let w = Wrap { t: HR { p } };
+            let w: Wrap<HR> = Wrap { n: 0, m: core::marker::PhantomData };
         } // FAILS
         fn show_it<T: Show>(t: T) { t.show(); }
         fn apply<F: FnOnce(HR)>(f: F, h: HR) requires f.requires((h,)) { f(h); }
@@ -1523,9 +1528,9 @@ test_verify_one_file! {
             apply(show_it::<HR>, HR { p }); // FAILS
         }
         pub struct Plain { pub x: u8 }
-        impl Show for Plain { fn show(&self) { } }
-        fn ok() { let w = Wrap { t: Plain { x: 0 } }; }
-    } => Err(err) => assert_handover_at(err, &["let w = Wrap { t: HR { p } }", "} // FAILS", "apply(show_it::<HR>"])
+        impl Show for Plain { fn show(&self) { } fn show_static() { } }
+        fn ok() { let w: Wrap<Plain> = Wrap { n: 0, m: core::marker::PhantomData }; }
+    } => Err(err) => assert_handover_at(err, &["let w: Wrap<HR> = Wrap", "} // FAILS", "apply(show_it::<HR>"])
 }
 
 test_verify_one_file! {
@@ -2469,4 +2474,58 @@ test_verify_one_file! {
             consume(Tracked(perm), Box::new(M {})); // FAILS
         }
     } => Err(err) => assert_handover_at(err, &["let b = mk(", "consume(Tracked(perm), Box::new"])
+}
+
+// A verified `Drop` impl of a type that lends a place is rejected (S2): its `&mut self` may be a
+// value that code that Verus does not verify owned and changed (it built the value itself, or
+// took it from a place that it owned), so that `drop` stores a raw pointer into a place that this
+// code reads later. The measure is `lends`; an own type parameter of the impl counts as lending.
+test_verify_one_file! {
+    #[test] raw_ptr_verified_drop_of_lending_type_rejected verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub slot: Option<&'static mut *mut u8>, pub p: *mut u8 }
+        impl Drop for Holder {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a type parameter of the impl may be instantiated with a type that lends a place
+    #[test] raw_ptr_verified_drop_of_generic_type_rejected verus_code! {
+        use vstd::prelude::*;
+        pub struct Wrap<T> { pub t: T }
+        impl<T> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a `dyn` value hides its type
+    #[test] raw_ptr_verified_drop_of_dyn_holder_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr {}
+        pub struct Holder { pub b: Box<dyn Tr> }
+        impl Drop for Holder {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a type that lends no place may have a verified `Drop` impl: a raw pointer field, a
+    // `PhantomData` of a type parameter, plain data
+    #[test] raw_ptr_verified_drop_of_non_lending_type_ok verus_code! {
+        use vstd::prelude::*;
+        pub struct Node { pub p: *mut u8, pub n: u8 }
+        impl Drop for Node {
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        pub struct Tag<T> { pub n: u8, pub m: core::marker::PhantomData<T> }
+        impl<T> Drop for Tag<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn user(p: *mut u8) { let n = Node { p, n: 0 }; let t: Tag<*mut u8> = Tag { n: 0, m: core::marker::PhantomData }; }
+    } => Ok(())
 }
