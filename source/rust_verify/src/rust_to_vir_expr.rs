@@ -3664,6 +3664,23 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             mk_expr(ExprX::Await(vir_expr))
         }
         ExprKind::Match(expr, arms, _match_source) => {
+            if arms.is_empty() {
+                // A zero-arm match becomes `assume(false)`, so the scrutinee's type must have no
+                // values for Verus either. rustc also accepts types that are uninhabited through
+                // a field, such as a struct with a field of type `!`, but proof code can build
+                // values of them when that field is ghost.
+                let empty = match bctx.types.expr_ty_adjusted(expr).kind() {
+                    TyKind::Never => true,
+                    TyKind::Adt(adt, _) => adt.is_enum() && adt.variants().is_empty(),
+                    _ => false,
+                };
+                if !empty {
+                    return err_span(
+                        expr.span,
+                        "a match with no arms is supported only on a value of type `!` or of an enum with no variants",
+                    );
+                }
+            }
             let vir_place = expr_to_vir_place(bctx, expr)?;
             let vir_place = simplify_place_by_cancelling(&vir_place);
             let mut vir_arms: Vec<vir::ast::Arm> = Vec::new();
