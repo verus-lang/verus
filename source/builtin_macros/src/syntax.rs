@@ -3992,10 +3992,101 @@ impl Visitor {
         true
     }
 
+    /// Moves `#[verus_spec(..)]` on a closure into the closure's own `requires`, `ensures` and
+    /// `opens_invariants`, and removes the attribute. The `ret: T` type only types the
+    /// `ensures` binder. Returns that binder, or the expression to replace the closure with on
+    /// an error.
+    fn take_closure_verus_spec(
+        &mut self,
+        expr: &mut Expr,
+    ) -> Result<Option<(Pat, Box<Type>)>, Box<Expr>> {
+        let Expr::Closure(clos) = expr else { return Ok(None) };
+        let is_spec_attr = |attr: &Attribute| attr.path().is_ident("verus_spec");
+        let Some(idx) = clos.attrs.iter().position(is_spec_attr) else { return Ok(None) };
+        let attr = clos.attrs.remove(idx);
+        let span = attr.span();
+        let err = |msg: &str| {
+            Box::new(Expr::Verbatim(quote_spanned!(span => ::core::compile_error!(#msg))))
+        };
+        if clos.attrs.iter().any(is_spec_attr) {
+            return Err(err("a closure can have only one `#[verus_spec]`"));
+        }
+        if clos.requires.is_some() || clos.ensures.is_some() || clos.invariants.is_some() {
+            return Err(err(
+                "a closure with `#[verus_spec]` cannot also have its own `requires`, `ensures` or `opens_invariants`",
+            ));
+        }
+        let spec_attr: verus_syn::SignatureSpecAttr = match attr.meta {
+            Meta::List(list) => match verus_syn::parse2(list.tokens) {
+                Ok(s) => s,
+                Err(e) => return Err(Box::new(Expr::Verbatim(e.to_compile_error()))),
+            },
+            _ => return Err(err("`#[verus_spec]` on a closure needs a specification")),
+        };
+        let verus_syn::SignatureSpecAttr { ret_pat, spec } = spec_attr;
+        let SignatureSpec {
+            prover,
+            atomic_spec,
+            requires,
+            recommends,
+            ensures,
+            default_ensures,
+            returns,
+            decreases,
+            invariants,
+            unwind,
+            with,
+        } = spec;
+        let unsupported = [
+            ("by", prover.is_some()),
+            ("atomic_update", atomic_spec.is_some()),
+            ("recommends", recommends.is_some()),
+            ("default_ensures", default_ensures.is_some()),
+            ("returns", returns.is_some()),
+            ("decreases", decreases.is_some()),
+            ("no_unwind", unwind.is_some()),
+            ("with", with.is_some()),
+        ];
+        if let Some((name, _)) = unsupported.iter().find(|(_, present)| *present) {
+            let msg = format!("`{name}` is not supported in `#[verus_spec]` on a closure");
+            return Err(err(&msg));
+        }
+        clos.requires = requires;
+        clos.ensures = ensures;
+        clos.invariants = invariants.map(Box::new);
+        let named_output = matches!(&clos.output, ReturnType::Type(_, _, Some(_), _));
+        let ret = match ret_pat {
+            None => None,
+            Some(_) if named_output => {
+                return Err(err(
+                    "the closure names its result already; drop the name in `#[verus_spec]`",
+                ));
+            }
+            Some((Pat::Type(pat_ty), _)) => Some((*pat_ty.pat, pat_ty.ty)),
+            Some((pat, _)) => match &clos.output {
+                ReturnType::Type(_, _, None, ty) => Some((pat, ty.clone())),
+                _ => {
+                    return Err(err(
+                        "Closure must have a return type, or add `$ret: $type =>` in verus_spec",
+                    ));
+                }
+            },
+        };
+        Ok(ret)
+    }
+
     /// Handle closures
     fn handle_closures(&mut self, expr: &mut Expr) -> bool {
         if !matches!(expr, Expr::Closure(..)) {
             return false;
+        };
+
+        let attr_ret = match self.take_closure_verus_spec(expr) {
+            Ok(ret) => ret,
+            Err(e) => {
+                *expr = *e;
+                return true;
+            }
         };
 
         self.visit_expr_with_arith(expr, InsideArith::None);
@@ -4040,6 +4131,13 @@ impl Visitor {
                         Some(ret) => (Some((ret.1.clone(), ty.clone())), is_tracked),
                     }
                 }
+            };
+            let ret_pat = match attr_ret {
+                Some((p, mut ty)) => {
+                    self.visit_type_mut(&mut ty);
+                    Some((p, ty))
+                }
+                None => ret_pat,
             };
             let requires = self.take_ghost(&mut clos.requires);
             let ensures = self.take_ghost(&mut clos.ensures);
