@@ -697,8 +697,9 @@ test_verify_crates! {
 }
 
 test_verify_one_file! {
-    // a `dyn` value hands out what its trait's methods return: the code that gets it can call the
-    // hidden type's impl, verified code's, which may return a raw pointer
+    // a `dyn` value hides its type, so it counts as holding a raw pointer whatever its trait's
+    // methods say: the code that gets it can cast its data pointer back to the type that verified
+    // code made it from (`Plain` has no method that mentions a raw pointer)
     #[test] raw_ptr_handover_dyn_method verus_code! {
         use vstd::prelude::*;
         pub trait Get { fn get(&self) -> *mut u8; }
@@ -711,8 +712,214 @@ test_verify_one_file! {
         #[verifier::external_body]
         fn ext_plain(d: Box<dyn Plain>) {}
         fn bad(a: NoPtr) { ext(Box::new(a)); } // FAILS
-        fn ok(a: NoPtr) { ext_plain(Box::new(a)); }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not support handing a raw pointer to `ext`")
+        fn bad_plain(a: NoPtr) { ext_plain(Box::new(a)); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["ext(Box::new(a))", "ext_plain(Box::new(a))"])
+}
+
+test_verify_one_file! {
+    // a `dyn` value of any trait, anywhere in an argument, counts as holding a raw pointer (here a
+    // vstd atomic behind the value, which `H` holds by reference): behind references, in a `Box`,
+    // a container, a type argument, a tuple, a field
+    #[test] raw_ptr_handover_dyn_value_hides_cell verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        pub trait Call { fn call(&self) -> u8; }
+        pub struct H<'a> { pub a: &'a PAtomicU8 }
+        impl<'a> Call for H<'a> { fn call(&self) -> u8 { 0 } }
+        pub struct Wrap<'a> { pub d: Box<dyn Call + 'a> }
+        #[verifier::external_body]
+        fn poke_ref(f: &dyn Call) {}
+        #[verifier::external_body]
+        fn poke_box(f: Box<dyn Call + '_>) {}
+        #[verifier::external_body]
+        fn poke_vec(f: Vec<Box<dyn Call + '_>>) {}
+        #[verifier::external_body]
+        fn poke_tuple(f: (u8, Option<&dyn Call>)) {}
+        #[verifier::external_body]
+        fn poke_field(f: Wrap<'_>) {}
+        fn t1(a: &PAtomicU8) { let h = H { a }; poke_ref(&h); } // FAILS
+        fn t2(a: &PAtomicU8) { let b: Box<dyn Call + '_> = Box::new(H { a }); poke_box(b); } // FAILS
+        fn t3(a: &PAtomicU8) { let v: Vec<Box<dyn Call + '_>> = vec![Box::new(H { a })]; poke_vec(v); } // FAILS
+        fn t4(a: &PAtomicU8) { let h = H { a }; poke_tuple((1, Some(&h))); } // FAILS
+        fn t5(a: &PAtomicU8) { poke_field(Wrap { d: Box::new(H { a }) }); } // FAILS
+    } => Err(err) => assert_handover_at(err, &[
+        "poke_ref(&h)", "poke_box(b)", "poke_vec(v)", "poke_tuple(", "poke_field(Wrap",
+    ])
+}
+
+test_verify_one_file! {
+    // the same with a raw pointer behind the `dyn` value (the control: `H` holds `*mut u8`)
+    #[test] raw_ptr_handover_dyn_value_hides_raw_ptr verus_code! {
+        use vstd::prelude::*;
+        pub trait Call { fn call(&self) -> u8; }
+        pub struct H { pub p: *mut u8 }
+        impl Call for H { fn call(&self) -> u8 { 0 } }
+        #[verifier::external_body]
+        fn poke(f: &dyn Call) {}
+        #[verifier::external_body]
+        fn poke_box(f: Box<dyn Call>) {}
+        fn t1(p: *mut u8) { let h = H { p }; poke(&h); } // FAILS
+        fn t2(p: *mut u8) { poke_box(Box::new(H { p })); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["poke(&h)", "poke_box(Box::new"])
+}
+
+test_verify_crates! {
+    // a `dyn` value counts as holding a raw pointer for a function of another crate that Verus does
+    // not verify, whatever its trait says (here a vstd atomic behind it); a verified function of
+    // another crate may get one
+    #[test] raw_ptr_handover_dyn_value_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            use vstd::atomic::*;
+            pub trait Call { fn call(&self) -> u8; }
+            #[verifier::external_body]
+            pub fn poke(f: &dyn Call) {}
+            #[verifier::external_body]
+            pub fn poke_box(f: Box<dyn Call + '_>) {}
+            pub fn keep(f: &dyn Call) -> u8 { f.call() }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use vstd::atomic::*;
+            use a::*;
+            pub struct H<'a> { pub a: &'a PAtomicU8 }
+            impl<'a> Call for H<'a> { fn call(&self) -> u8 { 0 } }
+            fn ok(x: &PAtomicU8) { let h = H { a: x }; let r = keep(&h); }
+            fn bad1(x: &PAtomicU8) { let h = H { a: x }; poke(&h); } // FAILS
+            fn bad2(x: &PAtomicU8) { poke_box(Box::new(H { a: x })); } // FAILS
+        },
+    ] => Err(err) => assert_handover_at(err, &["poke(&h)", "poke_box(Box::new"])
+}
+
+test_verify_one_file! {
+    // a `dyn` value that stays in verified code is fine, and so are std's functions that take one
+    // (a derived `Debug` hands `&dyn Debug` to `Formatter::debug_struct_field1_finish`: std cannot
+    // name the hidden type)
+    #[test] raw_ptr_handover_dyn_value_accepted verus_code! {
+        use vstd::prelude::*;
+        pub trait Call { fn call(&self) -> u8; }
+        pub struct H { pub a: u8 }
+        impl Call for H { fn call(&self) -> u8 { 0 } }
+        #[derive(Debug)]
+        pub struct D { pub a: u8 }
+        fn verified(f: &dyn Call) -> u8 { f.call() }
+        fn t1() -> u8 { let h = H { a: 1 }; verified(&h) }
+        fn t2() -> u8 { let b: Box<dyn Call> = Box::new(H { a: 1 }); b.call() }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a std datatype that hides a type-erased pointer (a `*const ()`, a `dyn` value or a function
+    // pointer in a field, at any depth: `Waker`, `Context`, `fmt::Arguments`) counts as holding a
+    // raw pointer: `Waker::from(Arc<W>)` erases the `Arc`, and `Waker::data` gives the pointer
+    // back to whoever gets the `&Waker`
+    #[test] raw_ptr_handover_std_erased_pointer verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        use std::sync::Arc;
+        use std::task::{Context, Wake, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        #[verifier::external_trait_specification]
+        pub trait ExWake { type ExternalTraitSpecificationFor: Wake; fn wake(self: Arc<Self>); }
+        pub assume_specification<W: Wake + Send + Sync + 'static>[ <Waker as From<Arc<W>>>::from ](a: Arc<W>) -> Waker;
+        pub struct H { pub a: Arc<PAtomicU8> }
+        impl Wake for H { fn wake(self: Arc<Self>) {} }
+        #[verifier::external_body]
+        fn poke_waker(w: &Waker) {}
+        #[verifier::external_body]
+        fn poke_context(c: &mut Context<'_>) {}
+        #[verifier::external_body]
+        fn poke_arguments(a: core::fmt::Arguments<'_>) {}
+        fn t1(a: Arc<PAtomicU8>) {
+            let w: Waker = Waker::from(Arc::new(H { a }));
+            poke_waker(&w); // FAILS
+        }
+        fn t2(c: &mut Context<'_>) { poke_context(c); } // FAILS
+        fn t3() { poke_arguments(format_args!("{}", 1u8)); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["poke_waker(&w)", "poke_context(c)", "poke_arguments("])
+}
+
+test_verify_one_file! {
+    // a `Context` that verified code makes from a `Waker` counts when it passes to the `poll` of a
+    // future that Verus does not verify; one that the body received (a parameter that it passes
+    // on, the resume argument of an `async` body, as in `.await`) does not
+    #[test] raw_ptr_handover_poll_context verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::from_waker ](w: &'a Waker) -> Context<'a>;
+        pub struct F;
+        #[verifier::external]
+        impl Future for F {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { Poll::Ready(1) }
+        }
+        fn ok(cx: &mut Context<'_>, p: Pin<&mut F>) { let _ = p.poll(cx); }
+        fn bad(w: &Waker, p: Pin<&mut F>) {
+            let mut cx = Context::from_waker(w);
+            let _ = p.poll(&mut cx); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["p.poll(&mut cx)"])
+}
+
+test_verify_one_file! {
+    // a `Waker` that stays in verified code and goes to std, ordinary formatting and async code
+    // are accepted
+    #[test] raw_ptr_handover_std_erased_pointer_accepted verus_code! {
+        use vstd::prelude::*;
+        use std::task::Waker;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification[ Waker::noop ]() -> &'static Waker;
+        pub assume_specification[ Waker::wake_by_ref ](w: &Waker);
+        fn keep(w: &Waker) { w.wake_by_ref(); }
+        fn t1() { let w = Waker::noop(); keep(w); }
+        #[derive(Debug)]
+        pub struct D { pub a: u8 }
+        #[verifier::external_body]
+        fn show(x: u8) { println!("{} {:?}", x, Some(x)); }
+        fn t2(x: u8) { show(x); }
+        async fn add(a: u8) -> u8 { a }
+        async fn twice(a: u8) -> u8 { let x = add(a).await; add(x).await }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a callee that takes a permission or claims `writes_no_tracked_memory` may not get a `dyn` value
+    // either, by reference or by value, nor return one or pass one to a callback: the hidden type
+    // may be a `Cell` that it writes a place into, or a type whose `Drop` impl gets a place, as for
+    // `&Cell<*mut u8>`
+    #[test] raw_ptr_handover_dyn_value_trusted_callee verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub trait Call { fn call(&self) -> u8; }
+        pub struct H { pub a: u8 }
+        impl Call for H { fn call(&self) -> u8 { 0 } }
+        #[verifier::external_body]
+        fn takes_perm(Tracked(perm): Tracked<&PointsTo<u8>>, f: &dyn Call) {}
+        #[verifier::external_body]
+        fn mk(Tracked(perm): Tracked<&PointsTo<u8>>) -> Box<dyn Call> { unimplemented!() }
+        #[verifier::external_body]
+        fn with_call<F: Fn(&dyn Call)>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F) {}
+        #[verifier::external_body]
+        fn takes_box(Tracked(perm): Tracked<&PointsTo<u8>>, f: Box<dyn Call>) {}
+        fn t3(Tracked(perm): Tracked<&PointsTo<u8>>) { let h = H { a: 1 }; takes_perm(Tracked(perm), &h); } // FAILS
+        fn t6(Tracked(perm): Tracked<&PointsTo<u8>>) { takes_box(Tracked(perm), Box::new(H { a: 1 })); } // FAILS
+        fn t4(Tracked(perm): Tracked<&PointsTo<u8>>) { let b = mk(Tracked(perm)); } // FAILS
+        fn t5(Tracked(perm): Tracked<&PointsTo<u8>>) { with_call(Tracked(perm), |d: &dyn Call| {}); } // FAILS
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 4, "{:?}", err.errors);
+        for e in err.errors.iter() {
+            assert!(e.message.contains("which Verus does not verify"), "{}", e.message);
+        }
+    }
 }
 
 test_verify_one_file! {
@@ -778,6 +985,57 @@ test_verify_crates! {
             fn bad(p: *mut u8) { a::g(p); } // FAILS
         },
     ] => Err(err) => assert_vir_error_msg(err, "Verus does not support this use of `a::g` with `*mut u8` for its type parameter `T`")
+}
+
+test_verify_crates! {
+    // the summaries record a `dyn` value as holding a raw pointer: a verified generic function of
+    // another crate that hands its (unsized) type parameter to code that Verus does not verify is
+    // rejected for `dyn Call` as the type argument, whatever the trait says (a vstd atomic behind
+    // it); a verified one that hands nothing on is accepted
+    #[test] raw_ptr_handover_dyn_value_summary_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            pub trait Call { fn call(&self) -> u8; }
+            #[verifier::external_body]
+            fn log<T: ?Sized>(t: &T) {}
+            pub fn g<T: ?Sized>(t: &T) { log(t); }
+            pub fn id<T: ?Sized>(t: &T) -> &T { t }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use vstd::atomic::*;
+            use a::*;
+            pub struct H<'a> { pub a: &'a PAtomicU8 }
+            impl<'a> Call for H<'a> { fn call(&self) -> u8 { 0 } }
+            fn ok(x: &PAtomicU8) { let h = H { a: x }; let d: &dyn Call = &h; let r = id(d); }
+            fn bad(x: &PAtomicU8) { let h = H { a: x }; let d: &dyn Call = &h; g(d); } // FAILS
+        },
+    ] => Err(err) => assert_handover_at(err, &["g(d)"])
+}
+
+test_verify_crates! {
+    // a verified function of another crate that hands its type parameter to code that Verus does
+    // not verify is rejected for a `Waker` as the type argument (a std datatype that hides a
+    // pointer); one that hands nothing on is accepted
+    #[test] raw_ptr_handover_std_erased_pointer_summary_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            #[verifier::external_body]
+            fn log<T: ?Sized>(t: &T) {}
+            pub fn g<T: ?Sized>(t: &T) { log(t); }
+            pub fn id<T: ?Sized>(t: &T) -> &T { t }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use std::task::Waker;
+            use a::*;
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            pub struct ExWaker(Waker);
+            fn ok(w: &Waker) { let r = id(w); }
+            fn bad(w: &Waker) { g(w); } // FAILS
+        },
+    ] => Err(err) => assert_handover_at(err, &["g(w)"])
 }
 
 test_verify_one_file! {

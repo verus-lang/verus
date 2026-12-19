@@ -28,13 +28,13 @@
 //!
 //! A value hands a raw pointer if its type holds one: in a field, a type argument, a tuple, an
 //! array, behind a reference, as a std `NonNull`; a closure by its captures; a
-//! future by its `Output`; a `dyn` value by its traits' type arguments and associated types and by
-//! the signatures of the methods that can be called on it (code that gets the value can call
-//! them, and the hidden type's impl may return a raw pointer); and a callable value (a function
-//! item, closure) by its signature (the code could call it and get a raw pointer, or have it
-//! write one into a place). The pass checks, in the MIR of each verified executable function and
-//! of the closures and async blocks in it, where such a value passes to code that Verus does not
-//! verify:
+//! future by its `Output`; a `dyn` value always (it hides its type, so code that gets it can cast
+//! its data pointer back to that type and read a raw pointer or a vstd cell or atomic from it,
+//! whatever its trait says); and a callable value (a function item, closure) by its signature (the
+//! code could call it and get a raw pointer, or have it write one into a place). (Std's own
+//! parameter types are the exception for `dyn`: std cannot name the hidden type.) The pass checks,
+//! in the MIR of each verified executable function and of the closures and async blocks in it,
+//! where such a value passes to code that Verus does not verify:
 //!
 //! - a call's arguments: direct calls, trait methods (with the impl that the call selects),
 //!   operators and implicit calls (`Deref`, `Index`, ...), calls of closures and function values;
@@ -142,7 +142,7 @@
 
 use crate::verus_items::{BuiltinTypeItem, VerusItem, VerusItems};
 use rustc_hir::def::DefKind;
-use rustc_middle::mir::{Body, CastKind, Rvalue, StatementKind, TerminatorKind};
+use rustc_middle::mir::{Body, CastKind, Operand, Rvalue, StatementKind, TerminatorKind};
 use rustc_middle::ty::adjustment::PointerCoercion;
 use rustc_middle::ty::{
     GenericArgsRef, Instance, InstanceKind, Mutability, TraitRef, Ty, TyCtxt, TyKind, TypeFoldable,
@@ -338,6 +338,16 @@ struct Cx<'a, 'tcx> {
     facts: std::cell::RefCell<HandFacts<'tcx>>,
     /// How many `dyn` types' method signatures `holds` is inside (to bound the walk)
     dyn_method_depth: std::cell::Cell<u32>,
+    /// Whether `holds` counts a `dyn` type by its traits (inside `dyn_holds_by_traits`) and not as
+    /// the worst case
+    dyn_by_traits: std::cell::Cell<bool>,
+    /// Whether `holds` is measuring the signature of a trait method that a bound selects: a std
+    /// datatype that hides a pointer there (`Future::poll`'s `&mut Context`, `Debug::fmt`'s
+    /// `&mut Formatter`) is a value that std or the caller gives the impl, not one that verified
+    /// code hands on
+    in_bound_signature: std::cell::Cell<bool>,
+    /// Which std datatypes hide a type-erased pointer (`std_hides_pointer`)
+    erasing: std::cell::RefCell<HashMap<Ty<'tcx>, bool>>,
     /// The futures whose state `check_drop_glue` is walking (a recursive `async fn`'s future
     /// holds its own type, boxed)
     drop_coroutines: std::cell::RefCell<HashSet<Ty<'tcx>>>,
@@ -1101,6 +1111,20 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     if is_non_null(tcx, did) {
                         return true;
                     }
+                    // (a std datatype that hides a type-erased pointer, `Waker`: whoever gets it
+                    // may get the pointer back through the type's API (`Waker::data`). Std's
+                    // declared parameter types are exempt, as for `dyn`: std hands the pointer
+                    // back only to the code that made the value, or through its own API)
+                    // (not in the method signatures of a `dyn` type or of a bound, `Debug::fmt`'s
+                    // `&mut Formatter`: those count what an impl could return or store through
+                    // a parameter)
+                    if unknown != Unknown::No
+                        && !self.dyn_by_traits.get()
+                        && !self.in_bound_signature.get()
+                        && self.std_hides_pointer(ty, &mut HashSet::new())
+                    {
+                        return true;
+                    }
                     return args.types().any(|t| self.holds(t, unknown, visited));
                 }
                 // (a type that marks itself `#[verifier::holds_raw_ptr]` (vstd's `PPtr`) holds an
@@ -1166,6 +1190,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 None => true,
             },
             TyKind::Param(_) | TyKind::Alias(..) => unknown == Unknown::Yes,
+            // A `dyn` value hides its type: whoever gets it can cast its data pointer back to
+            // the type that verified code made it from (a pointer cast of `&dyn Tr` needs no
+            // trait), and read a raw pointer or a vstd cell or atomic from it, whatever the
+            // trait's methods say. So every `dyn` value counts as holding one, as the worst
+            // case. The exception is std's declared parameter types (`Unknown::No`, `&dyn Debug`
+            // of `Formatter::debug_struct_field1_finish`): std cannot name the hidden type, and
+            // downcasts only through `TypeId` (`check_unsize` checks the coercion that makes a
+            // `dyn Any` or `dyn Error` from a type that holds a raw pointer). There a `dyn` value
+            // counts as before: by its traits' arguments and associated types and by their
+            // methods' signatures
+            TyKind::Dynamic(..) if unknown != Unknown::No && !self.dyn_by_traits.get() => true,
             // A `dyn` value that verified code made hides a value whose impls of the `dyn` type's
             // traits the coercion checked, and that cannot be downcast if it holds a raw pointer;
             // one that other code made hides that code's values. So it hands out a raw pointer
@@ -1173,56 +1208,150 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             // the signatures of its traits' methods: code that gets the value can call them, and
             // the hidden type's impl, verified code's, may return a raw pointer or store one
             // through a parameter (`dyn Get` with `fn get(&self) -> *mut u8`)
-            TyKind::Dynamic(preds, ..) => {
-                let in_preds = preds.iter().any(|p| {
-                    let p = tcx.instantiate_bound_regions_with_erased(p);
-                    let mut tys: Vec<Ty<'tcx>> = vec![];
-                    match p {
-                        rustc_middle::ty::ExistentialPredicate::Trait(t) => {
-                            tys.extend(t.args.types())
-                        }
-                        rustc_middle::ty::ExistentialPredicate::Projection(pr) => {
-                            tys.extend(pr.args.types());
-                            if let Some(t) = pr.term.as_type() {
-                                tys.push(t);
-                            }
-                        }
-                        rustc_middle::ty::ExistentialPredicate::AutoTrait(_) => {}
-                    }
-                    tys.into_iter().any(|t| self.holds(t, Unknown::Yes, visited))
-                });
-                in_preds
-                    || preds.principal().is_some_and(|principal| {
-                        // (the same `dyn` type with other regions is the same for this question,
-                        // also with escaping bound regions of a signature, which would differ
-                        // under each binder; a method's signature that leads to `dyn` types more
-                        // than four deep counts as holding one, fail closed, so that the walk
-                        // ends)
-                        let erased = tcx.erase_and_anonymize_regions(ty);
-                        let erased = rustc_middle::ty::fold_regions(tcx, erased, |_, _| {
-                            tcx.lifetimes.re_erased
-                        });
-                        if erased != ty && !visited.insert(erased) {
-                            return false;
-                        }
-                        let depth = self.dyn_method_depth.get();
-                        if depth >= 4 {
-                            return true;
-                        }
-                        self.dyn_method_depth.set(depth + 1);
-                        let tr = tcx
-                            .instantiate_bound_regions_with_erased(principal)
-                            .with_self_ty(tcx, erased);
-                        let r = self.trait_methods_mention_raw_ptr(tr, visited);
-                        self.dyn_method_depth.set(depth);
-                        r
-                    })
-            }
+            TyKind::Dynamic(..) => self.dyn_holds_by_traits(ty, visited),
             TyKind::Closure(..) | TyKind::CoroutineClosure(..) | TyKind::Coroutine(..) => {
                 unknown != Unknown::No
             }
             _ => true,
         }
+    }
+
+    /// Does the std datatype `ty` hide a pointer that its type arguments do not account for: a
+    /// field, at any depth (in std datatypes, behind references and raw pointers), whose type is
+    /// a `dyn` value, a function pointer, or a raw pointer to a type that says nothing (`()`, an
+    /// extern type, a datatype without fields: `Waker`'s `*const ()`, `io::Error`'s
+    /// `NonNull<()>`, `fmt::Arguments`'s `NonNull<()>` and function pointers). A pointer to a
+    /// type that has a field, or to a type parameter, is accounted for by what it points to, and
+    /// by the type arguments. A field that this pass cannot read counts as hiding one. Datatypes
+    /// that are not std's are measured by `holds` through their own fields.
+    fn std_hides_pointer(&self, ty: Ty<'tcx>, visited: &mut HashSet<Ty<'tcx>>) -> bool {
+        if let Some(b) = self.erasing.borrow().get(&ty) {
+            return *b;
+        }
+        let hides = self.hides_pointer_walk(ty, visited, false);
+        self.erasing.borrow_mut().insert(ty, hides);
+        hides
+    }
+
+    fn hides_pointer_walk(
+        &self,
+        ty: Ty<'tcx>,
+        visited: &mut HashSet<Ty<'tcx>>,
+        behind_ptr: bool,
+    ) -> bool {
+        let tcx = self.tcx;
+        let ty = match self.normalized(ty) {
+            Some(t) => t,
+            // (rustc cannot normalize it: it may hide one, unless it mentions a type parameter,
+            // whose argument `holds` measures)
+            None => return !ty.has_param(),
+        };
+        match ty.kind() {
+            TyKind::Dynamic(..) | TyKind::FnPtr(..) | TyKind::Foreign(_) => true,
+            TyKind::Tuple(ts) if ts.is_empty() => behind_ptr,
+            TyKind::Tuple(ts) => ts.iter().any(|t| self.hides_pointer_walk(t, visited, false)),
+            TyKind::RawPtr(t, _) => self.hides_pointer_walk(*t, visited, true),
+            TyKind::Ref(_, t, _) | TyKind::Array(t, _) | TyKind::Slice(t) | TyKind::Pat(t, _) => {
+                self.hides_pointer_walk(*t, visited, behind_ptr)
+            }
+            TyKind::Adt(adt, args) => {
+                if adt.is_phantom_data() || self.is_ghost_wrapper(adt.did()) {
+                    return false;
+                }
+                // (a datatype of another crate: measured through its own fields by `holds`)
+                if !is_std_or_builtin(tcx, adt.did()) {
+                    return false;
+                }
+                // (a datatype without fields behind a pointer says nothing about what it points to)
+                if behind_ptr && adt.all_fields().next().is_none() {
+                    return true;
+                }
+                // (cycles go through datatypes)
+                if !visited.insert(ty) {
+                    return false;
+                }
+                adt.all_fields().any(|f| {
+                    self.hides_pointer_walk(f.ty(tcx, args).skip_norm_wip(), visited, false)
+                })
+            }
+            TyKind::Param(_) => false,
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Never
+            | TyKind::FnDef(..) => false,
+            // (a closure or a future that code made: `holds` measures it by its captures or its
+            // `Output`)
+            TyKind::Closure(..) | TyKind::CoroutineClosure(..) | TyKind::Coroutine(..) => false,
+            // (an alias that stays, an inference or bound variable: cannot be read)
+            _ => !ty.has_param(),
+        }
+    }
+
+    /// Does the `dyn` type `ty` mention a raw pointer in its traits' type arguments and associated
+    /// types, or in the signatures of the methods that can be called on a value of it? (Not the
+    /// hidden type, which `holds` counts as the worst case.) The coercion to `dyn` checks the impls
+    /// of such a trait, and std's declared parameter types count by it
+    fn dyn_holds_by_traits(&self, ty: Ty<'tcx>, visited: &mut HashSet<Ty<'tcx>>) -> bool {
+        // (`dyn` types that the traits mention count the same way)
+        self.with_dyn_by_traits(|| self.dyn_holds_by_traits_inner(ty, visited))
+    }
+
+    /// `f`, with `holds` counting `dyn` types by their traits and not as the worst case
+    fn with_dyn_by_traits<T>(&self, f: impl FnOnce() -> T) -> T {
+        let outer = self.dyn_by_traits.replace(true);
+        let r = f();
+        self.dyn_by_traits.set(outer);
+        r
+    }
+
+    fn dyn_holds_by_traits_inner(&self, ty: Ty<'tcx>, visited: &mut HashSet<Ty<'tcx>>) -> bool {
+        let tcx = self.tcx;
+        let TyKind::Dynamic(preds, ..) = ty.kind() else {
+            return false;
+        };
+        let in_preds = preds.iter().any(|p| {
+            let p = tcx.instantiate_bound_regions_with_erased(p);
+            let mut tys: Vec<Ty<'tcx>> = vec![];
+            match p {
+                rustc_middle::ty::ExistentialPredicate::Trait(t) => tys.extend(t.args.types()),
+                rustc_middle::ty::ExistentialPredicate::Projection(pr) => {
+                    tys.extend(pr.args.types());
+                    if let Some(t) = pr.term.as_type() {
+                        tys.push(t);
+                    }
+                }
+                rustc_middle::ty::ExistentialPredicate::AutoTrait(_) => {}
+            }
+            tys.into_iter().any(|t| self.holds(t, Unknown::Yes, visited))
+        });
+        in_preds
+            || preds.principal().is_some_and(|principal| {
+                // (the same `dyn` type with other regions is the same for this question,
+                // also with escaping bound regions of a signature, which would differ
+                // under each binder; a method's signature that leads to `dyn` types more
+                // than four deep counts as holding one, fail closed, so that the walk
+                // ends)
+                let erased = tcx.erase_and_anonymize_regions(ty);
+                let erased =
+                    rustc_middle::ty::fold_regions(tcx, erased, |_, _| tcx.lifetimes.re_erased);
+                if erased != ty && !visited.insert(erased) {
+                    return false;
+                }
+                let depth = self.dyn_method_depth.get();
+                if depth >= 4 {
+                    return true;
+                }
+                self.dyn_method_depth.set(depth + 1);
+                let tr =
+                    tcx.instantiate_bound_regions_with_erased(principal).with_self_ty(tcx, erased);
+                let r = self.trait_methods_mention_raw_ptr(tr, visited);
+                self.dyn_method_depth.set(depth);
+                r
+            })
     }
 
     /// Do the executable methods of the trait `tr` (with its `Self` and arguments) or of its
@@ -2035,13 +2164,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     HandedTo::Std if std_impl_for_raw_ptr(tcx, g) => {}
                     // (a std function's result that borrows from a `dyn` value, which code that
                     // Verus does not verify may have made: `downcast_mut::<*mut u8>()` on its
-                    // `&mut dyn Any`)
+                    // `&mut dyn Any`. The result counts as lending by what it says, `dyn` types
+                    // by their traits: a result that only contains a `dyn` value, `vec![b]`
+                    // for `b: Box<dyn Tr>`, borrows nothing from one)
                     HandedTo::Std
                         if arg_tys.iter().any(|t| {
                             t.walk().any(|a| {
                                 a.as_type().is_some_and(|t| matches!(t.kind(), TyKind::Dynamic(..)))
                             })
-                        }) && self.lends(result_ty, false, &mut HashSet::new()) =>
+                        }) && self.with_dyn_by_traits(|| {
+                            self.lends(result_ty, false, &mut HashSet::new())
+                        }) =>
                     {
                         return err_place(&format!(
                             "the result of `{}` here, which borrows from a `dyn` value: verified code could store a raw pointer where code that Verus does not verify may read it later",
@@ -2181,7 +2314,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let sig = tcx.fn_sig(item.def_id).instantiate(tcx, method_args).skip_norm_wip();
                 let sig = tcx.instantiate_bound_regions_with_erased(sig);
                 for t in sig.inputs_and_output.iter() {
-                    if self.holds(self.normalize(t), Unknown::ExceptParams, &mut HashSet::new()) {
+                    let outer = self.in_bound_signature.replace(true);
+                    let holds =
+                        self.holds(self.normalize(t), Unknown::ExceptParams, &mut HashSet::new());
+                    self.in_bound_signature.set(outer);
+                    if holds {
                         return false;
                     }
                 }
@@ -2885,7 +3022,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         };
         // (a function item counts by its signature: `ext::<T> as &dyn Fn(T)`)
         // (or the `dyn` type's trait arguments do: `&h as &dyn Sink<*mut u8>`)
-        if !self.hands(a, Unknown::Yes) && !self.holds(dyn_ty, Unknown::Yes, &mut HashSet::new()) {
+        if !self.hands(a, Unknown::Yes) && !self.dyn_holds_by_traits(dyn_ty, &mut HashSet::new()) {
             return Ok(());
         }
         let inst = self.inst_of(std::iter::once(a), |t| self.hands(t, Unknown::ExceptParams));
@@ -3008,6 +3145,127 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
+    /// Does the local `l` of `body` hold a `Context` that the body received (a parameter, or the
+    /// `get_context` of an `async` body's resume argument), as opposed to one that the body made
+    /// (`Context::from_waker`)? Every assignment to `l` must copy or borrow such a local.
+    fn received_context(
+        &self,
+        body: &Body<'tcx>,
+        l: rustc_middle::mir::Local,
+        visiting: &mut HashSet<rustc_middle::mir::Local>,
+    ) -> bool {
+        // (a local that is being checked: a resume argument that a `yield` copies back and forth)
+        if !visiting.insert(l) {
+            return true;
+        }
+        let r = self.received_context_defs(body, l, visiting);
+        visiting.remove(&l);
+        r
+    }
+
+    fn received_context_defs(
+        &self,
+        body: &Body<'tcx>,
+        l: rustc_middle::mir::Local,
+        visiting: &mut HashSet<rustc_middle::mir::Local>,
+    ) -> bool {
+        let tcx = self.tcx;
+        let is_arg = l.as_usize() >= 1 && l.as_usize() <= body.arg_count;
+        let mut defined = false;
+        for (_, data) in body.basic_blocks.iter_enumerated() {
+            for stmt in data.statements.iter() {
+                if let StatementKind::Assign(assign) = &stmt.kind
+                    && assign.0.local == l
+                {
+                    defined = true;
+                    if !assign.0.projection.is_empty() {
+                        return false;
+                    }
+                    let ops: Vec<&Operand<'tcx>> = match &assign.1 {
+                        Rvalue::Use(op, ..) | Rvalue::Cast(_, op, _) => vec![op],
+                        Rvalue::Ref(_, _, pl) => {
+                            if !self.received_context(body, pl.local, visiting) {
+                                return false;
+                            }
+                            vec![]
+                        }
+                        // (`ResumeTy(ptr)`)
+                        Rvalue::Aggregate(_, ops) if !ops.is_empty() => ops.iter().collect(),
+                        _ => return false,
+                    };
+                    for op in ops {
+                        match op {
+                            Operand::Copy(pl) | Operand::Move(pl) => {
+                                if !self.received_context(body, pl.local, visiting) {
+                                    return false;
+                                }
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+            }
+            if let TerminatorKind::Call { func, args, destination, .. } = &data.terminator().kind
+                && destination.local == l
+            {
+                defined = true;
+                match func.ty(body, tcx).kind() {
+                    TyKind::FnDef(f, _)
+                        if tcx.is_lang_item(
+                            *f,
+                            rustc_hir::attrs::lang_items::LangItem::GetContext,
+                        ) => {}
+                    // (the ties of Verus's lifetime check return their first argument)
+                    TyKind::FnDef(f, _)
+                        if matches!(
+                            self.verus_items.id_to_name.get(f),
+                            Some(VerusItem::MutableReferenceTie)
+                                | Some(VerusItem::TwoPhaseMutableReferenceTie)
+                        ) =>
+                    {
+                        match args.first().map(|a| &a.node) {
+                            Some(Operand::Copy(pl) | Operand::Move(pl))
+                                if self.received_context(body, pl.local, visiting) => {}
+                            _ => return false,
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        is_arg || defined
+    }
+
+    /// The argument types of a call in `body`: for `Future::poll`, a `Context` argument that the
+    /// body received does not count (the `.await` of a future that Verus does not verify passes on
+    /// the resume argument, and a `poll` that delegates passes on its parameter; where verified
+    /// code made the `Context`, it counts)
+    fn call_arg_tys(
+        &self,
+        body: &Body<'tcx>,
+        func: &Operand<'tcx>,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+    ) -> Vec<Ty<'tcx>> {
+        let tcx = self.tcx;
+        let is_poll = matches!(func.ty(body, tcx).kind(),
+            TyKind::FnDef(f, _) if tcx.is_lang_item(*f, rustc_hir::attrs::lang_items::LangItem::FuturePoll));
+        args.iter()
+            .map(|a| {
+                let ty = a.node.ty(body, tcx);
+                if is_poll
+                    && let TyKind::Ref(_, inner, _) = ty.kind()
+                    && matches!(inner.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), rustc_hir::attrs::lang_items::LangItem::Context))
+                    && let Operand::Copy(pl) | Operand::Move(pl) = &a.node
+                    && pl.projection.is_empty()
+                    && self.received_context(body, pl.local, &mut HashSet::new())
+                {
+                    return tcx.types.unit;
+                }
+                ty
+            })
+            .collect()
+    }
+
     /// The checks in the MIR `body`
     fn check_body(&self, body: &Body<'tcx>, out: &mut Vec<HandoverFinding>) {
         let tcx = self.tcx;
@@ -3035,8 +3293,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             self.span.set(span);
             match &term.kind {
                 TerminatorKind::Call { func, args, destination, .. } => {
-                    let arg_tys: Vec<Ty<'tcx>> =
-                        args.iter().map(|a| a.node.ty(body, tcx)).collect();
+                    let arg_tys = self.call_arg_tys(body, func, args);
                     let result_ty = destination.ty(body, tcx).ty;
                     let r = match func.ty(body, tcx).kind() {
                         TyKind::FnDef(f, fargs) => {
@@ -3056,8 +3313,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     report(span, r);
                 }
                 TerminatorKind::TailCall { func, args, .. } => {
-                    let arg_tys: Vec<Ty<'tcx>> =
-                        args.iter().map(|a| a.node.ty(body, tcx)).collect();
+                    let arg_tys = self.call_arg_tys(body, func, args);
                     let result_ty = body.return_ty();
                     let r = match func.ty(body, tcx).kind() {
                         TyKind::FnDef(f, fargs) => {
@@ -3334,8 +3590,11 @@ pub(crate) fn check_handover<'tcx>(
         path_of: &def_id_to_vir_path,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
         dyn_method_depth: std::cell::Cell::new(0),
+        dyn_by_traits: std::cell::Cell::new(false),
         span: std::cell::Cell::new(rustc_span::DUMMY_SP),
         facts: Default::default(),
+        in_bound_signature: std::cell::Cell::new(false),
+        erasing: std::cell::RefCell::new(HashMap::new()),
         drop_coroutines: std::cell::RefCell::new(HashSet::new()),
     };
     let mut findings = vec![];
