@@ -6,6 +6,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use vir::ast::{Krate, Mode, VirErr};
 
+/// An exported library file starts with this magic string and the format version, then the
+/// bincode of `CrateWithMetadata`. Bump the version whenever the serialized `Krate` changes (an
+/// older file would otherwise decode as garbage, or abort with a huge allocation: bincode's
+/// legacy configuration has no size limit). Version 1: the hand-over check's lending summaries
+/// record types (`FunctionAttrsX::raw_ptr_lent_types`).
+const EXPORT_MAGIC: &[u8; 12] = b"VERUS-VIR\0\0\0";
+const EXPORT_FORMAT_VERSION: u32 = 1;
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct CrateMetadata {
     pub crate_id: u64,
@@ -39,6 +47,15 @@ pub(crate) fn import_crates(
                 ));
             }
         });
+        let mut header = [0u8; 16];
+        let header_ok = std::io::Read::read_exact(&mut file, &mut header).is_ok()
+            && &header[..12] == EXPORT_MAGIC
+            && header[12..] == EXPORT_FORMAT_VERSION.to_le_bytes();
+        if !header_ok {
+            return Err(crate::util::error(format!(
+                "imported library file `{file_path}` was not written by this version of Verus (its export format differs) - it may need to be rebuilt by Verus"
+            )));
+        }
         let CrateWithMetadata { krate, metadata } = match bincode_next::serde::decode_from_std_read(
             &mut file,
             bincode_next::config::legacy(),
@@ -92,6 +109,14 @@ pub(crate) fn export_crate(
             }
         });
         let krate_with_metadata = CrateWithMetadata { krate: vir_crate, metadata: vir_metadata };
+        if let Err(err) = std::io::Write::write_all(&mut file, EXPORT_MAGIC).and_then(|_| {
+            std::io::Write::write_all(&mut file, &EXPORT_FORMAT_VERSION.to_le_bytes())
+        }) {
+            return Err(io_vir_err(
+                format!("could not write exported library file `{:?}`", file_path),
+                err,
+            ));
+        }
         if let Err(err) = bincode_next::serde::encode_into_std_write(
             &krate_with_metadata,
             &mut file,

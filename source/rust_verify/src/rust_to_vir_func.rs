@@ -313,6 +313,8 @@ fn handle_autospec<'tcx>(
                     is_pin_new_unchecked: false,
                     writes_no_tracked_memory: false,
                     type_params_handed_to_unverified: None,
+                    raw_ptr_lent_types: None,
+                    returns_permission_place: false,
                 }),
                 decreases_len: 0,
                 returns: false,
@@ -1623,6 +1625,8 @@ fn make_attributes<'tcx>(
         is_pin_new_unchecked: false,
         writes_no_tracked_memory: vattrs.writes_no_tracked_memory,
         type_params_handed_to_unverified: None,
+        raw_ptr_lent_types: None,
+        returns_permission_place: vattrs.returns_permission_place,
     };
     Ok(Arc::new(fattrs))
 }

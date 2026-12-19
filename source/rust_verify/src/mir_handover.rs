@@ -42,7 +42,13 @@
 //!   counts by the arguments that the impl gets (other than `Self` and the trait's type
 //!   arguments, which the coercion to `dyn` and the callers check);
 //! - the references to places that such code returns (`-> &'static mut *mut u8`: verified code
-//!   could store a raw pointer there, where that code may read it later);
+//!   could store a raw pointer there, where that code may read it later), also from a function
+//!   that takes a permission or claims `writes_no_tracked_memory` (unless it claims
+//!   `#[verifier::returns_permission_place]`: its result's reference points into memory that a
+//!   permission argument tracks, and what the referent lends is checked), and the results of
+//!   function values;
+//! - the callbacks (closures and functions of verified code, function pointers, `dyn Fn`) that
+//!   such code gets, whose parameters lend a place: it may call them with a place of its own;
 //! - the `Drop` impls that a drop runs (also on unwinding paths, and the drops of a future's
 //!   state);
 //! - the impls that a call's trait bounds select for its type arguments, where a type argument
@@ -71,7 +77,16 @@
 //! functions, after all bodies are checked). A use that instantiates a summarised type parameter
 //! with a type that holds a raw pointer is rejected. The summaries are derived from verified
 //! bodies, so they add no assumption; they are exported with the functions
-//! (`FunctionAttrsX::type_params_handed_to_unverified`), so they hold across crates. A call that
+//! (`FunctionAttrsX::type_params_handed_to_unverified`), so they hold across crates.
+//!
+//! A second summary records the places that code which takes a permission or claims
+//! `writes_no_tracked_memory` can give verified code (results, the parameters of callbacks and of
+//! methods of bounds, the referents of `&mut` arguments, the values that it owns or chooses the
+//! type of) as types in the function's own type parameters (`LentTy`, exported as
+//! `FunctionAttrsX::raw_ptr_lent_types`). A use substitutes its type arguments and applies the
+//! measure of the direct check (`lends`) to each, and a type that still mentions the caller's
+//! type parameters goes into the caller's summary, so a summary agrees with the check at a direct
+//! call by construction. A call that
 //! the caller's callers resolve (a method of a type parameter's bound, a value of a type
 //! parameter `F: Fn(..)`) is checked where they instantiate the bound, as the impl that it
 //! selects (see above).
@@ -85,11 +100,17 @@
 //! arguments are not known, adds those type parameters to the summary if its own summary has
 //! one of its own type parameters (and is rejected if the type holds a raw pointer).
 //!
-//! The assumption that remains is about pointers that such code makes itself (from a reference,
-//! an address, or memory it reaches) and about code that Verus does not verify and that calls
-//! verified code (as for preconditions, Verus relies on such callers): through such pointers, and
-//! through raw pointers that verified functions return to it, it writes no memory whose contents
-//! verified code tracks through a permission.
+//! A type marked `#[verifier::holds_raw_ptr]` (vstd's `PPtr`, an address with a type) counts as
+//! holding a raw pointer. The marker adds no trust: it only makes the check reject more.
+//!
+//! Two assumptions remain, both about code that Verus does not verify. It writes no memory whose
+//! contents verified code tracks through a permission through a pointer whose provenance comes
+//! from a pointer that it was given, from memory that it allocated itself, from a reference, or
+//! from memory that it reaches, and through raw pointers that verified functions return to it (as
+//! for preconditions, Verus relies on such callers). And it never makes a pointer from an integer,
+//! whatever its origin (addresses that verified code hands it, `p as usize` and `p.addr()`, are
+//! not checked), except through a function that takes a permission for the address (vstd's
+//! `with_exposed_provenance`, which takes the `IsExposed` token). tcb.md lists the forms.
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking (as `mir_drops`'s), which
 //! has no ghost variables; calls of spec and proof functions, which do not run, are skipped.
@@ -105,26 +126,65 @@ use rustc_middle::ty::{
 use rustc_span::Span;
 use rustc_span::def_id::DefId;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use vir::ast::{Krate, Mode, Path};
+use std::sync::Arc;
+use vir::ast::{Krate, Mode, Path, RawPtrLentTy};
 
 pub(crate) struct HandoverFinding {
     pub span: Span,
     pub msg: String,
+    pub help: &'static str,
 }
 
-/// The help text for each finding
-pub(crate) const HELP: &str = "pass the pointer's permission to the function, or, if the function writes through the raw pointers it is handed no memory that a permission tracks (only memory it allocated, for example), mark it `#[verifier::writes_no_tracked_memory]`, a trusted claim";
+/// The help text for a pointer that verified code hands over
+const HELP: &str = "pass the pointer's permission to the function, or, if the function writes through the raw pointers it is handed no memory that a permission tracks (only memory it allocated, for example), mark it `#[verifier::writes_no_tracked_memory]`, a trusted claim";
 
-type R = Result<(), String>;
+/// The help text for a place that code returns to verified code
+const HELP_RESULT: &str = "if the result is a reference into memory that a permission argument of the function tracks, mark the function `#[verifier::returns_permission_place]`, a trusted claim; otherwise return no reference to a place that holds a raw pointer";
+
+/// The help text for a place that code gives to verified code other than through its result
+const HELP_CALLBACK: &str = "give the function no callback, out-parameter, by-value argument or bound whose type or methods take or hold a reference to a place that holds a raw pointer";
+
+/// The help text for a function value whose result lends a place
+const HELP_FN_VALUE: &str = "call a function that Verus verifies, or return no reference to a place that holds a raw pointer";
+
+/// The help text for a claim on a function that takes no permission
+const HELP_CLAIM: &str =
+    "pass a permission to the function (`Tracked<&mut PointsTo<T>>`), or remove the claim";
+
+/// Why a use is rejected, with the help for it
+pub(crate) struct Why {
+    msg: String,
+    help: &'static str,
+}
+
+type R = Result<(), Why>;
 
 /// How deep `check_impl`, `check_instantiation` and `check_drop_glue` nest before they fail
 const MAX_DEPTH: usize = 8;
 
 /// The message of a finding (`what` says how the pointer is handed over)
-fn err<A>(what: &str) -> Result<A, String> {
-    Err(format!(
-        "Verus does not support {what}: that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`), and Verus would keep assuming the old contents"
-    ))
+fn err<A>(what: &str) -> Result<A, Why> {
+    err_with(HELP, what)
+}
+
+fn err_with<A>(help: &'static str, what: &str) -> Result<A, Why> {
+    Err(Why {
+        msg: format!(
+            "Verus does not support {what}: that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`), and Verus would keep assuming the old contents"
+        ),
+        help,
+    })
+}
+
+/// A place that code that Verus does not verify returns to verified code (`what`)
+fn err_place<A>(what: &str) -> Result<A, Why> {
+    err_with(HELP_RESULT, what)
+}
+
+/// A place that code that Verus does not verify gives to verified code other than through its
+/// result (`what`)
+fn err_callback<A>(what: &str) -> Result<A, Why> {
+    err_with(HELP_CALLBACK, what)
 }
 
 /// What the code that a call runs may do with the raw pointers that verified code hands it
@@ -167,25 +227,50 @@ struct FunInfo {
     proxy: bool,
     has_body: bool,
     claims_no_tracked_writes: bool,
+    /// `#[verifier::returns_permission_place]`
+    claims_permission_place: bool,
 }
 
 /// What the pass records about the type parameters of verified functions while it checks their
 /// bodies, for the summaries (see the module comment)
 #[derive(Default)]
-struct HandFacts {
+struct HandFacts<'tcx> {
     /// the type parameters (by index) whose values each function's body hands to code that Verus
     /// does not verify (other than std)
     direct: HashMap<DefId, BTreeSet<u32>>,
+    /// the types (in each function's type parameters) that its body gets from code that Verus
+    /// does not verify and that may lend a place (the lending summaries)
+    lent: HashMap<DefId, Vec<LentTy<'tcx>>>,
     /// the uses of verified functions with their type arguments
-    uses: Vec<HandUse>,
+    uses: Vec<HandUse<'tcx>>,
+}
+
+/// An entry of a lending summary: a type that a function gets from code that Verus does not
+/// verify (the result of a call, the parameter of a callback or of a method of a bound, the
+/// referent of a `&mut` argument, a value that such code owns or chooses the type of), written in
+/// the function's type parameters. A use of the function substitutes its type arguments and
+/// applies the measure of the direct check, `lends`, to the result (`lent_at_use`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct LentTy<'tcx> {
+    ty: Ty<'tcx>,
+    /// sets of the function's type parameters that stand for types that an imported summary does
+    /// not describe: each instantiating type that hands a raw pointer or lends a place counts
+    /// (`RawPtrLentTy::Opaque`)
+    opaque: Vec<BTreeSet<u32>>,
+    /// every use is rejected (`RawPtrLentTy::Lends`)
+    always: bool,
 }
 
 /// A call (or other use) of a verified function
-struct HandUse {
+struct HandUse<'tcx> {
     span: Span,
     /// the function whose body has the use (for a closure, the function that defines it)
     caller: DefId,
+    /// the body that has the use (the function, or a closure or async block in it)
+    body: DefId,
     callee: DefId,
+    /// all the use's generic arguments, which the lending summary's types are instantiated with
+    cargs: GenericArgsRef<'tcx>,
     /// for type arguments that hold a raw pointer or mention the caller's type parameters: the
     /// index, whether it holds one, the type, and the caller's type parameters that it mentions
     args: Vec<(u32, bool, String, BTreeSet<u32>)>,
@@ -212,18 +297,26 @@ struct Cx<'a, 'tcx> {
     /// the summaries of the functions of other crates, as they exported them (a function that is
     /// not in the map, or whose crate computed none, counts as handing every type parameter)
     imported_hands: HashMap<Path, Vec<u32>>,
+    /// the lending summaries of the functions of other crates (a function that is not in the
+    /// map counts as lending through every type parameter)
+    imported_lent: HashMap<Path, Vec<LentTy<'tcx>>>,
     path_of: &'a dyn Fn(DefId) -> Path,
     /// the body being checked (a function, or a closure or async block in one)
     body_id: DefId,
     /// the span of the site being checked (for the uses that the summaries check later)
     span: std::cell::Cell<Span>,
-    facts: std::cell::RefCell<HandFacts>,
+    facts: std::cell::RefCell<HandFacts<'tcx>>,
     /// How many `dyn` types' method signatures `holds` is inside (to bound the walk)
     dyn_method_depth: std::cell::Cell<u32>,
     /// The futures whose state `check_drop_glue` is walking (a recursive `async fn`'s future
     /// holds its own type, boxed)
     drop_coroutines: std::cell::RefCell<HashSet<Ty<'tcx>>>,
 }
+
+/// The largest lending entry (in type nodes) and the most entries per function that
+/// `finish_lent` keeps: a function that calls itself with ever larger types
+const LENT_TYPE_LIMIT: usize = 64;
+const LENT_ENTRY_LIMIT: usize = 256;
 
 /// The crate numbers of the standard library's crates (`core`, `alloc`, `std`) and of Verus's
 /// builtin crate. Each is identified by an item that only it defines, not by its name: any crate
@@ -304,14 +397,15 @@ fn is_diag_item<'tcx>(tcx: TyCtxt<'tcx>, did: DefId, name: &str) -> bool {
     tcx.is_diagnostic_item(rustc_span::Symbol::intern(name), did)
 }
 
-/// Is `did` one of std's containers that own their elements (a value of one that code returns
-/// is the only handle to its elements, so that code keeps no pointer to them)? The other std
-/// datatypes may share what their type arguments hold (`mpsc::Sender`, `UniqueRc`'s `Weak`), so
-/// `lends` counts them by their type arguments.
-fn is_owning_std_container<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
+/// Is `did` one of std's datatypes that store their contents inline, with no address of their
+/// own (no heap allocation, no reference, raw pointer or `dyn` field)? A value of one that code
+/// returns is a copy that has moved to the caller: that code keeps no pointer into it. A datatype
+/// with an address of its own (`Vec`, `Box`, `Rc`, `HashMap`, ...) is not one: code may have kept
+/// a pointer into the memory that the value owns (`Vec<*mut u8>` after `as_mut_ptr()`), so
+/// `lends` counts it by its type arguments, like the other std datatypes.
+fn is_inline_std_datatype<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
     use rustc_hir::attrs::lang_items::LangItem;
     [
-        LangItem::OwnedBox,
         LangItem::Option,
         LangItem::Pin,
         LangItem::UnsafeCell,
@@ -320,23 +414,9 @@ fn is_owning_std_container<'tcx>(tcx: TyCtxt<'tcx>, did: DefId) -> bool {
     ]
     .iter()
     .any(|l| tcx.is_lang_item(did, *l))
-        || [
-            "Result",
-            "Vec",
-            "VecDeque",
-            "BTreeMap",
-            "BTreeSet",
-            "BinaryHeap",
-            "LinkedList",
-            "HashMap",
-            "HashSet",
-            "Cell",
-            "RefCell",
-            "Mutex",
-            "RwLock",
-        ]
-        .iter()
-        .any(|n| is_diag_item(tcx, did, n))
+        || ["Result", "Cell", "RefCell", "Mutex", "RwLock", "Atomic"]
+            .iter()
+            .any(|n| is_diag_item(tcx, did, n))
 }
 
 /// Is `tr` std's `Any` or `Error` (whose `dyn` values can be downcast), or a trait with one of
@@ -470,6 +550,228 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         })
     }
 
+    /// Does `g` claim `#[verifier::returns_permission_place]`: the reference that its result is
+    /// points into memory that a permission argument of `g` tracks, so that verified code reaches
+    /// what it stores there only through that permission? Neither a permission argument nor
+    /// `writes_no_tracked_memory` says so by itself.
+    fn claims_permission_place(&self, g: DefId) -> bool {
+        self.info(g).is_some_and(|i| i.claims_permission_place)
+    }
+
+    /// The type of the places that the result of the trusted function `g`, of type `result`, can
+    /// let verified code store a raw pointer in, where code that Verus does not verify may read
+    /// it later. A function that claims `returns_permission_place` returns a reference to memory
+    /// that a permission tracks; the claim says nothing about the places that the referent lends.
+    fn trusted_result_ty(&self, g: DefId, result: Ty<'tcx>) -> Ty<'tcx> {
+        match self.reference_referent(result) {
+            Some(referent) if self.claims_permission_place(g) => referent,
+            _ => result,
+        }
+    }
+
+    /// The type that the reference `ty` points to, or that the reference points to which the
+    /// struct `ty` wraps (`SharedReference<'a, T>`)
+    fn reference_referent(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        let target = |t: Ty<'tcx>| match t.kind() {
+            TyKind::Ref(_, referent, _) => Some(*referent),
+            _ => None,
+        };
+        match ty.kind() {
+            TyKind::Adt(adt, args) if adt.is_struct() && adt.all_fields().count() == 1 => {
+                target(adt.all_fields().next()?.ty(self.tcx, args).skip_norm_wip())
+            }
+            _ => target(ty),
+        }
+    }
+
+    /// The parameter types of the callables in `tys` (a closure or function item of verified
+    /// code, a function pointer, `dyn Fn`, a type parameter with a `Fn` bound). Code that Verus
+    /// does not verify and that gets a callable can call it with a place of its own: if a
+    /// parameter type lends a place, verified code could store a raw pointer there.
+    fn callback_params(&self, tys: &[Ty<'tcx>]) -> Vec<Ty<'tcx>> {
+        let tcx = self.tcx;
+        let mut out = vec![];
+        let sig_params = |sig: rustc_middle::ty::PolyFnSig<'tcx>, out: &mut Vec<Ty<'tcx>>| {
+            let sig = tcx.instantiate_bound_regions_with_erased(sig);
+            out.extend(sig.inputs().iter().map(|t| self.normalize(*t)));
+        };
+        for a in tys.iter().flat_map(|ty| ty.walk()) {
+            let Some(t) = a.as_type() else {
+                continue;
+            };
+            match *t.kind() {
+                TyKind::FnPtr(sig_tys, hdr) => sig_params(sig_tys.with(hdr), &mut out),
+                TyKind::FnDef(d, fargs) if self.handed_to(d) == HandedTo::Verified => {
+                    let sig = tcx.fn_sig(d).instantiate(tcx, fargs.skip_binder()).skip_norm_wip();
+                    sig_params(sig, &mut out)
+                }
+                TyKind::Closure(d, cargs) if self.handed_to(d) == HandedTo::Verified => {
+                    sig_params(cargs.as_closure().sig(), &mut out)
+                }
+                TyKind::Dynamic(preds, ..) => {
+                    for p in preds.iter() {
+                        if let rustc_middle::ty::ExistentialPredicate::Trait(tr) =
+                            tcx.instantiate_bound_regions_with_erased(p)
+                            && tcx.is_fn_trait(tr.def_id)
+                        {
+                            out.extend(tr.args.types().map(|t| self.normalize(t)));
+                        }
+                    }
+                }
+                TyKind::Param(_) => {
+                    for c in tcx.param_env(self.body_id).caller_bounds() {
+                        if let Some(c) = c.as_trait_clause() {
+                            let tr = tcx.instantiate_bound_regions_with_erased(c).trait_ref;
+                            if tcx.is_fn_trait(tr.def_id) && tr.self_ty() == t {
+                                out.extend(tr.args.types().skip(1).map(|t| self.normalize(t)));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The types of the places that a value of type `ty`, handed to code that Verus does not
+    /// verify, lets that code write into: the referent of a mutable reference, and of a shared
+    /// reference to a value with interior mutability (not inside `Ghost`, `Tracked` or
+    /// `PhantomData`). Code that writes a value that lends a place into one (an out-parameter,
+    /// `&mut Option<&'static mut *mut u8>`) gives verified code that place.
+    fn out_places(&self, ty: Ty<'tcx>, visited: &mut HashSet<Ty<'tcx>>, out: &mut Vec<Ty<'tcx>>) {
+        if !visited.insert(ty) {
+            return;
+        }
+        let tcx = self.tcx;
+        match ty.kind() {
+            TyKind::Ref(_, t, m) => {
+                if *m == Mutability::Mut
+                    || self.interior_mutable(*t, self.typing_env(), &mut HashSet::new())
+                {
+                    out.push(self.normalize(*t));
+                }
+                self.out_places(*t, visited, out);
+            }
+            TyKind::Adt(adt, args) => {
+                if self.is_ghost_wrapper(adt.did()) || adt.is_phantom_data() {
+                    return;
+                }
+                if is_std_or_builtin(tcx, adt.did()) {
+                    for t in args.types() {
+                        self.out_places(t, visited, out);
+                    }
+                } else {
+                    for f in adt.all_fields() {
+                        self.out_places(f.ty(tcx, args).skip_norm_wip(), visited, out);
+                    }
+                }
+            }
+            TyKind::Array(t, _) | TyKind::Slice(t) | TyKind::Pat(t, _) => {
+                self.out_places(*t, visited, out)
+            }
+            TyKind::Tuple(ts) => {
+                for t in ts.iter() {
+                    self.out_places(t, visited, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The types that verified code's impls of the executable methods of the bounds of `g` (with
+    /// the generic arguments `gargs`) may get from `g`, which chooses or owns them: the parameter
+    /// types other than the receiver (`g` may call the impls that its bounds select with places of
+    /// its own), with a method's own type parameters, which `g` chooses, counted as lending (a
+    /// place `&'static mut *mut u8`), and the `Self` of a bound with a method whose receiver `g`
+    /// can write through (`self`, `&mut self`, or `&self` on a type with interior mutability): `g`
+    /// owns a value of that type and may change it so that it lends a place before it calls the
+    /// method, or drops it
+    fn bound_method_params(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> Vec<Ty<'tcx>> {
+        let tcx = self.tcx;
+        let mut out = vec![];
+        let lending = Ty::new_ref(
+            tcx,
+            tcx.lifetimes.re_static,
+            Ty::new_mut_ptr(tcx, tcx.types.u8),
+            Mutability::Mut,
+        );
+        for clause in tcx.param_env(g).caller_bounds().into_iter() {
+            let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
+                .instantiate(tcx, gargs)
+                .skip_norm_wip();
+            let Some(t) = clause.as_trait_clause() else {
+                continue;
+            };
+            let trait_ref = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+            let n_trait = trait_ref.args.len();
+            let mut receiver_writable = false;
+            for item in tcx.associated_items(trait_ref.def_id).in_definition_order() {
+                if !item.is_fn() || !is_exec_fn(tcx, item.def_id) {
+                    continue;
+                }
+                let identity = rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id);
+                // (the method's own type parameters are chosen by `g`: any type, one that lends)
+                let own = identity.iter().skip(n_trait).map(|a| match a.as_type() {
+                    Some(_) => lending.into(),
+                    None => a,
+                });
+                let method_args = tcx.mk_args_from_iter(trait_ref.args.iter().chain(own));
+                let sig = tcx.fn_sig(item.def_id).instantiate(tcx, method_args).skip_norm_wip();
+                let sig = tcx.instantiate_bound_regions_with_erased(sig);
+                let skip = if item.is_method() { 1 } else { 0 };
+                if item.is_method()
+                    && let Some(recv) = sig.inputs().first()
+                {
+                    receiver_writable |= match recv.kind() {
+                        TyKind::Ref(_, _, Mutability::Not) => self.interior_mutable(
+                            trait_ref.self_ty(),
+                            self.typing_env(),
+                            &mut HashSet::new(),
+                        ),
+                        _ => true,
+                    };
+                }
+                out.extend(sig.inputs().iter().skip(skip).map(|t| self.normalize(*t)));
+            }
+            if receiver_writable {
+                out.push(self.normalize(trait_ref.self_ty()));
+            }
+        }
+        out
+    }
+
+    /// The types of the places that the trusted function `g` (with the generic arguments
+    /// `gargs`, if known), called with arguments of the types `tys`, can give verified code other
+    /// than through its result: through a callback's parameters, an out-parameter, the parameters
+    /// of a method of its bounds, or a value that it owns (an argument by value, which it may
+    /// change so that verified code gets it as a method's receiver or in a `Drop` impl, or the
+    /// `Self` of a bound). The permission or claim covers the pointers that verified code hands
+    /// `g`, not what flows back. The type arguments of the call count too: `g` can make values of
+    /// them.
+    fn places_given_back(
+        &self,
+        g: Option<(DefId, GenericArgsRef<'tcx>)>,
+        tys: &[Ty<'tcx>],
+    ) -> Vec<Ty<'tcx>> {
+        let mut out = self.callback_params(tys);
+        for t in tys {
+            self.out_places(*t, &mut HashSet::new(), &mut out);
+            // (a reference points to a place of verified code's, which `out_places` has; any
+            // other argument is a value that `g` owns)
+            if !matches!(t.kind(), TyKind::Ref(..) | TyKind::RawPtr(..)) {
+                out.push(self.normalize(*t));
+            }
+        }
+        if let Some((g, gargs)) = g {
+            // (the type arguments of the call: `g` can make values of them, and call the
+            // methods of their impls with them)
+            out.extend(gargs.types().map(|t| self.normalize(t)));
+            out.extend(self.bound_method_params(g, gargs));
+        }
+        out
+    }
+
     /// How the function (or closure) `g`, which a call runs, may treat the raw pointers it is
     /// handed
     fn handed_to(&self, g: DefId) -> HandedTo {
@@ -490,14 +792,15 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if self.verus_items.id_to_name.contains_key(&g) {
             return HandedTo::Std;
         }
+        // (a verified function that takes a permission still hands its other values on)
+        if self.is_verified_fn(g) {
+            return HandedTo::Verified;
+        }
         if self.info(g).is_some_and(|i| i.claims_no_tracked_writes) || self.takes_permission(g) {
             return HandedTo::Trusted;
         }
         if is_std_or_builtin(tcx, g) {
             return HandedTo::Std;
-        }
-        if self.is_verified_fn(g) {
-            return HandedTo::Verified;
         }
         HandedTo::Unverified
     }
@@ -569,6 +872,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         return true;
                     }
                     return args.types().any(|t| self.holds(t, unknown, visited));
+                }
+                // (a type that marks itself `#[verifier::holds_raw_ptr]` (vstd's `PPtr`) holds an
+                // address that code that Verus does not verify could turn into a raw pointer. The
+                // marker adds no trust, it only makes the check reject more)
+                #[allow(deprecated)]
+                let attrs = tcx.get_all_attrs(did);
+                if crate::attributes::get_verifier_attrs_no_check(attrs, None)
+                    .is_ok_and(|v| v.holds_raw_ptr)
+                {
+                    return true;
                 }
                 adt.all_fields()
                     .any(|f| self.holds(f.ty(tcx, args).skip_norm_wip(), unknown, visited))
@@ -810,12 +1123,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// May a value of type `ty`, which code that Verus does not verify returns to verified code,
     /// let verified code write a raw pointer where that code may read it later: a mutable
     /// reference to a value whose type holds a raw pointer (`&mut *mut u8`), or a shared reference
-    /// to, or an `Rc`/`Arc` (or their `Weak`) of, such a value with interior mutability
-    /// (`&AtomicPtr<u8>`, `Arc<Mutex<*mut u8>>`), or a std datatype other than an owning
-    /// container with such a value as a type argument (`mpsc::Sender<*mut u8>`,
-    /// `MutexGuard<'a, *mut u8>`, `IterMut<'a, *mut u8>`)? (`dyn` values count as holding one; behind such a reference, type
-    /// parameters, projections and opaque types do if `unknown_lends`, and projections and opaque
-    /// types also elsewhere.)
+    /// to such a value with interior mutability (`&AtomicPtr<u8>`), or a std datatype with an
+    /// address of its own and such a value as a type argument (owning: `Vec<*mut u8>`, `Box`,
+    /// `Rc`, `Arc<Mutex<*mut u8>>`; borrowing or sharing: `MutexGuard<'a, *mut u8>`,
+    /// `IterMut<'a, *mut u8>`, `mpsc::Sender<*mut u8>`)? (`dyn` values count as holding one; behind
+    /// such a reference, type parameters, projections and opaque types do if `unknown_lends`, and
+    /// projections and opaque types also elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
         if !visited.insert(ty) {
             return false;
@@ -841,22 +1154,20 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 if self.is_ghost_wrapper(adt.did()) || adt.is_phantom_data() {
                     return false;
                 }
+                if is_non_null(tcx, adt.did()) {
+                    // (a pointer, like `*mut T`: writing through it needs a permission)
+                    return false;
+                }
                 if is_std_or_builtin(tcx, adt.did()) {
-                    // A std datatype counts by its type arguments. `Rc` and `Arc` (and their
-                    // `Weak`) give shared access only, so they lend a value with interior
-                    // mutability. A container that owns its elements lends none of its own.
-                    // Any other (a channel's sender, a guard, an iterator, `UniqueRc`) may keep
-                    // a handle to the place that holds its type arguments' values.
-                    let did = adt.did();
-                    let shared = ["Rc", "Arc", "RcWeak", "ArcWeak"]
-                        .iter()
-                        .any(|n| is_diag_item(tcx, did, n));
-                    let owning = is_owning_std_container(tcx, did);
-                    return args.types().any(|t| {
-                        (shared && holds_shared(t))
-                            || (!shared && !owning && holds(t))
-                            || self.lends(t, unknown_lends, visited)
-                    });
+                    // A std datatype counts by its type arguments unless it stores them inline
+                    // (`Option`, `Cell`, `Mutex`, atomics: a copy moves to the caller). One with
+                    // an address of its own owns (`Vec`, `Box`, `Rc`, `Arc`, `HashMap`), borrows
+                    // (a guard, an iterator) or shares (a channel's sender, `Weak`) memory that
+                    // code that Verus does not verify may keep a pointer into.
+                    let inline = is_inline_std_datatype(tcx, adt.did());
+                    return args
+                        .types()
+                        .any(|t| (!inline && holds(t)) || self.lends(t, unknown_lends, visited));
                 }
                 adt.all_fields()
                     .any(|f| self.lends(f.ty(tcx, args).skip_norm_wip(), unknown_lends, visited))
@@ -1004,14 +1315,18 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 }
             }
         }
-        if args.is_empty() && unknown_from.is_none() {
+        // (a use with type arguments is checked against the callee's lending summary too)
+        if args.is_empty() && unknown_from.is_none() && !cargs.iter().any(|a| a.as_type().is_some())
+        {
             return Ok(());
         }
         let span = self.span.get();
         self.facts.borrow_mut().uses.push(HandUse {
             span,
             caller: self.caller(),
+            body: self.body_id,
             callee,
+            cargs,
             args,
             unknown_from,
             inst: inst.clone(),
@@ -1034,9 +1349,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     /// After all bodies are checked: compute this crate's summaries, check the recorded uses
     /// against them, and return the summaries (by function) with the findings
-    fn finish_summaries(&self, out: &mut Vec<HandoverFinding>) -> HashMap<DefId, BTreeSet<u32>> {
+    fn finish_summaries(
+        &mut self,
+        out: &mut Vec<HandoverFinding>,
+    ) -> (HashMap<DefId, BTreeSet<u32>>, HashMap<DefId, Vec<LentTy<'tcx>>>) {
         let tcx = self.tcx;
-        let facts = self.facts.borrow();
+        let facts = self.facts.take();
         let mut hands = facts.direct.clone();
         loop {
             let mut changed = false;
@@ -1091,10 +1409,230 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 ));
             }
             if let Some(msg) = msg {
-                out.push(HandoverFinding { span: u.span, msg });
+                out.push(HandoverFinding { span: u.span, msg, help: HELP });
             }
         }
-        hands
+        let lent = self.finish_lent(&facts, out);
+        (hands, lent)
+    }
+
+    /// The types `tys` that code that Verus does not verify gets (a result, the parameters of a
+    /// callback or of a method of a bound, the referents of `&mut` arguments, a value that it
+    /// owns or chooses the type of) and that mention the calling function's type parameters go
+    /// into its lending summary, if they are not rejected here already: a use that instantiates
+    /// the type parameters applies the measure to them (`lent_at_use`). A type parameter counts as
+    /// lending nothing here, but its instantiation may be a type that lends.
+    fn lend_types(&self, tys: &[Ty<'tcx>]) {
+        for t in tys {
+            let t = self.tcx.erase_and_anonymize_regions(*t);
+            if self.mentioned_params(t).is_empty() {
+                continue;
+            }
+            let mut facts = self.facts.borrow_mut();
+            let own = facts.lent.entry(self.caller()).or_default();
+            let entry = LentTy { ty: t, opaque: vec![], always: false };
+            if !own.contains(&entry) {
+                own.push(entry);
+            }
+        }
+    }
+
+    /// The lending summary of the verified function `callee`: of this crate, from `local`; of
+    /// another crate, as it exported it (a function without one may lend through every type
+    /// parameter)
+    fn callee_lent(
+        &self,
+        local: &HashMap<DefId, Vec<LentTy<'tcx>>>,
+        callee: DefId,
+    ) -> Vec<LentTy<'tcx>> {
+        if callee.is_local() {
+            return local.get(&callee).cloned().unwrap_or_default();
+        }
+        match self.imported_lent.get(&(self.path_of)(callee)) {
+            Some(v) => v.clone(),
+            None => {
+                let tcx = self.tcx;
+                let generics = tcx.generics_of(callee);
+                let all: BTreeSet<u32> = (0..generics.count() as u32)
+                    .filter(|i| {
+                        matches!(
+                            generics.param_at(*i as usize, tcx).kind,
+                            rustc_middle::ty::GenericParamDefKind::Type { .. }
+                        )
+                    })
+                    .collect();
+                if all.is_empty() {
+                    vec![]
+                } else {
+                    vec![LentTy { ty: tcx.types.unit, opaque: vec![all], always: false }]
+                }
+            }
+        }
+    }
+
+    /// The type parameters that a lending entry mentions
+    fn lent_params(&self, lt: &LentTy<'tcx>) -> BTreeSet<u32> {
+        let mut ps = self.mentioned_params(lt.ty);
+        for o in lt.opaque.iter() {
+            ps.extend(o.iter().copied());
+        }
+        ps
+    }
+
+    /// A lending entry at a use of its function with the generic arguments `cargs` (in the body
+    /// `body`): the entry of the caller (in the caller's type parameters), and whether the
+    /// measure of the direct check rejects it (the caller's own type parameters count as lending
+    /// nothing: they go into its summary)
+    fn lent_at_use(
+        &mut self,
+        lt: &LentTy<'tcx>,
+        callee: DefId,
+        cargs: GenericArgsRef<'tcx>,
+        body: DefId,
+    ) -> (LentTy<'tcx>, bool) {
+        let tcx = self.tcx;
+        let saved = std::mem::replace(&mut self.body_id, body);
+        let s = rustc_middle::ty::EarlyBinder::bind(tcx, lt.ty).instantiate(tcx, cargs);
+        let s = tcx.erase_and_anonymize_regions(s.skip_norm_wip());
+        let s = self.normalize(s);
+        let mut bad = lt.always || self.lends(s, false, &mut HashSet::new());
+        let mut opaque = vec![];
+        // (a type that the entry does not describe may be a bound's associated type, which an
+        // argument supplies)
+        let raw_assoc = if lt.opaque.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.params_with_raw_assoc_types(callee, cargs)
+        };
+        for set in lt.opaque.iter() {
+            let mut mapped = BTreeSet::new();
+            for j in set.iter() {
+                if let Some(t) = cargs.get(*j as usize).and_then(|a| a.as_type()) {
+                    bad |= raw_assoc.contains(j)
+                        || self.hands(t, Unknown::ExceptParams)
+                        || self.lends(t, false, &mut HashSet::new());
+                    mapped.extend(self.mentioned_params(t));
+                }
+            }
+            if !mapped.is_empty() && !opaque.contains(&mapped) {
+                opaque.push(mapped);
+            }
+        }
+        self.body_id = saved;
+        (LentTy { ty: s, opaque, always: lt.always }, bad)
+    }
+
+    /// After the bodies are checked: the lending summaries of this crate's functions (the entries
+    /// that the bodies have, and what each use adds: the callee's entries with the use's type
+    /// arguments substituted, where they mention the caller's type parameters, until nothing
+    /// changes), and the uses that they reject
+    fn finish_lent(
+        &mut self,
+        facts: &HandFacts<'tcx>,
+        out: &mut Vec<HandoverFinding>,
+    ) -> HashMap<DefId, Vec<LentTy<'tcx>>> {
+        let tcx = self.tcx;
+        let mut lent = facts.lent.clone();
+        let mut overflow: HashSet<usize> = HashSet::new();
+        loop {
+            let mut changed = false;
+            for (i, u) in facts.uses.iter().enumerate() {
+                let known =
+                    u.unknown_from.map_or(u.cargs.len(), |k| (k as usize).min(u.cargs.len()));
+                for lt in self.callee_lent(&lent, u.callee) {
+                    if self.lent_params(&lt).iter().any(|j| *j as usize >= known) {
+                        continue;
+                    }
+                    let (entry, _) = self.lent_at_use(&lt, u.callee, u.cargs, u.body);
+                    if entry.always
+                        || (self.mentioned_params(entry.ty).is_empty() && entry.opaque.is_empty())
+                    {
+                        continue;
+                    }
+                    if lent.get(&u.caller).is_some_and(|own| own.contains(&entry)) {
+                        continue;
+                    }
+                    let own = lent.entry(u.caller).or_default();
+                    if entry.ty.walk().count() > LENT_TYPE_LIMIT || own.len() >= LENT_ENTRY_LIMIT {
+                        overflow.insert(i);
+                        continue;
+                    }
+                    own.push(entry);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (i, u) in facts.uses.iter().enumerate() {
+            let name = tcx.def_path_str(u.callee);
+            if overflow.contains(&i) {
+                out.push(HandoverFinding {
+                    span: u.span,
+                    msg: format!(
+                        "Verus does not support this use of `{name}` here: the types that it lends through grow with each call (a function that calls itself with larger types), and Verus gives up on them (so that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`), for all that Verus can tell)"
+                    ),
+                    help: HELP_CALLBACK,
+                });
+                continue;
+            }
+            let known = u.unknown_from.map_or(u.cargs.len(), |k| (k as usize).min(u.cargs.len()));
+            let generics = tcx.generics_of(u.callee);
+            for lt in self.callee_lent(&lent, u.callee) {
+                let ps = self.lent_params(&lt);
+                if ps.iter().any(|j| *j as usize >= known) {
+                    out.push(HandoverFinding {
+                        span: u.span,
+                        msg: format!(
+                            "Verus does not support this use of `{name}` here: it relies on its own type parameters lending no place in what it gets from functions that Verus does not verify (results, the parameters of callbacks and of methods of bounds, `&mut` arguments, values that such functions own or choose the type of), and it is reached through a bound, where Verus does not see its type arguments, so verified code could store a raw pointer where that code may read it later, and that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`)"
+                        ),
+                        help: HELP_CALLBACK,
+                    });
+                    break;
+                }
+                let (entry, bad) = self.lent_at_use(&lt, u.callee, u.cargs, u.body);
+                if bad {
+                    let saved = std::mem::replace(&mut self.body_id, u.body);
+                    // (the first type parameter of the entry whose argument holds a raw pointer or
+                    // lends a place, else the first one: for the message)
+                    let j = ps
+                        .iter()
+                        .copied()
+                        .find(|j| {
+                            u.cargs.get(*j as usize).and_then(|a| a.as_type()).is_some_and(|t| {
+                                self.hands(t, Unknown::ExceptParams)
+                                    || self.lends(t, false, &mut HashSet::new())
+                            })
+                        })
+                        .or(ps.iter().next().copied());
+                    self.body_id = saved;
+                    let (ty, param) = j
+                        .map(|j| {
+                            (
+                                u.cargs.get(j as usize).map(|a| a.to_string()).unwrap_or_default(),
+                                generics.param_at(j as usize, tcx).name.to_string(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let what = if lt.always {
+                        "a type that Verus does not describe".to_string()
+                    } else {
+                        format!("`{}`", lt.ty)
+                    };
+                    out.push(HandoverFinding {
+                        span: u.span,
+                        msg: format!(
+                            "Verus does not support this use of `{name}` with `{ty}` for its type parameter `{param}`, which may lend a place where a raw pointer could be stored: `{name}` gets from a function that Verus does not verify (as its result, as a parameter of a callback or of a method that it calls, through a `&mut` argument, or as a value that such a function owns or chooses the type of) a value of a type that holds the type parameter (directly or through the functions that it calls), so verified code could store a raw pointer where that code may read it later, and that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`) ({what}, which is `{}` here)",
+                            entry.ty
+                        ),
+                        help: HELP_CALLBACK,
+                    });
+                    break;
+                }
+            }
+        }
+        lent
     }
 
     /// The function that a call of `f` with `args` runs, with its generic arguments: `f`, or for
@@ -1120,6 +1658,20 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             },
             _ => None,
         }
+    }
+
+    /// The result `result_ty` of a call of a function value: Verus does not know which function
+    /// it is, and it may be one that Verus does not verify, which returns a place to verified
+    /// code (a type parameter that the result lends goes into the summary).
+    fn function_value_result(&self, result_ty: Ty<'tcx>) -> R {
+        if self.lends(result_ty, false, &mut HashSet::new()) {
+            return err_with(
+                HELP_FN_VALUE,
+                "the result of a function value here: Verus does not know which function it is, and it may be one that Verus does not verify, which returns a place where verified code could store a raw pointer that code may read later",
+            );
+        }
+        self.lend_types(&[result_ty]);
+        Ok(())
     }
 
     /// The check at a call of `f` with the generic arguments `args`, whose arguments (a method
@@ -1160,7 +1712,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         "handing a raw pointer to a function value here: Verus does not know which function it is, and it may be one that Verus does not verify",
                     );
                 }
-                Ok(())
+                self.function_value_result(result_ty)
             };
             match callee.kind() {
                 TyKind::FnDef(d, fargs) => {
@@ -1206,7 +1758,27 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     // (a verified callee may hand values of its type parameters to such code: its
                     // summary is checked against the call's type arguments)
                     HandedTo::Verified => self.record_use(g, gargs, None, &Inst::default())?,
-                    HandedTo::Trusted => {}
+                    // (the claim covers what the callee writes through the pointers it is handed,
+                    // not a place that its result or a callback's parameter lends to verified
+                    // code; the type parameters of the calling function in them go into its
+                    // summary)
+                    HandedTo::Trusted => {
+                        let name = tcx.def_path_str(g);
+                        let result = self.trusted_result_ty(g, result_ty);
+                        if self.lends(result, false, &mut HashSet::new()) {
+                            return err_place(&format!(
+                                "the result of `{name}`, which Verus does not verify: verified code could store a raw pointer where that code may read it later"
+                            ));
+                        }
+                        self.lend_types(&[result]);
+                        let callbacks = self.places_given_back(Some((g, gargs)), arg_tys);
+                        if callbacks.iter().any(|t| self.lends(*t, false, &mut HashSet::new())) {
+                            return err_callback(&format!(
+                                "this call of `{name}`, which Verus does not verify: it could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later"
+                            ));
+                        }
+                        self.lend_types(&callbacks);
+                    }
                     HandedTo::Std if std_impl_for_raw_ptr(tcx, g) => {}
                     // (a std function's result that borrows from a `dyn` value, which code that
                     // Verus does not verify may have made: `downcast_mut::<*mut u8>()` on its
@@ -1218,7 +1790,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             })
                         }) && self.lends(result_ty, false, &mut HashSet::new()) =>
                     {
-                        return err(&format!(
+                        return err_place(&format!(
                             "the result of `{}` here, which borrows from a `dyn` value: verified code could store a raw pointer where code that Verus does not verify may read it later",
                             tcx.def_path_str(g)
                         ));
@@ -1248,19 +1820,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             ));
                         }
                         if self.lends(result_ty, false, &mut HashSet::new()) {
-                            return err(&format!(
+                            return err_place(&format!(
                                 "the result of `{name}`, which Verus does not verify: verified code could store a raw pointer where that code may read it later"
                             ));
                         }
-                        // The calling function's type parameters in the arguments, in the
-                        // callee's bounds (whose methods may hand it values of them), and in a
-                        // result that may lend a place
+                        // The calling function's type parameters in the arguments and in the
+                        // callee's bounds (whose methods may hand it values of them) go into its
+                        // summary, and a result that may lend a place into the lending summary
                         let mut tys: Vec<Ty<'tcx>> = arg_tys.to_vec();
                         tys.extend(self.bound_types(g, gargs));
-                        if self.lends(result_ty, true, &mut HashSet::new()) {
-                            tys.push(result_ty);
-                        }
                         self.hand_params(&tys)?;
+                        self.lend_types(&[result_ty]);
                     }
                 }
                 self.check_instantiation(g, gargs, 0)
@@ -1286,11 +1856,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     .skip_norm_wip()
                     .skip_binder();
                 if self_is_dyn {
-                    let mut tys: Vec<Ty<'tcx>> = at_call.inputs().to_vec();
-                    if self.lends(at_call.output(), true, &mut HashSet::new()) {
-                        tys.push(at_call.output());
-                    }
-                    self.hand_params(&tys)?;
+                    self.hand_params(at_call.inputs())?;
+                    self.lend_types(&[at_call.output()]);
                 }
                 if at_call.inputs().iter().any(|t| self.hands(*t, Unknown::ExceptParams)) {
                     return err(&format!(
@@ -1298,7 +1865,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     ));
                 }
                 if self.lends(at_call.output(), false, &mut HashSet::new()) {
-                    return err(&format!(
+                    return err_place(&format!(
                         "the result of `{name}`, whose impl here Verus does not know: verified code could store a raw pointer where code that Verus does not verify may read it later"
                     ));
                 }
@@ -1475,7 +2042,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// `trs`, and the trait references that the bounds of the associated types of their traits
     /// (and supertraits) add (`type Out: Sink`: `<T as Has>::Out: Sink`), transitively. A bound
     /// of an associated type selects an impl that no bound of the callee or the impl names.
-    fn with_item_bounds(&self, trs: Vec<TraitRef<'tcx>>) -> Result<Vec<TraitRef<'tcx>>, String> {
+    fn with_item_bounds(&self, trs: Vec<TraitRef<'tcx>>) -> Result<Vec<TraitRef<'tcx>>, Why> {
         let tcx = self.tcx;
         let typing_env = self.typing_env();
         let norm = |tr: TraitRef<'tcx>| {
@@ -1654,12 +2221,15 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if !has_fns(trait_ref.def_id) && !is_fn_trait {
             return Ok(());
         }
-        let fail = |what: String| -> R {
-            err(&format!(
+        let fail_with = |help: fn(&str) -> R, what: String| -> R {
+            help(&format!(
                 "this use of `{}` here, which may hand a raw pointer to {what}",
                 printed()
             ))
         };
+        let fail = |what: String| -> R { fail_with(err, what) };
+        let fail_place = |what: String| -> R { fail_with(err_place, what) };
+        let fail_callback = |what: String| -> R { fail_with(err_callback, what) };
         if depth > MAX_DEPTH {
             return fail(
                 "code that Verus did not examine (the impls are nested too deeply)".to_string(),
@@ -1708,7 +2278,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             return fail("code that Verus did not examine".to_string());
                         };
                         let m = leaf.item.def_id;
-                        match self.handed_to(m) {
+                        let trusted = match self.handed_to(m) {
                             HandedTo::Verified => {
                                 // (its summary, with the impl's or the trait's arguments; its own
                                 // type arguments are chosen by the calls through the bound, which
@@ -1727,9 +2297,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 )?;
                                 continue;
                             }
-                            HandedTo::Trusted => continue,
-                            _ => {}
-                        }
+                            h => h == HandedTo::Trusted,
+                        };
                         if leaf.item.container_id(tcx) == trait_ref.def_id
                             && is_std_or_builtin(tcx, trait_ref.def_id)
                         {
@@ -1740,8 +2309,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             tcx.fn_sig(m).instantiate_identity().skip_norm_wip().skip_binder();
                         // (the impl's and the method's own type parameters, as the callers
                         // instantiate them: with the calling function's type parameters in the
-                        // types that select the impl, it may be a raw pointer)
-                        if declared.inputs().iter().any(|t| self.hands(*t, Unknown::ExceptParams)) {
+                        // types that select the impl, it may be a raw pointer; a trusted method
+                        // gets the pointers, and its result is checked below)
+                        if !trusted
+                            && declared
+                                .inputs()
+                                .iter()
+                                .any(|t| self.hands(*t, Unknown::ExceptParams))
+                        {
                             return fail(format!(
                                 "`{}`, which Verus does not verify",
                                 tcx.def_path_str(m)
@@ -1767,18 +2342,36 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         let margs = tcx.mk_args_from_iter(owner_args.iter().chain(own));
                         let out =
                             tcx.fn_sig(m).instantiate(tcx, margs).skip_norm_wip().skip_binder();
-                        let out = self.normalize(out.output());
+                        let result = self.trusted_result_ty(m, self.normalize(out.output()));
                         let fail_lends = || {
-                            fail(format!(
+                            fail_place(format!(
                                 "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
                                 tcx.def_path_str(m)
                             ))
                         };
-                        if self.lends(out, false, &mut HashSet::new()) {
+                        if self.lends(result, false, &mut HashSet::new()) {
                             return fail_lends();
                         }
-                        if self.lends(out, true, &mut HashSet::new()) {
+                        if self.lends(result, true, &mut HashSet::new()) {
                             self.hands_if_params(inst, fail_lends)?;
+                        }
+                        self.lend_types(&[result]);
+                        if trusted {
+                            let callbacks = self.places_given_back(Some((m, margs)), out.inputs());
+                            let fail_callbacks = || {
+                                fail_callback(format!(
+                                    "`{}`, which Verus does not verify and which could give verified code a place (through a callback's parameter, an out-parameter, or a value that it owns) where verified code could store a raw pointer that code may read later",
+                                    tcx.def_path_str(m)
+                                ))
+                            };
+                            if callbacks.iter().any(|t| self.lends(*t, false, &mut HashSet::new()))
+                            {
+                                return fail_callbacks();
+                            }
+                            if callbacks.iter().any(|t| self.lends(*t, true, &mut HashSet::new())) {
+                                self.hands_if_params(inst, fail_callbacks)?;
+                            }
+                            self.lend_types(&callbacks);
                         }
                     }
                 }
@@ -1845,8 +2438,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 self.record_use(*d, fa, None, &Inst::default())?;
                                 self.check_instantiation(*d, fa, depth + 1)
                             }
-                            HandedTo::Trusted => Ok(()),
-                            _ => {
+                            h => {
                                 let sig = tcx
                                     .fn_sig(*d)
                                     .instantiate(tcx, fargs.skip_binder())
@@ -1858,19 +2450,24 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                         tcx.def_path_str(*d)
                                     ))
                                 };
-                                if sig
-                                    .inputs()
-                                    .iter()
-                                    .any(|t| self.hands(*t, Unknown::ExceptParams))
+                                // (a trusted function gets the pointers; its result is checked)
+                                let trusted = h == HandedTo::Trusted;
+                                if !trusted
+                                    && sig
+                                        .inputs()
+                                        .iter()
+                                        .any(|t| self.hands(*t, Unknown::ExceptParams))
                                 {
                                     return fail_d();
                                 }
-                                if sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes)) {
+                                if !trusted
+                                    && sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes))
+                                {
                                     self.hands_if_params(inst, fail_d)?;
                                 }
-                                let out = self.normalize(sig.output());
+                                let out = self.trusted_result_ty(*d, self.normalize(sig.output()));
                                 let fail_lends = || {
-                                    fail(format!(
+                                    fail_place(format!(
                                         "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
                                         tcx.def_path_str(*d)
                                     ))
@@ -1880,6 +2477,32 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 }
                                 if self.lends(out, true, &mut HashSet::new()) {
                                     self.hands_if_params(inst, fail_lends)?;
+                                }
+                                self.lend_types(&[out]);
+                                if trusted {
+                                    let callbacks = self.places_given_back(
+                                        Some((*d, fargs.skip_binder())),
+                                        sig.inputs(),
+                                    );
+                                    let fail_callbacks = || {
+                                        fail_callback(format!(
+                                            "`{}`, which Verus does not verify and which could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later",
+                                            tcx.def_path_str(*d)
+                                        ))
+                                    };
+                                    if callbacks
+                                        .iter()
+                                        .any(|t| self.lends(*t, false, &mut HashSet::new()))
+                                    {
+                                        return fail_callbacks();
+                                    }
+                                    if callbacks
+                                        .iter()
+                                        .any(|t| self.lends(*t, true, &mut HashSet::new()))
+                                    {
+                                        self.hands_if_params(inst, fail_callbacks)?;
+                                    }
+                                    self.lend_types(&callbacks);
                                 }
                                 Ok(())
                             }
@@ -2064,8 +2687,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     }
                 }
             }
-            if let Err(msg) = r {
-                out.push(HandoverFinding { span: hidden.span, msg });
+            if let Err(why) = r {
+                out.push(HandoverFinding { span: hidden.span, msg: why.msg, help: why.help });
             }
         }
     }
@@ -2127,8 +2750,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let tcx = self.tcx;
         self.check_fn_values(body);
         let mut report = |span: Span, r: R| {
-            if let Err(msg) = r {
-                out.push(HandoverFinding { span, msg });
+            if let Err(why) = r {
+                out.push(HandoverFinding { span, msg: why.msg, help: why.help });
             }
         };
         for (_, data) in body.basic_blocks.iter_enumerated() {
@@ -2163,7 +2786,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                     "handing a raw pointer to a function value here: Verus does not know which function it is, and it may be one that Verus does not verify",
                                 )
                             } else {
-                                Ok(())
+                                self.function_value_result(result_ty)
                             }
                         }
                     };
@@ -2183,7 +2806,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                     "handing a raw pointer to a function value here: Verus does not know which function it is, and it may be one that Verus does not verify",
                                 )
                             } else {
-                                Ok(())
+                                self.function_value_result(result_ty)
                             }
                         }
                     };
@@ -2198,20 +2821,228 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Export and import of the lending summaries
+// ---------------------------------------------------------------------------------------------
+
+impl<'a, 'tcx> Cx<'a, 'tcx> {
+    /// `t` in the form that a summary exports (`RawPtrLentTy`): the structure that the measures
+    /// look at, with a datatype named by its stable path hash. A type that it does not describe
+    /// (a function type, a `dyn` type, a projection, an opaque type) becomes `Opaque` with the
+    /// type parameters that it mentions, or `Lends` if it mentions none and may hold a raw
+    /// pointer: stricter than the type.
+    fn encode_ty(&self, t: Ty<'tcx>) -> RawPtrLentTy {
+        use RawPtrLentTy as L;
+        let tcx = self.tcx;
+        let fallback = |t: Ty<'tcx>| {
+            let ps = self.mentioned_params(t);
+            if !ps.is_empty() {
+                L::Opaque(ps.into_iter().collect())
+            } else if self.holds(t, Unknown::Yes, &mut HashSet::new())
+                || self.lends(t, true, &mut HashSet::new())
+            {
+                L::Lends
+            } else {
+                L::Plain
+            }
+        };
+        match t.kind() {
+            TyKind::Param(p) => L::Param(p.index),
+            TyKind::Ref(_, u, m) => L::Ref(*m == Mutability::Mut, Arc::new(self.encode_ty(*u))),
+            TyKind::RawPtr(u, m) => L::RawPtr(*m == Mutability::Mut, Arc::new(self.encode_ty(*u))),
+            TyKind::Tuple(ts) => L::Tuple(ts.iter().map(|u| self.encode_ty(u)).collect()),
+            TyKind::Array(u, _) | TyKind::Slice(u) | TyKind::Pat(u, _) => {
+                L::Slice(Arc::new(self.encode_ty(*u)))
+            }
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Never => L::Plain,
+            TyKind::Closure(_, cargs) => {
+                L::Tuple(cargs.as_closure().upvar_tys().iter().map(|u| self.encode_ty(u)).collect())
+            }
+            TyKind::Adt(adt, args) => {
+                if adt.is_phantom_data() || self.is_ghost_wrapper(adt.did()) {
+                    return L::Plain;
+                }
+                let no_consts = tcx.generics_of(adt.did()).own_params.iter().all(|p| {
+                    !matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Const { .. })
+                });
+                if !no_consts {
+                    return fallback(t);
+                }
+                let (hi, lo) = tcx.def_path_hash(adt.did()).0.split();
+                L::Adt(hi.as_u64(), lo.as_u64(), args.types().map(|u| self.encode_ty(u)).collect())
+            }
+            _ => fallback(t),
+        }
+    }
+
+    /// The exported form of a lending entry: one `Opaque` for each set of type parameters,
+    /// `Lends` if every use is rejected, and its type if it mentions a type parameter
+    fn encode_lent(&self, lt: &LentTy<'tcx>, out: &mut Vec<RawPtrLentTy>) {
+        if lt.always {
+            out.push(RawPtrLentTy::Lends);
+        }
+        for set in lt.opaque.iter() {
+            out.push(RawPtrLentTy::Opaque(set.iter().copied().collect()));
+        }
+        if !self.mentioned_params(lt.ty).is_empty() {
+            out.push(self.encode_ty(lt.ty));
+        }
+    }
+}
+
+/// The type parameters that an exported type mentions
+fn encoded_params(t: &RawPtrLentTy, out: &mut BTreeSet<u32>) {
+    use RawPtrLentTy as L;
+    match t {
+        L::Param(i) => {
+            out.insert(*i);
+        }
+        L::Ref(_, u) | L::RawPtr(_, u) | L::Slice(u) => encoded_params(u, out),
+        L::Tuple(ts) | L::Adt(_, _, ts) => ts.iter().for_each(|u| encoded_params(u, out)),
+        L::Opaque(ps) => out.extend(ps.iter().copied()),
+        L::Plain | L::Lends => {}
+    }
+}
+
+/// The datatype that a stable path hash names, if the crate that defines it is loaded and has it
+fn resolve_adt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    hi: u64,
+    lo: u64,
+) -> Option<rustc_middle::ty::AdtDef<'tcx>> {
+    let hash = rustc_span::def_id::DefPathHash(
+        rustc_data_structures::fingerprint::Fingerprint::new(hi, lo),
+    );
+    let krate = hash.stable_crate_id();
+    let loaded = std::iter::once(rustc_hir::def_id::LOCAL_CRATE)
+        .chain(tcx.crates(()).iter().copied())
+        .any(|c| tcx.stable_crate_id(c) == krate);
+    if !loaded {
+        return None;
+    }
+    let did = tcx.def_path_hash_to_def_id(hash)?;
+    matches!(tcx.def_kind(did), DefKind::Struct | DefKind::Enum | DefKind::Union)
+        .then(|| tcx.adt_def(did))
+}
+
+/// An imported lending entry as a type (`encode_ty`'s inverse). What the type does not describe
+/// goes into `opaque` and `always`. A datatype that is not found, or whose type parameters
+/// differ (an export that does not match the crate), is treated as a type that Verus does not
+/// describe.
+fn decode_lent<'tcx>(tcx: TyCtxt<'tcx>, t: &RawPtrLentTy) -> LentTy<'tcx> {
+    use RawPtrLentTy as L;
+    fn go<'tcx>(tcx: TyCtxt<'tcx>, t: &L, entry: &mut LentTy<'tcx>) -> Ty<'tcx> {
+        let mutbl = |m: &bool| if *m { Mutability::Mut } else { Mutability::Not };
+        match t {
+            L::Param(i) => Ty::new_param(tcx, *i, rustc_span::Symbol::intern("T")),
+            L::Ref(m, u) => {
+                let u = go(tcx, u, entry);
+                Ty::new_ref(tcx, tcx.lifetimes.re_erased, u, mutbl(m))
+            }
+            L::RawPtr(m, u) => {
+                let u = go(tcx, u, entry);
+                Ty::new_ptr(tcx, u, mutbl(m))
+            }
+            L::Tuple(ts) => {
+                let ts: Vec<Ty<'tcx>> = ts.iter().map(|u| go(tcx, u, entry)).collect();
+                Ty::new_tup(tcx, &ts)
+            }
+            L::Slice(u) => {
+                let u = go(tcx, u, entry);
+                Ty::new_slice(tcx, u)
+            }
+            L::Plain => tcx.types.unit,
+            L::Adt(hi, lo, args) => {
+                let is_type = |p: &rustc_middle::ty::GenericParamDef| {
+                    matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Type { .. })
+                };
+                let adt = resolve_adt(tcx, *hi, *lo).filter(|adt| {
+                    let own = &tcx.generics_of(adt.did()).own_params;
+                    own.iter().filter(|p| is_type(p)).count() == args.len()
+                        && own.iter().all(|p| {
+                            !matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Const { .. })
+                        })
+                });
+                let Some(adt) = adt else {
+                    let mut ps = BTreeSet::new();
+                    args.iter().for_each(|u| encoded_params(u, &mut ps));
+                    if ps.is_empty() {
+                        entry.always = true;
+                    } else {
+                        entry.opaque.push(ps);
+                    }
+                    return tcx.types.unit;
+                };
+                let mut tys = args.iter().map(|u| go(tcx, u, entry));
+                let gargs: Vec<rustc_middle::ty::GenericArg<'tcx>> = tcx
+                    .generics_of(adt.did())
+                    .own_params
+                    .iter()
+                    .map(|p| match p.kind {
+                        rustc_middle::ty::GenericParamDefKind::Lifetime => {
+                            tcx.lifetimes.re_erased.into()
+                        }
+                        _ => tys.next().expect("type arguments").into(),
+                    })
+                    .collect();
+                Ty::new_adt(tcx, adt, tcx.mk_args(&gargs))
+            }
+            L::Opaque(ps) => {
+                entry.opaque.push(ps.iter().copied().collect());
+                tcx.types.unit
+            }
+            L::Lends => {
+                entry.always = true;
+                tcx.types.unit
+            }
+        }
+    }
+    let mut entry = LentTy { ty: tcx.types.unit, opaque: vec![], always: false };
+    let ty = go(tcx, t, &mut entry);
+    entry.ty = ty;
+    entry
+}
+
 /// The hand-over check of the crate's verified bodies: the findings, and the summaries of the
 /// crate's functions (by path, for the functions that hand values of some type parameter), to be
 /// exported with them (a function without one counts as handing every type parameter)
 pub(crate) fn check_handover<'tcx>(
     tcx: TyCtxt<'tcx>,
     krate: &Krate,
+    all: &[Krate],
     verus_items: &VerusItems,
     def_id_to_vir_path: impl Fn(DefId) -> Path,
-) -> (Vec<HandoverFinding>, HashMap<Path, Vec<u32>>) {
+) -> (Vec<HandoverFinding>, HashMap<Path, Vec<u32>>, HashMap<Path, Vec<RawPtrLentTy>>) {
     let mut funs = HashMap::new();
     let mut imported_hands = HashMap::new();
-    for f in krate.functions.iter() {
+    let mut imported_lent = HashMap::new();
+    // (the functions that claim `returns_permission_place`, by the path of the item that states it)
+    let mut claimed: HashSet<Path> = HashSet::new();
+    // The local crate and the imported crates as they are, then the merged crate (pruned to what
+    // the local crate uses): a verified function that the local crate does not mention is known
+    // too
+    for f in all.iter().flat_map(|k| k.functions.iter()).chain(krate.functions.iter()) {
         if let Some(ps) = &f.x.attrs.type_params_handed_to_unverified {
             imported_hands.insert(f.x.name.path.clone(), (**ps).clone());
+        }
+        if let Some(ls) = &f.x.attrs.raw_ptr_lent_types {
+            let mut entries: Vec<LentTy<'tcx>> = vec![];
+            for l in ls.iter() {
+                let e = decode_lent(tcx, l);
+                if e.always || !e.opaque.is_empty() || !matches!(l, RawPtrLentTy::Plain) {
+                    entries.push(e);
+                }
+            }
+            imported_lent.insert(f.x.name.path.clone(), entries);
+        }
+        if f.x.attrs.returns_permission_place {
+            claimed.insert(f.x.proxy.as_ref().map_or(f.x.name.path.clone(), |p| p.x.clone()));
         }
         funs.insert(
             f.x.name.path.clone(),
@@ -2221,6 +3052,7 @@ pub(crate) fn check_handover<'tcx>(
                 proxy: f.x.proxy.is_some(),
                 has_body: f.x.body.is_some(),
                 claims_no_tracked_writes: f.x.attrs.writes_no_tracked_memory,
+                claims_permission_place: f.x.attrs.returns_permission_place,
             },
         );
     }
@@ -2229,6 +3061,7 @@ pub(crate) fn check_handover<'tcx>(
         verus_items,
         funs,
         imported_hands,
+        imported_lent,
         path_of: &def_id_to_vir_path,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
         dyn_method_depth: std::cell::Cell::new(0),
@@ -2241,6 +3074,14 @@ pub(crate) fn check_handover<'tcx>(
         let did: DefId = local.to_def_id();
         match tcx.def_kind(did) {
             DefKind::Fn | DefKind::AssocFn => {
+                // The claim is about a place that a permission argument tracks
+                if claimed.contains(&def_id_to_vir_path(did)) && !cx.takes_permission(did) {
+                    findings.push(HandoverFinding {
+                        span: tcx.def_span(did),
+                        msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a `Tracked` argument that holds a value of an opaque tracked datatype, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
+                        help: HELP_CLAIM,
+                    });
+                }
                 if !cx.is_verified_fn(did) {
                     continue;
                 }
@@ -2268,6 +3109,7 @@ pub(crate) fn check_handover<'tcx>(
                 if cx.holds(ty, Unknown::ExceptParams, &mut HashSet::new()) {
                     findings.push(HandoverFinding {
                         span: tcx.def_span(did),
+                        help: HELP,
                         msg: format!(
                             "Verus does not support a static of type `{ty}` in verified code: verified code could store a raw pointer in it, where code that Verus does not verify may read it, and write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`)"
                         ),
@@ -2281,12 +3123,25 @@ pub(crate) fn check_handover<'tcx>(
         let body = body.borrow();
         cx.check_body(&body, &mut findings);
     }
-    let hands = cx.finish_summaries(&mut findings);
+    let (hands, lent) = cx.finish_summaries(&mut findings);
     let mut export = HashMap::new();
     for (did, ps) in hands.iter() {
         if did.is_local() && !ps.is_empty() {
             export.insert(def_id_to_vir_path(*did), ps.iter().copied().collect());
         }
     }
-    (findings, export)
+    let mut lent_export = HashMap::new();
+    for (did, entries) in lent.iter() {
+        if !did.is_local() || entries.is_empty() {
+            continue;
+        }
+        let mut enc: Vec<RawPtrLentTy> = vec![];
+        for e in entries.iter() {
+            cx.encode_lent(e, &mut enc);
+        }
+        enc.sort_by_key(|e| format!("{e:?}"));
+        enc.dedup();
+        lent_export.insert(def_id_to_vir_path(*did), enc);
+    }
+    (findings, export, lent_export)
 }

@@ -358,6 +358,9 @@ pub struct Verifier {
     created_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     created_solver_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     vir_crate: Option<Krate>,
+    /// the local crate and the imported crates before pruning (the functions that the hand-over
+    /// check knows)
+    handover_crates: Vec<Krate>,
     crate_id: Option<CrateId>,
     air_no_span: Option<vir::messages::Span>,
     span_resolver: Option<vir::vir_observer::SpanResolver>,
@@ -555,6 +558,7 @@ impl Verifier {
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
             created_solver_log_dir: Arc::new(std::sync::Mutex::new(None)),
             vir_crate: None,
+            handover_crates: vec![],
             crate_id: None,
             air_no_span: None,
             span_resolver: None,
@@ -607,6 +611,7 @@ impl Verifier {
             created_log_dir: self.created_log_dir.clone(),
             created_solver_log_dir: self.created_solver_log_dir.clone(),
             vir_crate: self.vir_crate.clone(),
+            handover_crates: vec![],
             crate_id: self.crate_id.clone(),
             air_no_span: self.air_no_span.clone(),
             span_resolver: self.span_resolver.clone(),
@@ -2858,6 +2863,13 @@ impl Verifier {
         }
 
         self.vir_crate = Some(merged_crate.clone());
+        self.handover_crates = query
+            .get_other_vir_crates()
+            .map_err(map_query_err)?
+            .iter()
+            .cloned()
+            .chain(std::iter::once(local_crate.clone()))
+            .collect();
         if self.args.output_json {
             let map = ctxt.name_def_id_map.borrow();
             for function in merged_crate.functions.iter() {
@@ -3366,9 +3378,10 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             // after borrowck, as for the drop check: raw pointers that verified code hands to
             // code that Verus does not verify
             let verus_items = self.verifier.verus_items.clone().expect("verus_items");
-            let (findings, hands) = crate::mir_handover::check_handover(
+            let (findings, hands, lent) = crate::mir_handover::check_handover(
                 tcx,
                 self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &self.verifier.handover_crates,
                 &verus_items,
                 |d| {
                     crate::rust_to_vir_path::def_id_to_vir_path(
@@ -3382,24 +3395,25 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             if !findings.is_empty() {
                 let reporter = Reporter::new(&spans, compiler);
                 for f in findings {
-                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg)
-                        .help(crate::mir_handover::HELP);
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg).help(f.help);
                     reporter.report_as(&msg.to_any(), MessageLevel::Error);
                 }
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
-            summaries = Some(hands);
+            summaries = Some((hands, lent));
         }
         if let Some((metadata, krate)) = self.verifier.pending_export.take() {
             // the hand-over summaries go with the exported functions
             let mut kratex = (*krate).clone();
-            if let Some(summaries) = &summaries {
+            if let Some((summaries, lent)) = &summaries {
                 for func in kratex.functions.iter_mut() {
                     let ps = summaries.get(&func.x.name.path).cloned().unwrap_or_default();
+                    let ls = lent.get(&func.x.name.path).cloned().unwrap_or_default();
                     let mut functionx = func.x.clone();
                     let mut attrs = (*functionx.attrs).clone();
                     attrs.type_params_handed_to_unverified = Some(Arc::new(ps));
+                    attrs.raw_ptr_lent_types = Some(Arc::new(ls));
                     functionx.attrs = Arc::new(attrs);
                     *func = func.new_x(functionx);
                 }

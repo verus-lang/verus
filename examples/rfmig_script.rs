@@ -210,6 +210,9 @@ mod F1 {
     use vstd::{prelude::*, simple_pptr::*};
 
     #[verifier::external_body]
+    // (a `PPtr` holds an address that code Verus does not verify could write through; this
+    // stand-in writes nothing)
+    #[verifier::writes_no_tracked_memory]
     fn send_pointer(ptr: PPtr<u64>) {
         todo!()
     }
