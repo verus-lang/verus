@@ -6,8 +6,13 @@
 //! The verified and compiled conditions must match. A definite mismatch is an error; an unknown
 //! comparison is a warning.
 //!
-//! Futures under `--no-lifetime` are not checked. Values that only spec code uses still count as
-//! captured or held across an `.await`.
+//! `collect` runs in the verification process and `check` usually in the subprocess of the
+//! erased compilation (driver.rs), which reads the encoded GHOST records from its stdin. Missing
+//! or malformed records stop that subprocess with an error.
+//!
+//! Futures under `--no-lifetime` are not checked. Some values that only spec code uses still
+//! count: a closure captures values used in `let ghost` or in a `Ghost(..)` argument, and a future
+//! holds values that spec code reads after an `.await`.
 
 use crate::auto_trait_requirements::{
     AutoTraitCondition, Comparison, Constituent, ConstituentKind, LocalDefinitionKey,
@@ -19,7 +24,11 @@ use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{OpaqueTyOrigin, RpitContext};
+use rustc_macros::{Decodable, Encodable};
 use rustc_middle::ty::{self, Ty, TyCtxt};
+use rustc_serialize::opaque::mem_encoder::MemEncoder;
+use rustc_serialize::opaque::{MAGIC_END_BYTES, MemDecoder};
+use rustc_serialize::{Decodable, Encodable};
 use rustc_span::{Span, sym};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
@@ -69,7 +78,7 @@ impl CheckedAutoTrait {
 }
 
 /// Stores one condition per checked auto trait, or `None` if the trait was not checked.
-#[derive(Default)]
+#[derive(Default, Encodable, Decodable)]
 struct AutoTraitConditions {
     send: Option<AutoTraitCondition>,
     sync: Option<AutoTraitCondition>,
@@ -104,6 +113,7 @@ impl AutoTraitConditions {
 }
 
 /// Stores the conditions, note, and help of one value that may explain a mismatch.
+#[derive(Encodable, Decodable)]
 struct MismatchCause {
     conditions: AutoTraitConditions,
     note: String,
@@ -111,6 +121,7 @@ struct MismatchCause {
 }
 
 /// Stores the verified auto-trait conditions and diagnostic causes for one root opaque type.
+#[derive(Encodable, Decodable)]
 enum GhostRecord {
     Checked {
         conditions: Box<AutoTraitConditions>,
@@ -121,17 +132,45 @@ enum GhostRecord {
 }
 
 /// Stores all verified root records and whether GHOST lifetime checking was available.
+#[derive(Encodable, Decodable)]
 struct GhostRecords {
     lifetime_checked: bool,
     roots: HashMap<(LocalDefinitionKey, SourcePosition), GhostRecord>,
 }
 
 /// Carries verified records from the GHOST pass to the EXEC pass of one `driver::run`.
+/// An EXEC subprocess gets them from `decode_ghost_records`.
 static GHOST_RECORDS: RwLock<Option<GhostRecords>> = RwLock::new(None);
 
 /// Drops the GHOST records after the EXEC pass, so a later `driver::run` cannot read them.
 pub(crate) fn clear() {
     *GHOST_RECORDS.write().unwrap() = None;
+}
+
+/// Encodes the GHOST records for the EXEC subprocess, ending with rustc's end marker.
+/// The records are `None` if the GHOST pass stopped before `collect`.
+pub(crate) fn encode_ghost_records() -> Vec<u8> {
+    let mut encoder = MemEncoder::new();
+    GHOST_RECORDS.read().unwrap().encode(&mut encoder);
+    let mut data = encoder.finish();
+    data.extend_from_slice(MAGIC_END_BYTES);
+    data
+}
+
+/// Installs the GHOST records that `encode_ghost_records` produced in the verification process.
+/// Empty, truncated, or extended `data` is an error, so `check` cannot skip the comparison.
+pub(crate) fn decode_ghost_records(data: &[u8]) -> Result<(), ()> {
+    // `MemDecoder` panics on malformed data
+    let decoded = std::panic::catch_unwind(|| {
+        let mut decoder = MemDecoder::new(data, 0).ok()?;
+        let records = Option::<GhostRecords>::decode(&mut decoder);
+        if decoder.remaining() == 0 { Some(records) } else { None }
+    });
+    let Ok(Some(records)) = decoded else {
+        return Err(());
+    };
+    *GHOST_RECORDS.write().unwrap() = records;
+    Ok(())
 }
 
 /// Builds the key that matches one root opaque type across the two passes.

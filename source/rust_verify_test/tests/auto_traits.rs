@@ -105,6 +105,24 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] async_exec_tracked_used_only_in_ghost_argument_after_await COMMON.to_string() + verus_code_str! {
+        pub async fn f() -> u64 {
+            let r: Tracked<Rc<u64>> = Tracked(get_rc());
+            g().await;
+            let _g: Ghost<bool> = Ghost(r@ == r@);
+            0
+        }
+    } => Err(err) => assert_auto_trait_error(
+        err,
+        "the auto-trait conditions of the future returned by `f` differ before and after ghost code is erased: `Send`, `Sync`",
+        &[
+            "`r` (type `Tracked<Rc<u64>>`) is held across an `.await` only by ghost code",
+            "use `r` in exec code after the await, for example `let _ = r;`",
+        ],
+    )
+}
+
+test_verify_one_file! {
     #[test] move_closure_captures_tracked_only_in_proof COMMON.to_string() + verus_code_str! {
         pub fn f() -> impl Fn() {
             let t: Tracked<Rc<u64>> = Tracked(get_rc());
@@ -207,20 +225,54 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] closure_captures_ghost_only_in_spec COMMON.to_string() + verus_code_str! {
+    #[test] closure_uses_values_only_in_assert COMMON.to_string() + verus_code_str! {
         uninterp spec fn rc_spec() -> Rc<u64>;
 
-        // GHOST typeck currently captures `r`, although spec code needs no permission
         pub fn f() -> impl Fn() {
             let ghost r = rc_spec();
             move || { assert(r == r); }
+        }
+
+        pub fn h() -> impl Fn() {
+            let t: Tracked<Rc<u64>> = Tracked(get_rc());
+            move || { assert(t@ == t@); }
+        }
+
+        pub fn k() -> impl Fn() {
+            let t: Tracked<Rc<u64>> = Tracked(get_rc());
+            move || { proof { assert(t@ == t@); } }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] closure_captures_tracked_only_in_let_ghost COMMON.to_string() + verus_code_str! {
+        pub fn f() -> impl Fn() {
+            let t: Tracked<Rc<u64>> = Tracked(get_rc());
+            move || { let ghost u = t@; }
         }
     } => Err(err) => assert_auto_trait_error(
         err,
         "the auto-trait conditions of the return type of `f` differ before and after ghost code is erased: `Send`, `Sync`",
         &[
-            "`r` (type `Rc<u64>`) is captured only by ghost code",
-            "move `r` into a `Ghost` with an explicit type (`let r: Ghost<Rc<u64>> = Ghost(r);`)",
+            "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code",
+            "for example `let _ = &t;`",
+        ],
+    )
+}
+
+test_verify_one_file! {
+    #[test] closure_captures_tracked_only_in_ghost_argument COMMON.to_string() + verus_code_str! {
+        pub fn f() -> impl Fn() {
+            let t: Tracked<Rc<u64>> = Tracked(get_rc());
+            move || { let _g: Ghost<bool> = Ghost(t@ == t@); }
+        }
+    } => Err(err) => assert_auto_trait_error(
+        err,
+        "the auto-trait conditions of the return type of `f` differ before and after ghost code is erased: `Send`, `Sync`",
+        &[
+            "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code",
+            "for example `let _ = &t;`",
         ],
     )
 }
@@ -798,6 +850,41 @@ test_verify_one_file! {
             0
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] async_tracked_and_ghost_pattern_params_agree COMMON.to_string() + verus_code_str! {
+        pub async fn f(Tracked(x): Tracked<Rc<u64>>, Ghost(y): Ghost<Rc<u64>>) -> u64 {
+            g().await;
+            proof { use_rc(&x); }
+            assert(y == y);
+            0
+        }
+
+        pub async fn h<T>(Ghost(x): Ghost<T>, Tracked(y): Tracked<T>) -> u64 {
+            g().await;
+            proof { use_t(&y); }
+            0
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] async_tracked_pattern_param_beside_tracked_local_across_await COMMON.to_string() + verus_code_str! {
+        pub async fn f(Tracked(x): Tracked<u64>) -> u64 {
+            let tracked r = get_rc();
+            g().await;
+            proof { use_rc(&r); }
+            0
+        }
+    } => Err(err) => assert_auto_trait_error(
+        err,
+        "the auto-trait conditions of the future returned by `f` differ before and after ghost code is erased: `Send`, `Sync`",
+        &[
+            "`r` (type `Rc<u64>`) is held across an `.await` only by ghost code",
+            "`let r: Tracked<Rc<u64>> = Tracked(r);`",
+        ],
+    )
 }
 
 test_verify_one_file! {

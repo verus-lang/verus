@@ -12,6 +12,7 @@ use rustc_hir::def_id::{DefId, DefPathHash, LocalDefId};
 use rustc_hir::{Movability, Mutability, OpaqueTyOrigin};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_infer::traits::{Obligation, ObligationCause};
+use rustc_macros::{Decodable, Encodable};
 use rustc_middle::traits::EvaluationResult;
 use rustc_middle::ty::print::with_forced_trimmed_paths;
 use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt, Upcast};
@@ -30,7 +31,7 @@ const OBLIGATION_BUDGET: usize = 1024;
 const MAX_DEPTH: usize = 32;
 
 /// Identifies the same byte position in a source file in both compiler passes.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 pub(crate) struct SourcePosition {
     file: FileName,
     pos: RelativeBytePos,
@@ -38,7 +39,7 @@ pub(crate) struct SourcePosition {
 
 /// The definition kinds that can appear in a root key or a requirement key.
 /// Unsupported kinds do not receive a key.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 enum DefinitionKind {
     /// One free-function root
     Function,
@@ -75,7 +76,7 @@ impl DefinitionKind {
 
 /// Identifies one named definition in the current crate across the two compiler passes.
 /// A key can still repeat, e.g. for a struct that one macro declares in two function bodies.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 pub(crate) struct LocalDefinitionKey {
     /// `m` for `m::Foo`, `Tr` for `Tr::Assoc`, `Foo<T>` for a method of `impl<T> Foo<T>`, and
     /// `<Foo<T> as Tr>` for a method of `impl<T> Tr for Foo<T>`
@@ -92,7 +93,7 @@ pub(crate) struct LocalDefinitionKey {
 /// The module, trait, or impl that contains one local definition.
 /// A method's own `DefPathHash` can differ between the passes, because a ghost-only `impl`
 /// block renumbers the later ones.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 enum DefinitionOwner {
     /// The `DefPathHash` of `m` for `m::Foo`, also when `Foo` is declared in a function body
     Module(DefPathHash),
@@ -106,7 +107,7 @@ enum DefinitionOwner {
 
 /// Identifies one named definition across the two compiler passes.
 /// External definitions use their `DefPathHash`, local ones a `LocalDefinitionKey`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 enum DefinitionKey {
     /// `core::marker::Send`, keyed by its `DefPathHash`
     External(DefPathHash),
@@ -116,7 +117,7 @@ enum DefinitionKey {
 
 /// A structural representation of a requirement type that can be compared across passes.
 /// Types that cannot be represented safely make the condition `Unknown`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Encodable, Decodable)]
 enum StableTypeKey {
     Primitive(String),
     /// One named type or projection with its arguments
@@ -157,7 +158,7 @@ enum StableTypeKey {
 }
 
 /// One pair of auto trait requiremnt for a type.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Encodable, Decodable)]
 pub(crate) struct AutoTraitRequirement {
     /// `Sync` in `T: Sync`
     auto_trait: DefinitionKey,
@@ -167,7 +168,7 @@ pub(crate) struct AutoTraitRequirement {
 
 /// Records whether the walk reached a requirement at a leaf type or at the depth limit.
 /// A difference in only depth-limited requirements is not enough for a definite mismatch.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Encodable, Decodable)]
 pub(crate) enum RequirementKind {
     /// The structural rule stops at this type
     Leaf,
@@ -176,7 +177,7 @@ pub(crate) enum RequirementKind {
 }
 
 /// Describes for which generic instantiations one type implements one auto trait.
-#[derive(Clone)]
+#[derive(Clone, Encodable, Decodable)]
 pub(crate) enum AutoTraitCondition {
     /// Every instantiation implements it, such as `u64: Send`
     Always,
@@ -189,7 +190,7 @@ pub(crate) enum AutoTraitCondition {
 }
 
 /// Explains why Verus could not compute or compare an auto-trait condition.
-#[derive(Clone)]
+#[derive(Clone, Encodable, Decodable)]
 pub(crate) enum UnknownReason {
     /// An explicit impl has conditions that Verus cannot safely expand
     ExplicitImpl { trait_name: String, ty: String },
