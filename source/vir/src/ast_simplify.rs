@@ -381,6 +381,7 @@ fn simplify_one_expr(
                 autospec: *autospec,
                 const_var: true,
                 assume_external_allowed: false,
+                check_user_panics: true,
             };
             let call = ExprX::Call {
                 target: CallTarget::Fun(
@@ -393,6 +394,7 @@ fn simplify_one_expr(
                 args: Arc::new(vec![]),
                 post_args: None,
                 body: None,
+                unwind_path: None,
             };
             Ok(SpannedTyped::new(&expr.span, &expr.typ, call))
         }
@@ -401,6 +403,7 @@ fn simplify_one_expr(
             args,
             post_args,
             body,
+            unwind_path,
         } => {
             assert!(attrs.autospec == AutospecUsage::Final);
 
@@ -433,6 +436,7 @@ fn simplify_one_expr(
                 args,
                 post_args: post_args.clone(),
                 body: body.clone(),
+                unwind_path: unwind_path.clone(),
             };
             Ok(SpannedTyped::new(&expr.span, &expr.typ, call))
         }
@@ -880,6 +884,7 @@ fn mk_closure_req_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone()]),
             post_args: None,
             body: None,
+            unwind_path: None,
         },
     )
 }
@@ -906,6 +911,7 @@ fn mk_closure_ens_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone(), ret_arg.clone()]),
             post_args: None,
             body: None,
+            unwind_path: None,
         },
     )
 }
@@ -932,6 +938,7 @@ fn mk_closure_opens_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone()]),
             post_args: None,
             body: None,
+            unwind_path: None,
         },
     )
 }
