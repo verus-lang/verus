@@ -1,5 +1,5 @@
 {
-  "version": "0.0.0-2026-09-06-0133",
+  "version": "0.0.0-2026-12-06-0432",
   "types": [
     {
       "ident": "Abi",
@@ -3818,8 +3818,24 @@
           "full"
         ]
       },
-      "variants": {},
-      "exhaustive": false
+      "fields": {
+        "impl_token": {
+          "token": "Impl"
+        },
+        "paren_token": {
+          "group": "Paren"
+        },
+        "in_token": {
+          "option": {
+            "token": "In"
+          }
+        },
+        "path": {
+          "box": {
+            "syn": "Path"
+          }
+        }
+      }
     },
     {
       "ident": "Index",
@@ -6941,6 +6957,11 @@
         "attrs": {
           "vec": {
             "syn": "Attribute"
+          }
+        },
+        "finalness": {
+          "option": {
+            "token": "Final"
           }
         },
         "sig": {

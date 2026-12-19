@@ -697,6 +697,7 @@ ast_struct! {
     #[cfg_attr(docsrs, doc(cfg(feature = "full")))]
     pub struct TraitItemFn {
         pub attrs: Vec<Attribute>,
+        pub finalness: Option<Token![final]>,
         pub sig: Signature,
         pub default: Option<Block>,
         pub semi_token: Option<Token![;]>,
@@ -957,21 +958,16 @@ ast_enum! {
     }
 }
 
-ast_enum! {
-    /// Unused, but reserved for RFC 3323 restrictions.
+ast_struct! {
+    /// A restriction on where a trait can be implemented: `impl(self)` or
+    /// `impl(in some::module)`.
     #[cfg_attr(docsrs, doc(cfg(feature = "full")))]
-    #[non_exhaustive]
-    pub enum ImplRestriction {}
-
-
-    // TODO: https://rust-lang.github.io/rfcs/3323-restrictions.html
-    //
-    // pub struct ImplRestriction {
-    //     pub impl_token: Token![impl],
-    //     pub paren_token: token::Paren,
-    //     pub in_token: Option<Token![in]>,
-    //     pub path: Box<Path>,
-    // }
+    pub struct ImplRestriction {
+        pub impl_token: Token![impl],
+        pub paren_token: token::Paren,
+        pub in_token: Option<Token![in]>,
+        pub path: Box<Path>,
+    }
 }
 
 #[cfg(feature = "parsing")]
@@ -986,8 +982,8 @@ pub(crate) mod parsing {
     use crate::ident::Ident;
     use crate::item::{
         FnArg, ForeignItem, ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType,
-        ImplItem, ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, Item, ItemConst,
-        ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod,
+        ImplItem, ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction, Item,
+        ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod,
         ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver,
         Signature, StaticMutability, TraitItem, TraitItemConst, TraitItemFn, TraitItemMacro,
         TraitItemType, UseGlob, UseGroup, UseName, UsePath, UseRename, UseTree, Variadic,
@@ -1205,6 +1201,11 @@ pub(crate) mod parsing {
             input.parse().map(Item::Union)
         } else if lookahead.peek(Token![trait]) {
             input.call(parse_trait_or_trait_alias)
+        } else if lookahead.peek(Token![impl])
+            && ahead.peek2(token::Paren)
+            && peek_restricted_trait(&ahead)
+        {
+            input.parse().map(Item::Trait)
         } else if lookahead.peek(Token![auto]) && ahead.peek2(Token![trait]) {
             input.parse().map(Item::Trait)
         } else if lookahead.peek(Token![const]) && ahead.peek2(Token![trait]) {
@@ -2397,6 +2398,30 @@ pub(crate) mod parsing {
         }
     }
 
+    fn peek_restricted_trait(input: ParseStream) -> bool {
+        let ahead = input.fork();
+        ahead.parse::<ImplRestriction>().is_ok()
+            && ahead.parse::<Option<Token![const]>>().is_ok()
+            && ahead.parse::<Option<Token![unsafe]>>().is_ok()
+            && ahead.parse::<Option<Token![auto]>>().is_ok()
+            && ahead.peek(Token![trait])
+    }
+
+    #[cfg_attr(docsrs, doc(cfg(feature = "parsing")))]
+    impl Parse for ImplRestriction {
+        fn parse(input: ParseStream) -> Result<Self> {
+            let impl_token = input.parse()?;
+            let (paren_token, in_token, path) = Visibility::parse_restricted(input)?
+                .ok_or_else(|| input.error("expected a restricted module path"))?;
+            Ok(ImplRestriction {
+                impl_token,
+                paren_token,
+                in_token,
+                path,
+            })
+        }
+    }
+
     fn parse_trait_or_trait_alias(input: ParseStream) -> Result<Item> {
         let (attrs, vis, trait_token, ident, generics) = parse_start_of_trait_alias(input)?;
         let lookahead = input.lookahead1();
@@ -2411,6 +2436,7 @@ pub(crate) mod parsing {
                 input,
                 attrs,
                 vis,
+                None,
                 const_token,
                 unsafety,
                 auto_token,
@@ -2432,6 +2458,10 @@ pub(crate) mod parsing {
         fn parse(input: ParseStream) -> Result<Self> {
             let outer_attrs = input.call(Attribute::parse_outer)?;
             let vis: Visibility = input.parse()?;
+            let restriction = input
+                .peek(Token![impl])
+                .then(|| input.parse())
+                .transpose()?;
             let constness: Option<Token![const]> = input.parse()?;
             let unsafety: Option<Token![unsafe]> = input.parse()?;
             let auto_token: Option<Token![auto]> = input.parse()?;
@@ -2442,6 +2472,7 @@ pub(crate) mod parsing {
                 input,
                 outer_attrs,
                 vis,
+                restriction,
                 constness,
                 unsafety,
                 auto_token,
@@ -2456,6 +2487,7 @@ pub(crate) mod parsing {
         input: ParseStream,
         mut attrs: Vec<Attribute>,
         vis: Visibility,
+        restriction: Option<ImplRestriction>,
         constness: Option<Token![const]>,
         unsafety: Option<Token![unsafe]>,
         auto_token: Option<Token![auto]>,
@@ -2499,7 +2531,7 @@ pub(crate) mod parsing {
             constness,
             unsafety,
             auto_token,
-            restriction: None,
+            restriction,
             trait_token,
             ident,
             generics,
@@ -2581,7 +2613,10 @@ pub(crate) mod parsing {
 
             let lookahead = ahead.lookahead1();
             let allow_safe = false;
-            let mut item = if lookahead.peek(Token![fn]) || peek_signature(&ahead, allow_safe) {
+            let mut item = if lookahead.peek(Token![fn])
+                || lookahead.peek(Token![final])
+                || peek_signature(&ahead, allow_safe)
+            {
                 input.parse().map(TraitItem::Fn)
             } else if lookahead.peek(Token![const]) {
                 let publish = input.parse()?;
@@ -2705,6 +2740,7 @@ pub(crate) mod parsing {
     impl Parse for TraitItemFn {
         fn parse(input: ParseStream) -> Result<Self> {
             let mut attrs = input.call(Attribute::parse_outer)?;
+            let finalness: Option<Token![final]> = input.parse()?;
             let sig: Signature = input.parse()?;
 
             let lookahead = input.lookahead1();
@@ -2723,6 +2759,7 @@ pub(crate) mod parsing {
 
             Ok(TraitItemFn {
                 attrs,
+                finalness,
                 sig,
                 default: brace_token.map(|brace_token| Block { brace_token, stmts }),
                 semi_token,
@@ -3220,11 +3257,11 @@ pub(crate) mod printing {
     use crate::data::Fields;
     use crate::item::{
         ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType, ImplItemConst,
-        ImplItemFn, ImplItemMacro, ImplItemType, ItemConst, ItemEnum, ItemExternCrate, ItemFn,
-        ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
-        ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver, Signature, StaticMutability,
-        TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType, UseGlob, UseGroup, UseName,
-        UsePath, UseRename, Variadic,
+        ImplItemFn, ImplItemMacro, ImplItemType, ImplRestriction, ItemConst, ItemEnum,
+        ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic,
+        ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion, ItemUse, Receiver, Signature,
+        StaticMutability, TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType, UseGlob,
+        UseGroup, UseName, UsePath, UseRename, Variadic,
     };
     use crate::mac::MacroDelimiter;
     use crate::path;
@@ -3422,10 +3459,22 @@ pub(crate) mod printing {
     }
 
     #[cfg_attr(docsrs, doc(cfg(feature = "printing")))]
+    impl ToTokens for ImplRestriction {
+        fn to_tokens(&self, tokens: &mut TokenStream) {
+            self.impl_token.to_tokens(tokens);
+            self.paren_token.surround(tokens, |tokens| {
+                self.in_token.to_tokens(tokens);
+                self.path.to_tokens(tokens);
+            });
+        }
+    }
+
+    #[cfg_attr(docsrs, doc(cfg(feature = "printing")))]
     impl ToTokens for ItemTrait {
         fn to_tokens(&self, tokens: &mut TokenStream) {
             tokens.append_all(self.attrs.outer());
             self.vis.to_tokens(tokens);
+            self.restriction.to_tokens(tokens);
             self.constness.to_tokens(tokens);
             self.unsafety.to_tokens(tokens);
             self.auto_token.to_tokens(tokens);
@@ -3567,6 +3616,7 @@ pub(crate) mod printing {
     impl ToTokens for TraitItemFn {
         fn to_tokens(&self, tokens: &mut TokenStream) {
             tokens.append_all(self.attrs.outer());
+            self.finalness.to_tokens(tokens);
             self.sig.to_tokens(tokens);
             match &self.default {
                 Some(block) => {
