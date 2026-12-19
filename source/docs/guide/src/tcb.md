@@ -56,8 +56,19 @@ pointer that verified code hands it, and Verus would keep assuming the old conte
 tell where a raw pointer points, so it rejects handing a raw pointer to such a function, unless
 the function
 
- * takes a permission (a `Tracked` argument that holds a permission, such as
-   `Tracked<&mut PointsTo<T>>`): Verus then assumes that it writes memory that a permission
+ * takes a permission (a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or
+   `Tracked<&mut P>`, where `P` is one of vstd's permission types: the
+   `PointsTo` of `raw_ptr`, `PCell`, `PCellMaybeUninit`, `PPtr` and the old `cell`,
+   `PointsToRaw`, and the `Permission*` of the atomics, such as `Tracked<&mut PointsTo<T>>`.
+   Another ghost value, `Tracked<Map<..>>`, a token that tracks no memory (`IsExposed`, `Dealloc`),
+   a type of your own, a container of a permission (`Tracked<Seq<PointsTo<u8>>>`,
+   `Tracked<Option<PointsTo<u8>>>`), or a `Tracked<P>` inside another type
+   (`Option<Tracked<PointsTo<u8>>>`, `Vec<..>`, `Result<_, ..>`, a tuple, a field of a struct) does
+   not count: the caller can make such a value without a permission. vstd's permission types are
+   found by the vstd crate that declares them, which Verus identifies itself (the crate that
+   defines vstd's diagnostic item, or the crate being compiled with `--is-vstd`; with `--is-core`
+   the module `vstd` of the crate being compiled), not by a path: a module named `vstd` in your own
+   crate does not declare permission types): Verus then assumes that it writes memory that a permission
    tracks only through the permissions that it takes, and that it makes the raw pointers that it
    is handed reachable to no other code that Verus does not verify (the first assumption, below); or
  * is marked [`#[verifier::writes_no_tracked_memory]`](./reference-attributes.md#verifierwrites_no_tracked_memory),
@@ -163,10 +174,20 @@ Verus checks this wherever such a value passes to code that it does not verify:
    them), the `Self` of a bound with a method that writes through its receiver, and each own
    type parameter of a bound's method, which counts as lending wherever it occurs (also only in
    the method's bounds), whichever impl is selected, with one exception: std's own impl, for a `Self` and trait arguments
-   that are std's types only (`K: Hash` with `K = u8`, `String` or `(u8, bool)`; `T: Ord`). Std is
-   parametric in its own type parameters, and the code that takes a permission or claims
-   `writes_no_tracked_memory` builds no value of a type that verified code defines (the first
-   assumption, below), so no verified code runs with a type that it chooses for `hash<H>`; a
+   that are std's types only (`K: Hash` with `K = u8`, `String` or `(u8, bool)`; `T: Ord`). For such
+   a `Self` no verified code runs from std's impl: the code that takes a permission or claims
+   `writes_no_tracked_memory` may choose its own types for the method's type parameters (a
+   hasher of its own, which is code that Verus does not verify and is read under the assumptions
+   below), but builds no value whose type has verified code, unless it got that value from verified code (S1), and
+   std's impl hands the methods of the chosen type only what the `Self` holds, and a `Self` of
+   std's types holds a raw pointer only as an integer (a `*const T` field is hashed by its
+   address): a `Hasher`'s methods take bytes and integers, and an address that reaches a hasher of its own
+   as an integer is the case of the third assumption below (pointers made from integers). `Hash` is not
+   the only std trait whose method has a type parameter that a verified impl could receive (`Extend`,
+   `FromIterator`, `Sum` and `Product` have them too); those routes are closed by the check of the
+   results of a bound's method (a verified `extend`, `from_iter`, `sum` or `product` is a verified impl of
+   a bound of a type of the call, whose results the check measures), and the exemption does not apply to a
+   `Self` or trait argument that is not std's. A
    user's impl, and std's impl for a type that holds a user's type (`Option<Holder>`, whose `hash`
    calls `Holder`'s), still count, as does a call whose impl Verus does not know (a type parameter
    of the calling function). One function checks every site where such code
@@ -178,8 +199,8 @@ Verus checks this wherever such a value passes to code that it does not verify:
    type's bounds, an opaque type that a verified function defines), and a type that it cannot
    normalize counts as lending. A call whose impl Verus does not know (a method of a type
    parameter's bound) is read with the trait's own type arguments and an unknown `Self`.
-   This list is what the check collects. It does not cover trusted code that builds a value of a
-   type that verified code defines, or a `dyn` value, and runs it, or that keeps a pointer that it
+   This list is what the check collects. It does not cover trusted code that builds a value whose
+   type has verified code, or a `dyn` value, and runs it, or that keeps a pointer that it
    is handed where other code reads it: the first assumption below covers those.
  * statics whose type holds a raw pointer (verified code could store one in it).
 
@@ -255,36 +276,76 @@ This leaves these assumptions about code that Verus does not verify. Each can be
 reading that code alone.
 
  * Code that takes a permission or claims `writes_no_tracked_memory` writes memory that a
-   permission tracks only through the permissions that it takes (none, for the claim). It does
-   not make a pointer that it is handed reachable to other code that Verus does not verify (code
-   that is not itself such code: std's functions are parametric, and a function that takes a
-   permission or claims `writes_no_tracked_memory` is read under this assumption too). It does
-   not do so itself: it keeps the pointer, or an address that it can turn back into one, in no
-   static, global, thread-local, channel or thread that other such code can read, and passes it
-   to no such function that does not satisfy this assumption. And it does not do so through
-   verified code: it builds no value of a type that verified code defines (a struct or enum,
-   with or without a verified `Drop` impl or method, a closure of verified code) from a pointer
-   that it is handed, and it calls no verified function or method by name with a value that holds
-   or came from one, whatever the value. The values that verified code made and handed to it
-   (the results, the callbacks' parameters, the out-parameters, the values that it owns or
-   chooses, above) stay the check's job: the check rejects those that lend a place, and a
-   verified `Drop` impl of a type that lends is rejected too.
+   permission tracks only through the permissions that it takes (none, for the claim).
 
-   A reader checks this in the code of each function that takes a permission or carries the
-   claim, and in what that code calls without Verus verifying it: (1) every `static`,
-   `thread_local!`, `Box::leak`, channel, `thread::spawn` and `OnceLock`/`Mutex` that a pointer
-   or value derived from one can reach; (2) every struct literal, enum constructor or closure of
-   a type that verified code defines, and every call of a verified function or method by name or
-   through a trait of verified code, and what its arguments hold. A function whose body never
-   names a type or function of the verified crates and keeps nothing outside its own frame and
-   the memory that it allocates passes. This covers a permission-taking function that
-   stores the pointer in a static for a later call, a function that calls a verified
-   method by name with a place, and that method stores the pointer in a static, a function that builds a verified
-   struct that stores the pointer in `drop`, and a claimed function
-   that keeps a `Waker` that verified code made, which erases a pointer to verified data, in a
-   static where an unverified future reads it). These are covered by the assumption, not by a
-   check: a function that does one of them breaks the assumption, and the program that uses it
-   is outside what Verus checks.
+ * (S1) A trusted callee, a function that Verus does not verify and that takes a permission or claims
+   `#[verifier::writes_no_tracked_memory]`, does not make a raw pointer that verified code handed it
+   reachable to other code that Verus does not verify. The pointer is a value of one of its parameters, or
+   anything made from one (a copy, a field, a reference to the place it points to, its address converted
+   back). Two things are excluded, whatever the value involved:
+   1. Itself: it keeps no such pointer where code other than itself can read it later: in a static or a
+      global (also a `thread_local!`, a `OnceLock`, a `Mutex` in a static, a leaked box that a static
+      points to), in a channel or a thread that outlives the call, or in memory that it hands to another
+      function that Verus does not verify (its own helper, a callback, a function pointer). std's
+      functions are not such functions: `ptr::write` keeps nothing. The one exception is vstd's
+      `thread::spawn` (with `JoinHandle::join`), which claims `only_runs_its_closure`, and
+      `writes_no_tracked_memory`: it starts a thread that outlives the call and moves the closure
+      that verified code gave it there. That thread runs only the closure, which Verus verifies
+      as a callable (its parameters and result are checked as for any callback, and what it does
+      with its captures is verified code), and `spawn` keeps nothing else: no pointer that it
+      was handed is read by code that Verus does not verify, so S1's concern, a pointer that
+      reaches such code, does not arise.
+   2. Verified code that it runs with a value of its own making. The property intended: it builds no
+      value whose type has verified code (a verified `Drop` impl, a verified inherent method, a verified
+      impl of a trait), unless it got that value from verified code; and it calls no function, method or
+      operator that Verus verifies, by name or by syntax (a path in its body; a method call or an
+      operator on a value of any type, a std type included, if it resolves to verified code): a call by
+      name counts whatever the value is, since the verified body runs with what the callee passes and may
+      store a pointer that it reaches through a parameter that verified code handed in. A verified impl of
+      a std trait may be for a std type with a local type argument, or for a local type, and may sit in a
+      crate that is downstream of the callee, so whether a type "has verified code" is a property of the
+      whole program, not of the callee alone: the reader reads the program (every crate that Verus
+      verifies together with the callee), not only the callee.
+
+   Values that verified code made and handed to the callee, and what comes back from them to verified
+   code (the result, the parameters and results of callbacks and of the methods of bounds, `&mut`
+   arguments' final values, values of its type arguments made through a bound), are not covered by the
+   assumption: the lending check above covers them (a check, not an assumption), and a verified `Drop`
+   impl of a type that lends is rejected where it is defined, so a drop that the callee runs is covered
+   too.
+
+   How to check it: read each trusted callee's body and, for (2), the impls of the program that Verus
+   verifies. The trusted callees are the functions that Verus does not verify with a `Tracked` argument
+   of one of vstd's permission types (the list in the first item above; `Tracked<Seq<int>>`, `Tracked<IsExposed>`,
+   `Tracked<Dealloc>` or another ghost type is not a permission, and Verus then does not treat the function as a
+   trusted callee), and
+   the functions that claim the attribute (`grep -rn writes_no_tracked_memory`). In each body: (1) no
+   static, global, `thread_local!`, channel or thread is named (except vstd's `thread::spawn`
+   and `JoinHandle::join`, which only run the closure that verified code handed them, see (1)),
+   and no argument goes to a function that
+   Verus does not verify other than std's (or another trusted callee that meets this); (2) no path names
+   a function, method or type that has verified code (an item that a crate that Verus verifies defines
+   with a body that Verus verifies, or a type with a verified `Drop`, inherent or trait impl), and no
+   method call or operator (on a receiver of any type, std types included) resolves to such an item.
+   Types that carry no verified code (`PCell`, the atomics, `SharedReference`) can be built. vstd's trusted
+   callees call std and build vstd's cells, atomics and `SharedReference` only: `ptr_mut_write` is
+   `core::ptr::write`, `ptr_mut_ref` is `&mut *ptr`, `PCell::new` and `PAtomic*::new` wrap std's
+   `UnsafeCell` and atomics, `with_exposed_provenance` is `addr as *mut T`. Verus does not check this. The test for a permission
+   is the `Tracked` argument's own type, at most behind one reference. It is a syntactic marker for the
+   functions that this assumption asks the reader to read, not a proof that the caller holds memory: a
+   counted permission type can still be made from nothing (`PointsToRaw::empty`), and a raw pointer
+   handed to a callee with such an argument is then covered by S1. Known false rejections (fail closed:
+   the callee is honest and the caller has a real permission): `Tracked<&&P>`, a generic
+   `fn g<T>(Tracked<T>, ..)` with `T = P`, an associated type that normalizes to `P` (the signature is
+   not normalized), and `&Tracked<P>`; each costs a rewrite of the signature to `Tracked<P>`,
+   `Tracked<&P>` or `Tracked<&mut P>` (a type alias to one of these is counted). The programs that
+   violate S1 and verify are a callee with a
+   `Tracked<PointsToRaw>` argument, made by `PointsToRaw::empty`, that keeps the pointer, a permission-taking function that keeps the
+   pointer in a static, a function that calls a verified method by name, a method call on a `*mut u8`
+   receiver that resolves to a verified impl of a user trait, and a trusted
+   function that claims `writes_no_tracked_memory` and keeps a `Waker` that verified code made in a
+   `static Mutex`; the assumption covers them, a check does not.
+
  * Other code (it takes no permission and makes no claim) writes memory that a permission tracks
    only through raw pointers that verified code handed it, or that it read from places where
    verified code stored them, and never through a pointer that it makes from an integer or
@@ -297,7 +358,8 @@ reading that code alone.
    origin (an argument, a field, a closure capture, memory that verified code may have written,
    or an address that the code computed), except through a function that takes a permission for
    the address: vstd's `raw_ptr::with_exposed_provenance` takes the `IsExposed` token of the
-   provenance and returns the pointer to verified code, which can read or write through it only
+   provenance (it claims `writes_no_tracked_memory`: its body is `addr as *mut T`, and it hands no
+   pointer on) and returns the pointer to verified code, which can read or write through it only
    with the `PointsTo` of the memory. In code that Verus does not verify, these forms make a
    pointer from an integer: `as *mut T` and `as *const T` from an integer,
    `with_exposed_provenance*`, `without_provenance*`, `from_exposed_addr*`, `with_addr`,

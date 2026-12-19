@@ -382,7 +382,7 @@ code hands the function (in its arguments, or in values it gets from them, now o
 function writes no memory whose contents verified code tracks through a permission (such as a
 `vstd::raw_ptr::PointsTo`), except through a permission that it takes, and that it hands such
 pointers reachable to no other code that Verus does not verify (it keeps them in no static or
-global, builds no value of a type that verified code defines from them, and calls no verified
+global, builds no value whose type has verified code (unless it got it from verified code), and calls no verified
 function by name with a value that holds one; see the first assumption
 [here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify)). Without the claim (or a permission
 argument), Verus rejects handing a raw pointer to the function; see
@@ -411,8 +411,8 @@ Because the claim is an unverified assumption, it is rejected under
 ## `#[verifier::returns_permission_place]`
 
 Applies to the same functions as `writes_no_tracked_memory`, and only to a function that takes a
-permission (a `Tracked` argument that holds a value of an opaque tracked datatype, such as
-`Tracked<&mut PointsTo<T>>`). It claims that the reference that the function returns (or that
+permission (a parameter of type `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's
+permission types `P`, such as `Tracked<&mut PointsTo<T>>`). It claims that the reference that the function returns (or that
 the struct that it returns wraps, such as `SharedReference`) points into memory that such a
 permission argument tracks. Verified code then reaches what it stores there
 only through that permission. The places that the referent lends are still checked: for

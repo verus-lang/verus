@@ -20,9 +20,10 @@
 //!
 //! Verus cannot tell where a raw pointer points, so it cannot check at the call that the code
 //! leaves tracked memory alone. Instead, this pass rejects handing a raw pointer to such code,
-//! except to code that takes a permission (a `Tracked` argument holding a value of an opaque
-//! tracked datatype, such as `Tracked<&mut PointsTo<T>>`: it is trusted to write tracked memory
-//! only through the permissions it takes) or that claims the trusted attribute
+//! except to code that takes a permission (a parameter whose own type is `Tracked<P>`,
+//! `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's permission types, such as
+//! `Tracked<&mut PointsTo<T>>`: it is trusted to write tracked memory only through the
+//! permissions it takes) or that claims the trusted attribute
 //! `#[verifier::writes_no_tracked_memory]` (through the raw pointers that it is handed it writes
 //! no memory that a permission tracks, and it hands them to no other such code).
 //!
@@ -111,15 +112,16 @@
 //! the cases that this pass does not cover). Code that takes a permission or claims
 //! `writes_no_tracked_memory` writes memory that a permission tracks only through the permissions
 //! that it takes, and makes the pointers that it is handed reachable to no other code that Verus
-//! does not verify (it keeps them in no static or global, builds no value of a type that verified
-//! code defines from them, and calls no verified function by name with such a value). Other code writes such memory only through pointers that verified code handed it or
+//! does not verify (it keeps them in no static or global, builds no value whose type has
+//! verified code, unless it got it from verified code, and calls no verified function by name or
+//! syntax with such a value). Other code writes such memory only through pointers that verified code handed it or
 //! that it read from places where verified code stored them, never through a pointer that it
 //! makes from an integer or from a reference into memory that a permission tracks. And no such
 //! code makes a pointer from an integer, whatever its origin (addresses that verified code hands
 //! it, `p as usize` and `p.addr()`, are not checked), except through a function that takes a
 //! permission for the address (vstd's `with_exposed_provenance`, which takes the `IsExposed`
 //! token). The first assumption covers what this pass cannot see: trusted code that builds a value
-//! of a type that verified code defines, or a `dyn` value, and runs it, and trusted code that keeps
+//! whose type has verified code, or a `dyn` value, and runs it, and trusted code that keeps
 //! a pointer where other code reads it.
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking (as `mir_drops`'s), which
@@ -300,6 +302,9 @@ struct Cx<'a, 'tcx> {
     verus_items: &'a VerusItems,
     funs: HashMap<Path, FunInfo>,
     path_of: &'a dyn Fn(DefId) -> Path,
+    /// Whether the crate being compiled is vstd as the `--is-core` build compiles it (vstd as a
+    /// module `vstd` of the local crate)
+    compiling_vstd_as_core: bool,
     /// the body being checked (a function, or a closure or async block in one)
     body_id: DefId,
     /// How many `dyn` types' method signatures `holds` is inside (to bound the walk)
@@ -547,8 +552,40 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         )
     }
 
-    /// Does `g` take a permission: a `Tracked` argument that holds a value of an opaque tracked
-    /// datatype (`Tracked<&mut PointsTo<T>>`, `Tracked<PointsToRaw>`, a cell's permission)?
+    /// Is `did` one of vstd's permission types, the ones that tcb.md lists: `raw_ptr::PointsTo`,
+    /// `PointsToRaw`, the `PointsTo` of `PCell`, `PCellMaybeUninit`, `PPtr` and the old `cell`,
+    /// and the `Permission*` of the atomics? Another ghost datatype of vstd (`Map`, `Set`), the
+    /// tokens `IsExposed` and `Dealloc` (they track no memory) or a datatype of a crate is not a
+    /// permission: a function that takes one is not thereby trusted.
+    fn is_vstd_permission_type(&self, did: DefId) -> bool {
+        let path = (self.path_of)(did);
+        // (the vstd crate, as Verus identifies it: `CrateId::Vstd` is the crate that defines the
+        // diagnostic item of vstd, imported as vstd or compiled as the crate itself with
+        // `--is-vstd`. With `--is-core` vstd is the module `vstd` of the crate being compiled.
+        // A module `vstd` of any other crate, or of a crate compiled without `--is-core`, does
+        // not count)
+        let in_vstd = path.is_vstd_path()
+            || (self.compiling_vstd_as_core
+                && did.is_local()
+                && path.segments.first().is_some_and(|s| s.is_name("vstd")));
+        let n = path.segments.len();
+        if !in_vstd || n < 2 {
+            return false;
+        }
+        let (m, t) = (&path.segments[n - 2], &path.segments[n - 1]);
+        match m.name().map(|m| m.as_str()) {
+            Some("raw_ptr") => ["PointsTo", "PointsToRaw"].iter().any(|x| t.is_name(x)),
+            Some("pcell" | "pcell_maybe_uninit" | "simple_pptr" | "cell") => t.is_name("PointsTo"),
+            Some("atomic") => t.name().is_some_and(|t| t.starts_with("Permission")),
+            _ => false,
+        }
+    }
+
+    /// Does `g` take a permission: a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or
+    /// `Tracked<&mut P>` for one of vstd's permission types `P` (`Tracked<PointsToRaw>`, a cell's
+    /// permission)? Not a type that has one inside (`Option<Tracked<P>>`, `Vec<Tracked<P>>`,
+    /// `Result<_, Tracked<P>>`, a tuple, a struct field) and not a container in the `Tracked`
+    /// (`Tracked<Seq<P>>`): a caller can make such a value without a permission.
     fn takes_permission(&self, g: DefId) -> bool {
         let tcx = self.tcx;
         if !matches!(tcx.def_kind(g), DefKind::Fn | DefKind::AssocFn) {
@@ -563,22 +600,27 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 crate::attributes::get_mode(Mode::Exec, attrs) != Mode::Exec
                     && crate::attributes::get_verifier_attrs_no_check(attrs, None)
                         .is_ok_and(|v| v.external_body)
+                    && self.is_vstd_permission_type(adt.did())
             }
             _ => false,
         };
         let sig = tcx.fn_sig(g).instantiate_identity().skip_norm_wip().skip_binder();
-        sig.inputs().iter().any(|t| {
-            t.walk().any(|a| match a.as_type().map(|u| *u.kind()) {
-                Some(TyKind::Adt(adt, args)) => {
-                    matches!(
-                        self.verus_items.id_to_name.get(&adt.did()),
-                        Some(VerusItem::BuiltinType(BuiltinTypeItem::Tracked))
-                    ) && args
-                        .types()
-                        .any(|x| x.walk().any(|b| b.as_type().is_some_and(is_permission)))
-                }
-                _ => false,
-            })
+        sig.inputs().iter().any(|t| match t.kind() {
+            TyKind::Adt(adt, args)
+                if matches!(
+                    self.verus_items.id_to_name.get(&adt.did()),
+                    Some(VerusItem::BuiltinType(BuiltinTypeItem::Tracked))
+                ) =>
+            {
+                // (the permission itself or one reference to it, not a container of one)
+                args.types().any(|mut x| {
+                    if let TyKind::Ref(_, inner, _) = x.kind() {
+                        x = *inner;
+                    }
+                    is_permission(x)
+                })
+            }
+            _ => false,
         })
     }
 
@@ -802,10 +844,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 // counts as lending wherever it occurs, also only in the method's bounds
                 // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected,
                 // except that std's own impl, for a `Self` and trait arguments that are std's types
-                // only, is parametric in them, and `g` makes no value of a type that verified code
-                // defines (the first assumption of tcb.md), so no verified code runs with a type
-                // that `g` chooses: they stand for `()` there (`T: Hash` with `T = u8`:
-                // `hash<H: Hasher>`))
+                // only, runs no verified code: `g` may choose types of its own for the method's
+                // type parameters (a hasher), but makes no value whose type has verified code
+                // (the first assumption of tcb.md), and std's impl hands their methods
+                // only what the `Self` holds, a raw pointer only as an integer: they stand for
+                // `()` there (`T: Hash` with `T = u8`: `hash<H: Hasher>`))
                 let with_own = |stand_in: Ty<'tcx>| {
                     tcx.mk_args_from_iter(trait_ref.args.iter().chain(
                         identity.iter().skip(n_trait).map(|a| match a.as_type() {
@@ -3010,6 +3053,7 @@ pub(crate) fn check_handover<'tcx>(
     tcx: TyCtxt<'tcx>,
     krate: &Krate,
     verus_items: &VerusItems,
+    compiling_vstd_as_core: bool,
     def_id_to_vir_path: impl Fn(DefId) -> Path,
 ) -> Vec<HandoverFinding> {
     let mut funs = HashMap::new();
@@ -3042,6 +3086,7 @@ pub(crate) fn check_handover<'tcx>(
         verus_items,
         funs,
         path_of: &def_id_to_vir_path,
+        compiling_vstd_as_core,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
         dyn_method_depth: std::cell::Cell::new(0),
         dyn_by_traits: std::cell::Cell::new(false),
@@ -3058,7 +3103,7 @@ pub(crate) fn check_handover<'tcx>(
                 if claimed.contains(&def_id_to_vir_path(did)) && !cx.takes_permission(did) {
                     findings.push(HandoverFinding {
                         span: tcx.def_span(did),
-                        msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a `Tracked` argument that holds a value of an opaque tracked datatype, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
+                        msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's permission types `P`, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
                         help: HELP_CLAIM,
                     });
                 }

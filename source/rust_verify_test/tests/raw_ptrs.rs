@@ -2553,7 +2553,7 @@ test_verify_one_file! {
 // The own type parameters of a bound's method count as lending (`Hash::hash<H>`), whichever impl is
 // selected, except std's own impl for a `Self` and trait arguments that are std's types only:
 // std is parametric in them, and the code that takes a permission or claims
-// `writes_no_tracked_memory` makes no value of a type that verified code defines (the first
+// `writes_no_tracked_memory` makes no value whose type has verified code (the first
 // assumption of tcb.md), so no verified code runs with a type that it chooses.
 test_verify_one_file! {
     #[test] raw_ptr_handover_trusted_bound_std_impl_ok verus_code! {
@@ -2664,4 +2664,122 @@ test_verify_one_file! {
         }
         async fn plain(n: u8) { Q { n }.await; }
     } => Err(err) => assert_handover_at(err, &["*this.cx = Context::from_waker(this.w)", "*cx = Context::from_waker(w)"])
+}
+
+test_verify_one_file! {
+    // a function that takes a `Tracked` ghost value that is not one of vstd's permission types
+    // (`Map`, `Seq`, a user's opaque tracked type) is not a function that takes a permission:
+    // handing it a raw pointer is rejected
+    #[test] raw_ptr_handover_tracked_non_permission_rejected verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        pub tracked struct Tok {}
+        #[verifier::external_body]
+        fn takes_map(Tracked(m): Tracked<Map<int, int>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_seq(Tracked(s): Tracked<Seq<int>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_tok(Tracked(t): Tracked<Tok>, p: *mut u8) { }
+        // (a container of a permission is not a permission: the caller passes an empty one)
+        #[verifier::external_body]
+        fn takes_seq_perm(Tracked(s): Tracked<Seq<vstd::raw_ptr::PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_opt_perm(Tracked(o): Tracked<Option<vstd::raw_ptr::PointsTo<u8>>>, p: *mut u8) { }
+        fn bad(
+            Tracked(m): Tracked<Map<int, int>>,
+            Tracked(s): Tracked<Seq<int>>,
+            Tracked(t): Tracked<Tok>,
+            Tracked(sp): Tracked<Seq<vstd::raw_ptr::PointsTo<u8>>>,
+            Tracked(op): Tracked<Option<vstd::raw_ptr::PointsTo<u8>>>,
+            p: *mut u8,
+        ) {
+            takes_map(Tracked(m), p); // FAILS
+            takes_seq(Tracked(s), p); // FAILS
+            takes_tok(Tracked(t), p); // FAILS
+            takes_seq_perm(Tracked(sp), p); // FAILS
+            takes_opt_perm(Tracked(op), p); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["takes_map(Tracked(m), p)", "takes_seq(Tracked(s), p)", "takes_tok(Tracked(t), p)", "takes_seq_perm(Tracked(sp), p)", "takes_opt_perm(Tracked(op), p)"])
+}
+
+test_verify_one_file! {
+    // a function takes a permission only if one of its parameters is, at the top of its type,
+    // `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for a permission type `P`: a `Tracked<P>`
+    // inside another type (`Option`, `Vec`, `Result`, a tuple) does not count, since the caller
+    // passes `None`, `Vec::new()` or `Ok(0)` and needs no permission; the tokens `IsExposed` and
+    // `Dealloc` track no memory and do not count either
+    #[test] raw_ptr_handover_permission_must_be_the_parameters_own_type_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn takes_opt(o: Option<Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_vec(v: Vec<Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_res(r: Result<u8, Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_opt_ref(o: Option<Tracked<&PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_tuple(t: (u8, Tracked<PointsTo<u8>>), p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_exposed(Tracked(e): Tracked<IsExposed>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_dealloc(Tracked(d): Tracked<Dealloc>, p: *mut u8) { }
+        // (a permission itself, behind one reference or not, is the test)
+        #[verifier::external_body]
+        fn takes_perm(Tracked(a): Tracked<PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_perm_ref(Tracked(a): Tracked<&PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_perm_mut(Tracked(a): Tracked<&mut PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_raw(Tracked(a): Tracked<PointsToRaw>, p: *mut u8) { }
+        fn bad(
+            o: Option<Tracked<PointsTo<u8>>>,
+            v: Vec<Tracked<PointsTo<u8>>>,
+            r: Result<u8, Tracked<PointsTo<u8>>>,
+            or: Option<Tracked<&PointsTo<u8>>>,
+            t: (u8, Tracked<PointsTo<u8>>),
+            Tracked(e): Tracked<IsExposed>,
+            Tracked(d): Tracked<Dealloc>,
+            Tracked(a): Tracked<PointsTo<u8>>,
+            Tracked(b): Tracked<&PointsTo<u8>>,
+            Tracked(c): Tracked<&mut PointsTo<u8>>,
+            Tracked(w): Tracked<PointsToRaw>,
+            p: *mut u8,
+        ) {
+            takes_opt(o, p); // FAILS
+            takes_vec(v, p); // FAILS
+            takes_res(r, p); // FAILS
+            takes_opt_ref(or, p); // FAILS
+            takes_tuple(t, p); // FAILS
+            takes_exposed(Tracked(e), p); // FAILS
+            takes_dealloc(Tracked(d), p); // FAILS
+            takes_perm(Tracked(a), p);
+            takes_perm_ref(Tracked(b), p);
+            takes_perm_mut(Tracked(c), p);
+            takes_raw(Tracked(w), p);
+        }
+    } => Err(err) => assert_handover_at(err, &["takes_opt(o, p)", "takes_vec(v, p)", "takes_res(r, p)", "takes_opt_ref(or, p)", "takes_tuple(t, p)", "takes_exposed(Tracked(e), p)", "takes_dealloc(Tracked(d), p)"])
+}
+
+test_verify_one_file! {
+    // vstd's permission types are identified by the vstd crate, not by a module named `vstd`:
+    // a crate's own `vstd::raw_ptr::PointsTo` is not a permission type
+    #[test] raw_ptr_handover_user_vstd_module_is_not_a_permission_rejected verus_code! {
+        pub mod vstd {
+            pub mod raw_ptr {
+                #[verifier::external_body]
+                pub tracked struct PointsTo { }
+                #[verifier::external_body]
+                pub proof fn fake() -> (tracked r: PointsTo) { unimplemented!() }
+            }
+        }
+        #[verifier::external_body]
+        fn g(Tracked(s): Tracked<crate::vstd::raw_ptr::PointsTo>, p: *mut u8) { }
+        fn bad(p: *mut u8) {
+            let tracked f = crate::vstd::raw_ptr::fake();
+            g(Tracked(f), p); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["g(Tracked(f), p)"])
 }
