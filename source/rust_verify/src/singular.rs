@@ -471,7 +471,7 @@ fn diagnostics_for_ne0(
     ens_clauses: &Vec<(SingularEnsClause, vir::messages::Message)>,
     diagnostics: &impl Diagnostics,
     func_span: &vir::messages::Span,
-) {
+) -> Result<(), ValidityResult> {
     let mut provided: Vec<(SingularExpr, vir::messages::Span)> = vec![];
     let mut expected_set: IndexSet<SingularExpr> = IndexSet::new();
     for (r, span) in req_clauses.iter() {
@@ -502,12 +502,29 @@ fn diagnostics_for_ne0(
         provided_set.insert(c);
     }
 
+    // The encoding translates `a % d` into `a - d * tmp`, which is only valid when `d != 0`
+    // (Verus leaves `a % 0` unspecified). So every divisor must be known to be nonzero:
+    // either a nonzero literal, or syntactically matched by a `d != 0` precondition.
+    // Callers that see this lemma's spec through `singular_mod` would be protected anyway,
+    // but callers of a trait method implemented with `integer_ring` see the trait's spec,
+    // which uses the ordinary `%`; without this check, e.g. `ensures x % 0 == x` would leak.
     for e in expected_set.iter() {
-        if !provided_set.contains(e) {
-            diagnostics.report(&vir::messages::warning(func_span,
-                format!("integer_ring: this lemma should have `{:} != 0` as a precondition, since this expression is used as a divisor (this will be a hard error in the future)", e.to_diagnostic_string())).to_any());
+        let is_nonzero_literal = matches!(e, SingularExpr::Literal(l) if **l != "0");
+        if !is_nonzero_literal && !provided_set.contains(e) {
+            return Err(ValidityResult::Invalid(
+                None,
+                Some(error(
+                    func_span,
+                    format!(
+                        "integer_ring: this lemma must have `{:} != 0` as a precondition, since this expression is used as a divisor",
+                        e.to_diagnostic_string()
+                    ),
+                )),
+                None,
+            ));
         }
     }
+    Ok(())
 }
 
 fn encode_singular_queries(
@@ -575,7 +592,7 @@ fn encode_singular_queries(
     // Check if the preconditions of the form `d != 0` are correct
     // (i.e., that they line up with divisors d used in the other expressions)
 
-    diagnostics_for_ne0(&req_clauses, &ens_clauses, diagnostics, func_span);
+    diagnostics_for_ne0(&req_clauses, &ens_clauses, diagnostics, func_span)?;
 
     let mut req_clauses = req_clauses
         .into_iter()

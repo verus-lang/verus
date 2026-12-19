@@ -10,10 +10,12 @@ use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hir::{ConstItemRhs, ImplItemKind, Item, QPath, Safety, TraitImplHeader, TraitRef};
+use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{AssocKind, GenericArgKind, PseudoCanonicalInput, TypingEnv};
 use rustc_span::def_id::DefId;
 use rustc_span::hygiene::MacroKind;
 use rustc_span::{ExpnKind, Span, sym};
+use rustc_trait_selection::infer::InferCtxtExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use vir::ast::{
@@ -228,6 +230,48 @@ fn trait_impl_to_vir<'tcx>(
     };
     let trait_impl = ctxt.spanned_new(span, trait_impl);
     Ok(Some((trait_path, types, trait_impl)))
+}
+
+/// For an `impl Structural for T<..>`, check that each field type of `T<..>`
+/// implements `Structural` under the impl's where-clauses.
+/// (`==` on a `Structural` type is encoded as SMT equality, which is only sound
+/// if the equality on every field is also structural.)
+fn check_structural_fields<'tcx>(
+    ctxt: &Context<'tcx>,
+    impl_def_id: DefId,
+    span: Span,
+) -> Result<(), Vec<VirErr>> {
+    let tcx = ctxt.tcx;
+    let structural_def_id = *ctxt
+        .verus_items
+        .name_to_id
+        .get(&VerusItem::Marker(MarkerItem::Structural))
+        .expect("structural trait is not defined");
+    let self_ty = tcx.type_of(impl_def_id).instantiate_identity().skip_normalization();
+    let rustc_middle::ty::TyKind::Adt(adt_def, args) = self_ty.kind() else {
+        return err_span_vec(span, "`Structural` can only be implemented for struct or enum types");
+    };
+    let typing_env = TypingEnv::non_body_analysis(tcx, impl_def_id);
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    for field in adt_def.all_fields() {
+        let field_ty = field.ty(tcx, args).skip_normalization();
+        if !infcx
+            .type_implements_trait(structural_def_id, [field_ty], param_env)
+            .must_apply_modulo_regions()
+        {
+            return Err(vec![
+                vir_err_span_str(
+                    span,
+                    &format!(
+                        "`Structural` impl requires every field type to be `Structural`, but field `{}` has type `{}`",
+                        field.name, field_ty
+                    ),
+                )
+                .secondary_span(&ctxt.spans.to_air_span(tcx.def_span(field.did))),
+            ]);
+        }
+    }
+    Ok(())
 }
 
 fn translate_assoc_type<'tcx>(
@@ -545,6 +589,9 @@ pub(crate) fn translate_impl<'tcx>(
                     "`Structural` can only be implemented for struct or enum types",
                 );
             };
+            // Every field must itself be Structural (in the impl's environment),
+            // regardless of whether the impl was derived or written by hand.
+            check_structural_fields(ctxt, impl_def_id, item.span)?;
             let ty_applied_never = ctxt.tcx.mk_ty_from_kind(ty_kind_applied_never);
             if !ty_applied_never.is_structural_eq_shallow(ctxt.tcx) {
                 return Err(vec![
@@ -649,7 +696,7 @@ pub(crate) fn translate_impl<'tcx>(
                 false,
                 vattrs.assume_external_impl,
                 *safety != Safety::Safe,
-                is_automatically_derived(attrs),
+                is_automatically_derived(ctxt.tcx, impl_def_id, attrs),
             )
             .map_err(|e| vec![e])?
             {
@@ -667,7 +714,7 @@ pub(crate) fn translate_impl<'tcx>(
         };
 
     let autoderive_action = if let Some(of_trait) = impll.of_trait
-        && is_automatically_derived(attrs)
+        && is_automatically_derived(ctxt.tcx, item.owner_id.to_def_id(), attrs)
     {
         let trait_def_id = of_trait.trait_ref.path.res.def_id();
         let rust_item = crate::verus_items::get_rust_item(ctxt.tcx, trait_def_id);
