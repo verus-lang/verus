@@ -1,3 +1,4 @@
+use crate::attributes::{Attr, parse_attrs_opt};
 use rustc_data_structures::steal::Steal;
 use rustc_hir::{ExprKind, MaybeOwner, OwnerNode};
 use rustc_middle::ty::TyCtxt;
@@ -15,7 +16,10 @@ pub(crate) fn hir_hide_reveal_rewrite<'tcx>(
     if let MaybeOwner::Owner(inner_owner) = owner {
         if let OwnerNode::Item(item) = inner_owner.node() {
             if let rustc_hir::ItemKind::Fn { ident, body: body_id, .. } = &item.kind {
-                if ident.as_str() == "__VERUS_REVEAL_INTERNAL__" {
+                if ident.as_str() == "__VERUS_REVEAL_INTERNAL__"
+                    && parse_attrs_opt(inner_owner.attrs.get(item.hir_id().local_id), None)
+                        .contains(&Attr::InternalRevealFn)
+                {
                     return rewrite_reveal_internal(inner_owner, item, body_id, tcx);
                 }
             }
