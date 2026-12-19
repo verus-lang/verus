@@ -440,6 +440,7 @@ pub open spec fn spec_cast_ptr_to_thin_ptr<T: ?Sized, U: Sized>(ptr: *mut T) -> 
 /// Cast a pointer to a thin pointer. Address and provenance are preserved; metadata is now thin.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_ptr_to_thin_ptr")]
 #[verifier::when_used_as_spec(spec_cast_ptr_to_thin_ptr)]
@@ -462,6 +463,7 @@ pub open spec fn spec_cast_array_ptr_to_slice_ptr<T, const N: usize>(ptr: *mut [
 /// Address and provenance are preserved; metadata has length `N`.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_array_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_array_ptr_to_slice_ptr)]
@@ -486,6 +488,7 @@ pub open spec fn spec_cast_slice_ptr_to_slice_ptr<T, U>(ptr: *mut [T]) -> *mut [
 /// Length is preserved even if the size of the elements changes.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_slice_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_slice_ptr_to_slice_ptr)]
@@ -510,6 +513,7 @@ pub open spec fn spec_cast_slice_ptr_to_str_ptr<T>(ptr: *mut [T]) -> *mut str {
 /// Length is preserved even if the size of the elements changes.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_slice_ptr_to_str_ptr")]
 #[verifier::when_used_as_spec(spec_cast_slice_ptr_to_str_ptr)]
@@ -534,6 +538,7 @@ pub open spec fn spec_cast_str_ptr_to_slice_ptr<T>(ptr: *mut str) -> *mut [T] {
 /// Length is preserved even if the size of the elements changes.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_str_ptr_to_slice_ptr")]
 #[verifier::when_used_as_spec(spec_cast_str_ptr_to_slice_ptr)]
@@ -554,6 +559,7 @@ pub open spec fn spec_cast_ptr_to_usize<T: Sized>(ptr: *mut T) -> usize {
 /// Cast the address of a pointer to a `usize`.
 ///
 /// Don't call this directly; use an `as`-cast instead.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::vstd::raw_ptr::cast_ptr_to_usize")]
 #[verifier::when_used_as_spec(spec_cast_ptr_to_usize)]
@@ -659,6 +665,7 @@ macro_rules! pointer_specs {
             #[verifier::inline]
             pub open spec fn spec_addr<T: ::core::marker::PointeeSized>(p: *$mu T) -> usize { p@.addr }
 
+            #[verifier::writes_no_tracked_memory]
             #[verifier::when_used_as_spec(spec_addr)]
             #[cfg(verus_keep_ghost)]
             pub assume_specification<T: ::core::marker::PointeeSized>[<*$mu T>::addr](p: *$mu T) -> (addr: usize)
@@ -670,6 +677,7 @@ macro_rules! pointer_specs {
                 $ptr_from_data(PtrData::<T> { addr: addr, .. p@ })
             }
 
+            #[verifier::writes_no_tracked_memory]
             #[verifier::when_used_as_spec(spec_with_addr)]
             #[cfg(verus_keep_ghost)]
             pub assume_specification<T: ::core::marker::PointeeSized>[<*$mu T>::with_addr](p: *$mu T, addr: usize) -> (q: *$mu T)
@@ -727,6 +735,7 @@ impl IsExposed {
 }
 
 /// Perform a provenance expose operation.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 pub fn expose_provenance<T: Sized>(m: *mut T) -> (provenance: Tracked<IsExposed>)
     ensures

@@ -1698,6 +1698,19 @@ pub struct FunctionAttrsX {
     /// Is this the specification for `Pin::new_unchecked`? Calls to this function
     /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
     pub is_pin_new_unchecked: bool,
+    /// Trusted: through the raw pointers that verified code hands it (in its arguments, or in
+    /// values that it gets from them), now or later, the function writes no memory whose
+    /// contents verified code tracks through a permission (a `PointsTo`, a cell's permission),
+    /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
+    /// Only for a function whose body Verus does not verify (see `mir_handover`).
+    pub writes_no_tracked_memory: bool,
+    /// The type parameters (by index among all the function's generic parameters, lifetimes
+    /// included) whose values the function's body hands to code that Verus does not verify (other
+    /// than std), directly or through the verified functions it calls: a call may not instantiate
+    /// one of them with a type that holds a raw pointer. Computed for verified functions by
+    /// `mir_handover` and exported with them. `None` if the function's crate computed no summary
+    /// (it was built with `--no-lifetime`): every type parameter counts as handed.
+    pub type_params_handed_to_unverified: Option<Arc<Vec<u32>>>,
 }
 
 /// Function specification of its invariant mask

@@ -1824,6 +1824,35 @@ fn check_function_inner(
         }
     }
 
+    if function.x.attrs.writes_no_tracked_memory {
+        // A trusted claim about a body that Verus does not verify, like the rest of such a
+        // function's specification (an impl's method claims it for that impl; a trait's method
+        // declaration cannot claim it for all impls)
+        let unverified_body = function.x.attrs.is_external_body
+            || (function.x.proxy.is_some() && function.x.body.is_none());
+        if function.x.mode != Mode::Exec
+            || !unverified_body
+            || !matches!(
+                function.x.kind,
+                FunctionKind::Static
+                    | FunctionKind::TraitMethodImpl { .. }
+                    | FunctionKind::ForeignTraitMethodImpl { .. }
+            )
+        {
+            return Err(error(
+                &function.span,
+                "`#[verifier::writes_no_tracked_memory]` is only allowed on an `exec` function that is not a trait method declaration and whose body Verus does not verify (an `assume_specification`, or an `external_body` function or impl method)",
+            ));
+        }
+        if ctxt.no_cheating && !ctxt.assumptions_allowed(function) {
+            let msg = error(
+                &function.span,
+                "`#[verifier::writes_no_tracked_memory]` not allowed with `--no-cheating`",
+            );
+            emit.emit_deferred_err(msg);
+        }
+    }
+
     if ctxt.no_cheating
         && (function.x.attrs.is_external_body || function.x.proxy.is_some())
         && !ctxt.assumptions_allowed(function)
