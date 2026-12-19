@@ -58,8 +58,11 @@ the function
 
  * takes a permission (a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or
    `Tracked<&mut P>`, where `P` is one of vstd's permission types: the
-   `PointsTo` of `raw_ptr`, `PCell`, `PCellMaybeUninit`, `PPtr` and the old `cell`,
+   `PointsTo` of `raw_ptr`, `PCell` and the old `cell`,
    `PointsToRaw`, and the `Permission*` of the atomics, such as `Tracked<&mut PointsTo<T>>`.
+   The `PointsTo` of `PPtr` (`simple_pptr`) and of `PCellMaybeUninit` is not counted: it is not an
+   `external_body` type, so a function that takes only such a permission is not trusted and a raw
+   pointer handed to it is rejected (this fails closed).
    Another ghost value, `Tracked<Map<..>>`, a token that tracks no memory (`IsExposed`, `Dealloc`),
    a type of your own, a container of a permission (`Tracked<Seq<PointsTo<u8>>>`,
    `Tracked<Option<PointsTo<u8>>>`), or a `Tracked<P>` inside another type
@@ -131,7 +134,7 @@ a made one (above).
 A shared use of the received `Context` (`cx.waker().wake_by_ref()`, `cx.waker().clone()`) before a `poll` call
 that passes it on does not count against that call: nothing can be written through a shared reborrow.
 The check is part of the lifetime pass: a run with `--no-lifetime` does not do it at all, and assumes that no verified
-code hands a raw pointer to code that Verus does not verify, as in the rules above.
+code hands a raw pointer to code that Verus does not verify, as in the rules above. (A program that does is accepted: `raw_ptr_handover_no_lifetime_not_checked_assumed`.)
 Only std's functions are not checked for these types in their declared parameter types (they take `dyn`
 values and `Arguments` for formatting and the like): they cannot name the hidden type and give the value
 back to code only through the type's own API or, for `Any` and `Error`, through a downcast that compares a
@@ -358,13 +361,18 @@ reading that code alone.
    the callee is honest and the caller has a real permission): `Tracked<&&P>`, a generic
    `fn g<T>(Tracked<T>, ..)` with `T = P`, an associated type that normalizes to `P` (the signature is
    not normalized), and `&Tracked<P>`; each costs a rewrite of the signature to `Tracked<P>`,
-   `Tracked<&P>` or `Tracked<&mut P>` (a type alias to one of these is counted). The programs that
-   violate S1 and verify are a callee with a
-   `Tracked<PointsToRaw>` argument, made by `PointsToRaw::empty`, that keeps the pointer, a permission-taking function that keeps the
-   pointer in a static, a function that calls a verified method by name, a method call on a `*mut u8`
-   receiver that resolves to a verified impl of a user trait, and a trusted
-   function that claims `writes_no_tracked_memory` and keeps a `Waker` that verified code made in a
-   `static Mutex`; the assumption covers them, a check does not.
+   `Tracked<&P>` or `Tracked<&mut P>` (a type alias to one of these is counted).
+
+   A program that has a callee that violates S1 verifies, and the assumption covers it, not a check.
+   These shapes are the ones that the assumption covers, and each has a test in `raw_ptrs.rs` that
+   records that it is accepted: a function that takes a permission and keeps the pointer it is handed
+   in a static (`raw_ptr_handover_trusted_keeps_pointer_assumed`); one that calls a verified function by
+   name (`raw_ptr_handover_trusted_calls_verified_by_name_assumed`); one that uses method syntax that
+   resolves to verified code, on a receiver of a std type (a verified trait implemented for `*mut u8`) or
+   through a std impl that forwards to a verified impl (`Option<V>::clone_from` calling
+   `V::clone_from`) (`raw_ptr_handover_trusted_method_syntax_assumed`); and one that takes a permission
+   made from nothing by `PointsToRaw::empty` and keeps the pointer
+   (`raw_ptr_handover_trusted_empty_permission_assumed`).
 
  * Other code (it takes no permission and makes no claim) writes memory that a permission tracks
    only through raw pointers that verified code handed it, or that it read from places where
@@ -376,10 +384,10 @@ reading that code alone.
    that it returns to such code.
  * No code that Verus does not verify makes a pointer from an integer, whatever the integer's
    origin (an argument, a field, a closure capture, memory that verified code may have written,
-   or an address that the code computed), except through a function that takes a permission for
-   the address: vstd's `raw_ptr::with_exposed_provenance` takes the `IsExposed` token of the
-   provenance (it claims `writes_no_tracked_memory`: its body is `addr as *mut T`, and it hands no
-   pointer on) and returns the pointer to verified code, which can read or write through it only
+   or an address that the code computed), except through vstd's `raw_ptr::with_exposed_provenance`,
+   which is given the `IsExposed` token of the provenance (a token that tracks no memory, so it is not
+   a permission) and claims `writes_no_tracked_memory`: its body is `addr as *mut T`, and it hands no
+   pointer on. It returns the pointer to verified code, which can read or write through it only
    with the `PointsTo` of the memory. In code that Verus does not verify, these forms make a
    pointer from an integer: `as *mut T` and `as *const T` from an integer,
    `with_exposed_provenance*`, `without_provenance*`, `from_exposed_addr*`, `with_addr`,
@@ -390,7 +398,9 @@ reading that code alone.
    one of these counts as doing it.
 
 Verified code may hand addresses (`p as usize`, `p.addr()`, a `usize` that it computed) to code
-that Verus does not verify without the check above: the last assumption covers them. A vstd
+that Verus does not verify without the check above: the last assumption covers them. A function that
+Verus does not verify and that turns such an integer into a pointer and writes through it violates
+that assumption, and the program is accepted (`raw_ptr_handover_address_integer_made_into_pointer_assumed`). A vstd
 `PPtr<V>` is such an address with a type. It is marked
 [`#[verifier::holds_raw_ptr]`](./reference-attributes.md#verifierholds_raw_ptr), which makes the
 check treat a value of its type as a raw pointer: verified code hands it only to code that takes a

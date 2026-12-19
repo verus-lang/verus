@@ -2693,12 +2693,12 @@ test_verify_crates! {
 
 // Addresses. Code that Verus does not verify never makes a pointer from an integer, except through
 // a function that takes a permission for the address (tcb.md): verified code may hand it
-// `p as usize` or `p.addr()`, and these stay accepted, covered by that assumption (a program
-// whose `external_body` function does turn the integer into a
-// pointer, violates it). A vstd `PPtr<V>` is such an address with a type, marked
+// `p as usize` or `p.addr()`, and these stay accepted, covered by that assumption (a function that
+// Verus does not verify and that turns the integer into a pointer violates it, see
+// `raw_ptr_handover_address_integer_made_into_pointer_assumed`). A vstd `PPtr<V>` is such an address with a type, marked
 // `#[verifier::holds_raw_ptr]`: it counts as holding a raw pointer.
 test_verify_one_file! {
-    // `i3` of the review: `evil` rebuilds the pointer from the `PPtr`'s address and writes 7
+    // `evil` rebuilds the pointer from the `PPtr`'s address and writes 7
     #[test] raw_ptr_handover_pptr_rejected verus_code! {
         use vstd::prelude::*;
         use vstd::simple_pptr::*;
@@ -2717,7 +2717,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // A `PPtr` place that a callback's parameter gives to verified code, and
+    // a `PPtr` place that a callback's parameter gives to verified code, and
     // that verified code stores a `PPtr` into
     #[test] raw_ptr_handover_pptr_callback_place_rejected verus_code! {
         use vstd::prelude::*;
@@ -3321,6 +3321,112 @@ test_verify_one_file! {
         fn user(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
             keep(Tracked(perm), p);
         }
+    } => Ok(())
+}
+
+// The other shapes that the first assumption of tcb.md (S1) covers, and no check sees. Each program
+// is accepted, and each function that Verus does not verify violates S1: the assumption says that
+// no such function exists, and a reader checks that in the code of the functions that take a
+// permission or claim `writes_no_tracked_memory`.
+test_verify_one_file! {
+    // it calls a verified function by name, with a place that it made (a static) and the pointer
+    // that it was handed: the verified function stores the pointer there
+    #[test] raw_ptr_handover_trusted_calls_verified_by_name_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub struct Holder { pub p: *mut u8 }
+        impl Holder {
+            pub fn put(&self, s: &'static mut *mut u8) { *s = self.p; }
+        }
+        #[verifier::external_body]
+        fn keep(Tracked(perm): Tracked<&PointsTo<u8>>, h: &Holder) {
+            static mut SLOT: *mut u8 = core::ptr::null_mut();
+            unsafe { h.put(&mut *(&raw mut SLOT)); }
+        }
+        fn user(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            let h = Holder { p };
+            keep(Tracked(perm), &h);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // it uses method syntax that resolves to verified code: a verified trait that is implemented for
+    // a std type (`*mut u8`), and a std impl (`Option<V>::clone_from`) that forwards to a verified
+    // impl (`V::clone_from`), with places that it made
+    #[test] raw_ptr_handover_trusted_method_syntax_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub trait Ext {
+            fn stash(&self, s: &'static mut *mut u8);
+        }
+        impl Ext for *mut u8 {
+            fn stash(&self, s: &'static mut *mut u8) { *s = *self; }
+        }
+        pub struct V { pub p: *mut u8 }
+        impl Clone for V {
+            fn clone(&self) -> (r: V) { V { p: self.p } }
+            fn clone_from(&mut self, source: &V) { self.p = source.p; }
+        }
+        #[verifier::external_body]
+        fn keep_by_method(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            static mut SLOT: *mut u8 = core::ptr::null_mut();
+            unsafe { p.stash(&mut *(&raw mut SLOT)); }
+        }
+        #[verifier::external_body]
+        fn keep_by_forwarder(Tracked(perm): Tracked<&PointsTo<u8>>, v1: V, v2: V) {
+            let o: &'static mut Option<V> = Box::leak(Box::new(Some(v1)));
+            o.clone_from(&Some(v2));
+        }
+        fn user(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            keep_by_method(Tracked(perm), p);
+            keep_by_forwarder(Tracked(perm), V { p }, V { p });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // its permission was made from nothing (`PointsToRaw::empty`: a counted type, no memory), so the
+    // permission argument does not show that the caller owns the memory at the pointer
+    #[test] raw_ptr_handover_trusted_empty_permission_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn keep(Tracked(perm): Tracked<PointsToRaw>, p: *mut u8) {
+            static SLOT: core::sync::atomic::AtomicPtr<u8> =
+                core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+            SLOT.store(p, core::sync::atomic::Ordering::Relaxed);
+        }
+        fn user(p: *mut u8) {
+            let tracked e = PointsToRaw::empty(p@.provenance);
+            keep(Tracked(e), p);
+        }
+    } => Ok(())
+}
+
+// The assumption that code that Verus does not verify makes no pointer from an integer (tcb.md): a
+// function that does is accepted, and the address that verified code hands it is not checked.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_address_integer_made_into_pointer_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn write_through(a: usize) { unsafe { *(a as *mut u8) = 7; } }
+        fn user(p: *mut u8) {
+            write_through(p as usize);
+            write_through(p.addr());
+        }
+    } => Ok(())
+}
+
+// With `--no-lifetime` the hand-over check is not done (tcb.md), so a raw pointer handed to code
+// that Verus does not verify is accepted.
+test_verify_one_file_with_options! {
+    #[test] raw_ptr_handover_no_lifetime_not_checked_assumed ["--no-lifetime"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        fn keep(p: *mut u8) { }
+        fn user(p: *mut u8) { keep(p); }
     } => Ok(())
 }
 
