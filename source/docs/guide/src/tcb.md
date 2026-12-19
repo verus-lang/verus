@@ -80,9 +80,39 @@ fn test(p: *mut u8) {
 A value hands a raw pointer if its type holds one (in a field, a type argument, a tuple, an
 array, behind a reference, as a `NonNull`; a type marked `#[verifier::holds_raw_ptr]`, such as vstd's
 `PPtr`; a closure by its captures; a future by
-its `Output`; a `dyn` value by its traits' type arguments and associated types and by the
-signatures of the methods that can be called on it), or if it can be called with one in its
-signature. Verus checks this wherever such a value passes to code that it does not verify:
+its `Output`; a `dyn` value of any trait, always; a std datatype that erases a pointer, below), or if it can be
+called with one in its signature. A `dyn` value hides its type: code that gets one can cast its data pointer back to the
+type that verified code made it from and read a raw pointer or a vstd cell or atomic from it,
+whatever its trait's methods say, so it counts as the worst case, wherever it occurs in a value
+(behind a reference, in a `Box` or another container, in a type argument, a tuple or a field).
+So does a std datatype that hides such a pointer: one with a field, at any depth (in a std datatype, behind a
+reference or a raw pointer), whose type is a `dyn` value, a function pointer, or a raw pointer to a type that says
+nothing (`*const ()`, an extern type, a datatype without fields), which the datatype's type arguments do not account
+for. It may give the pointer back through its own API (`Waker::data`), so a `Waker` made from an `Arc<W>` hands `W`
+on. Verus computes this from rustc's field types, and a field that it cannot read counts as hiding one. The std
+datatypes that it marks include `task::Waker`, `RawWaker`, `LocalWaker`, `Context`, `fmt::Arguments`,
+`fmt::Formatter` and its `Debug*` builders, `io::Error`, `io::IoSlice`, `thread::JoinHandle` and `LocalKey`,
+`panic::PanicHookInfo`, `any::TypeId` and `backtrace::Backtrace`. (Type arguments of a field are not followed:
+`mpsc::Sender<T>` counts by `T`.) Two cases do not count: the signatures of the trait methods that a bound
+selects (`Future::poll`'s `&mut Context`, `Debug::fmt`'s `&mut Formatter`: values that std or the caller gives
+an impl), and the `Context` argument of a call of `Future::poll` when the body received that `Context` (a
+parameter, or the resume argument of an `async` body, as in `.await`). A `Context` that verified code makes
+from a `Waker` counts.
+Only std's functions are not checked for these types in their declared parameter types (they take `dyn`
+values and `Arguments` for formatting and the like): they cannot name the hidden type and give the value
+back to code only through the type's own API or, for `Any` and `Error`, through a downcast that compares a
+`TypeId`. Verus checks the coercion that makes a `dyn Any` or `dyn Error` from a type that holds a raw
+pointer in verified code; for a value that std makes (`panic_any`, `Box::<dyn Error>::from`) it is the
+`Any` or `Error` bound of the std function that rejects it, since there is no coercion in verified code.
+The cost: any function that Verus does not verify may not get one of these values, or return one or
+pass one to a callback, whether it is a plain function (a factory that returns a `Box<dyn Shape>`, a
+logging function that takes a `&dyn Display` or a `fmt::Arguments`) or one that takes a permission or
+claims `writes_no_tracked_memory`, which may not get a `dyn` value by reference or by value either;
+a `static` of such a type is rejected too (`&'static dyn Shape`). A trusted function may write a place into the hidden type (as into a
+`Cell`), or change the value so that a verified `Drop` impl or method gets a place from it, as for a type
+that holds one. A function that Verus does not verify and that only the claimed vstd functions run (vstd's
+`PCell` and `PPtr` of a `Box<dyn Tr>`, `thread::spawn` of a closure that returns one) is the same case.
+Verus checks this wherever such a value passes to code that it does not verify:
 
  * the arguments of a call, also of a trait method, an operator, an implicit call such as
    `Deref::deref`, or a closure or function value;
@@ -118,7 +148,7 @@ signature. Verus checks this wherever such a value passes to code that it does n
    normalize counts as lending. A call whose impl Verus does not know (a method of a type
    parameter's bound) is read with the trait's own type arguments and an unknown `Self`.
    This list is what the check collects. It is not proved complete: trusted code that builds a
-   value of a type that verified code defines, or a `dyn` value, and runs or returns it, is
+   value of a type that verified code defines, or a `dyn` value, and runs it, is
    covered only by the assumption below.
  * statics whose type holds a raw pointer (verified code could store one in it).
 
@@ -187,7 +217,8 @@ reading that code alone.
    only through raw pointers that verified code handed it, or that it read from places where
    verified code stored them, and never through a pointer that it makes from an integer or
    from a reference into memory that a permission tracks. (A reference to a vstd cell or atomic
-   is a raw pointer to it for this check, so verified code cannot hand such code one.) For
+   is a raw pointer to it for this check, and so is a `dyn` value, or a std datatype that erases a pointer
+   (a `Waker`), which may hide one, so verified code cannot hand such code one.) For
    example, vstd's `expose_provenance` carries the claim, so verified code may hand the address
    that it returns to such code.
  * No code that Verus does not verify makes a pointer from an integer, whatever the integer's
@@ -226,11 +257,7 @@ struct, an `Option` or from a trait impl, and to another crate) to such code, an
 Two cases are open (the question of what to assume about them is undecided). Code that takes a
 permission or claims `writes_no_tracked_memory` can build a value of a type that verified code
 defines from the pointers that it is handed (a struct whose verified `Drop` impl stores a pointer
-into a place), and drop it, or return it as a `dyn` value that verified code drops (a `dyn` value
-whose trait's methods mention a raw pointer in a signature, such as `dyn Make` with
-`fn make(&self) -> Holder`, is rejected, wherever it comes from; one that hides the type behind
-another `dyn` whose signatures mention none is the open case). No assumption
-above excludes this, and no check sees it: Verus does not look at what the code builds, and
+into a place), and drop it. No assumption above excludes this, and no check sees it: Verus does not look at what the code builds, and
 nothing flows back to the call. And such code can store a pointer that it is handed where code that
 Verus does not verify reads it later. The first assumption excludes this, but no check sees it.
 
