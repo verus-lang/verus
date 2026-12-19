@@ -156,14 +156,14 @@ static SETUP_CALLBACK: RwLock<Option<SetupCallbackFn>> = RwLock::new(None);
 ///
 /// An erased expression is replaced by `()` if it has unit type,
 /// by `Ghost::assume_new()` or `Tracked::assume_new()` if it has `Ghost` or `Tracked` type,
-/// and by `core::mem::zeroed()` otherwise (which should only happen for erroneous code,
-/// for bodies that are erased entirely, and for the tuple of `Ghost`/`Tracked` outputs
-/// of a `proof_with_callee` call, which is zero-sized).
+/// and by `core::mem::zeroed()` otherwise (which should only happen for erroneous code
+/// and for bodies that are erased entirely).
 pub struct FullErasureCtxt {
     pub ghost_struct_def_id: DefId,
     pub tracked_struct_def_id: DefId,
     pub ghost_assume_new_fn_def_id: DefId,
     pub tracked_assume_new_fn_def_id: DefId,
+    pub erased_ghost_value_fn_def_id: DefId,
 }
 
 /// Used to communicate the FullErasureCtxt. This needs to be set before rustc's type-checking.
@@ -180,9 +180,6 @@ pub fn set_full_erasure_ctxt(full_erasure_ctxt: Arc<FullErasureCtxt>) {
 pub fn get_full_erasure_ctxt() -> Option<Arc<FullErasureCtxt>> {
     VERUS_FULL_ERASURE_CTXT.read().unwrap().clone()
 }
-
-/// Used to communicate the set of LocalDefIds that may require erasure.
-static VERUS_AWARE_DEF_IDS: RwLock<Option<Arc<HashSet<LocalDefId>>>> = RwLock::new(None);
 
 /// Used to communicate the VerusErasureCtxt
 static VERUS_ERASURE_CTXT: RwLock<Option<HashMap<LocalDefId, Arc<VerusErasureCtxt>>>> =
@@ -209,14 +206,6 @@ pub fn invoke_callback_fn<'tcx>(
     } else {
         panic!("invoke_callback_fn: SetupCallbackFn has not been set");
     }
-}
-
-pub fn set_verus_aware_def_ids(ids: Arc<HashSet<LocalDefId>>) {
-    let v: &mut Option<Arc<HashSet<LocalDefId>>> = &mut VERUS_AWARE_DEF_IDS.write().unwrap();
-    if v.is_some() {
-        panic!("VERUS_AWARE_DEF_IDS has already been set");
-    }
-    *v = Some(ids);
 }
 
 pub fn set_verus_erasure_ctxt(local_def_id: LocalDefId, erasure_ctxt: Arc<VerusErasureCtxt>) {
@@ -255,7 +244,7 @@ pub(crate) fn get_extra_thir(local_def_id: LocalDefId) -> Option<Arc<ExtraThir>>
 ///
 /// rust_verify needs to follow the scheme:
 ///
-///  1. Compute the set of LocalDefIds that require erasure, and initialize the VERUS_AWARE_DEF_IDS
+///  1. Compute the set of verified bodies, and call `identify_ghost_code::set_verified_bodies`
 ///  2. Run hir_typeck, compute mode info
 ///  3. initialize the VERUS_ERASURE_CTXT
 ///  4. Run lifetime checking
@@ -269,7 +258,7 @@ pub(crate) fn ensure_verus_ctxt_available<'tcx>(
 ) -> Result<(), ErrorGuaranteed> {
     let fn_local_def_id = enclosing_fn_local_def_id(tcx, local_def_id);
     if get_verus_erasure_ctxt_option(fn_local_def_id).is_none() {
-        match VERUS_AWARE_DEF_IDS.read().unwrap().clone() {
+        match identify_ghost_code::verified_bodies() {
             Some(m) => {
                 if m.contains(&fn_local_def_id) {
                     invoke_callback_fn(tcx, fn_local_def_id)?;
@@ -380,7 +369,7 @@ impl VerusThirBuildCtxt {
 
         let fn_local_def_id = enclosing_fn_local_def_id(tcx, local_def_id);
         let verus_aware =
-            VERUS_AWARE_DEF_IDS.read().unwrap().clone().unwrap().contains(&fn_local_def_id);
+            identify_ghost_code::verified_bodies().unwrap().contains(&fn_local_def_id);
         let ctxt = get_verus_erasure_ctxt_option(fn_local_def_id);
 
         let do_time_travel_prevention = verus_aware && ctxt.is_some();
@@ -907,9 +896,10 @@ pub(crate) fn erase_body<'tcx>(
 
 /// Remove all ghost-variable binders from the pattern
 pub(crate) fn erase_pat<'tcx>(cx: &mut ThirBuildCx<'tcx>, pat: Box<Pat<'tcx>>) -> Box<Pat<'tcx>> {
-    let Some(erasure_ctxt) = cx.verus_ctxt.ctxt.clone() else {
+    let erasure_ctxt = cx.verus_ctxt.ctxt.clone();
+    if erasure_ctxt.is_none() && cx.verus_ctxt.full_erasure.is_none() {
         return pat;
-    };
+    }
 
     let mut p = pat;
     // Only ghost code uses the `__verus_param_N @` the macros add to complex parameter patterns
@@ -929,7 +919,9 @@ pub(crate) fn erase_pat<'tcx>(cx: &mut ThirBuildCx<'tcx>, pat: Box<Pat<'tcx>>) -
     {
         p = subpattern.take().unwrap();
     }
-    erase_pat_rec(&PatBindingEraserMode::EraseGhost(erasure_ctxt), &mut p);
+    if let Some(erasure_ctxt) = erasure_ctxt {
+        erase_pat_rec(&PatBindingEraserMode::EraseGhost(erasure_ctxt), &mut p);
+    }
     p
 }
 
@@ -1669,12 +1661,19 @@ pub(crate) fn full_erasure_erase_body<'tcx>(
     body_expr: &'tcx hir::Expr<'tcx>,
 ) -> Option<ExprId> {
     let fe = cx.verus_ctxt.full_erasure.clone()?;
-    if !identify_ghost_code::has_stub_body(cx.tcx, local_def_id) {
+    let def_hir_id = cx.tcx.local_def_id_to_hir_id(local_def_id);
+    let ty = cx.typeck_results.expr_ty_adjusted(body_expr);
+    let kind = if identify_ghost_code::has_stub_body(cx.tcx, local_def_id) {
+        full_erasure_value_kind(cx, &fe, body_expr.hir_id, body_expr.span, ty)
+    } else if cx.verus_ctxt.erasure_map.is_erased(def_hir_id)
+        && identify_ghost_code::is_compiled_body(cx.tcx, local_def_id)
+    {
+        // A body that never runs, but that rustc compiles
+        let fun = fe.erased_ghost_value_fn_def_id;
+        some_ghost_value_kind_with_args(cx, body_expr.hir_id, body_expr.span, ty, vec![], fun)
+    } else {
         return None;
-    }
-
-    let ty = cx.typeck_results.expr_ty(body_expr);
-    let kind = full_erasure_value_kind(cx, &fe, body_expr.hir_id, body_expr.span, ty);
+    };
     let expr = expr_id_from_kind(cx, kind, body_expr.hir_id, body_expr.span, ty);
     let expr_scope =
         region::Scope { local_id: body_expr.hir_id.local_id, data: region::ScopeData::Node };
@@ -1705,10 +1704,10 @@ pub(crate) fn full_erasure_mirror_expr_pre<'tcx>(
     let fe = cx.verus_ctxt.full_erasure.clone()?;
     match cx.verus_ctxt.erasure_map.entry(expr.hir_id).map(|entry| entry.action) {
         Some(Action::ProofWithCall) => {
-            let hir::ExprKind::Call(_, [verified, compiled]) = expr.kind else {
+            let hir::ExprKind::Call(_, [verified, _]) = expr.kind else {
                 unreachable!("a `proof_with_callee` entry is a call with two arguments")
             };
-            Some(full_erasure_proof_with_callee(cx, &fe, expr, verified, compiled))
+            Some(ExprKind::ValueExpr { source: cx.mirror_expr(verified) })
         }
         Some(Action::EraseBlock | Action::EraseCall | Action::ReplaceCall) => {
             let ty = cx.typeck_results.expr_ty(expr);
@@ -1716,31 +1715,6 @@ pub(crate) fn full_erasure_mirror_expr_pre<'tcx>(
         }
         Some(Action::EraseLet) | None => None,
     }
-}
-
-/// `proof_with_callee(verified, compiled)` becomes `compiled`, the call that the compiled
-/// program makes. When `verified` also returns ghost outputs, its type is
-/// `(type of compiled, outputs)`, and the result is `compiled` paired with erased outputs.
-fn full_erasure_proof_with_callee<'tcx>(
-    cx: &mut ThirBuildCx<'tcx>,
-    fe: &FullErasureCtxt,
-    expr: &'tcx hir::Expr<'tcx>,
-    verified: &'tcx hir::Expr<'tcx>,
-    compiled: &'tcx hir::Expr<'tcx>,
-) -> ExprKind<'tcx> {
-    let verified_ty = cx.typeck_results.expr_ty_adjusted(verified);
-    let compiled_ty = cx.typeck_results.expr_ty_adjusted(compiled);
-    let compiled = cx.mirror_expr(compiled);
-    if verified_ty == compiled_ty {
-        return ExprKind::ValueExpr { source: compiled };
-    }
-    let outputs_ty = match verified_ty.kind() {
-        TyKind::Tuple(tys) if tys.len() == 2 && tys[0] == compiled_ty => tys[1],
-        _ => unreachable!("proof_with_callee: unexpected type {verified_ty:?} for {compiled_ty:?}"),
-    };
-    let outputs_kind = full_erasure_value_kind(cx, fe, expr.hir_id, expr.span, outputs_ty);
-    let outputs = expr_id_from_kind(cx, outputs_kind, expr.hir_id, expr.span, outputs_ty);
-    ExprKind::Tuple { fields: Box::new([compiled, outputs]) }
 }
 
 /// Produce a value of the given type to replace an erased expression.
@@ -1765,7 +1739,20 @@ fn full_erasure_value_kind<'tcx>(
                 .get_diagnostic_item(rustc_span::sym::mem_zeroed)
                 .expect("core::mem::zeroed should exist");
             let args = cx.tcx.mk_args(&[GenericArg::from(ty)]);
-            mk_call_no_args_kind(cx, hir_id, span, zeroed, args)
+            let call = mk_call_no_args_kind(cx, hir_id, span, zeroed, args);
+            // `zeroed` is unsafe
+            let block = Block {
+                targeted_by_break: false,
+                region_scope: region::Scope {
+                    local_id: hir_id.local_id,
+                    data: region::ScopeData::Node,
+                },
+                span,
+                stmts: Box::new([]),
+                expr: Some(expr_id_from_kind(cx, call, hir_id, span, ty)),
+                safety_mode: BlockSafety::BuiltinUnsafe,
+            };
+            ExprKind::Block { block: cx.thir.blocks.push(block) }
         }
     }
 }

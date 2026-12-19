@@ -2699,10 +2699,6 @@ impl Verifier {
         other_vir_crates: Vec<Krate>,
         diagnostics: &impl air::messages::Diagnostics,
     ) -> Result<bool, (Vec<VirErr>, Vec<vir::ast::VirErrAs>, Option<QueryError>)> {
-        if self.args.no_lifetime {
-            rustc_mir_build_verus::verus::set_verus_aware_def_ids(Arc::new(HashSet::new()));
-        }
-
         self.air_no_span = {
             let crate_owner = tcx.lower_to_hir(rustc_span::def_id::CRATE_DEF_ID);
             let no_span = {
@@ -2796,11 +2792,7 @@ impl Verifier {
 
         check_no_opaque_types_in_trait(ctxtx.tcx, &crate_items).map_err(map_err_diagnostics)?;
 
-        let verus_aware_ids = if !self.args.no_lifetime {
-            Some(crate::erase::setup_verus_aware_ids(&crate_items))
-        } else {
-            None
-        };
+        let verus_aware_ids = crate::erase::setup_verus_aware_ids(&crate_items);
 
         let time_hir0 = Instant::now();
 
@@ -2815,7 +2807,7 @@ impl Verifier {
             crate::erase::check_verus_aware_ids(
                 tcx,
                 self.air_no_span.as_ref().unwrap(),
-                verus_aware_ids.unwrap(),
+                verus_aware_ids,
                 &pre_crate.def_id_to_fun_name_for_erasure,
             )
             .map_err(map_err_diagnostics)?;
@@ -3078,7 +3070,7 @@ pub(crate) static BODY_HIR_ID_TO_REVEAL_PATH_RES: std::sync::RwLock<
     >,
 > = std::sync::RwLock::new(None);
 
-fn lower_to_hir<'tcx>(
+pub(crate) fn lower_to_hir<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: rustc_hir::def_id::LocalDefId,
 ) -> rustc_hir::MaybeOwner<'tcx> {
@@ -3128,6 +3120,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 rustc_hir_typeck_verus::provide(&mut providers.queries);
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
+                providers.queries.thir_body = crate::erase::thir_body_without_lifetime_check;
                 providers.queries.mir_borrowck =
                     |tcx, _local_def_id| Ok(tcx.arena.alloc(Default::default()));
 

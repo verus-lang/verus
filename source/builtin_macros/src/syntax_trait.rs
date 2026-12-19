@@ -274,6 +274,7 @@ macro_rules! do_split_trait_method {
         let span = x.span();
         $spec_fun.sig.ident = $s::Ident::new(&format!("{VERUS_SPEC}{x}"), span);
         $spec_fun.attrs.push($mk_rust_attr(span, "doc", quote! { hidden }));
+        $spec_fun.attrs.push($s::parse_quote_spanned!(span => #[#VERUS_INTERNAL(trait_method_spec)]));
         // Some traits, like core::ops::Add, declare functions whose parameters or return values
         // aren't guaranteed to be Sized.  This is allowed when the function has no default
         // (provided) body, but disallowed when there is a default body, so we may get an error

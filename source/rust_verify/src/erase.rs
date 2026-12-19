@@ -11,7 +11,7 @@ use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::ty::TyCtxt;
 use rustc_mir_build_verus::verus::{
     BodyErasure, CallErasure, LoopErasure, LoopSpecEvaluationLocation, NodeErase, TreeErase,
-    VarErasure, VerusErasureCtxt, set_callback_fn, set_verus_aware_def_ids, set_verus_erasure_ctxt,
+    VarErasure, VerusErasureCtxt, set_callback_fn, set_verus_erasure_ctxt,
 };
 use rustc_span::Span;
 use std::collections::HashMap;
@@ -501,7 +501,7 @@ pub(crate) fn setup_verus_aware_ids(
     //  - If a function requires Verus-erasure, then it MUST be in the set
     //  - If a function has special properties (e.g., being const), that may cause Rust
     //    to run mir_borrowck on it before Verus mode-checking, then it MUST NOT be in the set.
-    // For anything else: it doesn't matter.
+    //  - If Verus doesn't verify a function's body, then it MUST NOT be in the set.
     //
     // Since most consts are marked external, we can just use the VerusAware set for this.
     // We carve out exceptions for some special directives.
@@ -512,18 +512,18 @@ pub(crate) fn setup_verus_aware_ids(
             crate::external::VerifOrExternal::VerusAware {
                 module_path: _,
                 const_directive,
-                external_body: _,
-                external_fn_specification: _,
+                external_body: false,
+                external_fn_specification: false,
             } => {
                 if !const_directive {
                     s.insert(item.id.owner_id().def_id);
                 }
             }
-            crate::external::VerifOrExternal::External { .. } => {}
+            _ => {}
         }
     }
     let verus_aware_ids = Arc::new(s);
-    set_verus_aware_def_ids(verus_aware_ids.clone());
+    identify_ghost_code::set_verified_bodies(Some(verus_aware_ids.clone()));
     set_callback_fn(prepare_local_def_id);
     verus_aware_ids
 }
@@ -599,6 +599,15 @@ pub(crate) fn prepare_local_def_id<'tcx>(
         Ok(()) => Ok(()),
         Err(vir_err) => Err(map_query_err(query.emit_error(vir_err))),
     }
+}
+
+/// `thir_body` in a session without the lifetime check
+pub(crate) fn thir_body_without_lifetime_check<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: LocalDefId,
+) -> rustc_middle::queries::thir_body::ProvidedValue<'tcx> {
+    rustc_mir_build_verus::compiled_thir_body(tcx, def)
+        .unwrap_or_else(|| (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.thir_body)(tcx, def))
 }
 
 /// Is the given verus item a "pure spec" function (see `pure_spec_fns` in `ClosureCaptureCtxt`)?
@@ -680,6 +689,7 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
             tracked_struct_def_id: *tracked,
             ghost_assume_new_fn_def_id: find_assume_new(*ghost),
             tracked_assume_new_fn_def_id: find_assume_new(*tracked),
+            erased_ghost_value_fn_def_id: verus_items.name_to_id[&VerusItem::ErasedGhostValue],
         },
     ));
 }

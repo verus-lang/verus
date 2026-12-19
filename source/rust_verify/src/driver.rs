@@ -94,10 +94,10 @@ GHOST: Verus HIR/THIR -> VIR conversion
 GHOST: Verus mode checking
 GHOST: Verus lifetime/borrow checking for both proof and exec code (by generating synthetic code and running rustc), but delaying any lifetime/borrow checking error messages until EXEC has a chance to run
 GHOST: If there were no lifetime/borrow checking errors, run Verus SMT solving
-EXEC: Parsing, AST construction, macro expansion (including the Verus syntax macro, erasing ghost code)
+EXEC: Parsing, AST construction, macro expansion (including the Verus syntax macro, keeping ghost code)
 EXEC: Rust AST -> HIR
 EXEC: Rust's type checking
-EXEC: Rust HIR/THIR -> MIR conversion
+EXEC: Rust HIR/THIR -> MIR conversion, with the ghost code erased from THIR
 EXEC: Rust's lifetime/borrow checking for non-ghost (exec) code
 GHOST: If there were no EXEC errors, but there were GHOST lifetime/borrow checking errors, print the GHOST lifetime/borrow checking errors
 EXEC: Rust compilation to machine code (if --compile is set)
@@ -120,14 +120,19 @@ struct CompilerCallbacksEraseMacro {
     pub do_compile: bool,
     pub override_stability: bool,
     pub second_pass_dep_info: Option<std::path::PathBuf>,
+    /// A `-Zunpretty` mode that needs analysis, and so what `after_expansion` sets up
+    pub print: Option<rustc_session::config::PpMode>,
 }
 
 impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     // Adding `override_stability` and `stable_attr` functions is a hacky solution specifically for verifying core,
     // to fix an issue with stability attributes.
     fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        crate::build_session::config(config);
+        self.print = config.opts.pretty.take_if(|mode| mode.needs_analysis());
         if self.override_stability {
             config.override_queries = Some(|_session, providers| {
+                crate::build_session::provide(providers);
                 providers.queries.hir_attr_map = |tcx, owner_id| {
                     let mut map = (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.hir_attr_map)(
                         tcx, owner_id,
@@ -146,6 +151,13 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
         _compiler: &rustc_interface::interface::Compiler,
         tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        rustc_interface::setup_callbacks();
+        crate::erase::setup_full_erasure_ctxt(tcx, &crate::verus_items::from_diagnostic_items(tcx));
+        if let Some(mode) = self.print {
+            use rustc_driver::pretty;
+            pretty::print(tcx.sess, mode, pretty::PrintExtra::NeedsAstMap { tcx });
+            return rustc_driver::Compilation::Stop;
+        }
         if tcx.sess.opts.output_types.contains_key(&OutputType::DepInfo) {
             if let OutFileName::Real(path) = tcx.output_filenames(()).path(OutputType::DepInfo) {
                 self.second_pass_dep_info = Some(path);
@@ -220,7 +232,6 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
 /// process that just ran the verification pass that state is no longer fresh, so the second
 /// expansion could differ from the first. Running the pass in a new process gives it the
 /// same starting state as the verification pass (and as a plain `rustc` run).
-/// `VERUS_ERASE_IN_PROCESS=1` restores the old in-process behaviour.
 /// The pass that runs the erased compilation also combines its dep-info file with the
 /// verification pass's (`first_pass_dep_info`).
 pub(crate) fn run_with_erase_macro_compile(
@@ -229,15 +240,7 @@ pub(crate) fn run_with_erase_macro_compile(
     vstd: Vstd,
     first_pass_dep_info: Option<&std::path::Path>,
 ) -> Result<(), ()> {
-    let in_process = std::env::var("VERUS_ERASE_IN_PROCESS").as_deref() == Ok("1");
-    let Some(exe) = (if in_process { None } else { std::env::current_exe().ok() }) else {
-        return erase_compile_and_combine_dep_info(
-            rustc_args,
-            do_compile,
-            vstd,
-            first_pass_dep_info,
-        );
-    };
+    let exe = std::env::current_exe().unwrap_or_default();
     let status = std::process::Command::new(exe)
         .arg(ERASE_DRIVER_ARG)
         .arg(if do_compile { "1" } else { "0" })
@@ -284,8 +287,10 @@ fn run_with_erase_macro_compile_in_process(
         do_compile,
         override_stability: matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore),
         second_pass_dep_info: None,
+        print: None,
     };
     rustc_args.extend(["--cfg", "verus_only", "--cfg", "verus_keep_ghost"].map(|s| s.to_string()));
+    rustc_args.extend(["--cfg", "verus_keep_ghost_body"].map(|s| s.to_string()));
     if matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore) {
         rustc_args.extend(["--cfg", "verus_verify_core"].map(|s| s.to_string()));
     } else if vstd == Vstd::NoVstd {

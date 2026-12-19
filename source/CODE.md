@@ -193,7 +193,7 @@ its custom syntax, transform it appropriately, and emit valid Rust for `rustc`.
 Verus runs multiple rustc invocations (see detailed comment in `driver.rs`):
 
 1. **Verification pass**: Full verification with all ghost code present
-2. **Compilation pass** (when `--compile` is used): Compiles with ghost code erased for executable output
+2. **Compilation pass** (`build_session.rs`, when `--compile` is used): Compiles with ghost code erased from typed THIR, for executable output
 
 The `VerifierCallbacksEraseMacro` implements `rustc_driver::Callbacks` to hook into rustc:
 - `config()`: Sets up query provider overrides
@@ -293,7 +293,7 @@ Ghost code includes:
 ### Erasure Mechanism
 
 During the compilation pass:
-- `EraseMacro` callback processes the code with erasure hints
+- The THIR of each body is built without its ghost code (rustc_mir_build fork), which the body's erasure map (`identify_ghost_code`) lists
 - Ghost expressions are replaced with unit `()` or removed entirely
 - `Ghost<T>` and `Tracked<T>` both unwrap to `T`
 

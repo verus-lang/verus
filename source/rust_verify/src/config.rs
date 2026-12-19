@@ -533,7 +533,7 @@ pub fn enable_default_features_and_verus_attr(
             rustc_args.push(allow.to_string());
         }
     }
-    for allow in &["unused_imports", "unused_mut"] {
+    for allow in &["unused_imports", "unused_mut", "duplicate_features"] {
         rustc_args.push("-A".to_string());
         rustc_args.push(allow.to_string());
     }
@@ -549,6 +549,9 @@ pub fn enable_default_features_and_verus_attr(
         "tuple_trait",
         "custom_inner_attributes",
         "try_trait_v2",
+        // A const fn takes a value with a destructor out of the pair that `proof_with!{ => out } f()`
+        // returns
+        "const_precise_live_drops",
     ] {
         rustc_args.push("-Z".to_string());
         rustc_args.push(format!("crate-attr=feature({})", feature));

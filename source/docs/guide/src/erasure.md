@@ -72,6 +72,12 @@ For instance, the code below sets the `verifier::loop_isolation` option to false
 > (in particular if a better solution to this problem is devised). See the [GitHub discussion](https://github.com/verus-lang/verus/discussions/2101)
 > for more information.
 
+## Related flags
+
+Verus sets two more flags together with `verus_only`: `verus_keep_ghost`, which its own libraries and
+macros use, and `verus_keep_ghost_body`, which is now an alias for `verus_keep_ghost`. No flag is on
+only during verification.
+
 ## `Cargo.toml` configuration
 
 [Since version 1.80](https://blog.rust-lang.org/2024/05/06/check-cfg/), Rust automatically checks if all `cfgs` match expected config names.

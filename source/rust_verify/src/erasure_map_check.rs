@@ -106,8 +106,16 @@ pub(crate) fn entry_errors<'tcx>(
     let stubs = query.get_all_function_stubs()?;
     let mut errors = vec![];
     for root in typeck_roots(tcx) {
-        let Some(fun) = mode_checked.get(&root) else { continue };
         let erasure_map = identify_ghost_code::erasure_map(tcx, root);
+        for (&pair, entry) in erasure_map.entries() {
+            if entry.action == Action::ProofWithCall {
+                let types = tcx.typeck(root);
+                errors.extend(
+                    crate::rust_to_vir_expr::check_proof_with_pair(ctxt, types, pair).err(),
+                );
+            }
+        }
+        let Some(fun) = mode_checked.get(&root) else { continue };
         let info = query.get_erasure_info(fun)?;
         match stubs.get(fun).map(body_mode) {
             Some(BodyMode::Ghost) => continue,
@@ -125,7 +133,7 @@ pub(crate) fn entry_errors<'tcx>(
         let ghost_constructs: HashSet<HirId> = info.ghost_constructs.iter().copied().collect();
         let root_node = tcx.local_def_id_to_hir_id(root);
         for (&hir_id, entry) in erasure_map.entries() {
-            // `check_proof_with_callee` checks the entries without a marker
+            // `check_proof_with_pair` checks the entries without a marker
             let Some(marker) = entry.marker else { continue };
             let mut with_ancestors = std::iter::once(hir_id)
                 .chain(tcx.hir_parent_id_iter(hir_id))
