@@ -1297,9 +1297,9 @@ test_verify_one_file_with_options! {
 
         fn test1(tmp_g: Ghost<&mut int>, tmp_h: Ghost<&mut int>) {
             #[verus::internal(header_unwrap_parameter)] let g;
-            #[verifier(proof_block)] { g = tmp_g.view() };
+            #[verus::internal(proof_block)] { g = tmp_g.view() };
             #[verus::internal(header_unwrap_parameter)] let h;
-            #[verifier(proof_block)] { h = g }; // should be tmp_h.view()
+            #[verus::internal(proof_block)] { h = g }; // should be tmp_h.view()
         }
     } => Err(err) => assert_vir_error_msg(err, "Verus internal error: ill-formed `unwrap_parameter` header")
 }
@@ -2144,4 +2144,15 @@ test_verify_one_file! {
               tracked f: u64,
           }
     } => Ok(err) => assert_vir_warning_msg(err, "field in an exec-mode datatype cannot have a mode qualifier")
+}
+
+test_verify_one_file! {
+    #[test] hand_written_proof_block_attr verus_code! {
+        spec fn f_spec(x: u8) -> bool { true }
+        #[verifier::when_used_as_spec(f_spec)]
+        fn f(x: u8) -> bool requires x == 0 { true }
+        fn test() {
+            #[verifier::proof_block] { f(1); } // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }
