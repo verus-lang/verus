@@ -1198,29 +1198,39 @@ fn handle_external_fn<'tcx>(
             mismatch_type_error_user_str_early(ctxt, substs2_early, poly_sig2),
         );
     };
-    let poly_sig1x = poly_sig1.instantiate(ctxt.tcx, substs1_early).skip_norm_wip();
-    let poly_sig1x =
-        ctxt.tcx.instantiate_bound_regions(poly_sig1x, |br| substs1_late[usize::from(br.var)]).0;
-
     let poly_sig2x = poly_sig2.instantiate(ctxt.tcx, substs2_early).skip_norm_wip();
     let poly_sig2x =
         ctxt.tcx.instantiate_bound_regions(poly_sig2x, |br| substs2_late[usize::from(br.var)]).0;
 
-    let poly_sig_eq = compare_external_sig(
-        ctxt.tcx,
-        &ctxt.verus_items,
-        &poly_sig1x,
-        &poly_sig2x,
-        &external_trait_from_to,
-    )?;
-    if !poly_sig_eq {
-        return assume_specification_mismatch_type_error(
+    let sigs_match = |late1: &[Region<'tcx>]| -> Result<bool, VirErr> {
+        let poly_sig1x = poly_sig1.instantiate(ctxt.tcx, substs1_early).skip_norm_wip();
+        let poly_sig1x =
+            ctxt.tcx.instantiate_bound_regions(poly_sig1x, |br| late1[usize::from(br.var)]).0;
+        compare_external_sig(
+            ctxt.tcx,
+            &ctxt.verus_items,
+            &poly_sig1x,
+            &poly_sig2x,
+            &external_trait_from_to,
+        )
+    };
+    if !sigs_match(&substs1_late)? {
+        let mut err = assume_specification_mismatch_type_error::<()>(
             ctxt,
             sig.span,
             external_id,
             mismatch_type_error_user_str_early(ctxt, substs1_early, poly_sig1),
             mismatch_type_error_user_str_early(ctxt, substs2_early, poly_sig2),
-        );
+        )
+        .unwrap_err();
+        if lifetime_order_would_match(&substs1_late, &mut |late1| sigs_match(late1))? {
+            err = err.help(
+                "the signatures differ only in the order of the lifetime parameters; declare \
+                the lifetime parameters of the impl first, in the order of the impl, then those \
+                of the function",
+            );
+        }
+        return Err(err);
     }
 
     // trait bounds aren't part of the type signature - we have to check those separately
@@ -1255,6 +1265,34 @@ fn handle_external_fn<'tcx>(
           but the proxy function's trait bounds are:\n{}\nthe external function's trait bounds are:\n{}",
           proxy_preds.iter().map(|x| format!("  - {x}")).collect::<Vec<_>>().join("\n"),
           external_preds.iter().map(|x| format!("  - {x}")).collect::<Vec<_>>().join("\n")));
+        // An outlives bound on the proxy (`T: 'b`) is often an attempt to make an impl lifetime
+        // early-bound; declaring the lifetimes in the order of the impl does that without it.
+        let without_outlives = |preds: &Vec<Clause<'tcx>>| -> Vec<Clause<'tcx>> {
+            preds
+                .iter()
+                .filter(|c| {
+                    !matches!(
+                        c.kind().skip_binder(),
+                        rustc_middle::ty::ClauseKind::TypeOutlives(_)
+                            | rustc_middle::ty::ClauseKind::RegionOutlives(_)
+                    )
+                })
+                .cloned()
+                .collect()
+        };
+        let err = if predicates_match(
+            ctxt.tcx,
+            &without_outlives(&proxy_preds),
+            &without_outlives(&external_preds),
+        ) {
+            err.help(
+                "the trait bounds differ only in outlives bounds; remove them from the proxy and \
+                declare the lifetime parameters of the impl first, in the order of the impl, then \
+                those of the function",
+            )
+        } else {
+            err
+        };
         return Err(err);
     }
 
@@ -1301,6 +1339,38 @@ pub(crate) fn get_substs_early<'tcx>(
             crate::internal_err!(span, "expected Adt or FnDef")
         }
     }
+}
+
+/// Whether the signatures match under some other assignment of regions to the proxy's
+/// lifetime parameters. Used only to improve an error message.
+fn lifetime_order_would_match<'tcx>(
+    late1: &[Region<'tcx>],
+    sigs_match: &mut dyn FnMut(&[Region<'tcx>]) -> Result<bool, VirErr>,
+) -> Result<bool, VirErr> {
+    // `n!` assignments are tried; give up beyond a handful of lifetimes
+    const MAX_LIFETIMES: usize = 6;
+    if late1.len() < 2 || late1.len() > MAX_LIFETIMES {
+        return Ok(false);
+    }
+    fn go<'tcx>(
+        cur: &mut Vec<Region<'tcx>>,
+        k: usize,
+        sigs_match: &mut dyn FnMut(&[Region<'tcx>]) -> Result<bool, VirErr>,
+    ) -> Result<bool, VirErr> {
+        if k == cur.len() {
+            return sigs_match(cur);
+        }
+        for i in k..cur.len() {
+            cur.swap(k, i);
+            let found = go(cur, k + 1, sigs_match)?;
+            cur.swap(k, i);
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    go(&mut late1.to_vec(), 0, sigs_match)
 }
 
 fn equalize_substs<'tcx>(
