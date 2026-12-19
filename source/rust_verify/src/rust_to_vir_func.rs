@@ -296,6 +296,7 @@ fn handle_autospec<'tcx>(
                     print_as_method: functionx.attrs.print_as_method,
                     prophecy_dependent: false,
                     size_of_broadcast_proof: false,
+                    const_panic_value: false,
                     is_type_invariant_fn: false,
                     is_external_body: false,
                     no_cheating_trusted: functionx.attrs.no_cheating_trusted,
@@ -413,6 +414,7 @@ fn mk_bctx<'tcx>(
         mode,
         external_body,
         in_ghost: mode != Mode::Exec,
+        dual_const_body: false,
         atomically: None,
         migrate_postcondition_vars,
         in_fn_sig: false,
@@ -440,9 +442,10 @@ fn body_to_vir<'tcx>(
     params: &[vir::ast::Param],
     external_opaque_type_map: Option<HashMap<Path, Path>>,
     is_async: bool,
+    dual_const_body: bool,
 ) -> Result<(vir::ast::Expr, Vec<(vir::ast::Stmt, vir::ast::Stmt)>, BodyCtxt<'tcx>), VirErr> {
     let param_names = params.iter().map(|p| p.x.name.clone()).collect();
-    let bctx = mk_bctx(
+    let mut bctx = mk_bctx(
         ctxt,
         fun_id,
         id,
@@ -453,6 +456,7 @@ fn body_to_vir<'tcx>(
         param_names,
         external_opaque_type_map,
     );
+    bctx.dual_const_body = dual_const_body;
     let body_expr =
         if is_async { extract_desugared_async_body(&bctx.ctxt, body)? } else { &body.value };
     let e = expr_to_vir_consume(&bctx, body_expr)?;
@@ -1594,6 +1598,7 @@ fn make_attributes<'tcx>(
         print_as_method,
         prophecy_dependent: vattrs.prophecy_dependent,
         size_of_broadcast_proof: vattrs.size_of_broadcast_proof,
+        const_panic_value: false,
         is_type_invariant_fn: vattrs.type_invariant_fn,
         is_external_body: vattrs.external_body,
         no_cheating_trusted: crate::no_cheating::effective_trust(ctxt.tcx, def_id)?
@@ -2042,6 +2047,7 @@ pub(crate) fn check_item_fn<'tcx>(
             &vir_params,
             assume_specification_opaque_type_map.clone(),
             false,
+            false,
         )?;
         create_reveal_group(
             ctxt,
@@ -2448,19 +2454,30 @@ pub(crate) fn finish_function<'tcx>(
             let body = find_body(ctxt, body_id);
             let external_body = vattrs.external_body || vattrs.external_fn_specification;
 
+            // An unannotated associated const of an inherent impl is dual-use (spec function,
+            // exec value), like a free const (see `check_item_const_or_static`): its body is
+            // translated as exec code, so that a `let` in the initializer binds an exec
+            // variable (the dual-use mode check then checks the body as both). An associated
+            // const of a trait (a default or in an impl) is translated as spec code, as before.
+            let dual_const_body = matches!(item_kind, ItemKind::Const)
+                && matches!(kind, FunctionKind::Static)
+                && mode == Mode::Spec
+                && outer_ret.x.mode == Mode::Exec;
+            let body_mode = if dual_const_body { Mode::Exec } else { mode };
             let (mut vir_body, param_decls, bctx) = body_to_vir(
                 ctxt,
                 body_def_id,
                 body_id,
                 body,
-                mode,
-                mode,
+                body_mode,
+                body_mode,
                 external_body,
                 &external_trait_from_to,
                 migrate_postcondition_vars.clone(),
                 &params,
                 assume_specification_opaque_type_map.clone(),
                 is_async,
+                dual_const_body,
             )?;
             let mut header =
                 vir::headers::read_header(&mut vir_body, &vir::headers::HeaderAllows::All)?;
@@ -3600,6 +3617,8 @@ pub(crate) fn finish_const_or_static<'tcx>(
         &[],
         None,
         false,
+        // an unannotated const is dual-use: a spec function whose body is also the exec value
+        !is_static && func_mode == Mode::Spec && ret_mode == Mode::Exec,
     )?;
     let header = vir::headers::read_header(
         &mut vir_body,

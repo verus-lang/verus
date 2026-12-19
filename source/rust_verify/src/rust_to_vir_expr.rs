@@ -2054,6 +2054,32 @@ fn open_au_block_to_vir<'tcx>(
     )))
 }
 
+/// Is `fun` one of the functions that an explicit panic (`panic!`, `assert!`, `unreachable!`, ...)
+/// calls, and that does not return?
+fn is_panic_function(fun: &vir::ast::Fun) -> bool {
+    matches!(
+        vir::ast_util::path_as_friendly_rust_name(&fun.path).as_str(),
+        "core::panicking::panic"
+            | "core::panicking::panic_fmt"
+            | "core::panicking::panic_display"
+            | "core::panicking::panic_str_2015"
+            | "core::panicking::assert_failed"
+            | "std::rt::begin_panic"
+            | "std::panicking::begin_panic"
+    )
+}
+
+/// Does `e` call a function that an explicit panic calls (`panic!`, `assert!`, ...)?
+fn contains_panic_call(e: &vir::ast::Expr) -> bool {
+    vir::ast_visitor::expr_visitor_check(e, &mut |_scope, e: &vir::ast::Expr| match &e.x {
+        ExprX::Call { target: CallTarget::Fun(_, fun, ..), .. } if is_panic_function(fun) => {
+            Err(())
+        }
+        _ => Ok(()),
+    })
+    .is_err()
+}
+
 pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     expr: &Expr<'tcx>,
@@ -2119,6 +2145,41 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
         Adjust::NeverToAny => {
             let e = expr_to_vir_with_adjustments(bctx, expr, adjustments, adjustment_idx - 1)?
                 .consume(bctx, get_inner_ty());
+            if bctx.dual_const_body && !bctx.ctxt.no_vstd && contains_panic_call(&e) {
+                // A panic in the initializer of a `const` item: evaluating it is a compile
+                // error (E0080) for the instance that reaches it, so no exec code sees the
+                // const's value there, and the spec value of the const is an arbitrary value
+                // of its type. The call of `const_panic_value` becomes a call of `arbitrary`
+                // in the spec function (it is the exec function that has `arbitrary` as
+                // `when_used_as_spec`), and stays what it is, with `requires false`, if the
+                // const is exec-only for another reason.
+                // shortcut: a panic in a statement (type `()`: `assert!`) is not replaced: the
+                // spec function's body must be a pure expression, which `if c { .. }` without
+                // `else` is not; such a const keeps the mode error it had before.
+                let typ = expr_typ()?;
+                if !vir::ast_util::is_unit(&typ) {
+                    let fun = vir::fun!(CrateId::Vstd => "pervasive"; "const_panic_value");
+                    let call_target_attrs = vir::ast::CallTargetAttrs {
+                        autospec: AutospecUsage::IfMarked,
+                        const_var: false,
+                        assume_external_allowed: false,
+                    };
+                    let call_target = CallTarget::Fun(
+                        vir::ast::CallTargetKind::Static,
+                        fun,
+                        Arc::new(vec![typ.clone()]),
+                        Arc::new(vec![]),
+                        call_target_attrs,
+                    );
+                    let call = ExprX::Call {
+                        target: call_target,
+                        args: Arc::new(vec![]),
+                        post_args: None,
+                        body: None,
+                    };
+                    return Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &typ, call)));
+                }
+            }
             let x = ExprX::NeverToAny(e);
             Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &expr_typ()?, x)))
         }
