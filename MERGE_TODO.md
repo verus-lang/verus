@@ -98,8 +98,44 @@ the rest are for later.
         proof fn lemma(x: int, s1: int, s2: int) {}
     }
     ```
-23. **(Upstream issue, optional) `external_trait_extension` ignores the trait's `cfg`**:
+34. **(Upstream issue, optional) `external_trait_extension` ignores the trait's `cfg`**:
     draft in `UPSTREAM_REPORTS.md` (verus repo root).
+28. **(Potential upstream PR or issue) Unwind specs for consts and closures** (from rustlib branch `panic-overhaul`):
+    - Every const gets `unwind_spec: None` (`rust_verify/src/rust_to_vir_func.rs`, the const path),
+      and there's no syntax to mark one `no_unwind`, though a const is evaluated at compile time and can't unwind at run time.
+    - Every closure call may unwind (`rust_verify_test/tests/unwind.rs`, "closures always unwind (for now)").
+    Workarounds to undo once fixed, each marked `CHANGED` (rustlib `alloc/src/raw_vec/mod.rs`):
+    `RawVecInner::new_in` builds `Cap::new_unchecked(0)` instead of reading `ZERO_CAP`;
+    `layout_array` and `finish_grow` use `match` instead of `map_err` with a closure.
+29. **(vstd) Unwind specs for `PartialOrd` and `Ord::clamp`** (from rustlib branch `panic-overhaul`):
+    `ExOrd` has `cmp_no_unwind`, `max_no_unwind` and `min_no_unwind` (default `false`), but `ExPartialOrd` has none.
+    Only `Ord::max` was needed (`Vec::push` → `grow_amortized` → `cmp::max` on `usize`); nothing rustlib verifies calls `PartialOrd` methods or `clamp`.
+    - `PartialOrd`: `partial_cmp`, `lt`, `le`, `gt`, `ge` can each be overridden, so each needs its own spec fn.
+      The default `lt` etc. call `partial_cmp`, but a trait-level default can't tell whether an impl overrides `lt`,
+      so each `PartialOrdSpecImpl` would set them. Tuples' `lt` etc. also use the hidden `__chaining_*` methods, which vstd doesn't specify.
+    - The forwarding impls (`&A`, `Box` / `Rc` / `Arc`, tuples, `Option`) leave `max_no_unwind` / `min_no_unwind` `false`:
+      core's default `max` / `min` call `PartialOrd::lt` and drop the argument they don't return.
+      So beyond `lt_no_unwind`, they need a way to say `T`'s drop doesn't unwind (not needed for `&A`).
+    - `clamp`: its `requires` already rules out the `assert!(min <= max)`,
+      but the default calls `lt` / `gt` and drops two arguments, so it waits on the above.
+      For integers and `char`, core's `ord_impl!` overrides it with built-in comparisons, so `clamp_no_unwind` would be `true`.
+32. **(Potential upstream PR or issue) Treat a failed built-in bounds check as an unwind, not an error** (from rustlib branch `panic-overhaul`):
+    Built-in `slice[usize]` / `array[usize]` becomes `PlaceX::Index(.., BoundsCheck::Error)` (`rust_verify/src/rust_to_vir_expr.rs`),
+    and VIR asserts the bound (`vir/src/ast_simplify.rs`, `ast_to_sst.rs`), as for arithmetic overflow.
+    At run time an out-of-bounds index panics (`panic_bounds_check`) and unwinds,
+    so a function that may unwind could instead be checked for it: the bound would be an obligation only under `no_unwind`.
+    Workaround to undo once fixed (rustlib `core/src/slice/index.rs`):
+    `<usize as SliceIndex<[T]>>::index` / `index_mut` use built-in indexing, as upstream does, so they need the bound,
+    and `SliceIndexSpecImpl::spec_index_req` for `usize` (`i < len`) keeps it in `Index::index`'s `requires`
+    instead of in `index_no_unwind` with the range impls.
+33. **`vec[usize]` names vstd's `vec_index`, which isn't built under `verus_verify_core`** (found on rustlib branch `panic-overhaul`):
+    For a `Vec` target with a `usize` index, `rust_to_vir_expr.rs` (`ExprKind::Index`) calls vstd's `std_specs::vec::vec_index` / `vec_index_mut` directly
+    instead of the `Index` / `IndexMut` trait.
+    vstd's `std_specs/vec.rs` is built only under `cfg(all(feature = "alloc", not(verus_verify_core)))`,
+    so in rustlib alloc, `v[i]`, `v[i] = x` and `&mut v[i]` fail with "`vstd::std_specs::vec::vec_index(_mut)` is not supported"
+    (tested 2026-12-18), and rustlib's `Vec` `IndexSpecImpl` (`index_req`, `index_no_unwind`) is never used.
+    No verified rustlib code indexes a `Vec` with `usize` yet.
+    Fix: take that path only when vstd's `vec_index` exists (e.g. not under `--is-core` / `verus_verify_core`), and otherwise go through the trait like any other type.
 
 ### Later: trusted code under `--is-core --no-cheating`
 
@@ -290,6 +326,11 @@ the rest are for later.
     - `core::sync::atomic` and `core::task`.
     - alloc (no vstd alloc spec is built in rustlib): `String`, `str::to_owned`, `to_string`, `VecDeque` indexing,
       `String`'s `Borrow`, `fmt::format`.
+42. **(Maybe) Rename `valid_slice`** (`specs/core/slice_index.rs`; from rustlib branch `panic-overhaul`):
+    it stands in for each container's type invariant (`true` for `[T]`, `inv()` for `str`, `wf()` for `Vec`),
+    which the name doesn't convey; e.g. `slice_inv`.
+    Now that `index_req` is `valid_slice && spec_index_req`, it's the type-invariant half, and `spec_index_req` the panic-prevention half.
+    Do it with item 30, which rewrites the same specs.
 
 ### Lower priority: to verify
 
