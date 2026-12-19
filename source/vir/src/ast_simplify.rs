@@ -645,23 +645,28 @@ fn simplify_one_expr(
                 };
                 Ok(if_expr)
             } else {
-                // A zero-arm match is on an uninhabited exec or proof value (mode checking
-                // rejects it on spec values, which are treated as inhabited): the point is
-                // unreachable: `assume(false)`, then an arbitrary value of the match's type.
-                let assume = SpannedTyped::new(
+                // A zero-arm match is on a value of type `!` or of an enum with no variants
+                // (mode checking rejects it on spec values, which are treated as inhabited).
+                // In exec code, rustc's exhaustiveness check makes the point unreachable, so we
+                // assume `false`. In proof code we do not rely on rustc's check (as for
+                // patterns, see `assert_irrefutable` above), so we assert `false` instead.
+                // Either way, an arbitrary value of the match's type follows.
+                let msg = assert_irrefutable
+                    .then(|| error(&expr.span, "unable to prove this match is unreachable"));
+                let assert_or_assume = SpannedTyped::new(
                     &expr.span,
                     &unit_typ(),
                     ExprX::AssertAssume {
-                        is_assume: true,
+                        is_assume: !*assert_irrefutable,
                         expr: SpannedTyped::new(
                             &expr.span,
                             &Arc::new(TypX::Bool),
                             ExprX::Const(Constant::Bool(false)),
                         ),
-                        msg: None,
+                        msg,
                     },
                 );
-                let stmts = vec![Spanned::new(expr.span.clone(), StmtX::Expr(assume))];
+                let stmts = vec![Spanned::new(expr.span.clone(), StmtX::Expr(assert_or_assume))];
                 let tail = SpannedTyped::new(&expr.span, &expr.typ, ExprX::Nondeterministic);
                 Ok(SpannedTyped::new(
                     &expr.span,

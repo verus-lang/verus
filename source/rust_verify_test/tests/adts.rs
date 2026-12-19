@@ -234,7 +234,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // a zero-arm match on an exec or proof value of an empty enum is unreachable
+    // a zero-arm match on an exec value of an empty enum is unreachable
     #[test] test_empty_enums verus_code! {
         use vstd::prelude::*;
         enum Empty {
@@ -243,8 +243,25 @@ test_verify_one_file! {
         fn g(r: Result<u32, Empty>) -> (x: u32) ensures r is Ok ==> x == r->Ok_0 {
             match r { Ok(x) => x, Err(e) => match e {} }
         }
-        proof fn p(tracked v: Empty) ensures false { match v {} }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    // proof code does not rely on rustc's exhaustiveness check, so a zero-arm match on a proof
+    // value must be proved unreachable
+    #[test] test_empty_enum_proof_match_must_be_unreachable verus_code! {
+        enum Empty {
+        }
+        proof fn p(tracked v: Empty) ensures false {
+            match v {} // FAILS
+        }
+        proof fn q(tracked v: Empty, b: bool) requires b, !b ensures false {
+            match v {}
+        }
+    } => Err(err) => {
+        assert!(err.errors[0].message.contains("unable to prove this match is unreachable"));
+        assert_one_fails(err);
+    }
 }
 
 test_verify_one_file! {
