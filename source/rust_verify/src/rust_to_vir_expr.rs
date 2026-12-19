@@ -2054,6 +2054,75 @@ fn open_au_block_to_vir<'tcx>(
     )))
 }
 
+/// The impl paths of the trait of `preds` for `self_ty`, for the coercion of `self_ty` to `dyn preds`
+fn dyn_coercion_impl_paths<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    span: Span,
+    self_ty: Ty<'tcx>,
+    preds: &'tcx rustc_middle::ty::List<
+        rustc_middle::ty::Binder<'tcx, rustc_middle::ty::ExistentialPredicate<'tcx>>,
+    >,
+) -> Result<vir::ast::ImplPaths, VirErr> {
+    let clauses = preds
+        .principal()
+        .map(|trait_ref| {
+            let clause = trait_ref
+                .map_bound(|trait_ref| {
+                    ClauseKind::Trait(TraitClause {
+                        trait_ref: trait_ref.with_self_ty(bctx.ctxt.tcx, self_ty),
+                        polarity: rustc_middle::ty::ClausePolarity::Positive,
+                    })
+                })
+                .upcast(bctx.ctxt.tcx);
+            (None, clause)
+        })
+        .into_iter()
+        .collect();
+    get_impl_paths_for_clauses(
+        bctx.ctxt.tcx,
+        &bctx.ctxt.verus_items,
+        bctx.fun_id,
+        clauses,
+        None,
+        span,
+    )
+}
+
+/// The pointee types of the pointers `p` and `q` of a `Pin<p> -> Pin<q>` unsizing coercion,
+/// after removing nested `Pin`s and one `&`, `&mut`, `Box`, `Rc` or `Arc` layer
+fn pin_unsize_pointees<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    mut p: Ty<'tcx>,
+    mut q: Ty<'tcx>,
+) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
+    let pin = tcx.lang_items().pin_type();
+    while let (TyKind::Adt(a1, args1), TyKind::Adt(a2, args2)) = (p.kind(), q.kind()) {
+        if pin.is_some() && pin == Some(a1.did()) && pin == Some(a2.did()) {
+            p = args1.type_at(0);
+            q = args2.type_at(0);
+        } else {
+            break;
+        }
+    }
+    match (p.kind(), q.kind()) {
+        (TyKind::Ref(_, t1, m1), TyKind::Ref(_, t2, m2)) if m1 == m2 => Some((*t1, *t2)),
+        (TyKind::Adt(a1, args1), TyKind::Adt(a2, args2))
+            if matches!(
+                (
+                    verus_items::get_rust_item(tcx, a1.did()),
+                    verus_items::get_rust_item(tcx, a2.did())
+                ),
+                (Some(verus_items::RustItem::Box), Some(verus_items::RustItem::Box))
+                    | (Some(verus_items::RustItem::Rc), Some(verus_items::RustItem::Rc))
+                    | (Some(verus_items::RustItem::Arc), Some(verus_items::RustItem::Arc))
+            ) =>
+        {
+            Some((args1.type_at(0), args2.type_at(0)))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     expr: &Expr<'tcx>,
@@ -2311,29 +2380,7 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
             let op = match (tyr1.kind(), tyr2.kind()) {
                 (_, TyKind::Dynamic(preds, _)) => {
                     let vir_ty = bctx.mid_ty_to_vir(expr.span, &tyr1)?;
-                    let clauses = preds
-                        .principal()
-                        .map(|trait_ref| {
-                            let clause = trait_ref
-                                .map_bound(|trait_ref| {
-                                    ClauseKind::Trait(TraitClause {
-                                        trait_ref: trait_ref.with_self_ty(bctx.ctxt.tcx, tyr1),
-                                        polarity: rustc_middle::ty::ClausePolarity::Positive,
-                                    })
-                                })
-                                .upcast(bctx.ctxt.tcx);
-                            (None, clause)
-                        })
-                        .into_iter()
-                        .collect();
-                    let impl_paths = get_impl_paths_for_clauses(
-                        bctx.ctxt.tcx,
-                        &bctx.ctxt.verus_items,
-                        bctx.fun_id,
-                        clauses,
-                        None,
-                        expr.span,
-                    )?;
+                    let impl_paths = dyn_coercion_impl_paths(bctx, expr.span, tyr1, preds)?;
                     Some(UnaryOpr::ToDyn(vir_ty, impl_paths))
                 }
                 _ => None,
@@ -2345,6 +2392,7 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 return Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &expr_typ, x)));
             }
 
+            let mut call_impl_paths = Arc::new(vec![]);
             let f = match (ty1.kind(), ty2.kind()) {
                 (TyKind::RawPtr(t1, _), TyKind::RawPtr(t2, _)) => {
                     match (t1.kind(), t2.kind()) {
@@ -2400,6 +2448,41 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                         _ => None,
                     }
                 }
+                (TyKind::Adt(a1, args1), TyKind::Adt(a2, args2))
+                    if a1.did() == a2.did()
+                        && bctx.ctxt.tcx.lang_items().pin_type() == Some(a1.did()) =>
+                {
+                    if bctx.ctxt.no_vstd {
+                        return err_span(
+                            expr.span,
+                            "coercing a `Pin` to an unsized pointee is not supported with `--no-vstd`",
+                        );
+                    }
+                    // `Pin<P> -> Pin<Q>` (e.g. `Box::pin(Square)` as `Pin<Box<dyn Shape>>`):
+                    // an opaque coercion. As for `ToDyn`, the call depends on the impl of the
+                    // trait for the pointee when `Q` points to a `dyn Trait`.
+                    let fun = vir::def::pin_unsize_fun();
+                    let (p, q) = (args1.type_at(0), args2.type_at(0));
+                    let supported = match pin_unsize_pointees(bctx.ctxt.tcx, p, q) {
+                        Some((pp, qp)) => match (pp.kind(), qp.kind()) {
+                            (_, TyKind::Dynamic(preds, _)) => {
+                                call_impl_paths =
+                                    dyn_coercion_impl_paths(bctx, expr.span, pp, preds)?;
+                                true
+                            }
+                            (TyKind::Array(el_ty1, _), TyKind::Slice(el_ty2)) => el_ty1 == el_ty2,
+                            _ => false,
+                        },
+                        None => false,
+                    };
+                    if supported {
+                        let p = bctx.mid_ty_to_vir(expr.span, &p)?;
+                        let q = bctx.mid_ty_to_vir(expr.span, &q)?;
+                        Some((fun, Arc::new(vec![p, q])))
+                    } else {
+                        None
+                    }
+                }
                 _ => {
                     let (ty1, ty2) = remove_decoration_typs_for_unsizing(bctx.ctxt.tcx, ty1, ty2);
                     match (ty1.kind(), ty2.kind()) {
@@ -2444,7 +2527,7 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                     vir::ast::CallTargetKind::Static,
                     fun,
                     typ_args,
-                    Arc::new(vec![]),
+                    call_impl_paths,
                     call_target_attrs,
                 );
                 let arg = arg.consume(bctx, get_inner_ty());
