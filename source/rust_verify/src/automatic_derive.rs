@@ -519,6 +519,7 @@ fn mk_spec_function_stub(
                 type_params_handed_to_unverified: None,
                 raw_ptr_lent_types: None,
                 returns_permission_place: false,
+                only_runs_its_closure: false,
                 assume_compatibility_with_trait_spec: false,
             }),
         },

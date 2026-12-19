@@ -315,6 +315,7 @@ fn handle_autospec<'tcx>(
                     type_params_handed_to_unverified: None,
                     raw_ptr_lent_types: None,
                     returns_permission_place: false,
+                    only_runs_its_closure: false,
                 }),
                 decreases_len: 0,
                 returns: false,
@@ -1627,6 +1628,7 @@ fn make_attributes<'tcx>(
         type_params_handed_to_unverified: None,
         raw_ptr_lent_types: None,
         returns_permission_place: vattrs.returns_permission_place,
+        only_runs_its_closure: vattrs.only_runs_its_closure,
     };
     Ok(Arc::new(fattrs))
 }

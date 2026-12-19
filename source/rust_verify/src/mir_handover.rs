@@ -109,6 +109,12 @@
 //! arguments are not known, adds those type parameters to the summary if its own summary has
 //! one of its own type parameters (and is rejected if the type holds a raw pointer).
 //!
+//! A function that claims `#[verifier::only_runs_its_closure]` (vstd's `thread::spawn` and
+//! `JoinHandle::join`) moves its closure to a new thread, runs it and returns its result, and
+//! keeps nothing: its closure argument is a callable whose parameters and result are checked as
+//! for a callback, not a value that it owns, and a handle that it returns or consumes stands for
+//! that result.
+//!
 //! A type marked `#[verifier::holds_raw_ptr]` (vstd's `PPtr`, an address with a type, and its
 //! cells and atomics, whose contents a permission tracks and which code can write through a
 //! shared reference) counts as holding a raw pointer. The marker adds no trust: it only makes the
@@ -169,6 +175,9 @@ const HELP_FN_VALUE: &str = "call a function that Verus verifies, or return no r
 /// The help text for a claim on a function that takes no permission
 const HELP_CLAIM: &str =
     "pass a permission to the function (`Tracked<&mut PointsTo<T>>`), or remove the claim";
+
+/// The help text for a claim `only_runs_its_closure` on a function that takes no closure or handle
+const HELP_CLAIM_RUNS: &str = "remove the claim: it is only for a function that takes a closure and runs it on a new thread (vstd's `thread::spawn`), or consumes a handle and returns the closure's result (`JoinHandle::join`)";
 
 /// Why a use is rejected, with the help for it
 pub(crate) struct Why {
@@ -248,6 +257,8 @@ struct FunInfo {
     claims_no_tracked_writes: bool,
     /// `#[verifier::returns_permission_place]`
     claims_permission_place: bool,
+    /// `#[verifier::only_runs_its_closure]`
+    claims_only_runs_closure: bool,
 }
 
 /// What the pass records about the type parameters of verified functions while it checks their
@@ -759,7 +770,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// `Self` of a bound with a method whose receiver `g` can write through (`self`, `&mut self`,
     /// or `&self` on a type with interior mutability): `g` owns a value of that type and may
     /// change it so that it lends a place before it calls the method, or drops it
-    fn bound_method_params(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> Vec<Ty<'tcx>> {
+    fn bound_method_params(
+        &self,
+        g: DefId,
+        gargs: GenericArgsRef<'tcx>,
+        callables: &[Ty<'tcx>],
+    ) -> Vec<Ty<'tcx>> {
         let tcx = self.tcx;
         let mut out = vec![];
         let lending = self.lending_place();
@@ -771,6 +787,13 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 continue;
             };
             let trait_ref = tcx.instantiate_bound_regions_with_erased(t).trait_ref;
+            // (under `only_runs_its_closure`, the `Fn` bound of the closure that the function
+            // only runs: `places_given_back` checks the closure as a callback)
+            if tcx.is_fn_trait(trait_ref.def_id)
+                && callables.contains(&self.normalize(trait_ref.self_ty()))
+            {
+                continue;
+            }
             let n_trait = trait_ref.args.len();
             let mut receiver_writable = false;
             for item in tcx.associated_items(trait_ref.def_id).in_definition_order() {
@@ -823,14 +846,36 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// `Self` of a bound). The permission or claim covers the pointers that verified code hands
     /// `g`, not what flows back. The type arguments of the call count too: `g` can make values of
     /// them.
+    ///
+    /// A function that claims `only_runs_its_closure` owns neither its closure argument nor its
+    /// handle argument (it moves the closure to a thread, runs it and gives back its result, and
+    /// keeps nothing): they count as callables, whose parameters and result are checked as for
+    /// any callback, not as values that it owns or makes.
     fn places_given_back(
         &self,
         g: Option<(DefId, GenericArgsRef<'tcx>)>,
         tys: &[Ty<'tcx>],
     ) -> Vec<Ty<'tcx>> {
+        let claims = g.is_some_and(|(g, _)| self.claims_only_runs_closure(g));
+        // (the argument types that the claim replaces by the callback check: the closures, the
+        // handles, and the types that they stand for)
+        let mut moved: Vec<Ty<'tcx>> = vec![];
+        let mut callables: Vec<Ty<'tcx>> = vec![];
         let mut out = self.callback_params(tys);
         for t in tys {
             self.out_places(*t, &mut HashSet::new(), &mut out);
+            if claims && self.is_callable_arg(*t) {
+                let t = self.normalize(*t);
+                callables.push(t);
+                moved.push(t);
+                moved.extend(self.callback_params(&[t]));
+                continue;
+            }
+            if claims && self.is_handle(*t) {
+                moved.push(self.normalize(*t));
+                moved.extend(t.walk().filter_map(|a| a.as_type()).map(|t| self.normalize(t)));
+                continue;
+            }
             // (a reference points to a place of verified code's, which `out_places` has; any
             // other argument is a value that `g` owns)
             if !matches!(t.kind(), TyKind::Ref(..) | TyKind::RawPtr(..)) {
@@ -840,10 +885,55 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         if let Some((g, gargs)) = g {
             // (the type arguments of the call: `g` can make values of them, and call the
             // methods of their impls with them)
-            out.extend(gargs.types().map(|t| self.normalize(t)));
-            out.extend(self.bound_method_params(g, gargs));
+            out.extend(gargs.types().map(|t| self.normalize(t)).filter(|t| !moved.contains(t)));
+            out.extend(self.bound_method_params(g, gargs, &callables));
         }
         out
+    }
+
+    /// Does `g` claim `#[verifier::only_runs_its_closure]`?
+    fn claims_only_runs_closure(&self, g: DefId) -> bool {
+        self.info(g).is_some_and(|i| i.claims_only_runs_closure)
+    }
+
+    /// Is a value of type `t` a callable that a function can run: a closure or function item of
+    /// verified code, a function pointer, a `dyn Fn`, a type parameter of the function being
+    /// checked with a `Fn` bound, or a `Box` of one?
+    fn is_callable_arg(&self, t: Ty<'tcx>) -> bool {
+        let mut t = t;
+        while let TyKind::Adt(adt, args) = t.kind()
+            && adt.is_box()
+            && let Some(inner) = args.types().next()
+        {
+            t = inner;
+        }
+        matches!(
+            t.kind(),
+            TyKind::FnPtr(..)
+                | TyKind::Closure(..)
+                | TyKind::FnDef(..)
+                | TyKind::Dynamic(..)
+                | TyKind::Param(_)
+        ) && !self.callback_params(&[t]).is_empty()
+    }
+
+    /// Is a value of type `t` a handle that a function consumes: an opaque datatype (an
+    /// `external_body` struct of vstd or of the crate, such as vstd's `JoinHandle<Ret>`) by value?
+    fn is_handle(&self, t: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        match t.kind() {
+            TyKind::Adt(adt, args) => {
+                if is_std_or_builtin(tcx, adt.did()) || args.types().next().is_none() {
+                    return false;
+                }
+                #[allow(deprecated)]
+                let attrs = tcx.get_all_attrs(adt.did());
+                crate::attributes::get_mode(Mode::Exec, attrs) == Mode::Exec
+                    && crate::attributes::get_verifier_attrs_no_check(attrs, None)
+                        .is_ok_and(|v| v.external_body)
+            }
+            _ => false,
+        }
     }
 
     /// The check at every site where the trusted function `g` (generic arguments `gargs`) runs with
@@ -865,6 +955,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     ) -> R {
         let name = self.tcx.def_path_str(g);
         let result = self.trusted_result_ty(g, result_ty);
+        // (under `only_runs_its_closure` a handle that is the result holds only the closure's
+        // result, which `places_given_back` checks)
+        let handle = self.claims_only_runs_closure(g) && self.is_handle(result_ty);
         let fail_result = || {
             err_place(&match via {
                 None => format!(
@@ -875,15 +968,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 ),
             })
         };
-        if self.lends(result, false, &mut HashSet::new()) {
-            return fail_result();
+        if !handle {
+            if self.lends(result, false, &mut HashSet::new()) {
+                return fail_result();
+            }
+            if let Some(inst) = inst
+                && self.lends(result, true, &mut HashSet::new())
+            {
+                self.hands_if_params(inst, fail_result)?;
+            }
+            self.lend_types(&[result]);
         }
-        if let Some(inst) = inst
-            && self.lends(result, true, &mut HashSet::new())
-        {
-            self.hands_if_params(inst, fail_result)?;
-        }
-        self.lend_types(&[result]);
         let callbacks = self.places_given_back(Some((g, gargs)), arg_tys);
         let fail_callbacks = || {
             err_callback(&match via {
@@ -3192,6 +3287,7 @@ pub(crate) fn check_handover<'tcx>(
     let mut imported_lent = HashMap::new();
     // (the functions that claim `returns_permission_place`, by the path of the item that states it)
     let mut claimed: HashSet<Path> = HashSet::new();
+    let mut claimed_runs: HashSet<Path> = HashSet::new();
     // The local crate and the imported crates as they are, then the merged crate (pruned to what
     // the local crate uses): a verified function that the local crate does not mention is known
     // too
@@ -3209,8 +3305,12 @@ pub(crate) fn check_handover<'tcx>(
             }
             imported_lent.insert(f.x.name.path.clone(), entries);
         }
+        let stated = f.x.proxy.as_ref().map_or(f.x.name.path.clone(), |p| p.x.clone());
         if f.x.attrs.returns_permission_place {
-            claimed.insert(f.x.proxy.as_ref().map_or(f.x.name.path.clone(), |p| p.x.clone()));
+            claimed.insert(stated.clone());
+        }
+        if f.x.attrs.only_runs_its_closure {
+            claimed_runs.insert(stated);
         }
         funs.insert(
             f.x.name.path.clone(),
@@ -3221,6 +3321,7 @@ pub(crate) fn check_handover<'tcx>(
                 has_body: f.x.body.is_some(),
                 claims_no_tracked_writes: f.x.attrs.writes_no_tracked_memory,
                 claims_permission_place: f.x.attrs.returns_permission_place,
+                claims_only_runs_closure: f.x.attrs.only_runs_its_closure,
             },
         );
     }
@@ -3249,6 +3350,19 @@ pub(crate) fn check_handover<'tcx>(
                         msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a `Tracked` argument that holds a value of an opaque tracked datatype, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
                         help: HELP_CLAIM,
                     });
+                }
+                // The claim is about a closure that the function runs or a handle that it
+                // consumes
+                if claimed_runs.contains(&def_id_to_vir_path(did)) {
+                    cx.body_id = did;
+                    let sig = tcx.fn_sig(did).instantiate_identity().skip_norm_wip().skip_binder();
+                    if !sig.inputs().iter().any(|t| cx.is_callable_arg(*t) || cx.is_handle(*t)) {
+                        findings.push(HandoverFinding {
+                            span: tcx.def_span(did),
+                            msg: "`#[verifier::only_runs_its_closure]` is only allowed on a function that takes a closure (a type parameter with a `Fn` bound, a function pointer, a `dyn Fn`) or a handle (an opaque datatype by value, such as vstd's `JoinHandle<Ret>`): the claim says that the function moves the closure to a new thread, runs it and returns its result, and keeps nothing that it was given".to_string(),
+                            help: HELP_CLAIM_RUNS,
+                        });
+                    }
                 }
                 if !cx.is_verified_fn(did) {
                     continue;
