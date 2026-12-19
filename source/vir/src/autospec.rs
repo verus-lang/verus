@@ -16,6 +16,7 @@ fn simplify_one_expr(functions: &HashMap<Fun, FunctionStub>, expr: &Expr) -> Res
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } => {
             let tgt_func = functions.get(tgt);
             let mut found = tgt_func.is_some();
@@ -36,6 +37,7 @@ fn simplify_one_expr(functions: &HashMap<Fun, FunctionStub>, expr: &Expr) -> Res
                     args: args.clone(),
                     post_args: post_args.clone(),
                     body: body.clone(),
+                    must_check_no_unwind: must_check_no_unwind.clone(),
                 })
             } else {
                 // should have been flagged by well_formed before reaching here
@@ -64,6 +66,7 @@ fn simplify_one_expr(functions: &HashMap<Fun, FunctionStub>, expr: &Expr) -> Res
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } => {
             use crate::ast::CallTargetKind;
             let autospec_usage = attrs.autospec;
@@ -118,6 +121,7 @@ fn simplify_one_expr(functions: &HashMap<Fun, FunctionStub>, expr: &Expr) -> Res
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             };
             Ok(SpannedTyped::new(&expr.span, &expr.typ, call))
         }

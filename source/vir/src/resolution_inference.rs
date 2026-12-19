@@ -380,8 +380,9 @@ fn infer_resolution(
             &info.temporary_modes,
         )?;
     //println!("{:}", pretty_cfg(&cfg));
+    let must_check_no_unwind = check_open_invariants(&cfg, body)?;
     let resolutions = if info.dual_mode { vec![] } else { get_resolutions(&cfg, rtypes, asserts) };
-    apply_resolutions(
+    let body = apply_resolutions(
         &cfg,
         params,
         body,
@@ -391,7 +392,84 @@ fn infer_resolution(
         &info.typ_inv_info,
         loops_with_no_back_edges,
         module,
-    )
+    )?;
+    mark_must_check_no_unwind(&body, &must_check_no_unwind)
+}
+
+/// For each OpenInvariantBegin, check that there is no path from the begin that leaves
+/// the region of the open invariant (by exiting the function, or by a break or continue to
+/// a loop enclosing the begin) without passing the matching OpenInvariantEnd,
+/// except by unwinding from a call.
+/// Return the calls whose unwinding path leaves the region; these must be checked not to
+/// unwind (we map their AstIds to the span of the begin).
+fn check_open_invariants(cfg: &CFG, body: &Expr) -> Result<HashMap<AstId, Span>, VirErr> {
+    let mut must_check_no_unwind: HashMap<AstId, Span> = HashMap::new();
+    for begin in cfg.inv.begins.iter() {
+        let early_exit = |span: &Span| {
+            Err(error(&begin.span, "invariant block might exit early")
+                .primary_label(span, "would exit from here"))
+        };
+        let ends_in = |bb: BBIndex, start: usize| {
+            cfg.basic_blocks[bb].inv_ends[start..].iter().any(|id| *id == begin.id)
+        };
+        if ends_in(begin.bb, begin.inv_ends_idx) {
+            continue;
+        }
+        // Basic blocks whose end is reachable from the begin without passing the end
+        let mut visited: HashSet<BBIndex> = HashSet::new();
+        let mut worklist: Vec<BBIndex> = vec![begin.bb];
+        while let Some(bb) = worklist.pop() {
+            if let Some((loop_idx, span)) = cfg.inv.jumps.get(&bb)
+                && *loop_idx < begin.loop_depth
+            {
+                return early_exit(span);
+            }
+            if cfg.basic_blocks[bb].is_exit {
+                match cfg.inv.exits.get(&bb) {
+                    Some(InvExitKind::UnwindCall(call_id)) => {
+                        must_check_no_unwind.entry(*call_id).or_insert(begin.span.clone());
+                    }
+                    Some(InvExitKind::Return(span) | InvExitKind::Cancel(span)) => {
+                        return early_exit(span);
+                    }
+                    None => {
+                        return early_exit(&body.span);
+                    }
+                }
+            }
+            for succ in cfg.basic_blocks[bb].successors.iter() {
+                if !visited.contains(succ) && !ends_in(*succ, 0) {
+                    visited.insert(*succ);
+                    worklist.push(*succ);
+                }
+            }
+        }
+    }
+    Ok(must_check_no_unwind)
+}
+
+/// Set `must_check_no_unwind` for the calls found by `check_open_invariants`
+fn mark_must_check_no_unwind(
+    body: &Expr,
+    must_check_no_unwind: &HashMap<AstId, Span>,
+) -> Result<Expr, VirErr> {
+    if must_check_no_unwind.is_empty() {
+        return Ok(body.clone());
+    }
+    crate::ast_visitor::map_expr_visitor(body, &|e: &Expr| match &e.x {
+        ExprX::Call { target, args, post_args, body, must_check_no_unwind: None }
+            if must_check_no_unwind.contains_key(&e.span.id) =>
+        {
+            Ok(e.new_x(ExprX::Call {
+                target: target.clone(),
+                args: args.clone(),
+                post_args: post_args.clone(),
+                body: body.clone(),
+                must_check_no_unwind: Some(must_check_no_unwind[&e.span.id].clone()),
+            }))
+        }
+        _ => Ok(e.clone()),
+    })
 }
 
 /// Represents the tree structure of "places" under consideration.
@@ -549,11 +627,47 @@ struct BasicBlock {
 
     /// Position in the Expr that corresponds to the start of the basic block
     position_of_start: AstPosition,
+
+    /// The ids of the OpenInvariantEnds in this basic block, in order
+    /// (used by `check_open_invariants`)
+    inv_ends: Vec<u64>,
 }
 
 struct CFG<'a> {
     basic_blocks: Vec<BasicBlock>,
     locals: LocalCollection<'a>,
+    inv: InvCfgInfo,
+}
+
+/// Information about the OpenInvariantBegins and the ways of exiting the function,
+/// used by `check_open_invariants`
+#[derive(Default)]
+struct InvCfgInfo {
+    begins: Vec<InvBeginInfo>,
+    /// For exit basic blocks, how we exit (if known)
+    exits: HashMap<BBIndex, InvExitKind>,
+    /// For basic blocks ending in a break or continue: the index (in the loop stack)
+    /// of the target loop, and the span of the break/continue
+    jumps: HashMap<BBIndex, (usize, Span)>,
+}
+
+struct InvBeginInfo {
+    id: u64,
+    span: Span,
+    /// The begin is in this basic block,
+    bb: BBIndex,
+    /// after the first `inv_ends_idx` OpenInvariantEnds of the basic block
+    inv_ends_idx: usize,
+    /// Size of the loop stack at the begin (the loops enclosing the begin)
+    loop_depth: usize,
+}
+
+enum InvExitKind {
+    Return(Span),
+    /// Unwinding from the Call with the given AstId
+    UnwindCall(AstId),
+    /// Cancellation of an Await
+    Cancel(Span),
 }
 
 #[derive(Debug)]
@@ -572,6 +686,7 @@ struct Builder<'a> {
     asserts: Vec<((BBIndex, usize), Expr)>,
     loops_with_no_back_edges: HashSet<AstId>,
     errors: Vec<VirErr>,
+    inv: InvCfgInfo,
 
     /// Loop stack, outermost to innermost
     loops: Vec<LoopEntry>,
@@ -659,6 +774,7 @@ fn new_cfg<'a>(
         loops_with_no_back_edges: HashSet::new(),
         asserts: vec![],
         errors: vec![],
+        inv: InvCfgInfo::default(),
         locals: LocalCollection {
             locals: vec![],
             ident_to_idx: HashMap::new(),
@@ -707,7 +823,7 @@ fn new_cfg<'a>(
         return Err(builder.errors[0].clone());
     }
 
-    let cfg = CFG { basic_blocks: builder.basic_blocks, locals: builder.locals };
+    let cfg = CFG { basic_blocks: builder.basic_blocks, locals: builder.locals, inv: builder.inv };
     Ok((
         cfg,
         builder.assigns_to_resolve,
@@ -752,6 +868,7 @@ impl<'a> Builder<'a> {
             is_exit: false,
             always_add_resolution_at_start,
             position_of_start: start_position,
+            inv_ends: vec![],
         });
         self.basic_blocks.len() - 1
     }
@@ -879,7 +996,13 @@ impl<'a> Builder<'a> {
                 Maybe::Some(bb)
             }
 
-            ExprX::Call { target: call_target, args: es, post_args, body } => {
+            ExprX::Call {
+                target: call_target,
+                args: es,
+                post_args,
+                body,
+                must_check_no_unwind: _,
+            } => {
                 assert!(post_args.is_none());
 
                 // Can skip the expression in CallTarget because
@@ -925,6 +1048,7 @@ impl<'a> Builder<'a> {
                     self.basic_blocks[bb].successors.push(unwind_bb);
                     self.basic_blocks[bb].successors.push(main_bb);
                     self.basic_blocks[unwind_bb].is_exit = true;
+                    self.inv.exits.insert(unwind_bb, InvExitKind::UnwindCall(expr.span.id));
                     Maybe::Some(main_bb)
                 }
             }
@@ -1180,11 +1304,25 @@ impl<'a> Builder<'a> {
 
                 Maybe::Some(post_bb)
             }
-            ExprX::OpenInvariant(_, arg, binder, body, _)
-            | ExprX::TryOpenAtomicUpdate(arg, binder, body) => {
-                if let ExprX::OpenInvariant(credit, ..) = &expr.x {
-                    bb = unwrap!(self.build(credit, bb));
-                }
+            ExprX::OpenInvariantBegin(e1, e2, _, id) => {
+                bb = unwrap!(self.build(e1, bb));
+                bb = unwrap!(self.build(e2, bb));
+                self.inv.begins.push(InvBeginInfo {
+                    id: *id,
+                    span: expr.span.clone(),
+                    bb,
+                    inv_ends_idx: self.basic_blocks[bb].inv_ends.len(),
+                    loop_depth: self.loops.len(),
+                });
+                Maybe::Some(bb)
+            }
+            ExprX::OpenInvariantEnd(e1, e2, id) => {
+                bb = unwrap!(self.build(e1, bb));
+                bb = unwrap!(self.build(e2, bb));
+                self.basic_blocks[bb].inv_ends.push(*id);
+                Maybe::Some(bb)
+            }
+            ExprX::TryOpenAtomicUpdate(arg, binder, body) => {
                 bb = unwrap!(self.build(arg, bb));
 
                 let local = FlattenedPlaceTyped {
@@ -1233,11 +1371,15 @@ impl<'a> Builder<'a> {
                     bb = unwrap!(self.build(e, bb));
                 }
                 self.basic_blocks[bb].is_exit = true;
+                self.inv.exits.insert(bb, InvExitKind::Return(expr.span.clone()));
                 Maybe::Never
             }
             ExprX::BreakOrContinue { label, is_break, value } => {
                 if let Some(value) = value {
                     bb = unwrap!(self.build(value, bb));
+                }
+                if let Some(idx) = self.loops.iter().rposition(|l| &l.label == label) {
+                    self.inv.jumps.insert(bb, (idx, expr.span.clone()));
                 }
                 let entry = Self::get_loop(&mut self.loops, label);
                 if *is_break {
@@ -1379,6 +1521,7 @@ impl<'a> Builder<'a> {
                 self.basic_blocks[bb].successors.push(cancel_bb);
                 self.basic_blocks[bb].successors.push(main_bb);
                 self.basic_blocks[cancel_bb].is_exit = true;
+                self.inv.exits.insert(cancel_bb, InvExitKind::Cancel(expr.span.clone()));
                 Maybe::Some(main_bb)
             }
             ExprX::ShrRefStructWrap(e1, e2, _t1, _t2, _variant, _ident) => {
@@ -4186,7 +4329,7 @@ fn apply_after_args_exprs(expr: Expr, exprs: Vec<Expr>) -> Expr {
         return expr;
     }
     match &expr.x {
-        ExprX::Call { target: ct, args, post_args: None, body } => {
+        ExprX::Call { target: ct, args, post_args: None, body, must_check_no_unwind } => {
             let mut stmts = vec![];
             for e in exprs.into_iter() {
                 stmts.push(Spanned::new(e.span.clone(), StmtX::Expr(e)));
@@ -4201,6 +4344,7 @@ fn apply_after_args_exprs(expr: Expr, exprs: Vec<Expr>) -> Expr {
                     args: args.clone(),
                     post_args: Some(block),
                     body: body.clone(),
+                    must_check_no_unwind: must_check_no_unwind.clone(),
                 },
             )
         }

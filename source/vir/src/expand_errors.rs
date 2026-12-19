@@ -154,12 +154,6 @@ fn get_fuel_at_id(stm: &Stm, a_id: &AssertId, fuels: &mut HashMap<Fun, u32>) -> 
             }
             return false;
         }
-        StmX::OpenInvariant(stm) => {
-            if get_fuel_at_id(stm, a_id, fuels) {
-                return true;
-            }
-            return false;
-        }
         StmX::Block(stms) => {
             for stm in stms.iter() {
                 if get_fuel_at_id(stm, a_id, fuels) {

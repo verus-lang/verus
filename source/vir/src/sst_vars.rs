@@ -79,7 +79,6 @@ pub(crate) fn stm_get_mutations_shallow(stm: &Stm, m: &mut HashMap<VarIdent, Spa
         | StmX::BreakOrContinue { .. }
         | StmX::If(..)
         | StmX::Loop { .. }
-        | StmX::OpenInvariant(..)
         | StmX::ClosureInner { .. }
         | StmX::Air(..)
         | StmX::Block(..) => {}
@@ -105,7 +104,6 @@ pub(crate) fn stm_get_assignment_shallow(stm: &Stm) -> Vec<&Exp> {
         | StmX::BreakOrContinue { .. }
         | StmX::If(..)
         | StmX::Loop { .. }
-        | StmX::OpenInvariant(..)
         | StmX::ClosureInner { .. }
         | StmX::Air(..)
         | StmX::Block(..) => vec![],
@@ -286,6 +284,7 @@ fn stm_assign(
             dest,
             assert_id,
             body,
+            must_check_no_unwind,
         } => {
             for dest in dest.iter() {
                 let var: UniqueIdent = get_loc_var(&dest.dest);
@@ -328,6 +327,7 @@ fn stm_assign(
                 dest: dest.clone(),
                 assert_id: assert_id.clone(),
                 body,
+                must_check_no_unwind: must_check_no_unwind.clone(),
             })
         }
         StmX::AssertQuery { mode, typ_inv_exps, typ_inv_vars, body } => {
@@ -456,10 +456,6 @@ fn stm_assign(
             };
             Spanned::new(stm.span.clone(), loop_x)
         }
-        StmX::OpenInvariant(body_stm) => {
-            let body_stm = stm_assign(assign_map, declared, assigned, modified, body_stm);
-            Spanned::new(stm.span.clone(), StmX::OpenInvariant(body_stm))
-        }
         StmX::Block(stms) => {
             let mut pre_assigned = assigned.clone();
             let stms = stms_assign(assign_map, declared, assigned, modified, stms);
@@ -515,6 +511,7 @@ fn stm_mutations(param_typs: &[(VarIdent, Typ)], mutations: &mut HavocSet, stm: 
             dest,
             assert_id,
             body,
+            must_check_no_unwind,
         } => {
             for Dest { is_init, dest } in dest.iter() {
                 if !is_init {
@@ -535,6 +532,7 @@ fn stm_mutations(param_typs: &[(VarIdent, Typ)], mutations: &mut HavocSet, stm: 
                 dest: dest.clone(),
                 assert_id: assert_id.clone(),
                 body,
+                must_check_no_unwind: must_check_no_unwind.clone(),
             })
         }
         StmX::Assign { lhs, rhs: _ } => {
@@ -625,10 +623,6 @@ fn stm_mutations(param_typs: &[(VarIdent, Typ)], mutations: &mut HavocSet, stm: 
                 known_no_back_edge: *known_no_back_edge,
             };
             stm.new_x(loopx)
-        }
-        StmX::OpenInvariant(body) => {
-            let body = stm_mutations(param_typs, mutations, body);
-            stm.new_x(StmX::OpenInvariant(body))
         }
         StmX::ClosureInner { body, typ_inv_vars } => {
             let body = stm_mutations(param_typs, mutations, body);

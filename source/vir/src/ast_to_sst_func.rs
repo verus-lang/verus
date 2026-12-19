@@ -283,6 +283,7 @@ fn async_future_spec_call(
             )]),
             post_args: None,
             body: None,
+            must_check_no_unwind: None,
         },
     )
 }

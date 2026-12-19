@@ -340,7 +340,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             }
             ExprX::AirStmt(_) => R::ret(|| expr_new(expr.x.clone())),
             ExprX::Nondeterministic => R::ret(|| expr_new(expr.x.clone())),
-            ExprX::Call { target, args, post_args, body } => {
+            ExprX::Call { target, args, post_args, body, must_check_no_unwind } => {
                 let ct = self.visit_call_target(target)?;
                 let es = self.visit_exprs(args)?;
                 let pa = self.visit_opt_expr(post_args)?;
@@ -351,6 +351,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                         args: R::get_vec_a(es),
                         post_args: R::get_opt(pa),
                         body: R::get_opt(bd),
+                        must_check_no_unwind: must_check_no_unwind.clone(),
                     })
                 })
             }
@@ -618,29 +619,15 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                     })
                 })
             }
-            ExprX::OpenInvariant(ce, e, b, body, ato) => {
+            ExprX::OpenInvariantBegin(ce, e, ato, id) => {
                 let ce = self.visit_expr(ce)?;
                 let e = self.visit_expr(e)?;
-
-                let binder = self.visit_binder_typ(b)?;
-
-                self.push_scope();
-                let b = R::get_or(&binder, b);
-                self.insert_binding(&b.name, ScopeEntry::new(&b.a, Some(true), true));
-
-                let body = self.visit_expr(body)?;
-
-                self.pop_scope();
-
-                R::ret(|| {
-                    expr_new(ExprX::OpenInvariant(
-                        R::get(ce),
-                        R::get(e),
-                        R::get(binder),
-                        R::get(body),
-                        *ato,
-                    ))
-                })
+                R::ret(|| expr_new(ExprX::OpenInvariantBegin(R::get(ce), R::get(e), *ato, *id)))
+            }
+            ExprX::OpenInvariantEnd(g, e, id) => {
+                let g = self.visit_expr(g)?;
+                let e = self.visit_expr(e)?;
+                R::ret(|| expr_new(ExprX::OpenInvariantEnd(R::get(g), R::get(e), *id)))
             }
             ExprX::TryOpenAtomicUpdate(e, b, body) => {
                 let e = self.visit_expr(e)?;
