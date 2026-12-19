@@ -2921,13 +2921,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 ),
             );
         }
-        // A verified function that is not a root, with a parameter that holds a `&mut Context`
-        // (also in a field, a tuple or a reference): unverified code may call it with the
-        // `Context` that the executor supplied, so the parameter is confined the same way
-        if self.context_root(body).is_none() {
+        // A verified function, with a parameter other than the root that holds a `&mut Context`
+        // (also in a field, a tuple or a reference; a root's `Self` with such a field): unverified
+        // code may call it with the `Context` that the executor supplied, so the parameter is
+        // confined the same way
+        {
+            let root = self.context_root(body);
             for i in 1..=body.arg_count {
                 let l = rustc_middle::mir::Local::from_usize(i);
-                if self.holds_mut_context(body.local_decls[l].ty, &mut HashSet::new())
+                if Some(l) != root
+                    && self.holds_mut_context(body.local_decls[l].ty, &mut HashSet::new())
                     && !self.confined_from(body, l, true)
                 {
                     report(

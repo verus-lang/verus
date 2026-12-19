@@ -110,10 +110,13 @@ the body polls: writing through it (`*cx = ...`, `mem::swap`), keeping it or a m
 the body, or passing it to anything but the `Context` argument of a `Future::poll` call is rejected. Shared uses
 (`&*cx`, `cx.waker()`, `cx.waker().wake_by_ref()`, `cx.waker().clone()`) are accepted, since nothing can be written
 through them.
-A verified function that is not one of those, with a parameter whose type holds a `&mut Context` (also in a field, a
-tuple or a reference; a trait impl method or a closure as well), is checked the same way with that parameter as the
-root, whoever calls it, since code that Verus does not verify can call it with the `Context` that the executor
-supplied. A `Context` that a verified function received through such a parameter is otherwise a made one (above).
+A verified function, with a parameter whose type holds a `&mut Context` (also in a field, a tuple or a reference; a
+trait impl method or a closure as well), is checked the same way with that parameter as the root, whoever calls it,
+since code that Verus does not verify can call it with the `Context` that the executor supplied. This holds for the
+other parameters of a `poll` impl or `async` body too: a `Self` with a `&mut Context` field (`poll(self: Pin<&mut
+Self>, ..)`, where a use of `self` is a call such as `Pin::get_mut`, so a `poll` that uses its `self` is rejected), an `async fn`'s
+parameter that the body captures. A `Context` that a verified function received through such a parameter is otherwise
+a made one (above).
 A shared use of the received `Context` (`cx.waker().wake_by_ref()`, `cx.waker().clone()`) before a `poll` call
 that passes it on does not count against that call: nothing can be written through a shared reborrow.
 The check is part of the lifetime pass: a run with `--no-lifetime` does not do it at all, and assumes that no verified

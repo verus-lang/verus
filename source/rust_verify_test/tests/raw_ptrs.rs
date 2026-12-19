@@ -2631,3 +2631,37 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a root (a `poll` impl or an `async` body) is also checked for its other parameters that hold
+    // a `&mut Context` (a `Self` with such a field, an `async fn`'s parameter, which the body
+    // captures): unverified code can call it with the `Context` that the executor supplied
+    #[test] raw_ptr_handover_context_root_other_param_confined verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::from_waker ](w: &'a Waker) -> Context<'a>;
+        pub struct P<'a, 'b> { pub cx: &'a mut Context<'b>, pub w: &'static Waker }
+        impl Future for P<'_, '_> {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                let this = self.get_mut();
+                *this.cx = Context::from_waker(this.w); // FAILS
+                Poll::Ready(())
+            }
+        }
+        async fn over(cx: &mut Context<'_>, w: &'static Waker) {
+            *cx = Context::from_waker(w); // FAILS
+        }
+        pub struct Q { pub n: u8 }
+        impl Future for Q {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> { Poll::Ready(()) }
+        }
+        async fn plain(n: u8) { Q { n }.await; }
+    } => Err(err) => assert_handover_at(err, &["*this.cx = Context::from_waker(this.w)", "*cx = Context::from_waker(w)"])
+}
