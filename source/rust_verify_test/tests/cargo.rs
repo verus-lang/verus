@@ -10,7 +10,7 @@ use tempfile::tempdir;
 use toml::{Table, Value};
 
 fn compute_test_dir(dir: &str) -> std::path::PathBuf {
-    target_profile_dir().parent().unwrap().parent().unwrap().join(dir)
+    source_dir().join(dir)
 }
 
 fn parse_toml_file(path: &std::path::Path) -> Table {
