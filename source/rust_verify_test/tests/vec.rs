@@ -130,3 +130,26 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // creating an empty vector does not allocate, so it cannot unwind (#3712); `push` can
+    #[test] vec_new_no_unwind verus_code! {
+        use vstd::prelude::*;
+        fn fresh() -> (v: Vec<u16>)
+            ensures v@ == Seq::<u16>::empty(),
+            no_unwind
+        {
+            Vec::new()
+        }
+        fn fresh_in<A: std::alloc::Allocator>(alloc: A) -> Vec<u16, A>
+            no_unwind
+        {
+            Vec::new_in(alloc)
+        }
+        fn append(v: &mut Vec<u16>)
+            no_unwind
+        {
+            v.push(42); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
