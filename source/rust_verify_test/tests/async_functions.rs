@@ -835,6 +835,60 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
+test_verify_one_file! {
+    #[test] closure_in_send_async_fn verus_code! {
+        use vstd::prelude::*;
+        fn need_send<T: Send>(t: T) {}
+        pub enum E { P(u8) }
+        fn ser(v: u8) -> Result<u8, u8> { Ok(v) }
+        pub async fn a1(x: u8) -> Result<u8, E> {
+            let y = ser(x).map_err(|e| E::P(e))?;
+            Ok(y)
+        }
+        pub async fn g1() { let _ = a1(1).await; }
+        pub fn d1() { need_send(g1()); need_send(a1(2)); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an `async fn` of a trait declared outside verus! (as enum_dispatch generates),
+    // implemented and awaited inside it
+    #[test] async_fn_in_trait_impl code! {
+        use vstd::prelude::*;
+        trait Run {
+            async fn run(&self, x: &u8) -> u8;
+        }
+        verus! {
+            struct C;
+            impl Run for C {
+                async fn run(&self, x: &u8) -> u8 { *x }
+            }
+            async fn go(c: &C) -> u8 {
+                let y = 3u8;
+                c.run(&y).await
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the future of a verified async fn in a trait impl, required to be Send
+    #[test] async_fn_in_trait_impl_send code! {
+        use vstd::prelude::*;
+        trait Execute { async fn execute(self, ctx: &Ctx) -> u8; }
+        verus! {
+            pub struct Ctx { pub n: u8 }
+            pub struct A { pub x: u8 }
+            impl Execute for A {
+                async fn execute(self, ctx: &Ctx) -> u8 { self.x }
+            }
+            #[verifier::external_body]
+            fn require_send<T: Send>(_t: T) {}
+            pub fn go(a: A, c: &Ctx) { require_send(a.execute(c)); }
+        }
+    } => Ok(())
+}
+
 test_verify_one_file_with_options! {
     #[test] async_fn_mut_param ["--edition 2024"] => verus_code! {
         use vstd::prelude::*;
