@@ -153,6 +153,117 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    /// Tests constants of primitive types written as qualified paths, as vstd's integer
+    /// specifications write them.
+    #[test] test_exec_spec_qualified_constants IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            spec fn saturating_inc(x: u8) -> u8 {
+                if x == <u8>::MAX { <u8>::MAX } else { (x + 1) as u8 }
+            }
+
+            spec fn outside_i16(x: i32) -> bool {
+                x > <i16>::MAX as i32 || x < <i16>::MIN as i32
+            }
+        }
+
+        fn test() {
+            let a = exec_saturating_inc(255);
+            assert(a == 255);
+            let b = exec_saturating_inc(3);
+            assert(b == 4);
+            let c = exec_outside_i16(40000);
+            assert(c);
+            let d = exec_outside_i16(-3);
+            assert(!d);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    /// A qualified path other than a constant of a primitive type is rejected, instead of
+    /// being compiled without its qualifier.
+    #[test] test_exec_spec_qualified_path_rejected IMPORTS.to_string() + verus_code_str! {
+        pub struct S;
+
+        impl S {
+            pub const LIMIT: u8 = 7;
+        }
+
+        exec_spec_verified! {
+            spec fn limit() -> u8 {
+                <S>::LIMIT
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
+    /// Rejects a qualified callee, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_call_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn call_q(x: u8) -> S {
+                <S>::mk(x)
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
+    /// Rejects a qualified path in a pattern, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_pattern_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn match_q(e: E) -> u8 {
+                match e {
+                    <E>::A(x) => x,
+                    <E>::B => 0,
+                }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
+    /// Rejects a qualified path in a struct literal, instead of compiling it without its qualifier.
+    #[test] test_exec_spec_qualified_struct_literal_rejected IMPORTS.to_string() + verus_code_str! {
+        exec_spec_verified! {
+            pub struct S {
+                a: u8,
+            }
+
+            pub enum E {
+                A(u8),
+                B,
+                C { v: u8 },
+            }
+
+            spec fn lit_q(x: u8) -> E {
+                <E>::C { v: x }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsupported qualified path")
+}
+
+test_verify_one_file! {
     /// Tests string indexing.
     #[test] test_exec_spec_index1 IMPORTS.to_string() + verus_code_str! {
         exec_spec_verified! {
