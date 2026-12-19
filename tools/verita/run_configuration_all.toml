@@ -32,7 +32,8 @@ extra_verus_args = ["--crate-type=dylib"]
 
 [[project]]
 name = "verified-storage"
-git_url = "https://github.com/microsoft/verified-storage.git"
+git_url = "https://github.com/parno/verified-storage.git"
+#git_url = "https://github.com/microsoft/verified-storage.git"
 refspec = "main"
 cargo_verus = true
 extra_cargo_args = ["--no-default-features"]

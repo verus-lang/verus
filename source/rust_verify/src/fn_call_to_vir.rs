@@ -2043,7 +2043,11 @@ fn verus_item_to_vir<'tcx, 'a>(
                 expr.span,
                 &p,
                 rustc_middle::ty::adjustment::AllowTwoPhase::No,
-            );
+                match bctx.types.expr_ty(expr).kind() {
+                    TyKind::Ref(_, t, rustc_middle::ty::Mutability::Mut) => *t,
+                    _ => crate::internal_err!(expr.span, "expected mut ref"),
+                },
+            )?;
 
             Ok(e)
         }

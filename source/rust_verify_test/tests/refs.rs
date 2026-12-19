@@ -653,3 +653,27 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // `s as &str`, `x as &[u16]`: identity casts of shared references
+    #[test] identity_reference_cast verus_code! {
+        use vstd::prelude::*;
+        fn f(s: &str) -> (r: &str)
+            ensures r@ == s@,
+        {
+            s as &str
+        }
+        fn g(x: &[u16]) -> (r: usize)
+            ensures r == x@.len(),
+        {
+            let y = x as &[u16];
+            y.len()
+        }
+        fn wrong(x: &[u16]) -> (r: usize)
+            ensures r == x@.len() + 1, // FAILS
+        {
+            let y = x as &[u16];
+            y.len()
+        }
+    } => Err(err) => assert_one_fails(err)
+}
