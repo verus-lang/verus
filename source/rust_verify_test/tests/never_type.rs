@@ -117,3 +117,13 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] spec_never_stmt_does_not_diverge verus_code! {
+        use vstd::prelude::*;
+
+        proof fn test() ensures false {
+            arbitrary::<!>();
+        }
+    } => Err(e) => assert_vir_error_msg(e, "never-to-any coercion is not allowed in spec mode")
+}
