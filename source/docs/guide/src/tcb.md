@@ -92,12 +92,32 @@ for. It may give the pointer back through its own API (`Waker::data`), so a `Wak
 on. Verus computes this from rustc's field types, and a field that it cannot read counts as hiding one. The std
 datatypes that it marks include `task::Waker`, `RawWaker`, `LocalWaker`, `Context`, `fmt::Arguments`,
 `fmt::Formatter` and its `Debug*` builders, `io::Error`, `io::IoSlice`, `thread::JoinHandle` and `LocalKey`,
-`panic::PanicHookInfo`, `any::TypeId` and `backtrace::Backtrace`. (Type arguments of a field are not followed:
-`mpsc::Sender<T>` counts by `T`.) Two cases do not count: the signatures of the trait methods that a bound
+`panic::PanicHookInfo` and `any::TypeId`. (Type arguments of a field are not followed: `mpsc::Sender<T>` counts by
+`T`, and `backtrace::Backtrace`, whose frames sit in a `Vec`, is not marked; it holds only addresses that std
+captured.) Two cases do not count: the signatures of the trait methods that a bound
 selects (`Future::poll`'s `&mut Context`, `Debug::fmt`'s `&mut Formatter`: values that std or the caller gives
-an impl), and the `Context` argument of a call of `Future::poll` when the body received that `Context` (a
-parameter, or the resume argument of an `async` body, as in `.await`). A `Context` that verified code makes
-from a `Waker` counts.
+an impl), and the `Context` argument of a call of `Future::poll` when the body received that `Context` from an
+executor that Verus does not verify: the `cx` parameter of a verified `Future::poll` impl, or the resume argument of
+a verified `async` body (as in `.await`), passed on only to `Future::poll` calls. Every other `Context` counts as
+one that verified code made, as the result of `Context::from_waker` does: a parameter of a verified helper
+function or of a closure, a field of a parameter, a `Context` that a verified `poll` passes to a function. A call of
+`Future::poll` with such a `Context`, to a `poll` that Verus verifies as well, counts as handing the `Context` to code
+that Verus does not verify, since that `poll` passes it on unchecked. The cost: a verified helper that takes a
+`&mut Context` and polls an unverified future with it is rejected, whoever calls it.
+The `Context` that a verified `Future::poll` impl or `async` body received is checked in that body, whether or not
+the body polls: writing through it (`*cx = ...`, `mem::swap`), keeping it or a mutable reborrow of it where it outlives
+the body, or passing it to anything but the `Context` argument of a `Future::poll` call is rejected. Shared uses
+(`&*cx`, `cx.waker()`, `cx.waker().wake_by_ref()`, `cx.waker().clone()`) are accepted, since nothing can be written
+through them.
+A verified function that is not one of those, with a parameter whose type holds a `&mut Context` (also in a field, a
+tuple or a reference; a trait impl method or a closure as well), is checked the same way with that parameter as the
+root, whoever calls it, since code that Verus does not verify can call it with the `Context` that the executor
+supplied. A `Context` that a verified function received through such a parameter is otherwise a made one (above).
+One known false rejection of the received-`Context` rules: a verified `poll` that calls `cx.waker()` and then polls an
+unverified future with `cx` is rejected at that `poll` call, although a shared use alone is accepted; a `poll`
+without the `cx.waker()` call is accepted.
+The check is part of the lifetime pass: a run with `--no-lifetime` does not do it at all, and assumes that no verified
+code hands a raw pointer to code that Verus does not verify, as in the rules above.
 Only std's functions are not checked for these types in their declared parameter types (they take `dyn`
 values and `Arguments` for formatting and the like): they cannot name the hidden type and give the value
 back to code only through the type's own API or, for `Any` and `Error`, through a downcast that compares a
@@ -108,7 +128,9 @@ The cost: any function that Verus does not verify may not get one of these value
 pass one to a callback, whether it is a plain function (a factory that returns a `Box<dyn Shape>`, a
 logging function that takes a `&dyn Display` or a `fmt::Arguments`) or one that takes a permission or
 claims `writes_no_tracked_memory`, which may not get a `dyn` value by reference or by value either;
-a `static` of such a type is rejected too (`&'static dyn Shape`). A trusted function may write a place into the hidden type (as into a
+a `static` of such a type is rejected too (`&'static dyn Shape`). Known false rejections of this rule, which the
+check keeps: handing an `io::Error`, a `thread::JoinHandle` (the result of vstd's `thread::spawn`) or an `any::TypeId` to a
+function that Verus does not verify. A trusted function may write a place into the hidden type (as into a
 `Cell`), or change the value so that a verified `Drop` impl or method gets a place from it, as for a type
 that holds one. A function that Verus does not verify and that only the claimed vstd functions run (vstd's
 `PCell` and `PPtr` of a `Box<dyn Tr>`, `thread::spawn` of a closure that returns one) is the same case.
