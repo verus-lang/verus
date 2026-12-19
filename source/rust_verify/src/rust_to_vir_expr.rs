@@ -1740,6 +1740,13 @@ fn invariant_block_to_vir<'tcx>(
             return malformed_inv_block_err(expr);
         }
     };
+    if let StmtKind::Let(LetStmt { init: Some(begin_call), .. }) = open_stmt.kind {
+        crate::fn_call_to_vir::record_call(
+            bctx,
+            begin_call,
+            ResolvedCall::MiscCall(MiscCall::OpenInvariantBegin),
+        );
+    }
 
     if let Some((hir_id1, hir_id2, fun_id)) = invariant_block_close(close_stmt) {
         let verus_item = bctx.ctxt.verus_items.id_to_name.get(&fun_id);

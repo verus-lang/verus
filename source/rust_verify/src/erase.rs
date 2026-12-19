@@ -40,6 +40,7 @@ pub enum MiscCall {
     MutRefTracked,
     ShrRefStructWrap,
     IntrinsicDiscriminantValue,
+    OpenInvariantBegin,
 }
 
 /// Information about each call in the AST (each ExprKind::Call).
@@ -189,7 +190,8 @@ fn resolved_call_to_call_erase(
             | MiscCall::IdentityClone { .. }
             | MiscCall::TrackedNew
             | MiscCall::TrackedExec
-            | MiscCall::IntrinsicDiscriminantValue => CallErasure::keep_all(),
+            | MiscCall::IntrinsicDiscriminantValue
+            | MiscCall::OpenInvariantBegin => CallErasure::keep_all(),
 
             MiscCall::ClosureToFnProof(_)
             | MiscCall::TrackedExecBorrow
@@ -215,7 +217,8 @@ fn resolved_call_to_call_erase(
     // This is overly conservative, as there could be other valid, tracked, actually-uninhabited
     // types. Note though that the user is always free to match on an uninhabited
     // type to prove false, rather than relying on CFG pruning.
-    let force_treat_as_inhabited = in_ghost && !call_returning_never;
+    let force_treat_as_inhabited = (in_ghost && !call_returning_never)
+        || matches!(resolved_call, ResolvedCall::MiscCall(MiscCall::OpenInvariantBegin));
 
     Ok((call_erasure, force_treat_as_inhabited))
 }
