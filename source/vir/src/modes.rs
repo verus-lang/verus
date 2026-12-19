@@ -7,7 +7,8 @@ use crate::ast::{
     UnfinalizedReadKind, UnwindSpec, VarIdent, VirErr,
 };
 use crate::ast_util::{
-    get_field, is_unit, path_as_vstd_name, place_to_friendly_string, typ_to_diagnostic_str,
+    get_field, is_never, is_unit, path_as_vstd_name, place_to_friendly_string,
+    typ_to_diagnostic_str,
 };
 use crate::def::{Spanned, user_local_name};
 use crate::messages::{Span, error, internal_error};
@@ -3315,11 +3316,14 @@ fn check_expr(
         }
         ExprX::Block(ss, e1) => {
             let mut typing = typing.push_var_multi_scope();
+            let mut spec_never = false;
             for stmt in ss.iter() {
                 typing.add_var_multi_scope();
-                check_stmt(ctxt, record, &mut typing, outer_mode, stmt, outer_proph)?;
+                spec_never |= check_stmt(ctxt, record, &mut typing, outer_mode, stmt, outer_proph)?;
             }
             let mode = match e1 {
+                // rustc considers the block diverging, but a spec-mode `!` does not diverge
+                None if spec_never => (Mode::Spec, Proph::No),
                 None => (outer_mode, Proph::No),
                 Some(expr) => {
                     check_expr(ctxt, record, &mut typing, outer_mode, expect, expr, outer_proph)?
@@ -3871,7 +3875,7 @@ fn check_stmt(
     outer_mode: Mode,
     stmt: &Stmt,
     outer_proph: &Proph,
-) -> Result<(), VirErr> {
+) -> Result<bool, VirErr> {
     if matches!(typing.block_ghostness, Ghost::Ghost)
         && !typing.in_pure
         && let StmtX::Decl { pattern, mode: _, init: Some(_), els: None, assert_irrefutable: _ } =
@@ -3885,10 +3889,11 @@ fn check_stmt(
         StmtX::Expr(e) => {
             let expect = match typing.block_ghostness {
                 Ghost::Exec => Expect(Mode::Exec),
+                Ghost::Ghost if is_never(&e.typ) => Expect(Mode::Proof),
                 Ghost::Ghost => Expect(Mode::Spec),
             };
-            let _ = check_expr(ctxt, record, typing, outer_mode, expect, e, outer_proph)?;
-            Ok(())
+            let (mode, _) = check_expr(ctxt, record, typing, outer_mode, expect, e, outer_proph)?;
+            Ok(is_never(&e.typ) && mode == Mode::Spec)
         }
         StmtX::Decl { pattern, mode: None, init, els: _, assert_irrefutable: _ } => {
             // Special case mode inference just for our encoding of "let tracked pat = ..."
@@ -3909,7 +3914,7 @@ fn check_stmt(
                 }
                 _ => panic!("internal error: unexpected mode = None"),
             }
-            Ok(())
+            Ok(false)
         }
         StmtX::Decl {
             pattern,
@@ -3991,7 +3996,7 @@ fn check_stmt(
                     check_expr_has_mode(ctxt, record, typing, outer_mode, expr, mode, outer_proph)?;
                 }
             }
-            Ok(())
+            Ok(false)
         }
     }
 }
