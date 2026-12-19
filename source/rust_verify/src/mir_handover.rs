@@ -51,7 +51,8 @@
 //!   such code gets, whose parameters lend a place (it may call them with a place of its own) or
 //!   whose results lend one (a value that the code now owns, which it may change so that verified
 //!   code gets a place from it), and the same for the methods of its bounds, whose own type
-//!   parameters count as lending wherever they occur;
+//!   parameters count as lending wherever they occur (except in std's own impl, for a `Self` and
+//!   trait arguments that are std's types only: `T: Hash` with `T = u8`);
 //! - a `Drop` impl that takes a permission or claims `writes_no_tracked_memory` gets `&mut self`,
 //!   an out-parameter: the places that it can give back are checked as for a call. One function
 //!   checks every site where such code runs (a call, an impl that a bound or a `dyn` value
@@ -733,6 +734,31 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
+    /// Does `ty` mention only types of std (or Verus's builtin items): no type that verified code
+    /// or other code defines, no `dyn`, closure, opaque type or type parameter?
+    fn only_std_types(&self, ty: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        ty.walk().all(|a| match a.as_type().map(|t| *t.kind()) {
+            None => true,
+            Some(TyKind::Adt(adt, _)) => is_std_or_builtin(tcx, adt.did()),
+            Some(
+                TyKind::Bool
+                | TyKind::Char
+                | TyKind::Int(_)
+                | TyKind::Uint(_)
+                | TyKind::Float(_)
+                | TyKind::Str
+                | TyKind::Never
+                | TyKind::RawPtr(..)
+                | TyKind::Ref(..)
+                | TyKind::Array(..)
+                | TyKind::Slice(_)
+                | TyKind::Tuple(_),
+            ) => true,
+            Some(_) => false,
+        })
+    }
+
     /// The types that verified code's impls of the executable methods of the bounds of `g` (with
     /// the generic arguments `gargs`) may get from `g`, which chooses or owns them: the parameter
     /// types other than the receiver (`g` may call the impls that its bounds select with places of
@@ -774,15 +800,29 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let identity = rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id);
                 // (the method's own type parameters are chosen by `g`: any type, one that lends. Each
                 // counts as lending wherever it occurs, also only in the method's bounds
-                // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected)
-                let own = identity.iter().skip(n_trait).map(|a| match a.as_type() {
-                    Some(_) => lending.into(),
-                    None => a,
-                });
-                if identity.iter().skip(n_trait).any(|a| a.as_type().is_some()) {
+                // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected,
+                // except that std's own impl, for a `Self` and trait arguments that are std's types
+                // only, is parametric in them, and `g` makes no value of a type that verified code
+                // defines (the first assumption of tcb.md), so no verified code runs with a type
+                // that `g` chooses: they stand for `()` there (`T: Hash` with `T = u8`:
+                // `hash<H: Hasher>`))
+                let with_own = |stand_in: Ty<'tcx>| {
+                    tcx.mk_args_from_iter(trait_ref.args.iter().chain(
+                        identity.iter().skip(n_trait).map(|a| match a.as_type() {
+                            Some(_) => stand_in.into(),
+                            None => a,
+                        }),
+                    ))
+                };
+                let std_impl = trait_ref.args.types().all(|t| self.only_std_types(t))
+                    && self
+                        .resolved_callee(item.def_id, with_own(lending))
+                        .is_some_and(|(d, _)| is_std_or_builtin(tcx, d));
+                let stand_in = if std_impl { tcx.types.unit } else { lending };
+                if !std_impl && identity.iter().skip(n_trait).any(|a| a.as_type().is_some()) {
                     out.push(lending);
                 }
-                let method_args = tcx.mk_args_from_iter(trait_ref.args.iter().chain(own));
+                let method_args = with_own(stand_in);
                 let sig = tcx.fn_sig(item.def_id).instantiate(tcx, method_args).skip_norm_wip();
                 let sig = tcx.instantiate_bound_regions_with_erased(sig);
                 let skip = if item.is_method() { 1 } else { 0 };

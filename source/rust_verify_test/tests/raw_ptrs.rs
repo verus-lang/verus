@@ -2549,3 +2549,51 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+// The own type parameters of a bound's method count as lending (`Hash::hash<H>`), whichever impl is
+// selected, except std's own impl for a `Self` and trait arguments that are std's types only:
+// std is parametric in them, and the code that takes a permission or claims
+// `writes_no_tracked_memory` makes no value of a type that verified code defines (the first
+// assumption of tcb.md), so no verified code runs with a type that it chooses.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_trusted_bound_std_impl_ok verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn with_h<T: core::hash::Hash>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        #[verifier::external_body]
+        fn with_o<T: Ord>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        fn ok(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let x: u8 = 3;
+            with_h::<u8>(Tracked(perm), &x);
+            let y: (u8, bool) = (1, true);
+            with_h::<(u8, bool)>(Tracked(perm), &y);
+            with_o::<u8>(Tracked(perm), &x);
+            let o: Option<u8> = None;
+            with_o::<Option<u8>>(Tracked(perm), &o);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a user's impl of the bound (verified, with its own type parameter `H`), and std's impl for a
+    // type that holds a user's type, still count
+    #[test] raw_ptr_handover_trusted_bound_user_impl_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub struct Holder { pub x: u8 }
+        impl core::hash::Hash for Holder {
+            fn hash<H: core::hash::Hasher>(&self, state: &mut H) { }
+        }
+        #[verifier::external_body]
+        fn with_t<T: core::hash::Hash>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        fn bad_user(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let h = Holder { x: 3 };
+            with_t::<Holder>(Tracked(perm), &h); // FAILS
+        }
+        fn bad_wrapped(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let h: Option<Holder> = None;
+            with_t::<Option<Holder>>(Tracked(perm), &h); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["with_t::<Holder>", "with_t::<Option<Holder>>"])
+}

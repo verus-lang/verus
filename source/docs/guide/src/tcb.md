@@ -160,8 +160,14 @@ Verus checks this wherever such a value passes to code that it does not verify:
    (values that it now owns), the type arguments of the call (the code can make values of
    them), the `Self` of a bound with a method that writes through its receiver, and each own
    type parameter of a bound's method, which counts as lending wherever it occurs (also only in
-   the method's bounds), whichever impl is selected, std's too (a trusted function with a bound
-   such as `K: Hash` is rejected for this reason). One function checks every site where such code
+   the method's bounds), whichever impl is selected, with one exception: std's own impl, for a `Self` and trait arguments
+   that are std's types only (`K: Hash` with `K = u8`, `String` or `(u8, bool)`; `T: Ord`). Std is
+   parametric in its own type parameters, and the code that takes a permission or claims
+   `writes_no_tracked_memory` builds no value of a type that verified code defines (the first
+   assumption, below), so no verified code runs with a type that it chooses for `hash<H>`; a
+   user's impl, and std's impl for a type that holds a user's type (`Option<Holder>`, whose `hash`
+   calls `Holder`'s), still count, as does a call whose impl Verus does not know (a type parameter
+   of the calling function). One function checks every site where such code
    runs: a direct call, an impl that a bound or a `dyn` value selects, a function value, a `Drop`
    impl. The permission or the claim covers the raw pointers that verified code hands such code,
    not what flows back. (For code that takes no permission and does not claim it, these values
