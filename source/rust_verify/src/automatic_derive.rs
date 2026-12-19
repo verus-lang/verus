@@ -396,7 +396,7 @@ fn to_relation(expr: &Expr, output: &Expr) -> Result<Expr, ()> {
                         output.clone(),
                     ),
                 );
-                let (clonee, impl_paths, clone_typ_arg) = match &binder.a.x {
+                match &binder.a.x {
                     ExprX::Call {
                         target:
                             CallTarget::Fun(
@@ -411,23 +411,83 @@ fn to_relation(expr: &Expr, output: &Expr) -> Result<Expr, ()> {
                         post_args: None,
                     } if fun == &vir::fun!(CrateId::Core => "clone", "Clone"; "clone") => {
                         assert!(args.len() == 1);
-                        (args[0].clone(), impl_paths.clone(), typs[0].clone())
+                        conjuncts.push(strictly_cloned_call(
+                            &args[0],
+                            &field_of_output,
+                            typs[0].clone(),
+                            impl_paths.clone(),
+                        ));
+                    }
+                    // `clone_tupleN` clones component-wise
+                    ExprX::Call {
+                        target: CallTarget::Fun(CallTargetKind::Static, fun, typs, impl_paths, _),
+                        args,
+                        body: None,
+                        post_args: None,
+                    } if args.len() == 1 && fun == &clone_tuple_fun(typs.len()) => {
+                        for (i, typ) in typs.iter().enumerate() {
+                            let mut opr = vir::ast_util::mk_tuple_field_opr(typs.len(), i);
+                            opr.get_variant = true;
+                            let component = |e: &Expr| {
+                                SpannedTyped::new(
+                                    &expr.span,
+                                    typ,
+                                    ExprX::UnaryOpr(UnaryOpr::Field(opr.clone()), e.clone()),
+                                )
+                            };
+                            conjuncts.push(strictly_cloned_call(
+                                &component(&args[0]),
+                                &component(&field_of_output),
+                                typ.clone(),
+                                impl_paths.clone(),
+                            ));
+                        }
+                    }
+                    // a copy (`()`, a function pointer) is a read, not a call
+                    _ if !expr_has_call(&binder.a) => {
+                        conjuncts.push(SpannedTyped::new(
+                            &expr.span,
+                            &bool_typ(),
+                            ExprX::Binary(
+                                BinaryOp::Eq(Mode::Spec),
+                                field_of_output,
+                                binder.a.clone(),
+                            ),
+                        ));
                     }
                     _ => {
                         return Err(());
                     }
-                };
-                conjuncts.push(strictly_cloned_call(
-                    &clonee,
-                    &field_of_output,
-                    clone_typ_arg,
-                    impl_paths,
-                ));
+                }
             }
             Ok(vir::ast_util::conjoin(&expr.span, &conjuncts))
         }
         _ => Err(()),
     }
+}
+
+/// Does `e` contain a call?
+fn expr_has_call(e: &Expr) -> bool {
+    vir::ast_visitor::expr_visitor_check(e, &mut |_scope, e: &Expr| match &e.x {
+        ExprX::Call { .. } => Err(()),
+        _ => Ok(()),
+    })
+    .is_err()
+}
+
+/// The vstd function that clones a tuple of the given arity component-wise.
+pub(crate) fn clone_tuple_fun(arity: usize) -> Fun {
+    let seg = |x: &str| Arc::new(x.to_string());
+    Arc::new(vir::ast::FunX {
+        path: Arc::new(vir::ast::PathX {
+            krate: CrateId::Vstd,
+            segments: Arc::new(vec![
+                vir::ast::Segment::T(seg("std_specs"), 0),
+                vir::ast::Segment::T(seg("clone"), 0),
+                vir::ast::Segment::V(seg(&format!("clone_tuple{}", arity)), 0),
+            ]),
+        }),
+    })
 }
 
 fn strictly_cloned_call(e1: &Expr, e2: &Expr, typ: Typ, impl_paths: ImplPaths) -> Expr {
