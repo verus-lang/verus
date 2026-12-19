@@ -3,6 +3,7 @@ use crate::ast::{
     Axiom, BinaryOp, Decl, DeclX, Expr, ExprX, Ident, Query, QueryX, Snapshots, Stmt, StmtX, Typ,
 };
 use crate::ast_util::string_var;
+use crate::model::Observation;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -240,6 +241,32 @@ fn lower_stmt(
             Arc::new(StmtX::Switch(Arc::new(stmts)))
         }
     }
+}
+
+/// The observations with the variables the query declares (`DeclX::Var`) replaced by their
+/// versions at the entry of the query, which `lower_query` creates
+pub(crate) fn observations_at_entry(query: &Query, obs: &Vec<Observation>) -> Vec<Observation> {
+    let vars: HashSet<&Ident> = query
+        .local
+        .iter()
+        .filter_map(|d| match &**d {
+            DeclX::Var(x, _) => Some(x),
+            _ => None,
+        })
+        .collect();
+    let at_entry = |e: &Expr| {
+        crate::visitor::map_expr_visitor(e, &mut |e: &Expr| match &**e {
+            ExprX::Var(x) if vars.contains(x) => string_var(&rename_var(x, 0)),
+            _ => e.clone(),
+        })
+    };
+    obs.iter()
+        .map(|o| match o {
+            Observation::Value(n, e) => Observation::Value(n.clone(), at_entry(e)),
+            Observation::Bound(e) => Observation::Bound(at_entry(e)),
+            _ => o.clone(),
+        })
+        .collect()
 }
 
 pub(crate) fn lower_query(

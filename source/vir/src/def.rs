@@ -1039,6 +1039,9 @@ pub struct CommandsWithContextX {
     pub commands: Commands,
     pub prover_choice: ProverChoice,
     pub skip_recommends: bool,
+    /// `--counterexample`: what to report about the model of a failed query, describing the
+    /// function's inputs (see `air::model::Observation`)
+    pub observations: Arc<Vec<air::model::Observation>>,
 }
 
 impl CommandsWithContextX {
@@ -1055,6 +1058,7 @@ impl CommandsWithContextX {
             commands,
             prover_choice,
             skip_recommends,
+            observations: Arc::new(vec![]),
         })
     }
 }

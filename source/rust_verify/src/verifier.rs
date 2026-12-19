@@ -13,6 +13,7 @@ use air::ast::AssertId;
 use air::ast::{Command, CommandX, Commands};
 use air::context::{QueryContext, SmtSolver, ValidityResult};
 use air::messages::{ArcDynMessage, Diagnostics as _};
+use air::model::{Observation, ParamKind};
 use air::profiler::Profiler;
 use rustc_driver::Compilation;
 use rustc_errors::Diag;
@@ -928,7 +929,7 @@ impl Verifier {
                     }
                     break;
                 }
-                ValidityResult::Invalid(Some(_air_model), Some(error), assert_id_opt) => {
+                ValidityResult::Invalid(Some(air_model), Some(error), assert_id_opt) => {
                     if let Some(assert_id) = assert_id_opt {
                         if prover_choice == vir::def::ProverChoice::DefaultProver {
                             default_prover_failed_assert_ids.push(assert_id.clone());
@@ -970,6 +971,232 @@ impl Verifier {
                         if self.args.expand_errors {
                             assert!(!self.expand_flag);
                         }
+                    }
+
+                    if self.args.counterexample && !air_model.observed.meta.is_empty() {
+                        // The model of this failed query: the function's inputs.
+                        let observed = &air_model.observed;
+                        let small = observed.small;
+                        // a short container is printed as one value; elements past its
+                        // length are not part of the input
+                        let mut lens: HashMap<String, usize> = HashMap::new();
+                        for (name, v) in observed.values.iter() {
+                            if let Some(base) = name.strip_suffix(".len()") {
+                                if let Ok(n) = v.parse::<usize>() {
+                                    lens.insert(base.to_string(), n);
+                                }
+                            }
+                        }
+                        let observed_value: HashMap<&str, &String> =
+                            observed.values.iter().map(|(n, v)| (n.as_str(), v)).collect();
+                        // the fields of an enum's variants other than the model's are not part
+                        // of the input (`e is A = false`: skip `e.A.*`)
+                        let inactive: Vec<String> = observed
+                            .values
+                            .iter()
+                            .filter_map(|(n, v)| {
+                                let (base, variant) = n.rsplit_once(" is ")?;
+                                (v == "false").then(|| format!("{base}.{variant}."))
+                            })
+                            .collect();
+                        let not_input = |name: &str| -> bool {
+                            inactive.iter().any(|p| name.starts_with(p.as_str()))
+                                || name.strip_suffix("~sel").is_some_and(|base| {
+                                    observed_value.get(base) == observed_value.get(name)
+                                })
+                        };
+                        let mut lines: Vec<String> = vec![];
+                        let mut elems: HashMap<String, Vec<String>> = HashMap::new();
+                        let params: Vec<(&String, ParamKind, bool)> = observed
+                            .meta
+                            .iter()
+                            .filter_map(|o| match o {
+                                Observation::Param { name, kind, mut_ref } => {
+                                    Some((name, *kind, *mut_ref))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        for (name, v) in observed.values.iter() {
+                            // the selector is shown only where the model gives it a different
+                            // value than the declared accessor (see observe_value)
+                            if not_input(name) {
+                                continue;
+                            }
+                            if name.contains(" is ") && v == "false" {
+                                continue; // the variant that is the model's is shown
+                            }
+                            if let Some((base, rest)) = name.split_once('[') {
+                                if let (Some(n), Ok(k)) =
+                                    (lens.get(base), rest.trim_end_matches(']').parse::<usize>())
+                                {
+                                    if k < *n {
+                                        elems.entry(base.to_string()).or_default().push(v.clone());
+                                    }
+                                    continue;
+                                }
+                            }
+                            if let Some(base) = name.strip_suffix(".len()") {
+                                if lens.get(base).map_or(false, |n| *n <= 16) {
+                                    continue; // printed as the elements below
+                                }
+                            }
+                            lines.push(format!("  {name} = {v}"));
+                        }
+                        let mut bases: Vec<&String> = elems.keys().collect();
+                        bases.sort();
+                        for base in bases {
+                            if lens.get(base).map_or(false, |n| *n <= 16) {
+                                lines.push(format!("  {base} = [{}]", elems[base].join(", ")));
+                            } else {
+                                lines.push(format!(
+                                    "  {base}[..16] = [{}, ..]",
+                                    elems[base].join(", ")
+                                ));
+                            }
+                        }
+                        for (base, n) in lens.iter() {
+                            if *n <= 16 && !elems.contains_key(base) {
+                                lines.push(format!("  {base} = []"));
+                            }
+                        }
+                        if !small && !lens.is_empty() {
+                            lines.push(
+                                "  (no model with containers of at most 16 elements)".to_string(),
+                            );
+                        }
+                        // the replay of these inputs in the solver (see smt_get_model)
+                        let replay = observed.replay.clone();
+                        match replay.as_deref() {
+                            Some("unsat") => lines.push(
+                                "  (spurious: with these inputs the solver proves the check; the \
+                                 model is not a failure)"
+                                    .to_string(),
+                            ),
+                            Some("sat") => {}
+                            _ => lines.push(
+                                "  (unconfirmed: the solver could not decide whether these inputs \
+                                 fail the check)"
+                                    .to_string(),
+                            ),
+                        }
+                        // the call, when every input is known: for replaying the run
+                        let scalars: HashMap<&String, &String> = observed
+                            .values
+                            .iter()
+                            .filter(|(n, _)| !n.contains('[') && !n.ends_with(".len()"))
+                            .map(|(n, v)| (n, v))
+                            .collect();
+                        let args: Option<Vec<String>> = params
+                            .iter()
+                            .map(|(pn, k, _)| match k {
+                                ParamKind::Scalar => scalars.get(pn).map(|v| v.to_string()),
+                                ParamKind::Char => scalars
+                                    .get(pn)
+                                    .and_then(|v| v.parse::<u32>().ok())
+                                    .and_then(char::from_u32)
+                                    .map(|c| format!("{c:?}")),
+                                ParamKind::MutRef => scalars.get(pn).map(|v| format!("&mut {v}")),
+                                ParamKind::Slice | ParamKind::Array | ParamKind::ArrayRef => {
+                                    let n = *lens.get(*pn)?;
+                                    if n > 16 {
+                                        return None;
+                                    }
+                                    let es = elems.get(*pn).cloned().unwrap_or_default().join(", ");
+                                    Some(match k {
+                                        ParamKind::Slice | ParamKind::ArrayRef => {
+                                            format!("&[{es}]")
+                                        }
+                                        _ => format!("[{es}]"),
+                                    })
+                                }
+                                ParamKind::Value => None,
+                            })
+                            .collect();
+                        if let Some(args) = args {
+                            lines.push(format!(
+                                "  call: {}({})",
+                                vir::ast_util::fun_as_friendly_rust_name(&context.fun),
+                                args.join(", ")
+                            ));
+                        }
+                        // the same model as data, for tools that build and run the call (one line
+                        // of JSON): parameters and their kinds, the type at each value path, the
+                        // opaque types' views, and the values
+                        {
+                            let mut types = serde_json::Map::new();
+                            let mut views = serde_json::Map::new();
+                            let mut values = serde_json::Map::new();
+                            for o in observed.meta.iter() {
+                                match o {
+                                    Observation::Type { path, typ } if !not_input(path) => {
+                                        types.insert(
+                                            path.clone(),
+                                            serde_json::Value::String(typ.clone()),
+                                        );
+                                    }
+                                    Observation::View { path, func } => {
+                                        views.insert(
+                                            path.clone(),
+                                            serde_json::Value::String(func.clone()),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            for (name, v) in observed.values.iter() {
+                                if not_input(name) {
+                                    continue;
+                                }
+                                // elements past a container's length are not part of the
+                                // input (the readable lines drop them too)
+                                if let Some((base, rest)) = name.split_once('[') {
+                                    if let (Some(n), Ok(k)) = (
+                                        lens.get(base),
+                                        rest.trim_end_matches(']').parse::<usize>(),
+                                    ) {
+                                        if k >= *n {
+                                            continue;
+                                        }
+                                    }
+                                }
+                                values.insert(name.clone(), serde_json::Value::String(v.clone()));
+                            }
+                            let ps: Vec<serde_json::Value> = params
+                                .iter()
+                                .map(|(n, k, mut_ref)| {
+                                    // `ref: "mut"`: the call passes a mutable reference (a
+                                    // structured one has kind `value`, read at its current value)
+                                    if *mut_ref {
+                                        serde_json::json!({"name": n, "kind": k.as_str(), "ref": "mut"})
+                                    } else {
+                                        serde_json::json!({"name": n, "kind": k.as_str()})
+                                    }
+                                })
+                                .collect();
+                            let j = serde_json::json!({
+                                "fn": vir::ast_util::fun_as_friendly_rust_name(&context.fun),
+                                "params": ps, "types": types, "views": views, "values": values,
+                                "small": small,
+                                // `replay`: `sat` (the inputs fail the check), `unsat` (the
+                                // model is spurious) or `unknown`; `small_sat`: small, and
+                                // replayed as `sat`
+                                "replay": replay.clone().unwrap_or("unknown".to_string()),
+                                "small_sat": small && replay.as_deref() == Some("sat"),
+                            });
+                            lines.push(format!("  json: {}", j));
+                        }
+                        reporter.report(
+                                &message(
+                                    MessageLevel::Note,
+                                    format!(
+                                        "counterexample (solver model of the inputs; may be spurious if the proof needs an invariant or a specification):\n{}",
+                                        lines.join("\n")
+                                    ),
+                                    &error.spans.first().cloned().unwrap_or(context.span.clone()),
+                                )
+                                .to_any(),
+                            );
                     }
 
                     if self.args.multiple_errors == 0 {
@@ -1093,14 +1320,20 @@ impl Verifier {
             not_skipped: false,
             used_axioms: None,
         };
-        let CommandsWithContextX { context, commands, prover_choice, skip_recommends: _ } =
-            &*commands_with_context;
+        let CommandsWithContextX {
+            context,
+            commands,
+            prover_choice,
+            skip_recommends: _,
+            observations,
+        } = &*commands_with_context;
         let context = context.with_desc_prefix(desc_prefix);
         if commands.len() > 0 {
             air_context.blank_line();
             air_context.comment(comment);
             air_context.comment(&context.span.as_string);
         }
+        air_context.set_observations((**observations).clone());
         for command in commands.iter() {
             result = result
                 + self.check_result_validity(
@@ -2103,6 +2336,7 @@ impl Verifier {
             self.args.no_bv_simplify,
             self.args.report_long_running,
         )?;
+        global_ctx.counterexamples = self.args.counterexample;
         vir::recursive_types::check_traits(&krate, &global_ctx)?;
         let krate = vir::ast_simplify::simplify_krate(&mut global_ctx, &krate)?;
 
