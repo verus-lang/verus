@@ -2377,7 +2377,8 @@ fn check_expr(
             panic!("direct access to 'height' is not allowed")
         }
         ExprX::Unary(UnaryOp::MutRefFuture(source_name), e1) => {
-            check_expr(ctxt, record, typing, Mode::Spec, Expect(Mode::Spec), e1, outer_proph)?;
+            let mut typing = typing.push_in_pure(true);
+            check_expr(ctxt, record, &mut typing, Mode::Spec, Expect(Mode::Spec), e1, outer_proph)?;
             let proph = Proph::Yes(ProphReason {
                 span: expr.span.clone(),
                 kind: ProphReasonKind::MutRefFuture(*source_name),
@@ -2385,8 +2386,16 @@ fn check_expr(
             Ok((Mode::Spec, proph))
         }
         ExprX::Unary(UnaryOp::MutRefCurrent, e1) => {
-            let (_m, proph) =
-                check_expr(ctxt, record, typing, Mode::Spec, Expect(Mode::Spec), e1, outer_proph)?;
+            let mut typing = typing.push_in_pure(true);
+            let (_m, proph) = check_expr(
+                ctxt,
+                record,
+                &mut typing,
+                Mode::Spec,
+                Expect(Mode::Spec),
+                e1,
+                outer_proph,
+            )?;
             Ok((Mode::Spec, proph))
         }
         ExprX::Unary(_, e1) => {
