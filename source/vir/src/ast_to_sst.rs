@@ -1711,8 +1711,10 @@ pub(crate) fn expr_to_stm_opt(
             let (mut stms3, mut bin) =
                 binary_op_exp(ctx, state, &expr.span, &place.typ, *binary_op, &e_l, &e_r);
             stms.append(&mut stms3);
-            // As for `x / y` and `x % y` (rust_to_vir clips those), the result of `x /= y` and
-            // `x %= y` is in the type's range; the clip lets the solver see that.
+            // We use a clip so the solver can see that the result is in range.
+            // (For `x / y` and `x % y`, such a clip is already inserted by rust_to_vir.
+            // This isn't the case for `x /= y` and `x %= y`, so for those, we insert the clip
+            // here.)
             let is_div = matches!(
                 binary_op,
                 BinaryOp::Arith(
