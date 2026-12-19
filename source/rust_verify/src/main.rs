@@ -24,6 +24,18 @@ fn os_setup() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Runs a RUSTC_WORKSPACE_WRAPPER program with verus passed in place of rustc
+fn run_workspace_wrapper(wrapper: &str, rustc_args: impl Iterator<Item = String>) -> ! {
+    let verus = std::env::current_exe().expect("cannot find the verus executable");
+    let status = std::process::Command::new(wrapper)
+        .arg(verus)
+        .args(rustc_args)
+        .env(rust_verify::cargo_verus::VERUS_DRIVER_WRAPPED, "1")
+        .status()
+        .unwrap_or_else(|err| panic!("cannot run workspace wrapper `{wrapper}`: {err}"));
+    std::process::exit(status.code().unwrap_or(1));
+}
+
 pub fn main() {
     let mut dep_tracker = rust_verify::cargo_verus_dep_tracker::DepTracker::init();
     let via_cargo = dep_tracker.compare_env(rust_verify::cargo_verus::VERUS_DRIVER_VIA_CARGO, "1");
@@ -32,7 +44,18 @@ pub fn main() {
 
     let mut internal_args = std::env::args();
     let internal_program = internal_args.next().unwrap();
-    let (build_test_mode, has_rustc) = if let Some(first_arg) = internal_args.next() {
+    // Nested rustc and driver calls also inherit VERUS_DRIVER_WRAPPED
+    let wrapped = via_cargo
+        && std::env::var_os(rust_verify::cargo_verus::VERUS_DRIVER_WRAPPED).is_some()
+        && std::env::args().nth(1).is_some_and(|arg| {
+            !arg.contains("rustc")
+                && arg != rust_verify::trait_check::TC_DRIVER_ARG
+                && arg != rust_verify::driver::ERASE_DRIVER_ARG
+        });
+    let (build_test_mode, has_rustc) = if wrapped {
+        // A workspace wrapper called back into verus in place of rustc
+        (false, true)
+    } else if let Some(first_arg) = internal_args.next() {
         match first_arg.as_str() {
             rust_verify::trait_check::TC_DRIVER_ARG => {
                 let mut internal_args: Vec<_> = internal_args.collect();
@@ -50,6 +73,13 @@ pub fn main() {
             arg if arg.contains("rustc") => {
                 // Setting RUSTC_WRAPPER causes Cargo to pass rustc path as the first argument.
                 (false, true)
+            }
+            wrapper
+                if via_cargo
+                    && std::env::args().nth(2).is_some_and(|arg| arg.contains("rustc")) =>
+            {
+                // With RUSTC_WORKSPACE_WRAPPER set, Cargo runs `verus <wrapper> rustc ...`
+                run_workspace_wrapper(wrapper, internal_args.skip(1))
             }
             "--internal-test-mode" => (true, false),
             _ => (false, false),
