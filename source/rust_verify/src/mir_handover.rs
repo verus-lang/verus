@@ -20,9 +20,10 @@
 //!
 //! Verus cannot tell where a raw pointer points, so it cannot check at the call that the code
 //! leaves tracked memory alone. Instead, this pass rejects handing a raw pointer to such code,
-//! except to code that takes a permission (a `Tracked` argument holding a value of an opaque
-//! tracked datatype, such as `Tracked<&mut PointsTo<T>>`: it is trusted to write tracked memory
-//! only through the permissions it takes) or that claims the trusted attribute
+//! except to code that takes a permission (a parameter whose own type is `Tracked<P>`,
+//! `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's permission types, such as
+//! `Tracked<&mut PointsTo<T>>`: it is trusted to write tracked memory only through the
+//! permissions it takes) or that claims the trusted attribute
 //! `#[verifier::writes_no_tracked_memory]` (through the raw pointers that it is handed it writes
 //! no memory that a permission tracks, and it hands them to no other such code).
 //!
@@ -51,7 +52,8 @@
 //!   such code gets, whose parameters lend a place (it may call them with a place of its own) or
 //!   whose results lend one (a value that the code now owns, which it may change so that verified
 //!   code gets a place from it), and the same for the methods of its bounds, whose own type
-//!   parameters count as lending wherever they occur;
+//!   parameters count as lending wherever they occur (except in std's own impl, for a `Self` and
+//!   trait arguments that are std's types only: `T: Hash` with `T = u8`);
 //! - a `Drop` impl that takes a permission or claims `writes_no_tracked_memory` gets `&mut self`,
 //!   an out-parameter: the places that it can give back are checked as for a call. One function
 //!   checks every site where such code runs (a call, an impl that a bound or a `dyn` value
@@ -68,6 +70,8 @@
 //!   defined; making a `dyn Any` or `dyn Error` value, which can be downcast back to its type,
 //!   of a type that holds a raw pointer;
 //! - statics whose type holds a raw pointer (verified code could store one in it).
+//! - a verified `Drop` impl of a type that lends a place (`lends`, with each type parameter of the
+//!   impl counted as lending): its `&mut self` may be a value that trusted code owned and changed.
 //!
 //! std is judged by its declared parameter types: it is parametric in its own type parameters
 //! (it writes through no raw pointer that it gets through them, also from the methods of their
@@ -127,15 +131,18 @@
 //! Three assumptions remain, all about code that Verus does not verify (tcb.md lists them and
 //! the cases that this pass does not cover). Code that takes a permission or claims
 //! `writes_no_tracked_memory` writes memory that a permission tracks only through the permissions
-//! that it takes, and hands the pointers that it is handed to no other code that Verus does not
-//! verify. Other code writes such memory only through pointers that verified code handed it or
+//! that it takes, and makes the pointers that it is handed reachable to no other code that Verus
+//! does not verify (it keeps them in no static or global, builds no value whose type has
+//! verified code, unless it got it from verified code, and calls no verified function by name or
+//! syntax with such a value). Other code writes such memory only through pointers that verified code handed it or
 //! that it read from places where verified code stored them, never through a pointer that it
 //! makes from an integer or from a reference into memory that a permission tracks. And no such
 //! code makes a pointer from an integer, whatever its origin (addresses that verified code hands
 //! it, `p as usize` and `p.addr()`, are not checked), except through a function that takes a
 //! permission for the address (vstd's `with_exposed_provenance`, which takes the `IsExposed`
-//! token). Not covered: trusted code that builds a value of a type that verified code defines, or
-//! a `dyn` value, and runs or returns it.
+//! token). The first assumption covers what this pass cannot see: trusted code that builds a value
+//! whose type has verified code, or a `dyn` value, and runs it, and trusted code that keeps
+//! a pointer where other code reads it.
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking (as `mir_drops`'s), which
 //! has no ghost variables; calls of spec and proof functions, which do not run, are skipped.
@@ -171,6 +178,9 @@ const HELP_CALLBACK: &str = "give the function no callback, out-parameter, by-va
 
 /// The help text for a function value whose result lends a place
 const HELP_FN_VALUE: &str = "call a function that Verus verifies, or return no reference to a place that holds a raw pointer";
+
+/// The help text for a verified `Drop` impl of a type that lends a place
+const HELP_DROP: &str = "give the type no field that holds or lends a place that holds a raw pointer (a `&mut` to one, `Option<&'static mut *mut u8>`, a `dyn` value), or implement `Drop` outside `verus!` (`#[verifier::external]`), where Verus does not verify it";
 
 /// The help text for a claim on a function that takes no permission
 const HELP_CLAIM: &str =
@@ -378,6 +388,9 @@ struct Cx<'a, 'tcx> {
     /// map counts as lending through every type parameter)
     imported_lent: HashMap<Path, Vec<LentTy<'tcx>>>,
     path_of: &'a dyn Fn(DefId) -> Path,
+    /// Whether the crate being compiled is vstd as the `--is-core` build compiles it (vstd as a
+    /// module `vstd` of the local crate)
+    compiling_vstd_as_core: bool,
     /// the body being checked (a function, or a closure or async block in one)
     body_id: DefId,
     /// the span of the site being checked (for the uses that the summaries check later)
@@ -633,8 +646,40 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         )
     }
 
-    /// Does `g` take a permission: a `Tracked` argument that holds a value of an opaque tracked
-    /// datatype (`Tracked<&mut PointsTo<T>>`, `Tracked<PointsToRaw>`, a cell's permission)?
+    /// Is `did` one of vstd's permission types, the ones that tcb.md lists: `raw_ptr::PointsTo`,
+    /// `PointsToRaw`, the `PointsTo` of `PCell`, `PCellMaybeUninit`, `PPtr` and the old `cell`,
+    /// and the `Permission*` of the atomics? Another ghost datatype of vstd (`Map`, `Set`), the
+    /// tokens `IsExposed` and `Dealloc` (they track no memory) or a datatype of a crate is not a
+    /// permission: a function that takes one is not thereby trusted.
+    fn is_vstd_permission_type(&self, did: DefId) -> bool {
+        let path = (self.path_of)(did);
+        // (the vstd crate, as Verus identifies it: `CrateId::Vstd` is the crate that defines the
+        // diagnostic item of vstd, imported as vstd or compiled as the crate itself with
+        // `--is-vstd`. With `--is-core` vstd is the module `vstd` of the crate being compiled.
+        // A module `vstd` of any other crate, or of a crate compiled without `--is-core`, does
+        // not count)
+        let in_vstd = path.is_vstd_path()
+            || (self.compiling_vstd_as_core
+                && did.is_local()
+                && path.segments.first().is_some_and(|s| s.is_name("vstd")));
+        let n = path.segments.len();
+        if !in_vstd || n < 2 {
+            return false;
+        }
+        let (m, t) = (&path.segments[n - 2], &path.segments[n - 1]);
+        match m.name().map(|m| m.as_str()) {
+            Some("raw_ptr") => ["PointsTo", "PointsToRaw"].iter().any(|x| t.is_name(x)),
+            Some("pcell" | "pcell_maybe_uninit" | "simple_pptr" | "cell") => t.is_name("PointsTo"),
+            Some("atomic") => t.name().is_some_and(|t| t.starts_with("Permission")),
+            _ => false,
+        }
+    }
+
+    /// Does `g` take a permission: a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or
+    /// `Tracked<&mut P>` for one of vstd's permission types `P` (`Tracked<PointsToRaw>`, a cell's
+    /// permission)? Not a type that has one inside (`Option<Tracked<P>>`, `Vec<Tracked<P>>`,
+    /// `Result<_, Tracked<P>>`, a tuple, a struct field) and not a container in the `Tracked`
+    /// (`Tracked<Seq<P>>`): a caller can make such a value without a permission.
     fn takes_permission(&self, g: DefId) -> bool {
         let tcx = self.tcx;
         if !matches!(tcx.def_kind(g), DefKind::Fn | DefKind::AssocFn) {
@@ -649,22 +694,27 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 crate::attributes::get_mode(Mode::Exec, attrs) != Mode::Exec
                     && crate::attributes::get_verifier_attrs_no_check(attrs, None)
                         .is_ok_and(|v| v.external_body)
+                    && self.is_vstd_permission_type(adt.did())
             }
             _ => false,
         };
         let sig = tcx.fn_sig(g).instantiate_identity().skip_norm_wip().skip_binder();
-        sig.inputs().iter().any(|t| {
-            t.walk().any(|a| match a.as_type().map(|u| *u.kind()) {
-                Some(TyKind::Adt(adt, args)) => {
-                    matches!(
-                        self.verus_items.id_to_name.get(&adt.did()),
-                        Some(VerusItem::BuiltinType(BuiltinTypeItem::Tracked))
-                    ) && args
-                        .types()
-                        .any(|x| x.walk().any(|b| b.as_type().is_some_and(is_permission)))
-                }
-                _ => false,
-            })
+        sig.inputs().iter().any(|t| match t.kind() {
+            TyKind::Adt(adt, args)
+                if matches!(
+                    self.verus_items.id_to_name.get(&adt.did()),
+                    Some(VerusItem::BuiltinType(BuiltinTypeItem::Tracked))
+                ) =>
+            {
+                // (the permission itself or one reference to it, not a container of one)
+                args.types().any(|mut x| {
+                    if let TyKind::Ref(_, inner, _) = x.kind() {
+                        x = *inner;
+                    }
+                    is_permission(x)
+                })
+            }
+            _ => false,
         })
     }
 
@@ -819,6 +869,31 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
     }
 
+    /// Does `ty` mention only types of std (or Verus's builtin items): no type that verified code
+    /// or other code defines, no `dyn`, closure, opaque type or type parameter?
+    fn only_std_types(&self, ty: Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        ty.walk().all(|a| match a.as_type().map(|t| *t.kind()) {
+            None => true,
+            Some(TyKind::Adt(adt, _)) => is_std_or_builtin(tcx, adt.did()),
+            Some(
+                TyKind::Bool
+                | TyKind::Char
+                | TyKind::Int(_)
+                | TyKind::Uint(_)
+                | TyKind::Float(_)
+                | TyKind::Str
+                | TyKind::Never
+                | TyKind::RawPtr(..)
+                | TyKind::Ref(..)
+                | TyKind::Array(..)
+                | TyKind::Slice(_)
+                | TyKind::Tuple(_),
+            ) => true,
+            Some(_) => false,
+        })
+    }
+
     /// The types that verified code's impls of the executable methods of the bounds of `g` (with
     /// the generic arguments `gargs`) may get from `g`, which chooses or owns them: the parameter
     /// types other than the receiver (`g` may call the impls that its bounds select with places of
@@ -860,15 +935,30 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let identity = rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id);
                 // (the method's own type parameters are chosen by `g`: any type, one that lends. Each
                 // counts as lending wherever it occurs, also only in the method's bounds
-                // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected)
-                let own = identity.iter().skip(n_trait).map(|a| match a.as_type() {
-                    Some(_) => lending.into(),
-                    None => a,
-                });
-                if identity.iter().skip(n_trait).any(|a| a.as_type().is_some()) {
+                // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected,
+                // except that std's own impl, for a `Self` and trait arguments that are std's types
+                // only, runs no verified code: `g` may choose types of its own for the method's
+                // type parameters (a hasher), but makes no value whose type has verified code
+                // (the first assumption of tcb.md), and std's impl hands their methods
+                // only what the `Self` holds, a raw pointer only as an integer: they stand for
+                // `()` there (`T: Hash` with `T = u8`: `hash<H: Hasher>`))
+                let with_own = |stand_in: Ty<'tcx>| {
+                    tcx.mk_args_from_iter(trait_ref.args.iter().chain(
+                        identity.iter().skip(n_trait).map(|a| match a.as_type() {
+                            Some(_) => stand_in.into(),
+                            None => a,
+                        }),
+                    ))
+                };
+                let std_impl = trait_ref.args.types().all(|t| self.only_std_types(t))
+                    && self
+                        .resolved_callee(item.def_id, with_own(lending))
+                        .is_some_and(|(d, _)| is_std_or_builtin(tcx, d));
+                let stand_in = if std_impl { tcx.types.unit } else { lending };
+                if !std_impl && identity.iter().skip(n_trait).any(|a| a.as_type().is_some()) {
                     out.push(lending);
                 }
-                let method_args = tcx.mk_args_from_iter(trait_ref.args.iter().chain(own));
+                let method_args = with_own(stand_in);
                 let sig = tcx.fn_sig(item.def_id).instantiate(tcx, method_args).skip_norm_wip();
                 let sig = tcx.instantiate_bound_regions_with_erased(sig);
                 let skip = if item.is_method() { 1 } else { 0 };
@@ -3512,7 +3602,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     && let Operand::Copy(pl) | Operand::Move(pl) = &a.node
                     && only_derefs(tcx, body, pl)
                     && self.received_context(body, pl.local, &mut HashSet::new())
-                    && self.context_root_confined(body, false)
+                    // (a shared reborrow of the root, `cx.waker()`, writes nothing: it does not
+                    // count against the `Context` that is handed on)
+                    && self.context_root_confined(body, true)
                 {
                     return tcx.types.unit;
                 }
@@ -3542,6 +3634,39 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         Ok(())
     }
 
+    /// A verified `Drop` impl of a type that lends a place (the same measure as for the results of
+    /// trusted code, `lends`, with every own type parameter of the impl counted as lending): its
+    /// `&mut self` may be a value that code that Verus does not verify owned and changed, so that
+    /// the `Drop` impl stores a raw pointer into a place that this code reads later. The type that
+    /// the impl is for is measured as the impl declares it, so a hidden type (a projection that
+    /// rustc cannot normalize) lends too.
+    fn verified_drop_lends(&self, did: DefId) -> Option<HandoverFinding> {
+        let tcx = self.tcx;
+        let imp = tcx.trait_impl_of_assoc(did)?;
+        let trait_id = tcx.impl_trait_ref(imp).skip_binder().def_id;
+        if !tcx.is_lang_item(trait_id, rustc_hir::attrs::lang_items::LangItem::Drop) {
+            return None;
+        }
+        let lending = self.lending_place();
+        let args = tcx.mk_args_from_iter(
+            rustc_middle::ty::GenericArgs::identity_for_item(tcx, imp)
+                .iter()
+                .map(|a| if a.as_type().is_some() { lending.into() } else { a }),
+        );
+        let ty = tcx.type_of(imp).instantiate(tcx, args).skip_norm_wip();
+        if !self.lends(ty, true, &mut HashSet::new()) {
+            return None;
+        }
+        let ty = tcx.type_of(imp).instantiate_identity().skip_norm_wip();
+        Some(HandoverFinding {
+            span: tcx.def_span(did),
+            msg: format!(
+                "Verus does not support a `Drop` impl in verified code for `{ty}`, which lends a place (a mutable reference to, or a value with interior mutability that holds, a raw pointer, in a field or type argument, or a type parameter or hidden type that could be one): code that Verus does not verify may own a value of this type and change it, so that its `drop` stores a raw pointer where that code may read it later, and then that code could write through the pointer into memory whose contents verified code tracks through a permission (a `PointsTo`)"
+            ),
+            help: HELP_DROP,
+        })
+    }
+
     /// The checks in the MIR `body`
     fn check_body(&self, body: &Body<'tcx>, out: &mut Vec<HandoverFinding>) {
         let tcx = self.tcx;
@@ -3563,13 +3688,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 ),
             );
         }
-        // A verified function that is not a root, with a parameter that holds a `&mut Context`
-        // (also in a field, a tuple or a reference): unverified code may call it with the
-        // `Context` that the executor supplied, so the parameter is confined the same way
-        if self.context_root(body).is_none() {
+        // A verified function, with a parameter other than the root that holds a `&mut Context`
+        // (also in a field, a tuple or a reference; a root's `Self` with such a field): unverified
+        // code may call it with the `Context` that the executor supplied, so the parameter is
+        // confined the same way
+        {
+            let root = self.context_root(body);
             for i in 1..=body.arg_count {
                 let l = rustc_middle::mir::Local::from_usize(i);
-                if self.holds_mut_context(body.local_decls[l].ty, &mut HashSet::new())
+                if Some(l) != root
+                    && self.holds_mut_context(body.local_decls[l].ty, &mut HashSet::new())
                     && !self.confined_from(body, l, true)
                 {
                     report(
@@ -3843,6 +3971,7 @@ pub(crate) fn check_handover<'tcx>(
     krate: &Krate,
     all: &[Krate],
     verus_items: &VerusItems,
+    compiling_vstd_as_core: bool,
     def_id_to_vir_path: impl Fn(DefId) -> Path,
 ) -> (Vec<HandoverFinding>, HashMap<Path, Vec<u32>>, HashMap<Path, Vec<RawPtrLentTy>>) {
     let mut funs = HashMap::new();
@@ -3895,6 +4024,7 @@ pub(crate) fn check_handover<'tcx>(
         imported_hands,
         imported_lent,
         path_of: &def_id_to_vir_path,
+        compiling_vstd_as_core,
         body_id: rustc_span::def_id::CRATE_DEF_ID.to_def_id(),
         dyn_method_depth: std::cell::Cell::new(0),
         dyn_by_traits: std::cell::Cell::new(false),
@@ -3913,7 +4043,7 @@ pub(crate) fn check_handover<'tcx>(
                 if claimed.contains(&def_id_to_vir_path(did)) && !cx.takes_permission(did) {
                     findings.push(HandoverFinding {
                         span: tcx.def_span(did),
-                        msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a `Tracked` argument that holds a value of an opaque tracked datatype, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
+                        msg: "`#[verifier::returns_permission_place]` is only allowed on a function that takes a permission (a parameter whose own type is `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's permission types `P`, such as `Tracked<&mut PointsTo<T>>`): the claim says that the reference that the function returns points into memory that such a permission tracks".to_string(),
                         help: HELP_CLAIM,
                     });
                 }
@@ -3934,6 +4064,7 @@ pub(crate) fn check_handover<'tcx>(
                     continue;
                 }
                 cx.body_id = did;
+                findings.extend(cx.verified_drop_lends(did));
                 cx.check_opaque_defs(local, &mut findings);
             }
             DefKind::Closure => {

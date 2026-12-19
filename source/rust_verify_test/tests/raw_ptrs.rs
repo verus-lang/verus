@@ -1713,13 +1713,16 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: &T) opens_invariants none no_unwind {}
-        pub struct Wrap<T> { pub t: T }
-        impl<T> Drop for Wrap<T> {
-            fn drop(&mut self) opens_invariants none no_unwind { log(&self.t); }
+        pub trait Mk { fn mk() -> Self; }
+        impl Mk for *mut u8 { fn mk() -> Self { core::ptr::null_mut() } }
+        impl Mk for u8 { fn mk() -> Self { 0 } }
+        pub struct Wrap<T: Mk> { pub n: u8, pub m: core::marker::PhantomData<T> }
+        impl<T: Mk> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { let t = T::mk(); log(&t); }
         }
-        fn bad(p: *mut u8) { let _w = Wrap { t: p }; } // FAILS
-        fn ok() { let _w = Wrap { t: 5u8 }; }
-    } => Err(err) => assert_handover_at(err, &["let _w = Wrap { t: p }"])
+        fn bad() { let _w: Wrap<*mut u8> = Wrap { n: 0, m: core::marker::PhantomData }; } // FAILS
+        fn ok() { let _w: Wrap<u8> = Wrap { n: 0, m: core::marker::PhantomData }; }
+    } => Err(err) => assert_handover_at(err, &["let _w: Wrap<*mut u8> = Wrap"])
 }
 
 #[test]
@@ -1847,18 +1850,23 @@ test_verify_one_file! {
     // impls of their bounds: where they are used, the instantiation is checked too
     #[test] raw_ptr_handover_verified_generic_use verus_code! {
         use vstd::prelude::*;
-        pub trait Show { fn show(&self) opens_invariants none no_unwind; }
+        pub trait Show {
+            fn show(&self) opens_invariants none no_unwind;
+            fn show_static() opens_invariants none no_unwind;
+        }
         pub struct HR { pub p: *mut u8 }
         impl Show for HR {
             #[verifier::external_body]
             fn show(&self) { unsafe { *self.p = 7; } }
+            #[verifier::external_body]
+            fn show_static() { }
         }
-        pub struct Wrap<T: Show> { pub t: T }
+        pub struct Wrap<T: Show> { pub n: u8, pub m: core::marker::PhantomData<T> }
         impl<T: Show> Drop for Wrap<T> {
-            fn drop(&mut self) opens_invariants none no_unwind { self.t.show(); }
+            fn drop(&mut self) opens_invariants none no_unwind { T::show_static(); }
         }
         fn bad_drop(p: *mut u8) {
-            let w = Wrap { t: HR { p } };
+            let w: Wrap<HR> = Wrap { n: 0, m: core::marker::PhantomData };
         } // FAILS
         fn show_it<T: Show>(t: T) { t.show(); }
         fn apply<F: FnOnce(HR)>(f: F, h: HR) requires f.requires((h,)) { f(h); }
@@ -1866,9 +1874,9 @@ test_verify_one_file! {
             apply(show_it::<HR>, HR { p }); // FAILS
         }
         pub struct Plain { pub x: u8 }
-        impl Show for Plain { fn show(&self) { } }
-        fn ok() { let w = Wrap { t: Plain { x: 0 } }; }
-    } => Err(err) => assert_handover_at(err, &["let w = Wrap { t: HR { p } }", "} // FAILS", "apply(show_it::<HR>"])
+        impl Show for Plain { fn show(&self) { } fn show_static() { } }
+        fn ok() { let w: Wrap<Plain> = Wrap { n: 0, m: core::marker::PhantomData }; }
+    } => Err(err) => assert_handover_at(err, &["let w: Wrap<HR> = Wrap", "} // FAILS", "apply(show_it::<HR>"])
 }
 
 test_verify_one_file! {
@@ -1936,13 +1944,16 @@ test_verify_one_file! {
         use vstd::prelude::*;
         #[verifier::external_body]
         fn log<T>(t: &T) opens_invariants none no_unwind {}
-        pub struct S<A, B> { pub a: A, pub b: B }
-        impl<B, A> Drop for S<A, B> {
-            fn drop(&mut self) opens_invariants none no_unwind { log(&self.a); }
+        pub trait Mk { fn mk() -> Self; }
+        impl Mk for *mut u8 { fn mk() -> Self { core::ptr::null_mut() } }
+        impl Mk for u8 { fn mk() -> Self { 0 } }
+        pub struct S<A: Mk, B> { pub a: core::marker::PhantomData<A>, pub b: core::marker::PhantomData<B> }
+        impl<B, A: Mk> Drop for S<A, B> {
+            fn drop(&mut self) opens_invariants none no_unwind { let t = A::mk(); log(&t); }
         }
-        fn bad(p: *mut u8) { let _w = S { a: p, b: 0u8 }; } // FAILS
-        fn ok(p: *mut u8) { let _w = S { a: 0u8, b: p }; }
-    } => Err(err) => assert_handover_at(err, &["let _w = S { a: p, b: 0u8 }"])
+        fn bad() { let _w: S<*mut u8, u8> = S { a: core::marker::PhantomData, b: core::marker::PhantomData }; } // FAILS
+        fn ok() { let _w: S<u8, *mut u8> = S { a: core::marker::PhantomData, b: core::marker::PhantomData }; }
+    } => Err(err) => assert_handover_at(err, &["let _w: S<*mut u8, u8> = S"])
 }
 
 test_verify_one_file! {
@@ -3237,4 +3248,312 @@ test_verify_crates! {
             }
         },
     ] => Err(err) => assert_handover_at(err, &["a::go(move || -> Vec"])
+}
+
+// A verified `Drop` impl of a type that lends a place is rejected (S2): its `&mut self` may be a
+// value that code that Verus does not verify owned and changed (it built the value itself, or
+// took it from a place that it owned), so that `drop` stores a raw pointer into a place that this
+// code reads later. The measure is `lends`; an own type parameter of the impl counts as lending.
+test_verify_one_file! {
+    #[test] raw_ptr_verified_drop_of_lending_type_rejected verus_code! {
+        use vstd::prelude::*;
+        pub struct Holder { pub slot: Option<&'static mut *mut u8>, pub p: *mut u8 }
+        impl Drop for Holder {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a type parameter of the impl may be instantiated with a type that lends a place
+    #[test] raw_ptr_verified_drop_of_generic_type_rejected verus_code! {
+        use vstd::prelude::*;
+        pub struct Wrap<T> { pub t: T }
+        impl<T> Drop for Wrap<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a `dyn` value hides its type
+    #[test] raw_ptr_verified_drop_of_dyn_holder_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr {}
+        pub struct Holder { pub b: Box<dyn Tr> }
+        impl Drop for Holder {
+            fn drop(&mut self) opens_invariants none no_unwind { } // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["fn drop(&mut self)"])
+}
+
+test_verify_one_file! {
+    // a type that lends no place may have a verified `Drop` impl: a raw pointer field, a
+    // `PhantomData` of a type parameter, plain data
+    #[test] raw_ptr_verified_drop_of_non_lending_type_ok verus_code! {
+        use vstd::prelude::*;
+        pub struct Node { pub p: *mut u8, pub n: u8 }
+        impl Drop for Node {
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        pub struct Tag<T> { pub n: u8, pub m: core::marker::PhantomData<T> }
+        impl<T> Drop for Tag<T> {
+            fn drop(&mut self) opens_invariants none no_unwind { }
+        }
+        fn user(p: *mut u8) { let n = Node { p, n: 0 }; let t: Tag<*mut u8> = Tag { n: 0, m: core::marker::PhantomData }; }
+    } => Ok(())
+}
+
+// What the first assumption of tcb.md covers and no check sees: a function that takes a permission
+// and keeps the pointer that it is handed where other code reads it later. The program is
+// accepted: the assumption says that such a function does not exist, and a reader checks it in the
+// code of the functions that take a permission or claim `writes_no_tracked_memory`.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_trusted_keeps_pointer_assumed verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn keep(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            static SLOT: core::sync::atomic::AtomicPtr<u8> =
+                core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+            SLOT.store(p, core::sync::atomic::Ordering::Relaxed);
+        }
+        fn user(Tracked(perm): Tracked<&PointsTo<u8>>, p: *mut u8) {
+            keep(Tracked(perm), p);
+        }
+    } => Ok(())
+}
+
+// The own type parameters of a bound's method count as lending (`Hash::hash<H>`), whichever impl is
+// selected, except std's own impl for a `Self` and trait arguments that are std's types only:
+// std is parametric in them, and the code that takes a permission or claims
+// `writes_no_tracked_memory` makes no value whose type has verified code (the first
+// assumption of tcb.md), so no verified code runs with a type that it chooses.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_trusted_bound_std_impl_ok verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn with_h<T: core::hash::Hash>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        #[verifier::external_body]
+        fn with_o<T: Ord>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        fn ok(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let x: u8 = 3;
+            with_h::<u8>(Tracked(perm), &x);
+            let y: (u8, bool) = (1, true);
+            with_h::<(u8, bool)>(Tracked(perm), &y);
+            with_o::<u8>(Tracked(perm), &x);
+            let o: Option<u8> = None;
+            with_o::<Option<u8>>(Tracked(perm), &o);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a user's impl of the bound (verified, with its own type parameter `H`), and std's impl for a
+    // type that holds a user's type, still count
+    #[test] raw_ptr_handover_trusted_bound_user_impl_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        pub struct Holder { pub x: u8 }
+        impl core::hash::Hash for Holder {
+            fn hash<H: core::hash::Hasher>(&self, state: &mut H) { }
+        }
+        #[verifier::external_body]
+        fn with_t<T: core::hash::Hash>(Tracked(perm): Tracked<&PointsTo<u8>>, t: &T) { }
+        fn bad_user(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let h = Holder { x: 3 };
+            with_t::<Holder>(Tracked(perm), &h); // FAILS
+        }
+        fn bad_wrapped(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let h: Option<Holder> = None;
+            with_t::<Option<Holder>>(Tracked(perm), &h); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["with_t::<Holder>", "with_t::<Option<Holder>>"])
+}
+
+test_verify_one_file! {
+    // a shared use of the received `Context` earlier in the body (`cx.waker().wake_by_ref()`, the
+    // way a wrapper future re-arms itself) does not count against the `Context` that a later `poll`
+    // call gets: a shared reborrow writes nothing
+    #[test] raw_ptr_handover_poll_cx_waker_then_poll_ok verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::waker ](cx: &Context<'a>) -> &'a Waker;
+        pub assume_specification[ Waker::wake_by_ref ](w: &Waker);
+        pub struct F;
+        #[verifier::external]
+        impl Future for F {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> { Poll::Ready(1) }
+        }
+        pub struct A;
+        impl Future for A {
+            type Output = u8;
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> {
+                cx.waker().wake_by_ref();
+                let mut f = F;
+                let r = Pin::new(&mut f).poll(cx);
+                proof { admit(); }
+                r
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a root (a `poll` impl or an `async` body) is also checked for its other parameters that hold
+    // a `&mut Context` (a `Self` with such a field, an `async fn`'s parameter, which the body
+    // captures): unverified code can call it with the `Context` that the executor supplied
+    #[test] raw_ptr_handover_context_root_other_param_confined verus_code! {
+        use vstd::prelude::*;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExWaker(Waker);
+        pub assume_specification<'a>[ Context::<'a>::from_waker ](w: &'a Waker) -> Context<'a>;
+        pub struct P<'a, 'b> { pub cx: &'a mut Context<'b>, pub w: &'static Waker }
+        impl Future for P<'_, '_> {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                let this = self.get_mut();
+                *this.cx = Context::from_waker(this.w); // FAILS
+                Poll::Ready(())
+            }
+        }
+        async fn over(cx: &mut Context<'_>, w: &'static Waker) {
+            *cx = Context::from_waker(w); // FAILS
+        }
+        pub struct Q { pub n: u8 }
+        impl Future for Q {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> { Poll::Ready(()) }
+        }
+        async fn plain(n: u8) { Q { n }.await; }
+    } => Err(err) => assert_handover_at(err, &["*this.cx = Context::from_waker(this.w)", "*cx = Context::from_waker(w)"])
+}
+
+test_verify_one_file! {
+    // a function that takes a `Tracked` ghost value that is not one of vstd's permission types
+    // (`Map`, `Seq`, a user's opaque tracked type) is not a function that takes a permission:
+    // handing it a raw pointer is rejected
+    #[test] raw_ptr_handover_tracked_non_permission_rejected verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_body]
+        pub tracked struct Tok {}
+        #[verifier::external_body]
+        fn takes_map(Tracked(m): Tracked<Map<int, int>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_seq(Tracked(s): Tracked<Seq<int>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_tok(Tracked(t): Tracked<Tok>, p: *mut u8) { }
+        // (a container of a permission is not a permission: the caller passes an empty one)
+        #[verifier::external_body]
+        fn takes_seq_perm(Tracked(s): Tracked<Seq<vstd::raw_ptr::PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_opt_perm(Tracked(o): Tracked<Option<vstd::raw_ptr::PointsTo<u8>>>, p: *mut u8) { }
+        fn bad(
+            Tracked(m): Tracked<Map<int, int>>,
+            Tracked(s): Tracked<Seq<int>>,
+            Tracked(t): Tracked<Tok>,
+            Tracked(sp): Tracked<Seq<vstd::raw_ptr::PointsTo<u8>>>,
+            Tracked(op): Tracked<Option<vstd::raw_ptr::PointsTo<u8>>>,
+            p: *mut u8,
+        ) {
+            takes_map(Tracked(m), p); // FAILS
+            takes_seq(Tracked(s), p); // FAILS
+            takes_tok(Tracked(t), p); // FAILS
+            takes_seq_perm(Tracked(sp), p); // FAILS
+            takes_opt_perm(Tracked(op), p); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["takes_map(Tracked(m), p)", "takes_seq(Tracked(s), p)", "takes_tok(Tracked(t), p)", "takes_seq_perm(Tracked(sp), p)", "takes_opt_perm(Tracked(op), p)"])
+}
+
+test_verify_one_file! {
+    // a function takes a permission only if one of its parameters is, at the top of its type,
+    // `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for a permission type `P`: a `Tracked<P>`
+    // inside another type (`Option`, `Vec`, `Result`, a tuple) does not count, since the caller
+    // passes `None`, `Vec::new()` or `Ok(0)` and needs no permission; the tokens `IsExposed` and
+    // `Dealloc` track no memory and do not count either
+    #[test] raw_ptr_handover_permission_must_be_the_parameters_own_type_rejected verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        #[verifier::external_body]
+        fn takes_opt(o: Option<Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_vec(v: Vec<Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_res(r: Result<u8, Tracked<PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_opt_ref(o: Option<Tracked<&PointsTo<u8>>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_tuple(t: (u8, Tracked<PointsTo<u8>>), p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_exposed(Tracked(e): Tracked<IsExposed>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_dealloc(Tracked(d): Tracked<Dealloc>, p: *mut u8) { }
+        // (a permission itself, behind one reference or not, is the test)
+        #[verifier::external_body]
+        fn takes_perm(Tracked(a): Tracked<PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_perm_ref(Tracked(a): Tracked<&PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_perm_mut(Tracked(a): Tracked<&mut PointsTo<u8>>, p: *mut u8) { }
+        #[verifier::external_body]
+        fn takes_raw(Tracked(a): Tracked<PointsToRaw>, p: *mut u8) { }
+        fn bad(
+            o: Option<Tracked<PointsTo<u8>>>,
+            v: Vec<Tracked<PointsTo<u8>>>,
+            r: Result<u8, Tracked<PointsTo<u8>>>,
+            or: Option<Tracked<&PointsTo<u8>>>,
+            t: (u8, Tracked<PointsTo<u8>>),
+            Tracked(e): Tracked<IsExposed>,
+            Tracked(d): Tracked<Dealloc>,
+            Tracked(a): Tracked<PointsTo<u8>>,
+            Tracked(b): Tracked<&PointsTo<u8>>,
+            Tracked(c): Tracked<&mut PointsTo<u8>>,
+            Tracked(w): Tracked<PointsToRaw>,
+            p: *mut u8,
+        ) {
+            takes_opt(o, p); // FAILS
+            takes_vec(v, p); // FAILS
+            takes_res(r, p); // FAILS
+            takes_opt_ref(or, p); // FAILS
+            takes_tuple(t, p); // FAILS
+            takes_exposed(Tracked(e), p); // FAILS
+            takes_dealloc(Tracked(d), p); // FAILS
+            takes_perm(Tracked(a), p);
+            takes_perm_ref(Tracked(b), p);
+            takes_perm_mut(Tracked(c), p);
+            takes_raw(Tracked(w), p);
+        }
+    } => Err(err) => assert_handover_at(err, &["takes_opt(o, p)", "takes_vec(v, p)", "takes_res(r, p)", "takes_opt_ref(or, p)", "takes_tuple(t, p)", "takes_exposed(Tracked(e), p)", "takes_dealloc(Tracked(d), p)"])
+}
+
+test_verify_one_file! {
+    // vstd's permission types are identified by the vstd crate, not by a module named `vstd`:
+    // a crate's own `vstd::raw_ptr::PointsTo` is not a permission type
+    #[test] raw_ptr_handover_user_vstd_module_is_not_a_permission_rejected verus_code! {
+        pub mod vstd {
+            pub mod raw_ptr {
+                #[verifier::external_body]
+                pub tracked struct PointsTo { }
+                #[verifier::external_body]
+                pub proof fn fake() -> (tracked r: PointsTo) { unimplemented!() }
+            }
+        }
+        #[verifier::external_body]
+        fn g(Tracked(s): Tracked<crate::vstd::raw_ptr::PointsTo>, p: *mut u8) { }
+        fn bad(p: *mut u8) {
+            let tracked f = crate::vstd::raw_ptr::fake();
+            g(Tracked(f), p); // FAILS
+        }
+    } => Err(err) => assert_handover_at(err, &["g(Tracked(f), p)"])
 }

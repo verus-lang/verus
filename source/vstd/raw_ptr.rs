@@ -751,6 +751,7 @@ pub fn expose_provenance<T: Sized>(m: *mut T) -> (provenance: Tracked<IsExposed>
 
 /// Construct a pointer with the given provenance from a _usize_ address.
 /// The provenance must have previously been exposed.
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]
 pub fn with_exposed_provenance<T: Sized>(
     addr: usize,

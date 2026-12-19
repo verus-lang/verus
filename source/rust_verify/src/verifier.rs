@@ -3383,6 +3383,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
                 &self.verifier.handover_crates,
                 &verus_items,
+                matches!(self.verifier.args.vstd, crate::config::Vstd::IsCore),
                 |d| {
                     crate::rust_to_vir_path::def_id_to_vir_path(
                         tcx,
