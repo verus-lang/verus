@@ -2,8 +2,8 @@
 use crate::ast::{
     BodyVisibility, CallTarget, CallTargetKind, Constant, Datatype, DatatypeTransparency, Dt, Expr,
     ExprX, FieldOpr, Fun, Function, FunctionKind, FunctionStub, Krate, MaskSpec, Mode, MultiOp,
-    Opaqueness, Path, Pattern, PatternX, Place, PlaceX, Stmt, StmtX, Trait, Typ, TypDecoration,
-    TypX, UnaryOp, UnaryOpr, UnwindSpec, VirErr, VirErrAs, Visibility,
+    Opaqueness, Path, Pattern, PatternX, Place, PlaceX, Segment, Stmt, StmtX, Trait, Typ,
+    TypDecoration, TypX, UnaryOp, UnaryOpr, UnwindSpec, VirErr, VirErrAs, Visibility,
 };
 use crate::ast_util::{
     ast_expr_get_proof_note, dt_as_friendly_rust_name, fun_as_friendly_rust_name, get_field_or_err,
@@ -361,6 +361,14 @@ fn check_path_and_get_function<'a>(
     let f = match ctxt.funs.get(x) {
         Some(f) => Ok(f.clone()),
         None => {
+            if matches!(x.path.segments.last(), Some(Segment::Ctor(_))) {
+                return Err(error(
+                    span,
+                    "using this datatype constructor as a function value is not supported",
+                )
+                .help("constructor function values currently require a transparent exec datatype, exec fields, and no user-defined type invariant"));
+            }
+
             if let Some(actual_path) = is_proxy(ctxt, &x.path) {
                 return Err(error(
                     span,
