@@ -360,10 +360,11 @@ pub fn undecorate_typ(typ: &Typ) -> Typ {
     if let TypX::Decorate(_, _, t) = &**typ { undecorate_typ(t) } else { typ.clone() }
 }
 
-/// A trait object's type without its auto-trait bounds (`dyn T + Send` to `dyn T`)
-pub fn undecorate_auto_traits(typ: &Typ) -> Typ {
-    if let TypX::Decorate(TypDecoration::AutoTrait(_), _, t) = &**typ {
-        undecorate_auto_traits(t)
+/// A trait object's type without its auto-trait bounds and its binders
+/// (`dyn for<'a> T<&'a u8> + Send` to `dyn T<&u8>`)
+pub fn undecorate_dyn_decorations(typ: &Typ) -> Typ {
+    if let TypX::Decorate(TypDecoration::AutoTrait(_) | TypDecoration::Binders(_), _, t) = &**typ {
+        undecorate_dyn_decorations(t)
     } else {
         typ.clone()
     }
@@ -1121,6 +1122,8 @@ pub fn typ_to_diagnostic_str(typ: &Typ) -> String {
         TypX::Decorate(TypDecoration::AutoTrait(a), _, typ) => {
             format!("{} + {:?}", typ_to_diagnostic_str(typ), a)
         }
+        // (the lifetimes of a higher-ranked `dyn for<'a> T<&'a A>` are not shown)
+        TypX::Decorate(TypDecoration::Binders(_), _, typ) => typ_to_diagnostic_str(typ),
         TypX::Decorate(TypDecoration::ConstPtr, _, typ) => match &**typ {
             TypX::Primitive(crate::ast::Primitive::Ptr, typs) => {
                 format!("*const {}", typ_to_diagnostic_str(&typs[0]))

@@ -55,6 +55,7 @@ enum TypNum {
     AutoUnpin,
     AutoUnwindSafe,
     AutoRefUnwindSafe,
+    Binders,
 }
 
 fn gen_num_typ(n: TypNum, ts: Vec<Typ>) -> Typ {
@@ -137,6 +138,18 @@ fn gen_typ(state: &mut State, typ: &vir::ast::Typ) -> Typ {
             };
             gen_num_typ(n, gen_typs(state, ts))
         }
+        // A higher-ranked trait object `dyn for<'a> T<&'a u8>` (`TypDecoration::Binders(code)`)
+        // is modelled as `C<Binders, (Box<dyn T<&u8>>, Box<C<code, ()>>)>`, so that trait
+        // objects that differ only in their binders are different types here too; the impls of
+        // the dyn traits below give it its trait
+        vir::ast::TypX::Decorate(TypDecoration::Binders(code), _, t) => {
+            let code_typ = Box::new(TypX::Datatype(
+                Id::new(IdKind::Builtin, 0, "C".to_owned()),
+                vec![],
+                vec![Box::new(TypX::Primitive(code.to_string())), Box::new(TypX::Tuple(vec![]))],
+            ));
+            gen_num_typ(TypNum::Binders, vec![gen_typ(state, t), code_typ])
+        }
         vir::ast::TypX::Decorate(d, targ, t) => {
             let n = match d {
                 TypDecoration::Ref => TypNum::Ref,
@@ -154,6 +167,7 @@ fn gen_typ(state: &mut State, typ: &vir::ast::Typ) -> Typ {
                     vir::ast::AutoTrait::UnwindSafe => TypNum::AutoUnwindSafe,
                     vir::ast::AutoTrait::RefUnwindSafe => TypNum::AutoRefUnwindSafe,
                 },
+                TypDecoration::Binders(_) => unreachable!(),
             };
             let mut ts = vec![t.clone()];
             match targ {
@@ -407,9 +421,15 @@ pub(crate) fn gen_check_trait_impl_conflicts(
     // For each trait T<A: TA, ...> { type X: TX; ... } for which there is a dyn T,
     // declare an impl modeling dyn T's blanket impl:
     //   impl<A: TA, ...X: TX, ...> T<A, ...> for Dyn<n_T, (Box<A>, ..., Box<X>, ...)> { type X = X; ... }
+    // and, if the crate has a higher-ranked trait object `dyn for<'a> T<..>` (see gen_typ), one
+    // for these, whatever their binders:
+    //   impl<A: TA, ...X: TX, ..., B> T<A, ...>
+    //     for C<Binders, (Box<Dyn<n_T, (Box<A>, ..., Box<X>, ...)>>, Box<B>)> { type X = X; ... }
     // This works around https://github.com/rust-lang/rust/issues/57893 .
-    // This (and vir::traits::get_dyn_traits) can be removed when that issue is fixed.
+    // This (and vir::traits::get_dyn_traits and get_higher_ranked_dyn_traits) can be removed when that issue is fixed.
     let dyn_traits: HashSet<Path> = vir::traits::get_dyn_traits(vir_crate);
+    let higher_ranked_dyn_traits: HashSet<Path> =
+        vir::traits::get_higher_ranked_dyn_traits(vir_crate);
     let mut n_trait: usize = 0;
     for t in &vir_crate.traits {
         if !dyn_traits.contains(&t.x.name) {
@@ -448,6 +468,24 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         ));
         let trait_as_datatype = Box::new(TypX::Datatype(name, Vec::new(), t_args));
         let trait_polarity = rustc_middle::ty::ImplPolarity::Positive;
+        let binders_param =
+            GenericParam { name: state.fresh_typ_param("BindersCode"), const_typ: None };
+        let binders_self_typ = gen_num_typ(
+            TypNum::Binders,
+            vec![self_typ.clone(), Box::new(TypX::TypParam(binders_param.name.clone()))],
+        );
+        let mut binders_generic_params = generic_params.clone();
+        binders_generic_params.push(binders_param);
+        let binders_decl = TraitImpl {
+            span,
+            self_typ: binders_self_typ,
+            generic_params: binders_generic_params,
+            generic_bounds: generic_bounds.clone(),
+            trait_as_datatype: trait_as_datatype.clone(),
+            assoc_typs: assoc_typs.clone(),
+            trait_polarity,
+            is_clone: false,
+        };
         let decl = TraitImpl {
             span,
             self_typ,
@@ -459,6 +497,9 @@ pub(crate) fn gen_check_trait_impl_conflicts(
             is_clone: false,
         };
         state.trait_impls.push(decl);
+        if higher_ranked_dyn_traits.contains(&t.x.name) {
+            state.trait_impls.push(binders_decl);
+        }
         n_trait += 1;
     }
 }
