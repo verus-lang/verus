@@ -89,7 +89,7 @@ fn expr_get_early_exits_rec(
             | ExprX::ShrRefStructWrap(..)
             | ExprX::AssertAssumeUserDefinedTypeInvariant { .. }
             | ExprX::TryOpenAtomicUpdate(..)
-            | ExprX::Await(_) => VisitorControlFlow::Recurse,
+            | ExprX::Yield(_) => VisitorControlFlow::Recurse,
             ExprX::Quant(..)
             | ExprX::Closure(..)
             | ExprX::NonSpecClosure { .. }

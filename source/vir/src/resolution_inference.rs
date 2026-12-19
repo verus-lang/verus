@@ -1372,7 +1372,7 @@ impl<'a> Builder<'a> {
             ExprX::ImplicitReborrowOrSpecRead(..) => {
                 panic!("ImplicitReborrowOrSpecRead should have been removed");
             }
-            ExprX::Await(e) => {
+            ExprX::Yield(e) => {
                 bb = unwrap!(self.build(e, bb));
                 let cancel_bb = self.new_bb(AstPosition::OnUnwind(expr.span.id), false);
                 let main_bb = self.new_bb(AstPosition::After(expr.span.id), false);
