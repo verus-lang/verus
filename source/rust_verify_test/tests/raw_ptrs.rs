@@ -1613,6 +1613,142 @@ test_verify_one_file! {
     } => Err(err) => assert_handover_at(err, &["consume(Tracked(perm), Holder { slot: None, p })", "with_sink(Tracked(perm), Holder { slot: None, p })", "with_sink3(Tracked(perm), Plain { p })", "make::<Option<&'static mut *mut u8>>(Tracked(perm))"])
 }
 
+// vstd's cells and atomics track their contents through a permission, and a shared reference to
+// one lets code write through it (`UnsafeCell`): they count as holding a raw pointer, like `PPtr`.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_cells_hold_raw_ptr verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+        use vstd::cell::pcell::PCell;
+        #[verifier::external_body]
+        fn poke(a: &PAtomicU8) { unimplemented!() }
+        #[verifier::external_body]
+        fn poke_cell(c: &PCell<u8>) { unimplemented!() }
+        #[verifier::external_body]
+        fn poke_other(n: &u8) { unimplemented!() }
+        fn bad_atomic() {
+            let (a, Tracked(perm)) = PAtomicU8::new(5);
+            poke(&a); // FAILS
+        }
+        fn bad_cell() {
+            let (c, Tracked(perm)) = PCell::new(5u8);
+            poke_cell(&c); // FAILS
+        }
+        // (a cell that stays in verified code and goes to verified functions)
+        fn ok() -> (r: u8) {
+            let (a, Tracked(perm)) = PAtomicU8::new(5);
+            poke_other(&5u8);
+            a.load(Tracked(&perm))
+        }
+    } => Err(err) => assert_handover_at(err, &["poke(&a)", "poke_cell(&c)"])
+}
+
+// The results of callbacks and of the methods of a trusted function's bounds are values that it
+// owns: it may change one so that verified code gets a place from it (in a method, or in a `Drop`
+// impl). A method's own type parameter counts as lending wherever it occurs, also only in the
+// method's bounds. A projection that is a field's type is normalized. A trusted `Drop` impl gets
+// `&mut self`, an out-parameter.
+test_verify_one_file! {
+    #[test] raw_ptr_handover_results_own_params_projections_drop verus_code! {
+        use vstd::prelude::*;
+        use vstd::raw_ptr::*;
+        use core::ops::DerefMut;
+        pub struct Holder { pub slot: Option<&'static mut *mut u8>, pub p: *mut u8 }
+        pub trait Make { fn make(&self) -> Holder; }
+        pub trait MakeA { type Out; fn make_a(&self) -> Self::Out; }
+        pub trait MakeU8 { fn make_u8(&self) -> u8; }
+        pub trait Sink { fn put<V: Default + DerefMut<Target = *mut u8>>(&self); }
+        pub struct Maker { pub p: *mut u8 }
+        impl Make for Maker { fn make(&self) -> Holder { Holder { slot: None, p: self.p } } }
+        impl MakeA for Maker { type Out = Holder; fn make_a(&self) -> Holder { Holder { slot: None, p: self.p } } }
+        impl MakeU8 for Maker { fn make_u8(&self) -> u8 { 3 } }
+        impl Sink for Maker { fn put<V: Default + DerefMut<Target = *mut u8>>(&self) {} }
+        #[verifier::external_body]
+        fn with_make<F: FnOnce() -> Holder>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_ok<F: FnOnce() -> u8>(Tracked(perm): Tracked<&PointsTo<u8>>, f: F) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_maker<M: Make>(Tracked(perm): Tracked<&PointsTo<u8>>, m: &M) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_maker_a<M: MakeA>(Tracked(perm): Tracked<&PointsTo<u8>>, m: &M) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_u8<M: MakeU8>(Tracked(perm): Tracked<&PointsTo<u8>>, m: &M) { unimplemented!() }
+        #[verifier::external_body]
+        fn with_sink<S: Sink>(Tracked(perm): Tracked<&PointsTo<u8>>, s: &S) { unimplemented!() }
+        pub trait Tr { type A; }
+        pub struct Unit {}
+        impl Tr for Unit { type A = &'static mut *mut u8; }
+        pub struct S<T: Tr> { pub f: <T as Tr>::A }
+        #[verifier::external_body]
+        fn get_s(Tracked(perm): Tracked<&PointsTo<u8>>) -> S<Unit> { unimplemented!() }
+        #[verifier::external_body]
+        fn get_s_unverified() -> S<Unit> { unimplemented!() }
+        pub struct Outer { pub inner: Holder }
+        pub struct Benign { pub p: *mut u8 }
+        impl Drop for Outer {
+            #[verifier::external_body]
+            #[verifier::writes_no_tracked_memory]
+            fn drop(&mut self) opens_invariants none no_unwind { unimplemented!() }
+        }
+        impl Drop for Benign {
+            #[verifier::external_body]
+            #[verifier::writes_no_tracked_memory]
+            fn drop(&mut self) opens_invariants none no_unwind { unimplemented!() }
+        }
+        fn bad_callback(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_make(Tracked(perm), || Holder { slot: None, p }); // FAILS
+        }
+        fn bad_method(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_maker(Tracked(perm), &Maker { p }); // FAILS
+        }
+        fn bad_assoc(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_maker_a(Tracked(perm), &Maker { p }); // FAILS
+        }
+        fn bad_own_param(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_sink(Tracked(perm), &Maker { p }); // FAILS
+        }
+        fn bad_field_projection(Tracked(perm): Tracked<&PointsTo<u8>>) {
+            let s = get_s(Tracked(perm)); // FAILS
+            let t = get_s_unverified(); // FAILS
+        }
+        fn bad_drop(p: *mut u8) { let o = Outer { inner: Holder { slot: None, p } }; } // FAILS
+        // (results that hold no place; a `Drop` impl whose value has none)
+        fn ok(p: *mut u8, Tracked(perm): Tracked<&PointsTo<u8>>) {
+            with_ok(Tracked(perm), || 3u8);
+            with_u8(Tracked(perm), &Maker { p });
+            let b = Benign { p };
+        }
+    } => Err(err) => assert_handover_at(err, &["with_make(Tracked(perm), || Holder { slot: None, p })", "with_maker(Tracked(perm), &Maker { p })", "with_maker_a(Tracked(perm), &Maker { p })", "with_sink(Tracked(perm), &Maker { p })", "let s = get_s(Tracked(perm))", "let t = get_s_unverified()", "let o = Outer { inner"])
+}
+
+// A call whose impl Verus does not know keeps the trait's own type arguments (`Get<X>`: the result
+// `X::Out`), which the check reads from the call
+test_verify_one_file! {
+    #[test] raw_ptr_handover_unresolved_call_trait_args verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { type Out; }
+        pub struct Unit {}
+        impl Tr for Unit { type Out = &'static mut *mut u8; }
+        pub struct Plain {}
+        impl Tr for Plain { type Out = u8; }
+        pub trait Get<X: Tr> { fn get(&self) -> X::Out; }
+        pub struct Maker {}
+        impl Get<Unit> for Maker {
+            #[verifier::external_body]
+            fn get(&self) -> <Unit as Tr>::Out { unimplemented!() }
+        }
+        impl Get<Plain> for Maker {
+            #[verifier::external_body]
+            fn get(&self) -> <Plain as Tr>::Out { unimplemented!() }
+        }
+        fn w<S: Get<Unit>>(s: &S, p: *mut u8) {
+            let r: &mut *mut u8 = s.get(); // FAILS
+            *r = p;
+        }
+        fn ok<S: Get<Plain>>(s: &S) -> u8 { s.get() }
+    } => Err(err) => assert_handover_at(err, &["let r: &mut *mut u8 = s.get()"])
+}
+
 // Addresses. Code that Verus does not verify never makes a pointer from an integer, except through
 // a function that takes a permission for the address (tcb.md): verified code may hand it
 // `p as usize` or `p.addr()`, and these stay accepted, covered by that assumption (a program

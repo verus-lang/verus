@@ -431,4 +431,6 @@ it, to code that Verus does not verify only if that code takes a permission or c
 `writes_no_tracked_memory`, and a result that lends a place that holds one is rejected.
 The attribute is not trusted. It only makes the check reject more, so it is allowed under
 [no-cheating mode](./tcb.md#no-cheating-mode). vstd marks `simple_pptr::PPtr`, which holds
-the address of memory that a `PointsTo` tracks.
+the address of memory that a `PointsTo` tracks, and its cells (`PCell`) and atomics
+(`PAtomic*`), whose contents a permission tracks and which code can write through a shared
+reference.

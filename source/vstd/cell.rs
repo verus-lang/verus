@@ -60,6 +60,7 @@ broadcast use {super::imap::group_imap_lemmas, super::iset::group_iset_lemmas};
 /// although in that case it will no longer be possible to use the `PointsTo` in `exec` code
 /// to extract data from the cell.
 #[cfg_attr(not(verus_verify_core), deprecated = "use `vstd::cell::pcell::PCell` or `vstd::cell::pcell_maybe_uninit::PCell` instead")]
+#[verifier::holds_raw_ptr]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(V)]
 pub struct PCell<V> {

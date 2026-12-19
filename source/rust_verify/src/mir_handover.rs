@@ -48,7 +48,14 @@
 //!   permission argument tracks, and what the referent lends is checked), and the results of
 //!   function values;
 //! - the callbacks (closures and functions of verified code, function pointers, `dyn Fn`) that
-//!   such code gets, whose parameters lend a place: it may call them with a place of its own;
+//!   such code gets, whose parameters lend a place (it may call them with a place of its own) or
+//!   whose results lend one (a value that the code now owns, which it may change so that verified
+//!   code gets a place from it), and the same for the methods of its bounds, whose own type
+//!   parameters count as lending wherever they occur;
+//! - a `Drop` impl that takes a permission or claims `writes_no_tracked_memory` gets `&mut self`,
+//!   an out-parameter: the places that it can give back are checked as for a call. One function
+//!   checks every site where such code runs (a call, an impl that a bound or a `dyn` value
+//!   selects, a function value, a drop);
 //! - the `Drop` impls that a drop runs (also on unwinding paths, and the drops of a future's
 //!   state);
 //! - the impls that a call's trait bounds select for its type arguments, where a type argument
@@ -82,17 +89,27 @@
 //! counts as holding a raw pointer. That also covers a type parameter that the calling function
 //! passes on to a generic function.
 //!
-//! A type marked `#[verifier::holds_raw_ptr]` (vstd's `PPtr`, an address with a type) counts as
-//! holding a raw pointer. The marker adds no trust: it only makes the check reject more.
+//! A type marked `#[verifier::holds_raw_ptr]` (vstd's `PPtr`, an address with a type, and its
+//! cells and atomics, whose contents a permission tracks and which code can write through a
+//! shared reference) counts as holding a raw pointer. The marker adds no trust: it only makes the
+//! check reject more.
 //!
-//! Two assumptions remain, both about code that Verus does not verify. It writes no memory whose
-//! contents verified code tracks through a permission through a pointer whose provenance comes
-//! from a pointer that it was given, from memory that it allocated itself, from a reference, or
-//! from memory that it reaches, and through raw pointers that verified functions return to it (as
-//! for preconditions, Verus relies on such callers). And it never makes a pointer from an integer,
-//! whatever its origin (addresses that verified code hands it, `p as usize` and `p.addr()`, are
-//! not checked), except through a function that takes a permission for the address (vstd's
-//! `with_exposed_provenance`, which takes the `IsExposed` token). tcb.md lists the forms.
+//! Every type that the pass measures is normalized to any depth first (a field that is a
+//! projection, a projection through an associated type's bounds, an opaque type that a verified
+//! function defines); a type that it cannot normalize counts as lending.
+//!
+//! Three assumptions remain, all about code that Verus does not verify (tcb.md lists them and
+//! the cases that this pass does not cover). Code that takes a permission or claims
+//! `writes_no_tracked_memory` writes memory that a permission tracks only through the permissions
+//! that it takes, and hands the pointers that it is handed to no other code that Verus does not
+//! verify. Other code writes such memory only through pointers that verified code handed it or
+//! that it read from places where verified code stored them, never through a pointer that it
+//! makes from an integer or from a reference into memory that a permission tracks. And no such
+//! code makes a pointer from an integer, whatever its origin (addresses that verified code hands
+//! it, `p as usize` and `p.addr()`, are not checked), except through a function that takes a
+//! permission for the address (vstd's `with_exposed_provenance`, which takes the `IsExposed`
+//! token). Not covered: trusted code that builds a value of a type that verified code defines, or
+//! a `dyn` value, and runs or returns it.
 //!
 //! The MIR this pass reads is the one Verus builds for lifetime checking (as `mir_drops`'s), which
 //! has no ghost variables; calls of spec and proof functions, which do not run, are skipped.
@@ -376,19 +393,23 @@ fn unsize_source_and_dyn<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> Option<(Ty<'tcx>
     }
 }
 
-/// `args` with `Self` and the trait's type arguments of the trait method `f` replaced by `()`
-/// (for a call whose impl is not known: the impl that runs is chosen where they are known, and
-/// the instantiation or the coercion to `dyn` checks it there)
-fn without_trait_args<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    f: DefId,
-    args: GenericArgsRef<'tcx>,
-) -> GenericArgsRef<'tcx> {
-    let n_trait = tcx.trait_of_assoc(f).map(|t| tcx.generics_of(t).count()).unwrap_or(0);
-    tcx.mk_args_from_iter(args.iter().enumerate().map(|(i, a)| match a.kind() {
-        rustc_middle::ty::GenericArgKind::Type(_) if i < n_trait => tcx.types.unit.into(),
-        _ => a,
-    }))
+/// `x` with the projections on `()` (that stands for an unknown `Self`) replaced by `()`
+fn fold_unit_projections<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(tcx: TyCtxt<'tcx>, x: T) -> T {
+    let mut folder = rustc_middle::ty::BottomUpFolder {
+        tcx,
+        ty_op: |t: Ty<'tcx>| match t.kind() {
+            TyKind::Alias(_, al)
+                if matches!(al.kind, rustc_middle::ty::AliasTyKind::Projection { .. })
+                    && al.args.types().next() == Some(tcx.types.unit) =>
+            {
+                tcx.types.unit
+            }
+            _ => t,
+        },
+        lt_op: |l| l,
+        ct_op: |c| c,
+    };
+    x.fold_with(&mut folder)
 }
 
 impl<'a, 'tcx> Cx<'a, 'tcx> {
@@ -400,6 +421,33 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         self.tcx
             .try_normalize_erasing_regions(self.typing_env(), Unnormalized::new_wip(ty))
             .unwrap_or(ty)
+    }
+
+    /// `ty` with the opaque types that verified functions define replaced by their hidden types,
+    /// normalized to any depth (fields that are projections, projections through an associated
+    /// type's bounds). `None` if rustc cannot normalize it: callers count such a type as lending.
+    fn normalized(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        let mut ty = ty;
+        // (a hidden type may mention further opaque types)
+        for _ in 0..4 {
+            let revealed = self.reveal_verified_opaques(ty);
+            if revealed == ty {
+                break;
+            }
+            ty = revealed;
+        }
+        self.tcx.try_normalize_erasing_regions(self.typing_env(), Unnormalized::new_wip(ty)).ok()
+    }
+
+    /// The stand-in for a type that code chooses and that may lend a place: `&'static mut *mut u8`
+    fn lending_place(&self) -> Ty<'tcx> {
+        let tcx = self.tcx;
+        Ty::new_ref(
+            tcx,
+            tcx.lifetimes.re_static,
+            Ty::new_mut_ptr(tcx, tcx.types.u8),
+            Mutability::Mut,
+        )
     }
 
     fn info(&self, g: DefId) -> Option<FunInfo> {
@@ -500,9 +548,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     fn callback_params(&self, tys: &[Ty<'tcx>]) -> Vec<Ty<'tcx>> {
         let tcx = self.tcx;
         let mut out = vec![];
+        // (the code that gets a callable can call it, so its result is a value that the code owns:
+        // it may change it so that verified code gets it in a method or a `Drop` impl)
         let sig_params = |sig: rustc_middle::ty::PolyFnSig<'tcx>, out: &mut Vec<Ty<'tcx>>| {
             let sig = tcx.instantiate_bound_regions_with_erased(sig);
-            out.extend(sig.inputs().iter().map(|t| self.normalize(*t)));
+            out.extend(sig.inputs_and_output.iter().map(|t| self.normalize(t)));
         };
         for a in tys.iter().flat_map(|ty| ty.walk()) {
             let Some(t) = a.as_type() else {
@@ -525,6 +575,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         {
                             out.extend(tr.args.types().map(|t| self.normalize(t)));
                         }
+                        if let rustc_middle::ty::ExistentialPredicate::Projection(pr) =
+                            tcx.instantiate_bound_regions_with_erased(p)
+                            && let Some(r) = pr.term.as_type()
+                        {
+                            out.push(self.normalize(r));
+                        }
                     }
                 }
                 TyKind::Param(_) => {
@@ -533,6 +589,15 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             let tr = tcx.instantiate_bound_regions_with_erased(c).trait_ref;
                             if tcx.is_fn_trait(tr.def_id) && tr.self_ty() == t {
                                 out.extend(tr.args.types().skip(1).map(|t| self.normalize(t)));
+                            }
+                        }
+                        // (`F: Fn() -> R`: the bound's `Output`)
+                        if let Some(c) = c.as_projection_clause() {
+                            let c = tcx.instantiate_bound_regions_with_erased(c);
+                            if c.self_ty() == t
+                                && let Some(r) = c.term.as_type()
+                            {
+                                out.push(self.normalize(r));
                             }
                         }
                     }
@@ -572,7 +637,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     }
                 } else {
                     for f in adt.all_fields() {
-                        self.out_places(f.ty(tcx, args).skip_norm_wip(), visited, out);
+                        let f = f.ty(tcx, args).skip_norm_wip();
+                        match self.normalized(f) {
+                            Some(f) => self.out_places(f, visited, out),
+                            // (a field that rustc cannot normalize: a place that lends)
+                            None => out.push(self.lending_place()),
+                        }
                     }
                 }
             }
@@ -592,19 +662,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// the generic arguments `gargs`) may get from `g`, which chooses or owns them: the parameter
     /// types other than the receiver (`g` may call the impls that its bounds select with places of
     /// its own), with a method's own type parameters, which `g` chooses, counted as lending (a
-    /// place `&'static mut *mut u8`), and the `Self` of a bound with a method whose receiver `g`
-    /// can write through (`self`, `&mut self`, or `&self` on a type with interior mutability): `g`
-    /// owns a value of that type and may change it so that it lends a place before it calls the
-    /// method, or drops it
+    /// place `&'static mut *mut u8`), the results of the methods (values that `g` owns), and the
+    /// `Self` of a bound with a method whose receiver `g` can write through (`self`, `&mut self`,
+    /// or `&self` on a type with interior mutability): `g` owns a value of that type and may
+    /// change it so that it lends a place before it calls the method, or drops it
     fn bound_method_params(&self, g: DefId, gargs: GenericArgsRef<'tcx>) -> Vec<Ty<'tcx>> {
         let tcx = self.tcx;
         let mut out = vec![];
-        let lending = Ty::new_ref(
-            tcx,
-            tcx.lifetimes.re_static,
-            Ty::new_mut_ptr(tcx, tcx.types.u8),
-            Mutability::Mut,
-        );
+        let lending = self.lending_place();
         for clause in tcx.param_env(g).caller_bounds().into_iter() {
             let clause = rustc_middle::ty::EarlyBinder::bind(tcx, clause)
                 .instantiate(tcx, gargs)
@@ -620,11 +685,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     continue;
                 }
                 let identity = rustc_middle::ty::GenericArgs::identity_for_item(tcx, item.def_id);
-                // (the method's own type parameters are chosen by `g`: any type, one that lends)
+                // (the method's own type parameters are chosen by `g`: any type, one that lends. Each
+                // counts as lending wherever it occurs, also only in the method's bounds
+                // (`V: Default + DerefMut<Target = *mut u8>`), and whichever impl is selected)
                 let own = identity.iter().skip(n_trait).map(|a| match a.as_type() {
                     Some(_) => lending.into(),
                     None => a,
                 });
+                if identity.iter().skip(n_trait).any(|a| a.as_type().is_some()) {
+                    out.push(lending);
+                }
                 let method_args = tcx.mk_args_from_iter(trait_ref.args.iter().chain(own));
                 let sig = tcx.fn_sig(item.def_id).instantiate(tcx, method_args).skip_norm_wip();
                 let sig = tcx.instantiate_bound_regions_with_erased(sig);
@@ -641,7 +711,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         _ => true,
                     };
                 }
+                // (the result of a method that `g` calls is a value that `g` owns)
                 out.extend(sig.inputs().iter().skip(skip).map(|t| self.normalize(*t)));
+                out.push(self.normalize(sig.output()));
             }
             if receiver_writable {
                 out.push(self.normalize(trait_ref.self_ty()));
@@ -691,6 +763,46 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         self.places_given_back(g, tys)
             .iter()
             .any(|t| self.lends(*t, unknown_lends, &mut HashSet::new()))
+    }
+
+    /// The check at every site where the trusted function `g` (generic arguments `gargs`) runs with
+    /// arguments of the types `arg_tys` and a result of type `result_ty`: a direct call, an impl
+    /// that a bound or a `dyn` value selects, a function value, a `Drop` impl that a drop runs.
+    /// The permission or claim covers the pointers that verified code hands `g`, not what flows
+    /// back: neither the result nor the places and values that `g` owns or chooses may lend a
+    /// place (`unknown_lends`: as for `lends`). `via` is the trait reference that selects `g`, if
+    /// one does.
+    fn trusted_callee_runs(
+        &self,
+        g: DefId,
+        gargs: GenericArgsRef<'tcx>,
+        arg_tys: &[Ty<'tcx>],
+        result_ty: Ty<'tcx>,
+        unknown_lends: bool,
+        via: Option<&str>,
+    ) -> R {
+        let name = self.tcx.def_path_str(g);
+        if self.trusted_result_lends(g, result_ty, unknown_lends) {
+            return err_place(&match via {
+                None => format!(
+                    "the result of `{name}`, which Verus does not verify: verified code could store a raw pointer where that code may read it later"
+                ),
+                Some(via) => format!(
+                    "this use of `{via}` here, which may hand a raw pointer to `{name}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later"
+                ),
+            });
+        }
+        if self.gives_back_place(Some((g, gargs)), arg_tys, unknown_lends) {
+            return err_callback(&match via {
+                None => format!(
+                    "this call of `{name}`, which Verus does not verify: it could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, a result of these, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later"
+                ),
+                Some(via) => format!(
+                    "this use of `{via}` here, which may hand a raw pointer to `{name}`, which Verus does not verify and which could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, a result of these, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later"
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// How the function (or closure) `g`, which a call runs, may treat the raw pointers it is
@@ -848,14 +960,14 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     unknown != Unknown::No
                 }
             }
-            TyKind::Alias(..) if unknown != Unknown::No => {
-                let t = self.normalize(ty);
-                if t != ty && !matches!(t.kind(), TyKind::Alias(..)) {
+            TyKind::Alias(..) if unknown != Unknown::No => match self.normalized(ty) {
+                Some(t) if t != ty && !matches!(t.kind(), TyKind::Alias(..)) => {
                     self.holds(t, unknown, visited)
-                } else {
-                    unknown == Unknown::Yes
                 }
-            }
+                Some(_) => unknown == Unknown::Yes,
+                // (rustc cannot normalize it: it may hold one)
+                None => true,
+            },
             TyKind::Param(_) | TyKind::Alias(..) => unknown == Unknown::Yes,
             // A `dyn` value that verified code made hides a value whose impls of the `dyn` type's
             // traits the coercion checked, and that cannot be downcast if it holds a raw pointer;
@@ -1051,6 +1163,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// such a reference, type parameters, projections and opaque types do if `unknown_lends`, and
     /// projections and opaque types also elsewhere.)
     fn lends(&self, ty: Ty<'tcx>, unknown_lends: bool, visited: &mut HashSet<Ty<'tcx>>) -> bool {
+        // (normalized to any depth first: a field that is a projection, a projection through an
+        // associated type's bounds, an opaque type that a verified function defines; a type that
+        // rustc cannot normalize lends)
+        let Some(ty) = self.normalized(ty) else {
+            return true;
+        };
         if !visited.insert(ty) {
             return false;
         }
@@ -1105,7 +1223,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             // the code cannot make a value of it; behind a reference, `&mut Vec<T>`, the
             // reference counts above)
             TyKind::Param(_) => false,
-            TyKind::Alias(..) => unknown_lends,
+            // (a projection or opaque type that stays: on a type parameter of the function being
+            // checked, or with an opaque type, it counts as `unknown_lends` says: the callers
+            // check it where they instantiate it. Any other, which rustc cannot resolve, lends)
+            TyKind::Alias(..) => unknown_lends || !(ty.has_param() || ty.has_opaque_types()),
             _ => false,
         }
     }
@@ -1141,6 +1262,25 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             ));
         }
         Ok(())
+    }
+
+    /// `args` of the trait method `f`, for a call whose impl is not known: `Self` is replaced by
+    /// `()` (the impl that runs is chosen where `Self` is known, and the instantiation or the
+    /// coercion to `dyn` checks it there), and so is a type argument of the trait that holds a raw
+    /// pointer (the instantiation checks the impl that the bound selects for it). The trait's
+    /// other type arguments stay: they are the call's own types, which the impl's signature
+    /// mentions (`X::Out` for `Get<X>`), and no instantiation checks them.
+    fn without_deferred_args(&self, f: DefId, args: GenericArgsRef<'tcx>) -> GenericArgsRef<'tcx> {
+        let tcx = self.tcx;
+        let n_trait = tcx.trait_of_assoc(f).map(|t| tcx.generics_of(t).count()).unwrap_or(0);
+        tcx.mk_args_from_iter(args.iter().enumerate().map(|(i, a)| match a.as_type() {
+            Some(t)
+                if i < n_trait && (i == 0 || self.holds(t, Unknown::Yes, &mut HashSet::new())) =>
+            {
+                tcx.types.unit.into()
+            }
+            _ => a,
+        }))
     }
 
     /// The function that a call of `f` with `args` runs, with its generic arguments: `f`, or for
@@ -1267,17 +1407,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     // not a place that its result or a callback's parameter lends to verified
                     // code)
                     HandedTo::Trusted => {
-                        let name = tcx.def_path_str(g);
-                        if self.trusted_result_lends(g, result_ty, false) {
-                            return err_place(&format!(
-                                "the result of `{name}`, which Verus does not verify: verified code could store a raw pointer where that code may read it later"
-                            ));
-                        }
-                        if self.gives_back_place(Some((g, gargs)), arg_tys, false) {
-                            return err_callback(&format!(
-                                "this call of `{name}`, which Verus does not verify: it could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later"
-                            ));
-                        }
+                        self.trusted_callee_runs(g, gargs, arg_tys, result_ty, false, None)?
                     }
                     HandedTo::Std if std_impl_for_raw_ptr(tcx, g) => {}
                     // (a std function's result that borrows from a `dyn` value, which code that
@@ -1352,11 +1482,13 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             || matches!(t.kind(), TyKind::Alias(_, al)
                                 if matches!(al.kind, rustc_middle::ty::AliasTyKind::Opaque { .. }))
                     });
-                let at_call = tcx
-                    .fn_sig(f)
-                    .instantiate(tcx, without_trait_args(tcx, f, args))
-                    .skip_norm_wip()
-                    .skip_binder();
+                let at_call = fold_unit_projections(
+                    tcx,
+                    tcx.fn_sig(f)
+                        .instantiate(tcx, self.without_deferred_args(f, args))
+                        .skip_norm_wip()
+                        .skip_binder(),
+                );
                 if self_is_dyn {
                     let mut tys: Vec<Ty<'tcx>> = at_call.inputs().to_vec();
                     if self.lends(at_call.output(), true, &mut HashSet::new()) {
@@ -1670,7 +1802,6 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         };
         let fail = |what: String| -> R { fail_with(err, what) };
         let fail_place = |what: String| -> R { fail_with(err_place, what) };
-        let fail_callback = |what: String| -> R { fail_with(err_callback, what) };
         if depth > MAX_DEPTH {
             return fail(
                 "code that Verus did not examine (the impls are nested too deeply)".to_string(),
@@ -1731,7 +1862,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         }
                         let declared =
                             tcx.fn_sig(m).instantiate_identity().skip_norm_wip().skip_binder();
-                        // (a trusted method gets the pointers; its result is checked below)
+                        // (a trusted method gets the pointers; its result and what it owns or
+                        // chooses are checked below)
                         if !trusted
                             && declared.inputs().iter().any(|t| self.hands(*t, Unknown::Yes))
                         {
@@ -1740,7 +1872,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 tcx.def_path_str(m)
                             ));
                         }
-                        // (its result, with the impl's arguments)
+                        // (its result, with the impl's arguments and the stand-in for the
+                        // method's own type parameters, which the code that calls it chooses)
                         let owner_args = if leaf.item.container_id(tcx) == impl_did {
                             data.args
                         } else {
@@ -1748,19 +1881,26 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         };
                         let own = rustc_middle::ty::GenericArgs::identity_for_item(tcx, m)
                             .iter()
-                            .skip(tcx.generics_of(m).parent_count);
+                            .skip(tcx.generics_of(m).parent_count)
+                            .map(|a| match a.as_type() {
+                                Some(_) => self.lending_place().into(),
+                                None => a,
+                            });
                         let margs = tcx.mk_args_from_iter(owner_args.iter().chain(own));
                         let out =
                             tcx.fn_sig(m).instantiate(tcx, margs).skip_norm_wip().skip_binder();
-                        if self.trusted_result_lends(m, self.normalize(out.output()), true) {
+                        if trusted {
+                            self.trusted_callee_runs(
+                                m,
+                                margs,
+                                out.inputs(),
+                                self.normalize(out.output()),
+                                true,
+                                Some(&printed()),
+                            )?;
+                        } else if self.trusted_result_lends(m, self.normalize(out.output()), true) {
                             return fail_place(format!(
                                 "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
-                                tcx.def_path_str(m)
-                            ));
-                        }
-                        if trusted && self.gives_back_place(Some((m, margs)), out.inputs(), true) {
-                            return fail_callback(format!(
-                                "`{}`, which Verus does not verify and which could give verified code a place (through a callback's parameter, an out-parameter, or a value that it owns) where verified code could store a raw pointer that code may read later",
                                 tcx.def_path_str(m)
                             ));
                         }
@@ -1826,9 +1966,18 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                     .instantiate(tcx, fargs.skip_binder())
                                     .skip_norm_wip()
                                     .skip_binder();
-                                // (a trusted function gets the pointers; its result is checked)
-                                if h != HandedTo::Trusted
-                                    && sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes))
+                                // (a trusted function gets the pointers; its result and what it
+                                // owns or chooses are checked)
+                                if h == HandedTo::Trusted {
+                                    self.trusted_callee_runs(
+                                        *d,
+                                        fargs.skip_binder(),
+                                        sig.inputs(),
+                                        self.normalize(sig.output()),
+                                        true,
+                                        Some(&printed()),
+                                    )
+                                } else if sig.inputs().iter().any(|t| self.hands(*t, Unknown::Yes))
                                 {
                                     fail(format!(
                                         "`{}`, which Verus does not verify",
@@ -1841,17 +1990,6 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 ) {
                                     fail_place(format!(
                                         "`{}`, which Verus does not verify and whose result could let verified code store a raw pointer where that code may read it later",
-                                        tcx.def_path_str(*d)
-                                    ))
-                                } else if h == HandedTo::Trusted
-                                    && self.gives_back_place(
-                                        Some((*d, fargs.skip_binder())),
-                                        sig.inputs(),
-                                        true,
-                                    )
-                                {
-                                    fail_callback(format!(
-                                        "`{}`, which Verus does not verify and which could give verified code a place (through a callback's parameter, an out-parameter, a method of its bounds, or a value that it owns: an argument by value, or the receiver of a method of its bounds) where verified code could store a raw pointer that code may read later",
                                         tcx.def_path_str(*d)
                                     ))
                                 } else {
@@ -1934,7 +2072,25 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     continue;
                 }
                 match self.handed_to(drop_fn) {
-                    HandedTo::Trusted => continue,
+                    // (a trusted `Drop` impl gets `&mut self`: an out-parameter, and a value that it
+                    // owns)
+                    HandedTo::Trusted => {
+                        let Some(args) = self.drop_impl_args(t, drop_fn) else {
+                            return err(&format!(
+                                "dropping a value of type `{t}` here, whose `Drop` impl Verus does not verify and did not resolve"
+                            ));
+                        };
+                        let place = Ty::new_mut_ref(tcx, tcx.lifetimes.re_erased, t);
+                        self.trusted_callee_runs(
+                            drop_fn,
+                            args,
+                            &[place],
+                            tcx.types.unit,
+                            true,
+                            None,
+                        )?;
+                        continue;
+                    }
                     // (a verified generic `Drop` impl runs its bounds' impls)
                     HandedTo::Verified => {
                         if let Some(args) = self.drop_impl_args(t, drop_fn) {

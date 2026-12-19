@@ -52,6 +52,7 @@ macro_rules! atomic_types {
     ($at_ident:ident, $p_ident:ident, $p_data_ident:ident, $rust_ty: ty, $value_ty: ty) => {
         verus! {
 
+        #[verifier::holds_raw_ptr]
         #[verifier::external_body] /* vattr */
         pub struct $at_ident {
             ato: $rust_ty,
@@ -99,6 +100,7 @@ macro_rules! atomic_types_generic {
     ($at_ident:ident, $p_ident:ident, $p_data_ident:ident, $rust_ty: ty, $value_ty: ty) => {
         verus! {
 
+        #[verifier::holds_raw_ptr]
         #[verifier::accept_recursive_types(T)]
         #[verifier::external_body] /* vattr */
         pub struct $at_ident <T> {
