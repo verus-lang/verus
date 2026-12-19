@@ -67,6 +67,11 @@ explicitly allowed:
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
 
+`--no-cheating` also refuses command-line options that skip checks or restrict verification to part of the crate:
+`--verify-root`, `--verify-module`, `--verify-only-module`, `--verify-function`,
+`--no-lifetime`, `--no-erasure-check`, `--no-trait-conflicts`, `--is-vstd`,
+`-V allow-inline-air` and `-V ignore-unexpected-smt`.
+
 Some macros provided with Verus generate assumptions. Since generated code is untrusted by
 default, these macros are rejected under `--no-cheating`. Currently, this applies to
 [`exec_spec_verified!`](./exec_spec.md#assumption-about-derived-hash) invocations that define

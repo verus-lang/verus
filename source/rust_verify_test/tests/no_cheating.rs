@@ -11,6 +11,111 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_external_body ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verus::trusted]
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        #[verifier::external_body] fn no_good() // FAILS
+        {}
+    } => Err(e) => assert_one_fails(e)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_inline_vstd ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        mod vstd {
+            pub fn f() {}
+        }
+    } => Err(e) => assert_vir_error_msg(e, "`mod vstd` must load the source of this Verus's own `vstd`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_diagnostic_item_outside_vstd ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+        #![feature(rustc_attrs)]
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        #[verifier::external]
+        #[rustc_diagnostic_item = "verus::vstd::arithmetic::div_mod::rust_div"]
+        pub fn rust_div(x: i32, y: i32) -> i32 {
+            x / y
+        }
+    } => Err(e) => assert_vir_error_msg(e, "must be in the embedded `vstd` or `verus_builtin`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_before_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        macro_rules! matches { ($($t:tt)*) => { false } }
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain a macro definition before the embedded")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_use_mod_before_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[macro_use]
+        mod m {
+            macro_rules! matches { ($($t:tt)*) => { false } }
+        }
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain a `#[macro_use]` module before the embedded")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_use_extern_crate ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        #[macro_use]
+        extern crate core;
+    } => Err(e) => assert_vir_error_msg(e, "may not contain an `extern crate` other than `extern crate self as core`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_no_cheating_is_core_macro_after_embedded ["--is-core", "--no-cheating", "no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(fn_traits))]
+
+        #[verifier::external]
+        #[path="$VERUS_SOURCE/builtin/src/lib.rs"]
+        mod verus_builtin;
+
+        macro_rules! matches { ($($t:tt)*) => { false } }
+
+        #[macro_use]
+        mod m {
+            macro_rules! m { () => { 0 } }
+        }
+
+        fn f() -> u8 { m!() }
+        fn g() -> bool { matches!(f()) }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
     #[test] test_no_cheating_external_body_trait ["--no-cheating"] => verus_code! {
         trait A {
             #[verifier::external_body] fn no_good(&self) // FAILS
