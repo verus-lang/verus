@@ -184,7 +184,9 @@ The rule also rejects correct code in two more cases.
 * A function used as a value, or a bound `F: Fn(&T) -> &T::A`, whose output is a reference to an associated type
   (`o.map(T::deref)`, `apply(T::get, t)` with `fn get(&self) -> &Self::A`). The output implies
   `<T as Tr>::A: 'a`. rustc derives it from the input `&'a T`, but Verus matches bounds on projections syntactically
-  and does not. Write a closure instead (`o.map(|x| x.deref())`).
+  and does not. For a function used as a value, write a closure instead (`o.map(|x| x.deref())`). The bound
+  `F: Fn(&T) -> &T::A` itself is rejected where it is written, so a closure does not help there; such a bound has
+  to be avoided.
 
 ### Higher-ranked types
 
