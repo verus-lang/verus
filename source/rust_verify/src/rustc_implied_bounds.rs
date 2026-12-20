@@ -928,3 +928,122 @@ pub(crate) fn associated_type_loses_bound<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) ->
     }
     None
 }
+
+/// The typeck roots whose MIR is checked by `check_borrowck_mir_types` (the verified functions,
+/// as in `run_lifetime_checks_on_verus_aware_items`)
+static MIR_CHECKED_ROOTS: std::sync::RwLock<
+    Option<std::sync::Arc<std::collections::HashSet<rustc_span::def_id::LocalDefId>>>,
+> = std::sync::RwLock::new(None);
+
+pub(crate) fn set_mir_checked_roots(
+    ids: std::sync::Arc<std::collections::HashSet<rustc_span::def_id::LocalDefId>>,
+) {
+    *MIR_CHECKED_ROOTS.write().unwrap() = Some(ids);
+}
+
+/// Collects the types that the MIR of a body uses: the types of its locals (every variable and
+/// temporary, so every value that the code computes, whatever its expression), and of its
+/// constant operands (a function item passed as a value). For the callee of a call, only its
+/// generic arguments are taken (`extend_via::<{mk}>`): rustc checks the instantiated signature of
+/// a function that is called directly for well-formedness, and the callee's own higher-ranked
+/// signature is not used through a projection.
+struct MirTypes<'tcx> {
+    found: Vec<(rustc_span::Span, Ty<'tcx>)>,
+}
+
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'tcx> {
+    fn visit_local_decl(
+        &mut self,
+        _local: rustc_middle::mir::Local,
+        decl: &rustc_middle::mir::LocalDecl<'tcx>,
+    ) {
+        self.found.push((decl.source_info.span, decl.ty));
+    }
+
+    fn visit_const_operand(
+        &mut self,
+        c: &rustc_middle::mir::ConstOperand<'tcx>,
+        _location: rustc_middle::mir::Location,
+    ) {
+        self.found.push((c.span, c.const_.ty()));
+    }
+
+    fn visit_terminator(
+        &mut self,
+        terminator: &rustc_middle::mir::Terminator<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        use rustc_middle::mir::{Operand, TerminatorKind};
+        match &terminator.kind {
+            TerminatorKind::Call { func: Operand::Constant(c), args, .. }
+            | TerminatorKind::TailCall { func: Operand::Constant(c), args, .. }
+                if matches!(c.const_.ty().kind(), TyKind::FnDef(..)) =>
+            {
+                if let TyKind::FnDef(_, fn_args) = c.const_.ty().kind() {
+                    for t in fn_args.skip_binder().types() {
+                        self.found.push((c.span, t));
+                    }
+                }
+                for a in args.iter() {
+                    self.visit_operand(&a.node, location);
+                }
+            }
+            _ => self.super_terminator(terminator, location),
+        }
+    }
+}
+
+/// rust-lang/rust#152489, by the types that the code that rustc borrow-checks uses: the rules
+/// for higher-ranked types are applied to every `dyn`, function pointer, function item and
+/// closure type in the types of the locals and constant operands of the MIR of the verified body
+/// `root` and its nested bodies (closures, coroutines, inline constants), after Verus's erasure of
+/// spec code. This covers a type however it comes into the code, also through type inference from
+/// erased code (`let ghost t = arbitrary(); assert(same(t, mk));` gives `t` the function item type
+/// of `mk`, and `t` is then passed to a generic function), and not only from the expressions and
+/// written types that the checks during the conversion to VIR see. Called before rustc's borrow
+/// check of `root`, which steals the MIR. Errors are reported directly.
+pub(crate) fn check_borrowck_mir_types<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+) {
+    let checked = match &*MIR_CHECKED_ROOTS.read().unwrap() {
+        Some(s) => s.contains(&root),
+        None => false,
+    };
+    if !checked || tcx.is_typeck_child(root.to_def_id()) {
+        return;
+    }
+    let nested = tcx.nested_bodies_within(root);
+    let mut seen: std::collections::HashSet<Ty<'tcx>> = std::collections::HashSet::new();
+    for d in std::iter::once(root).chain(nested.iter()) {
+        let steal = tcx.mir_promoted(d).0;
+        if steal.is_stolen() {
+            tcx.dcx().span_err(
+                tcx.def_span(d),
+                "Verus cannot check the types that this body uses (its MIR is not available), \
+                 which it does to work around rust-lang/rust#152489",
+            );
+            return;
+        }
+        let mut v = MirTypes { found: Vec::new() };
+        {
+            use rustc_middle::mir::visit::Visitor;
+            let body = steal.borrow();
+            v.visit_body(&body);
+        }
+        for (span, ty) in v.found {
+            if !seen.insert(ty) {
+                continue;
+            }
+            if let Some(msg) = higher_ranked_types_lose_bound(
+                tcx,
+                root.to_def_id(),
+                &ty,
+                "this code (as rustc checks it, after the erasure of spec code)",
+            ) {
+                tcx.dcx().span_err(span, msg);
+                return;
+            }
+        }
+    }
+}

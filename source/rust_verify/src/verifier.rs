@@ -3132,6 +3132,12 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 // Const evaluation uses MIR built in full-erasure mode
                 rustc_const_eval_verus::provide(providers);
                 rustc_mir_build_verus::verus_provide(providers);
+                providers.queries.mir_borrowck = |tcx, def| {
+                    // rust-lang/rust#152489: the types that the borrow-checked code uses (before
+                    // the borrow check, which steals the MIR)
+                    crate::rustc_implied_bounds::check_borrowck_mir_types(tcx, def);
+                    (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.mir_borrowck)(tcx, def)
+                };
                 providers.queries.mir_built = |tcx, def| {
                     // We need to override this to call our verus of build_mir.
                     // mir_built is defined in the crate rustc_mir_transform, which I prefer

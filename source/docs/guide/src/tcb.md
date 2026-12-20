@@ -210,6 +210,11 @@ projection of its signature (`for<'h> fn(&'h ()) -> X` for `for<'h> F: Fn(&'h ()
   `call_requires` or `call_ensures` in a `ghost` let, a proof block or a proof function: the type of a `spec_fn`
   closure and these arguments stay in what rustc checks. Not in the specifications of a function, `assert`
   conditions and spec functions, which are erased before rustc's lifetime check.
+* for every type that the code that rustc borrow-checks uses: the types of the variables, temporaries and constants of
+  the MIR of each verified function after Verus erases its spec code, and the generic arguments of every function that
+  it calls. This covers a type that comes into the code in any other way, for example by type inference from erased
+  code (`let ghost t = arbitrary(); assert(same(t, mk));` gives `t` the function item type of `mk`). The callee of a
+  direct call is not checked itself, since rustc checks its instantiated signature for well-formedness.
 
 A lifetime of the enclosing function in such a type (`fn g<'x>(x: &'x u8, d: &dyn for<'a> Tr<'a, &'x u8>)`) counts
 as a lifetime about which nothing is known, so a bound between it and a lifetime of the type's binder must follow from

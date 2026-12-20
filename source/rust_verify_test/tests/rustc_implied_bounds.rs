@@ -633,6 +633,41 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "this function or closure used as a value")
 }
 
+// the function item type comes into the code only by type inference from an erased `assert`: the
+// types that the borrow-checked code uses are checked, wherever they come from
+test_verify_one_file_with_options! {
+    #[test] fn_item_type_inferred_from_erased_assert_152489 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) ensures r == x;
+        }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) { x }
+        }
+        proof fn extend_via<'a, 'b, T>(f: T, tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>)
+            where
+                T: for<'hr> FnOnce<(&'hr (),)>,
+                for<'hr> <T as FnOnce<(&'hr (),)>>::Output: Extend<'a, 'b>,
+            ensures r == x,
+        {
+            <<T as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        pub open spec fn same<T>(a: T, b: T) -> bool { true }
+        fn mk<'hr, 'b>(_x: &'hr ()) -> W<&'static &'hr (), &'hr &'b ()> { W(&&(), &&()) }
+        fn example() -> (v: u32) ensures v == 7 {
+            let (p, Tracked(perm)) = PPtr::new(7u32);
+            let tracked r;
+            let ghost t = vstd::pervasive::arbitrary();
+            assert(same(t, mk));
+            proof { r = extend_via(t, &perm); }
+            let _v = p.into_inner(Tracked(perm));
+            p.read(Tracked(r))
+        }
+    } => Err(err) => assert_vir_error_msg(err, "after the erasure of spec code")
+}
+
 // the function item is an argument of `call_requires` in a `ghost` let: it is not erased
 test_verify_one_file_with_options! {
     #[test] fn_item_in_call_requires_in_ghost_let_152489 ["vstd"] => verus_code! {
