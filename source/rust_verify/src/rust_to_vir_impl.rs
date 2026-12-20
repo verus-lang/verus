@@ -258,6 +258,14 @@ fn translate_assoc_type<'tcx>(
     let assoc_def_id = ai.trait_item_def_id().unwrap();
     let bounds = ctxt.tcx.item_bounds(assoc_def_id);
     let assoc_generics = ctxt.tcx.generics_of(assoc_def_id);
+    // (only lifetime parameters are given arguments below)
+    if assoc_generics
+        .own_params
+        .iter()
+        .any(|p| !matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Lifetime))
+    {
+        unsupported_err!(impl_item_span, "generic associated types with type or const parameters");
+    }
     let mut assoc_args: Vec<rustc_middle::ty::GenericArg> = ctxt
         .tcx
         .normalize_erasing_regions(

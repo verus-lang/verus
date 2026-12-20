@@ -622,3 +622,12 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// an impl of a generic associated type with a type parameter is not supported (it was a panic)
+test_verify_one_file! {
+    #[test] impl_generic_assoc_type_with_type_param verus_code! {
+        pub trait Has { type A<T>: Copy; }
+        pub struct H;
+        impl Has for H { type A<T> = u8; }
+    } => Err(err) => assert_any_vir_error_msg(err, "generic associated types")
+}
