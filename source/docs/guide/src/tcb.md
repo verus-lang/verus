@@ -169,7 +169,16 @@ A where-clause `B: 'a` with a lifetime of the function (not of the binder) does 
 binder's lifetime. For other higher-ranked bounds (not `Fn`), state the outlives bound for lifetimes of the item, or
 change the types of the bound so that they do not imply it.
 
-The rule also rejects correct code in two more cases.
+A bound on a projection (`<T as Tr>::A: 'a`) that the explicit bounds of the item and the input types do not state
+is accepted when every component of the arguments of the projection (the self type, the trait arguments, and for
+each the free lifetimes, type parameters and projections in them) outlives `'a` by the bounds that are known, which is
+the rule by which rustc proves that a projection outlives a region. A function used as a value or a bound
+`F: Fn(&T) -> &T::A` is accepted for this reason: the input `&'a T` gives `T: 'a`, and `T::A` is a projection on `T`.
+The rule applies to projections only, and a component that is not a free lifetime, a type parameter or a projection
+(an inference variable, a bound lifetime, a `dyn` or function pointer type that has bound lifetimes) makes the bound
+rejected as before. `F: Fn(&U) -> &T::A` is rejected, since nothing gives `T: 'a`.
+
+The rule also rejects correct code in another case.
 
 * A higher-ranked bound whose self type or argument is a reference to a type parameter, such as
   `where for<'a> &'a C: IntoIterator`, `where T: for<'a> Tr<&'a T, Out = u8>` and an argument
@@ -181,12 +190,6 @@ The rule also rejects correct code in two more cases.
   iterator type as a parameter (`I: Iterator<Item = &'x u8>`), pass the iterable by value, or require `C: 'static`.
   (The vstd trait `ExecSpecType` had a clause of this shape, `for<'a> &'a Self::ExecOwnedType:
   ToRef<Self::ExecRefType<'a>>`, which is removed.)
-* A function used as a value, or a bound `F: Fn(&T) -> &T::A`, whose output is a reference to an associated type
-  (`o.map(T::deref)`, `apply(T::get, t)` with `fn get(&self) -> &Self::A`). The output implies
-  `<T as Tr>::A: 'a`. rustc derives it from the input `&'a T`, but Verus matches bounds on projections syntactically
-  and does not. For a function used as a value, write a closure instead (`o.map(|x| x.deref())`). The bound
-  `F: Fn(&T) -> &T::A` itself is rejected where it is written, so a closure does not help there; such a bound has
-  to be avoided.
 
 ### Higher-ranked types
 

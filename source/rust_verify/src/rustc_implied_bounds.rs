@@ -217,8 +217,63 @@ fn region_outlives<'tcx>(known: &[Bound<'tcx>], sup: Region<'tcx>, sub: Region<'
     false
 }
 
+/// Whether the projection `a` outlives `sub` because every component of its arguments does, the
+/// rule by which rustc proves that a projection outlives a region when no bound applies. Fails
+/// closed: only projections, only arguments whose components are free regions, parameters and
+/// projections (recursively), and no higher-ranked `dyn` or function pointer type inside.
+fn alias_outlives_by_components<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    known: &[Bound<'tcx>],
+    sub: Region<'tcx>,
+    a: ty::AliasTy<'tcx>,
+) -> bool {
+    if !matches!(a.kind, ty::AliasTyKind::Projection { .. }) || a.has_escaping_bound_vars() {
+        return false;
+    }
+    let mut hr = ProjectionThroughHigherRankedDyn { in_projection: 1, found: None };
+    a.args.visit_with(&mut hr);
+    if hr.found.is_some() {
+        return false;
+    }
+    a.args.iter().all(|arg| match arg.kind() {
+        ty::GenericArgKind::Lifetime(r) => region_component_outlives(known, r, sub),
+        ty::GenericArgKind::Const(c) => {
+            !c.has_free_regions() && !c.has_escaping_bound_vars() && !c.has_non_region_infer()
+        }
+        ty::GenericArgKind::Type(t) => {
+            let mut comps: SmallVec<[Component<TyCtxt<'tcx>>; 4]> = SmallVec::new();
+            push_outlives_components(tcx, t, &mut comps);
+            comps.into_iter().all(|comp| match comp {
+                Component::Region(r) => region_component_outlives(known, r, sub),
+                Component::Param(p) => known.iter().any(|k| {
+                    matches!(k, OutlivesBound::RegionSubParam(s, q) if *q == p && region_outlives(known, *s, sub))
+                }),
+                Component::Alias(_, a2) => implied_by(
+                    tcx,
+                    known,
+                    &OutlivesBound::RegionSubAlias(sub, a2),
+                ),
+                _ => false,
+            })
+        }
+    })
+}
+
+/// A region of an alias argument that outlives `sub` by `known`. Only free regions: a bound,
+/// erased or inference region is not placed.
+fn region_component_outlives<'tcx>(
+    known: &[Bound<'tcx>],
+    r: Region<'tcx>,
+    sub: Region<'tcx>,
+) -> bool {
+    matches!(
+        r.kind(),
+        RegionKind::ReStatic | RegionKind::ReEarlyParam(_) | RegionKind::ReLateParam(_)
+    ) && region_outlives(known, r, sub)
+}
+
 /// Whether the bound `b` follows from `known`
-fn implied_by<'tcx>(known: &[Bound<'tcx>], b: &Bound<'tcx>) -> bool {
+fn implied_by<'tcx>(tcx: TyCtxt<'tcx>, known: &[Bound<'tcx>], b: &Bound<'tcx>) -> bool {
     if is_trivial(b) {
         return true;
     }
@@ -227,9 +282,11 @@ fn implied_by<'tcx>(known: &[Bound<'tcx>], b: &Bound<'tcx>) -> bool {
         OutlivesBound::RegionSubParam(sub, p) => known.iter().any(|k| {
             matches!(k, OutlivesBound::RegionSubParam(s, q) if q == p && region_outlives(known, *s, *sub))
         }),
-        OutlivesBound::RegionSubAlias(sub, a) => known.iter().any(|k| {
-            matches!(k, OutlivesBound::RegionSubAlias(s, b) if b == a && region_outlives(known, *s, *sub))
-        }),
+        OutlivesBound::RegionSubAlias(sub, a) => {
+            known.iter().any(|k| {
+                matches!(k, OutlivesBound::RegionSubAlias(s, b) if b == a && region_outlives(known, *s, *sub))
+            }) || alias_outlives_by_components(tcx, known, *sub, *a)
+        }
     }
 }
 
@@ -402,7 +459,7 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
         }
         for (ty, unnormalized) in &unnormalized_bounds {
             for b in unnormalized {
-                if !implied_by(&known, b) {
+                if !implied_by(tcx, &known, b) {
                     return Some(unnormalized_bound_msg(
                         what,
                         &format!("{ty}"),
@@ -546,7 +603,7 @@ fn unproven_clause_bounds<'tcx>(
             known.extend(query_bounds(infcx, param_env, tuple)?);
         }
     }
-    bounds.retain(|b| !implied_by(&known, b));
+    bounds.retain(|b| !implied_by(tcx, &known, b));
     Ok(bounds)
 }
 
@@ -645,7 +702,7 @@ pub(crate) fn higher_ranked_elaboration_loses_bound<'tcx>(
         };
         known.extend(env.iter().cloned());
         for b in &orig_bounds {
-            if !implied_by(&known, b) {
+            if !implied_by(tcx, &known, b) {
                 return Some(format!(
                     "{what}: the higher-ranked predicate `{clause}` implies the outlives bound {} \
                      through its arguments, which involves a lifetime bound by the predicate, but \

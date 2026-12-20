@@ -721,6 +721,66 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
+// A projection `<A as Tr>::X` outlives a region when every component of its arguments does. A
+// function used as a value, and a bound `F: Fn(&T) -> &T::A`, whose output is a reference to an
+// associated type of a type parameter, are accepted: the input `&'a T` gives `T: 'a`
+test_verify_one_file_with_options! {
+    #[test] projection_outlives_by_components_fn_values ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use std::ops::Deref;
+        pub trait Tr { type A; fn get(&self) -> &Self::A; }
+        fn apply<F, X>(_f: F, _x: X) {}
+        fn use_value<T: Tr>(t: &T) {
+            apply(T::get, t);
+        }
+        fn map_deref<T: Deref>(o: Option<&T>) {
+            let _x = o.map(T::deref);
+        }
+        #[verifier::external_body]
+        fn apply_where<T: Tr, F>(t: &T, f: F) where F: for<'a> Fn(&'a T) -> &'a T::A {}
+        #[verifier::external_body]
+        fn apply_impl<T: Tr>(t: &T, f: impl for<'a> Fn(&'a T) -> &'a T::A) {}
+    } => Ok(())
+}
+
+// the rule needs every component: an input that does not mention the type parameter, a second
+// argument, a lifetime that the bound does not relate, and a generic associated type
+test_verify_one_file! {
+    #[test] projection_outlives_needs_every_component_parameter verus_code! {
+        pub trait Tr { type A; }
+        #[verifier::external_body]
+        fn app<T: Tr, U, F>(_f: F) where F: for<'a> Fn(&'a U) -> &'a T::A {}
+    } => Err(err) => assert_vir_error_msg(err, "<T as Tr>::A: 'a")
+}
+
+test_verify_one_file! {
+    #[test] projection_outlives_needs_every_component_argument verus_code! {
+        pub trait Tr<X> { type A; }
+        #[verifier::external_body]
+        fn app<T, U, F>(_f: F)
+            where F: for<'a> Fn(&'a T) -> &'a <T as Tr<&'a U>>::A, T: for<'q> Tr<&'q U>
+        {}
+    } => Err(err) => assert_vir_error_msg(err, "implies the outlives bound")
+}
+
+test_verify_one_file! {
+    #[test] projection_outlives_needs_every_component_gat verus_code! {
+        pub trait Tr { type G<'x> where Self: 'x; }
+        #[verifier::external_body]
+        fn app<T: Tr, F>(_f: F)
+            where F: for<'a, 'b> Fn(&'a T, &'b u8) -> &'b T::G<'a>
+        {}
+    } => Err(err) => assert_vir_error_msg(err, "implies the outlives bound")
+}
+
+// the rule is about projections only: a bound on a type parameter that no input states is still
+// rejected, as is a reference to a type parameter in the arguments of a bound
+test_verify_one_file! {
+    #[test] projection_outlives_does_not_cover_type_parameters verus_code! {
+        fn f<C>(_c: C) where for<'a> &'a C: IntoIterator {}
+    } => Err(err) => assert_vir_error_msg(err, "`C: 'a`")
+}
+
 // an impl of a generic associated type with a type parameter is not supported (it was a panic)
 test_verify_one_file! {
     #[test] impl_generic_assoc_type_with_type_param verus_code! {
