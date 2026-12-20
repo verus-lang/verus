@@ -101,7 +101,7 @@ just as a while loop would do:
 In the preconditions and postconditions,
 the expression `*old(sum)` refers to the initial value of `*sum`,
 at the entry to the function,
-while `*sum` refers to the final value, at the exit from the function.
+while `*final(sum)` refers to the final value, at the exit from the function.
 The precondition `*old(sum) == triangle(idx as nat)` specifies that
 as `tail_triangle` executes more and more recursive calls,
 `sum` accumulates the sum `0 + 1 + ... + idx`.
