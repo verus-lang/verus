@@ -72,6 +72,7 @@ pub fn vec_index_mut<T, A: Allocator>(vec: &mut Vec<T, A>, i: usize) -> (element
         final(vec)@ == old(vec)@.update(i as int, *final(element)),
 
         *final(element) == final(vec).view().index(i as int),
+        *final(element) == *element ==> *final(vec) == *old(vec),
     no_unwind
 {
     &mut vec[i]
@@ -268,6 +269,7 @@ pub assume_specification<T, A: Allocator>[ Vec::<T, A>::as_mut_slice ](vec: &mut
     ensures
         slice@ == old(vec)@,
         final(slice)@ == final(vec)@,
+        final(slice)@ == slice@ ==> *final(vec) == *old(vec),
     opens_invariants none
     no_unwind
 ;
@@ -285,6 +287,7 @@ pub assume_specification<T, A: Allocator>[ <Vec<T, A> as core::ops::DerefMut>::d
     ensures
         slice@ == old(vec)@,
         final(slice)@ == final(vec)@,
+        final(slice)@ == slice@ ==> *final(vec) == *old(vec),
 ;
 
 pub assume_specification<T, A: Allocator + core::clone::Clone>[ Vec::<T, A>::split_off ](

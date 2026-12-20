@@ -1967,3 +1967,97 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 1)
 }
+
+test_verify_one_file_with_options! {
+    #[test] vec_mut_borrow_unchanged [] => verus_code! {
+        use vstd::prelude::*;
+
+        enum Entry<T> {
+            Occupied(T),
+            Vacant(usize),
+        }
+
+        fn test_deref_mut_get_mut_oob(v: &mut Vec<u64>, i: usize)
+            requires
+                i >= old(v).len(),
+            ensures
+                *final(v) == *old(v),
+        {
+            let r = v.get_mut(i);
+            assert(r.is_none());
+        }
+
+        fn test_deref_mut_get_mut_enum<T>(v: &mut Vec<Entry<T>>, i: usize) -> (out: Option<&mut T>)
+            ensures
+                out.is_none() ==> *final(v) == *old(v),
+        {
+            proof {
+                if i < v@.len() {
+                    assert(v@.update(i as int, v@[i as int]) =~= v@);
+                }
+            }
+            match v.get_mut(i) {
+                Some(&mut Entry::Occupied(ref mut val)) => Some(val),
+                _ => None,
+            }
+        }
+
+        fn test_as_mut_slice_unchanged(v: &mut Vec<u64>)
+            requires
+                old(v).len() > 0,
+            ensures
+                *final(v) == *old(v),
+        {
+            let s = v.as_mut_slice();
+            let orig = s[0];
+            s[0] = 42;
+            s[0] = orig;
+            assert(s@ =~= old(v)@);
+        }
+
+        fn test_vec_index_mut_unchanged(v: &mut Vec<u64>, i: usize)
+            requires
+                i < old(v).len(),
+            ensures
+                *final(v) == *old(v),
+        {
+            let x = &mut v[i];
+            let orig = *x;
+            *x = 42;
+            *x = orig;
+        }
+
+        fn fail_deref_mut_changed(v: &mut Vec<u64>)
+            requires
+                old(v).len() > 0,
+                old(v)@[0] == 1,
+            ensures
+                *final(v) == *old(v), // FAILS
+        {
+            if let Some(x) = v.get_mut(0) {
+                *x = 2;
+            }
+        }
+
+        fn fail_as_mut_slice_changed(v: &mut Vec<u64>)
+            requires
+                old(v).len() > 0,
+                old(v)@[0] == 1,
+            ensures
+                *final(v) == *old(v), // FAILS
+        {
+            let s = v.as_mut_slice();
+            s[0] = 2;
+        }
+
+        fn fail_vec_index_mut_changed(v: &mut Vec<u64>)
+            requires
+                old(v).len() > 0,
+                old(v)@[0] == 1,
+            ensures
+                *final(v) == *old(v), // FAILS
+        {
+            v[0] = 2;
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
