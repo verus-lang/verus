@@ -14,9 +14,13 @@ pub trait ExFrom<T>: Sized {
 
     spec fn from_spec(v: T) -> Self;
 
+    /// When `from` doesn't unwind.
+    spec fn from_no_unwind() -> bool;
+
     fn from(v: T) -> (ret: Self)
         ensures
             Self::obeys_from_spec() ==> ret == Self::from_spec(v),
+        no_unwind when Self::from_no_unwind()
     ;
 }
 
@@ -27,6 +31,11 @@ impl<T> FromSpecImpl<T> for T {
 
     open spec fn from_spec(v: T) -> Self {
         v
+    }
+
+    // core's `from` returns its argument unchanged.
+    open spec fn from_no_unwind() -> bool {
+        true
     }
 }
 
@@ -39,9 +48,13 @@ pub trait ExInto<T>: Sized {
 
     spec fn into_spec(self) -> T;
 
+    /// When `into` doesn't unwind.
+    spec fn into_no_unwind() -> bool;
+
     fn into(self) -> (ret: T)
         ensures
             Self::obeys_into_spec() ==> ret == Self::into_spec(self),
+        no_unwind when Self::into_no_unwind()
     ;
 }
 
@@ -52,6 +65,11 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
 
     open spec fn into_spec(self) -> U {
         <U as FromSpec<Self>>::from_spec(self)
+    }
+
+    // core's `into` only calls `U::from`.
+    open spec fn into_no_unwind() -> bool {
+        <U as FromSpec<Self>>::from_no_unwind()
     }
 }
 
@@ -142,6 +160,12 @@ macro_rules! impl_from_spec {
 
             open spec fn from_spec(v: $from) -> $to {
                 v as $to
+            }
+
+            // Each conversion here is a lossless widening,
+            // which core implements as an `as` cast.
+            open spec fn from_no_unwind() -> bool {
+                true
             }
         }
         )*

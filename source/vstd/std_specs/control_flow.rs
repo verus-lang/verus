@@ -137,8 +137,8 @@ impl<B, C> FromResidualSpecImpl<ControlFlow<B, Infallible>> for ControlFlow<B, C
 
 impl<T, E, F: From<E>> FromResidualSpecImpl<Result<Infallible, E>> for Result<T, F> {
     open spec fn may_unwind(residual: &Result<Infallible, E>) -> bool {
-        // The error conversion may unwind.
-        true
+        // The error conversion `F::from` is the only call that may unwind.
+        !<F as FromSpec<E>>::from_no_unwind()
     }
 }
 

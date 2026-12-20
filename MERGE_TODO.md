@@ -98,8 +98,44 @@ the rest are for later.
         proof fn lemma(x: int, s1: int, s2: int) {}
     }
     ```
-23. **(Upstream issue, optional) `external_trait_extension` ignores the trait's `cfg`**:
+34. **(Upstream issue, optional) `external_trait_extension` ignores the trait's `cfg`**:
     draft in `UPSTREAM_REPORTS.md` (verus repo root).
+28. **(Potential upstream PR or issue) Unwind specs for consts and closures** (from rustlib branch `panic-overhaul`):
+    - Every const gets `unwind_spec: None` (`rust_verify/src/rust_to_vir_func.rs`, the const path),
+      and there's no syntax to mark one `no_unwind`, though a const is evaluated at compile time and can't unwind at run time.
+    - Every closure call may unwind (`rust_verify_test/tests/unwind.rs`, "closures always unwind (for now)").
+    Workarounds to undo once fixed, each marked `CHANGED` (rustlib `alloc/src/raw_vec/mod.rs`):
+    `RawVecInner::new_in` builds `Cap::new_unchecked(0)` instead of reading `ZERO_CAP`;
+    `layout_array` and `finish_grow` use `match` instead of `map_err` with a closure.
+29. **(vstd) Unwind specs for `PartialOrd` and `Ord::clamp`** (from rustlib branch `panic-overhaul`):
+    `ExOrd` has `cmp_no_unwind`, `max_no_unwind` and `min_no_unwind` (default `false`), but `ExPartialOrd` has none.
+    Only `Ord::max` was needed (`Vec::push` → `grow_amortized` → `cmp::max` on `usize`); nothing rustlib verifies calls `PartialOrd` methods or `clamp`.
+    - `PartialOrd`: `partial_cmp`, `lt`, `le`, `gt`, `ge` can each be overridden, so each needs its own spec fn.
+      The default `lt` etc. call `partial_cmp`, but a trait-level default can't tell whether an impl overrides `lt`,
+      so each `PartialOrdSpecImpl` would set them. Tuples' `lt` etc. also use the hidden `__chaining_*` methods, which vstd doesn't specify.
+    - The forwarding impls (`&A`, `Box` / `Rc` / `Arc`, tuples, `Option`) leave `max_no_unwind` / `min_no_unwind` `false`:
+      core's default `max` / `min` call `PartialOrd::lt` and drop the argument they don't return.
+      So beyond `lt_no_unwind`, they need a way to say `T`'s drop doesn't unwind (not needed for `&A`).
+    - `clamp`: its `requires` already rules out the `assert!(min <= max)`,
+      but the default calls `lt` / `gt` and drops two arguments, so it waits on the above.
+      For integers and `char`, core's `ord_impl!` overrides it with built-in comparisons, so `clamp_no_unwind` would be `true`.
+32. **(Potential upstream PR or issue) Treat a failed built-in bounds check as an unwind, not an error** (from rustlib branch `panic-overhaul`):
+    Built-in `slice[usize]` / `array[usize]` becomes `PlaceX::Index(.., BoundsCheck::Error)` (`rust_verify/src/rust_to_vir_expr.rs`),
+    and VIR asserts the bound (`vir/src/ast_simplify.rs`, `ast_to_sst.rs`), as for arithmetic overflow.
+    At run time an out-of-bounds index panics (`panic_bounds_check`) and unwinds,
+    so a function that may unwind could instead be checked for it: the bound would be an obligation only under `no_unwind`.
+    Workaround to undo once fixed (rustlib `core/src/slice/index.rs`):
+    `<usize as SliceIndex<[T]>>::index` / `index_mut` use built-in indexing, as upstream does, so they need the bound,
+    and `SliceIndexSpecImpl::spec_index_req` for `usize` (`i < len`) keeps it in `Index::index`'s `requires`
+    instead of in `index_no_unwind` with the range impls.
+33. **`vec[usize]` names vstd's `vec_index`, which isn't built under `verus_verify_core`** (found on rustlib branch `panic-overhaul`):
+    For a `Vec` target with a `usize` index, `rust_to_vir_expr.rs` (`ExprKind::Index`) calls vstd's `std_specs::vec::vec_index` / `vec_index_mut` directly
+    instead of the `Index` / `IndexMut` trait.
+    vstd's `std_specs/vec.rs` is built only under `cfg(all(feature = "alloc", not(verus_verify_core)))`,
+    so in rustlib alloc, `v[i]`, `v[i] = x` and `&mut v[i]` fail with "`vstd::std_specs::vec::vec_index(_mut)` is not supported"
+    (tested 2026-12-18), and rustlib's `Vec` `IndexSpecImpl` (`index_req`, `index_no_unwind`) is never used.
+    No verified rustlib code indexes a `Vec` with `usize` yet.
+    Fix: take that path only when vstd's `vec_index` exists (e.g. not under `--is-core` / `verus_verify_core`), and otherwise go through the trait like any other type.
 
 ### Later: trusted code under `--is-core --no-cheating`
 
@@ -111,6 +147,16 @@ the rest are for later.
     Also: §1's to-checks (inserted panics proven unreachable; drop glue never calls code with an unchecked precondition).
     What `--no-cheating` with `--is-core` trusts, including the remaining gaps, is in `IS_CORE_NO_CHEATING.md` §4
     (the guide doesn't cover `--is-core`).
+24. **Trait methods inherit only `trusted(spec)` under `--is-core`** (`IS_CORE_NO_CHEATING.md` §4, Decisions; not implemented):
+    in `no_cheating.rs`, a method of a `#[verus::trusted]` trait with no trust attribute of its own gets `TrustedSpec`,
+    so the trait's interface is trusted but its default bodies aren't walked and can't make assumptions.
+    Only methods with a default body (exec or proof) are affected;
+    a spec fn's default body is visible to users, so it should stay fully trusted.
+    Until then, rustlib does this by hand (rustlib item 27):
+    in each trusted core trait (`Iterator`, `DoubleEndedIterator`, `ExactSizeIterator`, `Extend`, `TrustedRandomAccessNoCoerce`),
+    every method with a default body is marked `#[verus::trusted(spec)]`,
+    so a default method added later without a label would be fully trusted.
+    Once implemented, those per-method labels can be removed.
 
 ### Later: cleanup
 
@@ -119,6 +165,8 @@ the rest are for later.
     - Merge `mut_ref_from_parts` and `mut_ref_from_parts_slice` into one axiom over `T: ?Sized`
       (and `ref_from_parts` / `ref_to_parts` with their `_slice` versions, through a generic `pt_parts_wf`).
       Blocked: Verus doesn't know that a `&mut [T]`'s final length equals its current length.
+25. **(Maybe) Change vstd's `ZeroablePrimitive` to rustlib's** (from rustlib item 20):
+    rustlib has `zero()` where vstd has `is_zero()`, and has no `NonZero<char>`.
 20. **Reconcile the branch's shadow-data compiler code with #2561** (not urgent).
     #2561 (`origin/shadow_data`) is authoritative (PR 3 in `diff.md`),
     and its 12-06 commits are on this branch (2026-12-15),
@@ -154,37 +202,20 @@ the rest are for later.
 20. **Bring rustlib's specs up to the vstd specs gated out under `verus_verify_core`**
     (from the comparison of 2026-12-11, `pr-vstd-cfg-outs` against rustlib `sync-specs`).
     Nothing in rustlib contradicts vstd; these are gaps.
-    New trusted specs go on `sync-specs-verified`; each spec should be equivalent to vstd's.
-    1. **Strengthen weaker specs:**
-       - `<[T]>::get_mut` and `str`'s `get_mut` (`slice/mod.rs`, trait `get_mut` in `slice/index.rs`):
-         ensure the slice is unchanged on `None`.
-       - `index_mut` / `get_mut` by a range, for `[T]` and `str` (`specs/slice_index.rs` `index_mut_result_*`):
-         fix the final subslice's length (and so the final slice's).
-       - `cmp::max` (`cmp.rs`): ensure `call_ensures(T::max, (v1, v2), r)`, as vstd does, instead of restating the trait's ensures.
-       - `size_of_val::<str>`: vstd's `verus_verify_core` `layout_of_str` (`layout.rs`) can state only the alignment,
-         since vstd has no byte view of `str` there;
-         state the size in rustlib, in terms of its byte view (with `size_of_val`'s spec, item 29).
-       - `NonNull::new` / `new_unchecked`: see whether the `nonnull_transmutable` precondition can be dropped.
-       - Non-null and non-zero facts: see whether a broadcast lemma can replace `use_type_invariant` for callers
-         (vstd has `axiom_nonzero_is_not_zero` and a `NonNull` non-null axiom).
-       - `Deref` / `DerefMut`: item 21.
-    2. **Add missing attributes:**
-       - `allow_in_spec` / `when_used_as_spec` on unsigned `checked_add` / `_sub` / `_mul`, `wrapping_*`, `is_multiple_of`,
-         `count_ones`, `<[T]>::len` (`allow_in_spec` only), `str::len`, `is_char_boundary`, `as_bytes`, `size_of` / `align_of`,
-         `NonNull::as_ptr`, `NonZero::get`, `Option::ok_or`, `char::is_ascii_whitespace`.
-       - `opens_invariants none` on the integer methods, `<[T]>::len`, `str::len`, `as_bytes`, `NonNull`'s methods, `NonZero::get`;
-         `no_unwind` on the integer methods, `<[T]>::len`, `str::len`, `as_bytes`, `NonNull::new`.
-    3. **Make broadcast facts available by default:** `wrapping_*` and `count_ones` need `group_intrinsics_arith_axioms`,
-       and slice / `str` indexing needs `group_slice_index_specs`; neither is in vstd's default group.
-       Decide whether rustlib broadcasts them crate-wide or callers keep `broadcast use`.
-    4. **Decide on the API differences** (align, or document the mapping for code moving from vstd):
-       - `SliceIndex`: rustlib's `spec_start` / `spec_end`, `valid_indices`, `index_result`, `index_mut_result`
-         vs vstd's `in_bounds`, `index_postcondition`, `index_mut_postcondition` (same meaning).
-         Renaming vstd's would be a vstd API change, in its own PR.
-       - `<[T]>::get_unchecked(_mut)`: no spec; rustlib has `get_unchecked(_mut)_verus`.
-       - `ZeroablePrimitive`: `zero()` vs vstd's `is_zero()`; rustlib has no `NonZero<char>`.
-       - vstd's `allocate` / `deallocate` vs `Allocator for Global`
-         (vstd gives exactly `size` bytes and never fails; rustlib allows size 0 and has a looser `deallocate` precondition).
+    Each spec matches vstd's; trusted specs gain only what a matching function needs from its callees
+    (`no_unwind` also where upstream is `#[rustc_nounwind]`).
+    Done on rustlib branch `vstd-spec-gaps` (worktree `.claude/worktrees/trusted-spec-labels`), awaiting review:
+    the `get_mut` / `index_mut` strengthenings, `cmp::max`, and vstd's `allow_in_spec` / `when_used_as_spec`,
+    `opens_invariants none` and `no_unwind` attributes.
+    Kept as rustlib's, by decision:
+    - `NonNull::new` / `new_unchecked` keep the `nonnull_transmutable` precondition;
+      non-null and non-zero facts come from `use_type_invariant`, not broadcast axioms.
+    - `NonNull::new` has no `opens_invariants none` / `no_unwind` (`is_null` isn't `#[rustc_nounwind]` upstream).
+    - Callers keep `broadcast use` for `group_intrinsics_arith_axioms` and `group_slice_index_specs`.
+    - `get_unchecked(_mut)`: rustlib's `get_unchecked(_mut)_verus`; `ZeroablePrimitive`: rustlib's `zero()` (see verus item 25);
+      `Allocator for Global` vs vstd's `allocate` / `deallocate`.
+    Remaining: `SliceIndex` (item 30); `size_of_val::<str>`'s exec spec (item 29).
+    `Deref` / `DerefMut`: item 21.
     Specs for functions outside `verus!` are item 29 (lower priority).
     Pointers (`ptr::null`, `null_mut`, `with_addr`, `ptr_ref`, `ptr_mut_ref`) stay vstd's until PR 8 brings `raw_ptr/`;
     compare them then.
@@ -195,6 +226,14 @@ the rest are for later.
     (list in `IS_CORE_NO_CHEATING.md` §4; verus item 15 decides later which get annotations).
     Goes with the no-cheating PR (7c, verus item 15).
 27. **`#[verus::trusted(spec)]` on every `pub fn`** (follow-up PR, not specific to `--is-core`).
+    Done on rustlib branch `trusted-spec-labels` (worktree `.claude/worktrees/trusted-spec-labels`), awaiting review.
+    Trusted traits label every method with a default body `trusted(spec)` by hand until verus item 24.
+30. **Rewrite rustlib's `SliceIndex` specs like vstd's** (from item 20):
+    each impl, for `[T]` and `str`, defines `in_bounds`, `index_postcondition` and `index_mut_postcondition`
+    directly over sequences, with vstd's signatures,
+    and `get` / `get_mut` / `index` / `index_mut` and their callers use them.
+    This replaces `valid_indices`, `index_result`, `index_mut_result` and their broadcast axioms (`specs/core/slice_index.rs`);
+    `spec_start` / `spec_end` stay only where `get_unchecked_verus` / `output_ptr_(mut_)ref` need them.
 
 ### Comprehensive review (not part of the version port)
 
@@ -202,7 +241,37 @@ the rest are for later.
     go through `diff -r library-1.100.0 verified-1.100.0`
     and undo changes that aren't needed (code that can match upstream again,
     workarounds Verus no longer needs, comments that describe version history instead of a difference from the library).
-14. **Reorganize `specs/` and `proofs/`**: trusted items in `specs/`, helper proofs in `proofs/`.
+    Done on rustlib `streamline-cleanup` (the review doc it followed is deleted).
+    Left (each needs a spec change or new spec, so approval):
+    - a spec on `RawVecInner::needs_to_grow` to restore `with_capacity_in`'s `hint::assert_unchecked`;
+    - `requires elem_layout.size() % elem_layout.align() == 0` on raw_vec's `layout_array` (and its callers) to restore its `debug_assert!`;
+    - the `assert_unsafe_precondition!` sites (~15) stay commented out until the macro's nested `precondition_check` has a spec
+      (proposal: `#[verus::trusted] #[verifier::external_body]` on it inside the macro; untested), so `hint::assert_unchecked` stays trusted.
+    - Design idea (low confidence): `#[verus_spec(with Tracked(..))]` on upstream `add` / `read` / `write` / `read_unaligned` / `transmute`,
+      with `proof_with!` at call sites, would keep upstream call names instead of `*_verus` copies.
+
+    Decisions (don't redo):
+    - Tried and reverted: `as_str_ptr` / `as_slice_ptr` → `ptr::from_ref` (upstream doesn't call `from_ref` there, so the call graph would differ);
+      a ghost `let` instead of the `let ptr` split in `NonNull::cast` (`from_inner_tracked` needs a non-ghost pointer);
+      removing core's `#![feature(rustc_private)]` (build fails);
+      moving `lemma_nonnull_decode_from_ptr` to `proofs/core/ptr.rs` (needs `NonNull`'s closed encoding).
+    - Left as is: `#[stable]` / `#[rustc_const_stable]` on `_verus` helpers (every one copies them);
+      `box_allocator` (part of the approved Box shadow-data design); `from_non_null_ensures` (kept for later, per its doc comment);
+      the `alloc_id` `todo!()` stubs (fill a spec fn in impls outside `verus!`);
+      `vec/mod.rs`'s `let out; assert; out` (fixes proof flakiness);
+      the `Ex*` external trait specifications, `str`'s inherent spec items and `sized_type_properties` stay next to their items;
+      `min_cap` / `grow_cap` stay with `RawVec`, whose specs they define;
+      linked_list's `Node` items, `lemma_from_spec_spec_kind`, and the `wf`/`inv` helpers of `Vec`, `RawVec`, `LinkedList` and their iterators
+      stay in place (private fields or closed bodies);
+      the crate features commented out in both `lib.rs` files (Verus injects them, `rust_verify/src/config.rs`).
+    - Still blocked in Verus: `const_eval_select`; slice `..` patterns; let-chains; closures capturing `&mut`;
+      raw borrows; pattern types; const blocks; `impl(self)`; `#[rustc_comptime]`;
+      the `non_exhaustive` field in `collections/mod.rs`; `ManuallyDrop` `Deref` for `Vec::into_iter` (item 16).
+- **Rerun the paper table** (`tools/verified_fns_table.py`, lower priority) after the `specs/` / `proofs/` reorganization
+  (`specs/` = trusted, `proofs/` = verified, enforced by `#[verus::trusted]` / `#[verus::untrusted]` on the modules in `core/src/lib.rs`).
+  Needs a `line_count` built from Verus main (see the script's docstring).
+  Expected: only "Memory lib." changes, with `specs/core/ptr.rs`'s lines that had no per-item marker now counted as Trusted
+  (the script marks each `specs/` file trusted for `line_count`, which doesn't see the module attribute).
 
 ### CI check
 
@@ -257,6 +326,11 @@ the rest are for later.
     - `core::sync::atomic` and `core::task`.
     - alloc (no vstd alloc spec is built in rustlib): `String`, `str::to_owned`, `to_string`, `VecDeque` indexing,
       `String`'s `Borrow`, `fmt::format`.
+42. **(Maybe) Rename `valid_slice`** (`specs/core/slice_index.rs`; from rustlib branch `panic-overhaul`):
+    it stands in for each container's type invariant (`true` for `[T]`, `inv()` for `str`, `wf()` for `Vec`),
+    which the name doesn't convey; e.g. `slice_inv`.
+    Now that `index_req` is `valid_slice && spec_index_req`, it's the type-invariant half, and `spec_index_req` the panic-prevention half.
+    Do it with item 30, which rewrites the same specs.
 
 ### Lower priority: to verify
 
