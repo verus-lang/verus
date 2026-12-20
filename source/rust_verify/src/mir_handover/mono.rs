@@ -597,6 +597,8 @@ pub(crate) fn check_erased<'tcx>(tcx: TyCtxt<'tcx>, facts: &HandoverFacts) {
         dyn_by_traits: std::cell::Cell::new(false),
         span: std::cell::Cell::new(rustc_span::DUMMY_SP),
         drop_coroutines: std::cell::RefCell::new(HashSet::new()),
+        drop_coroutines_done: std::cell::RefCell::new(HashSet::new()),
+        holds_coroutines: std::cell::RefCell::new(Vec::new()),
         mono: Some(Default::default()),
         generic_root: std::cell::Cell::new(false),
         only_queue: std::cell::Cell::new(false),

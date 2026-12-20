@@ -29,7 +29,8 @@
 //!
 //! A value hands a raw pointer if its type holds one: in a field, a type argument, a tuple, an
 //! array, behind a reference, as a std `NonNull`; a closure by its captures; a
-//! future by its `Output`; a `dyn` value always (it hides its type, so code that gets it can cast
+//! future by its captures, the values it keeps across `await` points, and its `Output`; a `dyn`
+//! value always (it hides its type, so code that gets it can cast
 //! its data pointer back to that type and read a raw pointer or a vstd cell or atomic from it,
 //! whatever its trait says); and a callable value (a function item, closure) by its signature (the
 //! code could call it and get a raw pointer, or have it write one into a place). (Std's own
@@ -399,6 +400,12 @@ struct Cx<'a, 'tcx> {
     /// With `mono`: the body being checked is code that Verus does not verify, read only for the
     /// verified code that it runs (also in the code that rustc inlined into it)
     only_queue: std::cell::Cell<bool>,
+    /// The futures whose state `check_drop_glue` has walked without an error, with the body that
+    /// is checked, in the walk that is in progress (each is walked once, not once per path)
+    drop_coroutines_done: std::cell::RefCell<HashSet<(DefId, Ty<'tcx>)>>,
+    /// The futures on the path that `holds` is walking now (their number of one `async` body
+    /// bounds the walk)
+    holds_coroutines: std::cell::RefCell<Vec<Ty<'tcx>>>,
 }
 
 /// The crate numbers of the standard library's crates (`core`, `alloc`, `std`) and of Verus's
@@ -1210,7 +1217,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// verified code chooses them: `NonNull`, which verified code makes
     /// from a raw pointer (std sets its other ones itself, such as `Vec`'s buffer, or takes them
     /// from a raw pointer argument of a function that this pass checks). A future counts by its
-    /// `Output`. `unknown` says how types that this pass cannot inspect count.
+    /// captures, the values it keeps across `await` points, and its `Output`. `unknown` says how
+    /// types that this pass cannot inspect count.
     fn holds(&self, ty: Ty<'tcx>, unknown: Unknown, visited: &mut HashSet<Ty<'tcx>>) -> bool {
         if !visited.insert(ty) {
             return false;
@@ -1280,11 +1288,38 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             TyKind::Closure(_, cargs) if unknown != Unknown::No => {
                 cargs.as_closure().upvar_tys().iter().any(|t| self.holds(t, unknown, visited))
             }
-            // A future hands out values only as its `Output`: the `Future` trait's only method is
-            // `poll`, and other code cannot name the future's state (whose drops are checked in
-            // the future's body)
+            // A future holds its captures (the arguments of an `async fn`, the upvars of an
+            // `async` block), the values that it keeps across `await` points, and hands out its
+            // `Output`. Other code that gets the future can read its memory (a generic function
+            // that Verus does not verify may cast `&F` to a pointer to what is stored in it),
+            // so the state counts, not only the `Output`
             TyKind::Coroutine(def, cargs) if tcx.coroutine_is_async(*def) => {
-                self.holds(cargs.as_coroutine().return_ty(), unknown, visited)
+                // (a recursive `async fn` that instantiates itself with a bigger type each time
+                // has a future type that contains one of another type, without end: when five
+                // futures of the same `async` body are nested on the path from the type that is
+                // measured, one that holds a raw pointer is assumed. Futures of one body side by
+                // side do not count. A future whose walk found no pointer stays in `visited`: the
+                // walk was complete, so it holds on every path, and the future is measured once
+                // and not once per path (any `true` ends the whole walk)
+                if self
+                    .holds_coroutines
+                    .borrow()
+                    .iter()
+                    .filter(|v| matches!(v.kind(), TyKind::Coroutine(d, _) if d == def))
+                    .count()
+                    > 3
+                {
+                    return true;
+                }
+                let saved = tcx.coroutine_hidden_types(*def).instantiate(tcx, *cargs);
+                let saved = tcx.instantiate_bound_regions_with_erased(saved.skip_norm_wip());
+                let co = cargs.as_coroutine();
+                self.holds_coroutines.borrow_mut().push(ty);
+                let r = self.holds(co.return_ty(), unknown, visited)
+                    || co.upvar_tys().iter().any(|t| self.holds(t, unknown, visited))
+                    || saved.types.iter().any(|t| self.holds(t, unknown, visited));
+                self.holds_coroutines.borrow_mut().pop();
+                r
             }
             TyKind::Alias(_, al)
                 if matches!(al.kind, rustc_middle::ty::AliasTyKind::Opaque { .. }) =>
@@ -1292,10 +1327,32 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let rustc_middle::ty::AliasTyKind::Opaque { def_id } = al.kind else {
                     unreachable!()
                 };
-                if let rustc_hir::OpaqueTyOrigin::AsyncFn { .. } = tcx.opaque_ty_origin(def_id) {
-                    match async_fn_future_output(tcx, def_id, al.args) {
-                        Some(output) => self.holds(output, unknown, visited),
-                        None => true,
+                if let rustc_hir::OpaqueTyOrigin::AsyncFn { parent, .. } =
+                    tcx.opaque_ty_origin(def_id)
+                {
+                    // (the future of an `async fn` of this crate is looked up through its hidden
+                    // type, its `async` body, a coroutine that counts by its state. The future
+                    // of another crate's `async fn` usually arrives here already revealed, as that
+                    // crate's coroutine, which counts by the state in the crate's metadata. The
+                    // opaque type stays opaque only inside a saved type of a future (the body
+                    // awaits another crate's `async fn`): its body is not seen, so it counts by
+                    // the function's arguments and `Output`, and, where `unknown` counts types
+                    // that this pass cannot inspect as holding a pointer, as holding one)
+                    let hidden = parent.as_local().and_then(|l| {
+                        tcx.typeck(l)
+                            .hidden_types
+                            .get(&def_id.expect_local())
+                            .map(|h| h.ty.instantiate(tcx, al.args).skip_norm_wip())
+                    });
+                    if let Some(hidden) = hidden {
+                        self.holds(hidden, unknown, visited)
+                    } else {
+                        let sig = tcx.fn_sig(parent).instantiate(tcx, al.args).skip_norm_wip();
+                        let sig = tcx.instantiate_bound_regions_with_erased(sig);
+                        unknown != Unknown::No
+                            || sig.inputs().iter().any(|t| self.holds(*t, unknown, visited))
+                            || async_fn_future_output(tcx, def_id, al.args)
+                                .is_none_or(|o| self.holds(o, unknown, visited))
                     }
                 } else if let Some(hidden) = self.opaque_hidden_by_verified(def_id, al.args) {
                     self.holds(hidden, unknown, visited)
@@ -1405,8 +1462,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             | TyKind::Str
             | TyKind::Never
             | TyKind::FnDef(..) => false,
-            // (a closure or a future that code made: `holds` measures it by its captures or its
-            // `Output`)
+            // (a closure or a future that code made: `holds` measures it by its captures, and a
+            // future also by the values it keeps across `await` points and its `Output`)
             TyKind::Closure(..) | TyKind::CoroutineClosure(..) | TyKind::Coroutine(..) => false,
             // (an alias that stays, an inference or bound variable: cannot be read)
             _ => !ty.has_param(),
@@ -2155,8 +2212,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             self.enqueue_closures_in(gargs.types())?;
         }
         for t in gargs.types() {
-            // (the drop glue of every type argument: a future's state holds no raw pointer by its
-            // `Output`)
+            // (the drop glue of every type argument, including the state of a future)
             self.check_drop_glue(t, depth)?;
             if holds(t) {
                 any_raw = true;
@@ -2591,6 +2647,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         "code that Verus did not examine (the drop glue of the types is nested too deeply)",
                     );
                 }
+                if self.drop_coroutines.borrow().is_empty() {
+                    self.drop_coroutines_done.borrow_mut().clear();
+                }
+                if self.drop_coroutines_done.borrow().contains(&(self.body_id, t)) {
+                    continue;
+                }
                 if !self.drop_coroutines.borrow_mut().insert(t) {
                     continue;
                 }
@@ -2604,6 +2666,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     .try_for_each(|u| self.check_drop_glue(u, depth + grows as usize));
                 self.drop_coroutines.borrow_mut().remove(&t);
                 r?;
+                // (an error is not kept: it is reported again where the future is met again)
+                self.drop_coroutines_done.borrow_mut().insert((self.body_id, t));
                 continue;
             }
             // (other unknown glue: a type parameter's, checked where it is instantiated; a `dyn`
@@ -3621,6 +3685,8 @@ pub(crate) fn check_handover<'tcx>(
         mono: None,
         generic_root: std::cell::Cell::new(false),
         only_queue: std::cell::Cell::new(false),
+        drop_coroutines_done: std::cell::RefCell::new(HashSet::new()),
+        holds_coroutines: std::cell::RefCell::new(Vec::new()),
     };
     let mut findings = vec![];
     for local in tcx.hir_body_owners() {

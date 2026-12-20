@@ -94,9 +94,12 @@ fn test(p: *mut u8) {
 
 A value hands a raw pointer if its type holds one (in a field, a type argument, a tuple, an
 array, behind a reference, as a `NonNull`; a type marked `#[verifier::holds_raw_ptr]`, such as vstd's
-`PPtr`; a closure by its captures; a future by
-its `Output`; a `dyn` value of any trait, always; a std datatype that erases a pointer, below), or if it can be
-called with one in its signature. A `dyn` value hides its type: code that gets one can cast its data pointer back to the
+`PPtr`; a closure by its captures; a future by its captures, the values it keeps across `await`
+points and its `Output`; a `dyn` value of any trait, always; a std datatype that erases a pointer,
+below), or if it can be called with one in its signature. A future of another crate's `async fn`
+counts by the state that the crate's metadata gives; one whose body awaits another crate's `async fn`
+counts as holding a pointer, as does one with five or more nested futures of the same `async` body
+(a recursion that instantiates itself with a bigger type). A `dyn` value hides its type: code that gets one can cast its data pointer back to the
 type that verified code made it from and read a raw pointer or a vstd cell or atomic from it,
 whatever its trait's methods say, so it counts as the worst case, wherever it occurs in a value
 (behind a reference, in a `Box` or another container, in a type argument, a tuple or a field).
