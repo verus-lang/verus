@@ -701,6 +701,10 @@ test_verify_one_file! {
             open spec fn from_spec(value: Foo) -> u16 {
                 42u16
             }
+
+            open spec fn from_no_unwind() -> bool {
+                false
+            }
         }
 
         pub trait Bar {
