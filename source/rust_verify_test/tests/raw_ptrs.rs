@@ -1215,19 +1215,203 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    // a future hands out a raw pointer as its `Output`
+    // a future hands out a raw pointer as its `Output`, and holds the ones that it captured
     #[test] raw_ptr_handover_async_output verus_code! {
         use vstd::prelude::*;
         use core::future::Future;
         async fn get(p: *mut u8) -> *mut u8 { p }
         async fn unit(p: *mut u8) { }
+        async fn plain(n: u8) { }
         #[verifier::external_body]
         fn ext_fut<F: Future<Output = *mut u8>>(f: F) {}
         #[verifier::external_body]
         fn ext_unit<F: Future<Output = ()>>(f: F) {}
         fn bad(p: *mut u8) { ext_fut(get(p)); } // FAILS
-        fn ok(p: *mut u8) { ext_unit(unit(p)); }
-    } => Err(err) => assert_handover_at(err, &["ext_fut(get(p))"])
+        fn captured(p: *mut u8) { ext_unit(unit(p)); } // FAILS
+        fn ok(n: u8) { ext_unit(plain(n)); }
+    } => Err(err) => assert_handover_at(err, &["ext_fut(get(p))", "ext_unit(unit(p))"])
+}
+
+test_verify_one_file! {
+    // a future also holds a vstd cell that its `async fn` took as an argument (and keeps across an
+    // `await`)
+    #[test] raw_ptr_handover_async_cell_capture verus_code! {
+        use vstd::prelude::*;
+        use vstd::cell::pcell::PCell;
+        use core::future::Future;
+        async fn step(n: u8) {}
+        async fn uses_cell(c: &PCell<u8>) { }
+        async fn keeps_cell(n: u8) { let (c, Tracked(perm)) = PCell::new(n); step(n).await; let d = &c; }
+        async fn plain(n: u8) { step(n).await; }
+        #[verifier::external_body]
+        fn ext_unit<F: Future<Output = ()>>(f: F) {}
+        fn bad(c: &PCell<u8>) { ext_unit(uses_cell(c)); } // FAILS
+        fn bad_kept(n: u8) { ext_unit(keeps_cell(n)); } // FAILS
+        fn ok(n: u8) { ext_unit(plain(n)); }
+    } => Err(err) => assert_handover_at(err, &["ext_unit(uses_cell(c))", "ext_unit(keeps_cell(n))"])
+}
+
+test_verify_one_file! {
+    // a raw pointer that the body makes and keeps across an `await`, and one that an awaited inner
+    // future holds as its argument (the outer future's own arguments hold none)
+    #[test] raw_ptr_handover_async_saved_pointer verus_code! {
+        use vstd::prelude::*;
+        use core::future::Future;
+        async fn step(n: u8) {}
+        async fn keeps_ptr(n: u8) { let p: *mut u8 = core::ptr::null_mut(); step(n).await; let _q = p; }
+        async fn inner(p: *mut u8) { step(1).await; }
+        async fn outer(n: u8) { inner(core::ptr::null_mut()).await; }
+        async fn keeps_plain(n: u8) { let m = n; step(n).await; let _q = m; }
+        #[verifier::external_body]
+        fn ext_unit<F: Future<Output = ()>>(f: F) {}
+        fn bad_kept(n: u8) { ext_unit(keeps_ptr(n)); } // FAILS
+        fn bad_inner(n: u8) { ext_unit(outer(n)); } // FAILS
+        fn ok(n: u8) { ext_unit(keeps_plain(n)); }
+    } => Err(err) => assert_handover_at(err, &["ext_unit(keeps_ptr(n))", "ext_unit(outer(n))"])
+}
+
+test_verify_one_file! {
+    // the bound on futures of one `async` body counts the ones nested on a path: four wrappers of
+    // plain data are accepted, so are five futures of one generic `async fn` side by side; five
+    // nested wrappers are rejected (the bound assumes a raw pointer there)
+    #[test] raw_ptr_handover_async_nesting_bound verus_code! {
+        use vstd::prelude::*;
+        use core::future::Future;
+        async fn step(n: u8) {}
+        async fn wrap<F: Future<Output = ()>>(f: F) { let _g = f; step(1).await; }
+        async fn g<T>(t: T) {}
+        #[verifier::external_body]
+        fn ext_unit<F: Future<Output = ()>>(f: F) {}
+        #[verifier::external_body]
+        fn ext_any<F>(f: F) {}
+        fn ok_siblings() { ext_any((g(1u8), g(1u16), g(1u32), g(1u64), g(1i8), g(1i16))); }
+        fn ok_four() { ext_unit(wrap(wrap(wrap(wrap(step(1)))))); }
+        fn bad_five() { ext_unit(wrap(wrap(wrap(wrap(wrap(step(1))))))); } // FAILS
+    } => Err(err) => assert_handover_at(err, &["ext_unit(wrap(wrap(wrap(wrap(wrap(step(1)))))))"])
+}
+
+test_verify_one_file! {
+    // a recursive `async fn` whose recursion instantiates itself with a bigger type: its future's
+    // type grows without end, and the walk of its drop glue ends with an error (and does not
+    // overflow the stack)
+    #[test] raw_ptr_handover_async_polymorphic_recursion verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+        use core::future::Future;
+        #[verifier::external_body]
+        fn boxed<F: Future<Output = ()>>(f: F) -> Pin<Box<F>> { Box::pin(f) }
+        #[verifier::exec_allows_no_decreases_clause]
+        async fn rec<T>(n: u8) {
+            if n > 0 {
+                let b = boxed(rec::<Vec<T>>(n - 1));
+                b.await;
+            }
+        }
+    } => Err(err) => {
+        assert!(!err.errors.is_empty());
+        for e in err.errors.iter() {
+            assert!(
+                e.message.contains("the drop glue of the types is nested too deeply")
+                    || e.message.contains("handing a raw pointer to `boxed`"),
+                "{}",
+                e.message
+            );
+        }
+    }
+}
+
+test_verify_crates! {
+    // the future of another crate's `async fn` arrives as that crate's coroutine, and counts by
+    // its state, which the crate's metadata gives: here a vstd cell that the body keeps across an
+    // `await`, which an executor that Verus does not verify could read from the future's memory
+    // while it is suspended. (This passes through the coroutine's saved types, not through the
+    // branch for an opaque type of another crate: see `raw_ptr_handover_async_cross_crate_opaque`)
+    #[test] raw_ptr_handover_async_cross_crate [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            use vstd::cell::pcell::PCell;
+            pub async fn step(n: u8) {}
+            pub async fn keeps_cell(n: u8) { let (c, Tracked(perm)) = PCell::new(n); step(n).await; let d = &c; }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use core::future::Future;
+            #[verifier::external_body]
+            fn ext_unit<F: Future<Output = ()>>(f: F) {}
+            fn bad(n: u8) { ext_unit(a::keeps_cell(n)); } // FAILS
+        },
+    ] => Err(err) => assert_handover_at(err, &["ext_unit(a::keeps_cell(n))"])
+}
+
+test_verify_crates! {
+    // the future of another crate's `async fn` that holds plain data only: accepted
+    #[test] raw_ptr_handover_async_cross_crate_plain [
+        "a" => verus_code! {
+            pub async fn plain(n: u8) {}
+            pub async fn generic<T>(t: T) {}
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use core::future::Future;
+            #[verifier::external_body]
+            fn ext_unit<F: Future<Output = ()>>(f: F) {}
+            fn ok(n: u8) { ext_unit(a::plain(n)); ext_unit(a::generic(n)); }
+        },
+    ] => Ok(())
+}
+
+test_verify_crates! {
+    // a future of this crate whose body awaits another crate's `async fn`: the saved type of the
+    // future then holds that function's opaque `impl Future` type, whose body this crate does not
+    // see, so the future counts as holding a raw pointer (even though it holds plain data only).
+    // A future that awaits a type of this crate with plain data is accepted
+    #[test] raw_ptr_handover_async_cross_crate_opaque [
+        "a" => verus_code! {
+            pub async fn step(n: u8) {}
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use core::future::Future;
+            async fn local(n: u8) {}
+            async fn awaits_local(n: u8) { local(n).await; }
+            async fn awaits_other(n: u8) { a::step(n).await; }
+            #[verifier::external_body]
+            fn ext_unit<F: Future<Output = ()>>(f: F) {}
+            fn ok(n: u8) { ext_unit(awaits_local(n)); }
+            fn bad(n: u8) { ext_unit(awaits_other(n)); } // FAILS
+        },
+    ] => Err(err) => assert_handover_at(err, &["ext_unit(awaits_other(n))"])
+}
+
+test_verify_crates! {
+    // a raw pointer that another crate's `async fn` keeps across an `await` of a future of a type
+    // of that crate, and one that a generic `async fn` of that crate gets as an argument: rejected;
+    // the same bodies with plain data are accepted
+    #[test] raw_ptr_handover_async_cross_crate_pointer [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            use core::future::Future;
+            pub struct R;
+            impl Future for R {
+                type Output = ();
+                #[verifier::external_body]
+                fn poll(self: core::pin::Pin<&mut Self>, _cx: &mut core::task::Context<'_>) -> core::task::Poll<()> { core::task::Poll::Ready(()) }
+            }
+            pub fn rdy() -> R { R }
+            pub async fn keeps_ptr(n: u8) { let p: *mut u8 = core::ptr::null_mut(); rdy().await; let _q = p; }
+            pub async fn keeps_plain(n: u8) { let m = n; rdy().await; let _q = m; }
+            pub async fn generic<T>(t: T) {}
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use core::future::Future;
+            #[verifier::external_body]
+            fn ext_unit<F: Future<Output = ()>>(f: F) {}
+            fn bad_kept(n: u8) { ext_unit(a::keeps_ptr(n)); } // FAILS
+            fn bad_generic(p: *mut u8) { ext_unit(a::generic(p)); } // FAILS
+            fn ok_plain(n: u8) { ext_unit(a::keeps_plain(n)); ext_unit(a::generic(n)); }
+        },
+    ] => Err(err) => assert_handover_at(err, &["ext_unit(a::keeps_ptr(n))", "ext_unit(a::generic(p))"])
 }
 
 test_verify_one_file! {
