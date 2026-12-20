@@ -1346,6 +1346,7 @@ test_verify_one_file! {
         use vstd::prelude::*;
         use vstd::cell::pcell::PCell;
         use core::future::Future;
+        #[verifier::external_body]
         async fn step(n: u8) {}
         async fn uses_cell(c: &PCell<u8>) { }
         async fn keeps_cell(n: u8) { let (c, Tracked(perm)) = PCell::new(n); step(n).await; let d = &c; }
@@ -1364,6 +1365,7 @@ test_verify_one_file! {
     #[test] raw_ptr_handover_async_saved_pointer verus_code! {
         use vstd::prelude::*;
         use core::future::Future;
+        #[verifier::external_body]
         async fn step(n: u8) {}
         async fn keeps_ptr(n: u8) { let p: *mut u8 = core::ptr::null_mut(); step(n).await; let _q = p; }
         async fn inner(p: *mut u8) { step(1).await; }
@@ -1384,6 +1386,7 @@ test_verify_one_file! {
     #[test] raw_ptr_handover_async_nesting_bound verus_code! {
         use vstd::prelude::*;
         use core::future::Future;
+        #[verifier::external_body]
         async fn step(n: u8) {}
         async fn wrap<F: Future<Output = ()>>(f: F) { let _g = f; step(1).await; }
         async fn g<T>(t: T) {}
@@ -4914,4 +4917,57 @@ test_verify_one_file! {
             g(Tracked(f), p); // FAILS
         }
     } => Err(err) => assert_handover_at(err, &["g(Tracked(f), p)"])
+}
+
+test_verify_one_file_with_options! {
+    // The type of a future that wraps another one contains the inner type again in its generic
+    // arguments and in its captures: the check of the drop glue and the types it folds takes time
+    // linear in the length of a chain of distinct `async fn`s, not exponential (this chain would
+    // not finish). Without `--no-verify`, the verification of such a chain is slow too,
+    // independently of this check
+    #[test] raw_ptr_handover_nested_futures_check_in_linear_time ["--no-verify"] => verus_code! {
+        use vstd::prelude::*;
+        async fn a0() {}
+        async fn w1<F>(f: F) { let _g = f; }
+        async fn w2<F>(f: F) { let _g = f; }
+        async fn w3<F>(f: F) { let _g = f; }
+        async fn w4<F>(f: F) { let _g = f; }
+        async fn w5<F>(f: F) { let _g = f; }
+        async fn w6<F>(f: F) { let _g = f; }
+        async fn w7<F>(f: F) { let _g = f; }
+        async fn w8<F>(f: F) { let _g = f; }
+        async fn w9<F>(f: F) { let _g = f; }
+        async fn w10<F>(f: F) { let _g = f; }
+        async fn w11<F>(f: F) { let _g = f; }
+        async fn w12<F>(f: F) { let _g = f; }
+        async fn w13<F>(f: F) { let _g = f; }
+        async fn w14<F>(f: F) { let _g = f; }
+        async fn w15<F>(f: F) { let _g = f; }
+        async fn w16<F>(f: F) { let _g = f; }
+        async fn w17<F>(f: F) { let _g = f; }
+        async fn w18<F>(f: F) { let _g = f; }
+        async fn w19<F>(f: F) { let _g = f; }
+        async fn w20<F>(f: F) { let _g = f; }
+        async fn w21<F>(f: F) { let _g = f; }
+        async fn w22<F>(f: F) { let _g = f; }
+        async fn w23<F>(f: F) { let _g = f; }
+        async fn w24<F>(f: F) { let _g = f; }
+        async fn w25<F>(f: F) { let _g = f; }
+        async fn w26<F>(f: F) { let _g = f; }
+        async fn w27<F>(f: F) { let _g = f; }
+        async fn w28<F>(f: F) { let _g = f; }
+        async fn w29<F>(f: F) { let _g = f; }
+        async fn w30<F>(f: F) { let _g = f; }
+        async fn w31<F>(f: F) { let _g = f; }
+        async fn w32<F>(f: F) { let _g = f; }
+        async fn w33<F>(f: F) { let _g = f; }
+        async fn w34<F>(f: F) { let _g = f; }
+        async fn w35<F>(f: F) { let _g = f; }
+        async fn w36<F>(f: F) { let _g = f; }
+        async fn w37<F>(f: F) { let _g = f; }
+        async fn w38<F>(f: F) { let _g = f; }
+        async fn w39<F>(f: F) { let _g = f; }
+        async fn w40<F>(f: F) { let _g = f; }
+        fn go() { let _x = w40(w39(w38(w37(w36(w35(w34(w33(w32(w31(w30(w29(w28(w27(w26(w25(w24(w23(w22(w21(w20(w19(w18(w17(w16(w15(w14(w13(w12(w11(w10(w9(w8(w7(w6(w5(w4(w3(w2(w1(a0())))))))))))))))))))))))))))))))))))))))); }
+    } => Ok(())
 }
