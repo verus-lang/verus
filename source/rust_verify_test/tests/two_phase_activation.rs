@@ -157,3 +157,57 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// the shape in the body of a closure, and in an async fn (rustc checks these bodies separately
+// from the function that contains them)
+test_verify_one_file_with_options! {
+    #[test] closure_body_160598 ["vstd"] => verus_code! {
+        pub struct S { pub x: u32 }
+        impl S {
+            #[verifier::external_body]
+            fn ins(&mut self, y: u32) -> (r: &mut u32)
+                ensures *r == y, final(self).x == *final(r)
+            { self.x = y; &mut self.x }
+        }
+        fn test() -> (res: (u32, u32)) ensures res.0 == res.1 {
+            let c = true;
+            let g = || -> (res: (u32, u32)) ensures res.0 == res.1 {
+                let mut v = S { x: 0 };
+                let mut o: Option<&mut u32> = None;
+                'b: {
+                    o = Some(v.ins(match c { false => break 'b, true => 1 }));
+                }
+                let s = &v;
+                let before = s.x;
+                match o { Some(r) => { *r = 2; }, None => {} }
+                (before, s.x)
+            };
+            g()
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#160598")
+}
+
+test_verify_one_file_with_options! {
+    #[test] async_fn_160598 ["vstd"] => verus_code! {
+        pub struct S { pub x: u32 }
+        impl S {
+            #[verifier::external_body]
+            fn ins(&mut self, y: u32) -> (r: &mut u32)
+                ensures *r == y, final(self).x == *final(r)
+            { self.x = y; &mut self.x }
+        }
+        async fn test(c: bool) -> (u32, u32) {
+            let mut v = S { x: 0 };
+            let mut o: Option<&mut u32> = None;
+            'b: {
+                o = Some(v.ins(match c { false => break 'b, true => 1 }));
+            }
+            let s = &v;
+            let before = s.x;
+            match o { Some(r) => { *r = 2; }, None => {} }
+            let res = (before, s.x);
+            assert(res.0 == res.1);
+            res
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#160598")
+}
