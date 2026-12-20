@@ -2389,11 +2389,9 @@ fn verus_item_to_vir<'tcx, 'a>(
                 BuiltinFunctionItem::ProofWithCallee => unreachable!(),
             };
 
-            // (the arguments of these spec functions are erased)
-            let spec_bctx = &BodyCtxt { in_spec_expr: true, ..bctx.clone() };
             let vir_args = args
                 .iter()
-                .map(|arg| expr_to_vir_consume(spec_bctx, &arg))
+                .map(|arg| expr_to_vir_consume(bctx, &arg))
                 .collect::<Result<Vec<_>, _>>()?;
 
             let typ_args = mk_typ_args(bctx, node_substs, f, expr.span)?;

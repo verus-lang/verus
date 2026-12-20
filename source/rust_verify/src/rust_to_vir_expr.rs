@@ -4810,11 +4810,12 @@ pub(crate) fn stmts_to_vir<'tcx>(
 /// a value or from a closure expression, so it is checked there (rule 2 of
 /// `rustc_implied_bounds` for the `Fn` predicate and the `FnOnce::Output` projection of the
 /// signature), in exec code, proof functions and proof blocks (rustc's lifetime check covers
-/// them). Not in spec expressions (`in_spec_expr`: header clauses, `assert` conditions, the
-/// arguments of `call_requires`/`call_ensures`, `spec_fn` closure bodies, spec functions; vstd's
-/// `call_ensures(T::deref, ..)` in an `ensures`): the calls that take them are recorded as spec
-/// calls and a `spec_fn` closure body as erased, so they are not in the MIR that rustc
-/// borrow-checks, and a spec value has no memory to read after free.
+/// them). Not in spec expressions (`in_spec_expr`: header clauses, `assert` conditions, spec
+/// functions; vstd's `call_ensures(T::deref, ..)` in an `ensures`), which are erased before
+/// rustc's lifetime check. The check also covers the arguments of `call_requires` and
+/// `call_ensures` and the bodies of `spec_fn` closures outside of these: the code of a `spec_fn`
+/// closure is erased, but its type (`|i: int| mk` returns a function item) and the function items
+/// that a `ghost` let or a proof block passes to `call_requires` stay in what rustc checks.
 fn check_callable_value_higher_ranked<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     expr: &Expr<'tcx>,
@@ -4877,8 +4878,7 @@ pub(crate) fn closure_to_vir<'tcx>(
         // the enclosing atomically block's update function.
         let bctx = &BodyCtxt { atomically: None, ..bctx.clone() };
         let body_bctx = if is_spec_fn {
-            // (the body of a `spec_fn` closure is erased)
-            &BodyCtxt { in_spec_expr: true, ..bctx.clone() }
+            bctx
         } else {
             let mut all_params = (*bctx.params).clone();
             all_params.push(params.iter().map(|p| p.name.clone()).collect());

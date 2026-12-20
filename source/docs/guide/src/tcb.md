@@ -206,9 +206,10 @@ projection of its signature (`for<'h> fn(&'h ()) -> X` for `for<'h> F: Fn(&'h ()
   that a bound on one of them is never taken as proof of a bound on another. A written type for which rustc records no
   type is rejected;
 * for a function used as a value (`apply(f, x)`) and for a closure expression, in exec code, proof functions and proof
-  blocks (rustc's lifetime check covers them). Not in spec expressions (specifications, `assert` conditions, the
-  arguments of `call_requires` and `call_ensures`, the bodies of `spec_fn` closures, spec functions), which are
-  erased before rustc's lifetime check.
+  blocks (rustc's lifetime check covers them), also when it is the result of a `spec_fn` closure or an argument of
+  `call_requires` or `call_ensures` in a `ghost` let, a proof block or a proof function: the type of a `spec_fn`
+  closure and these arguments stay in what rustc checks. Not in the specifications of a function, `assert`
+  conditions and spec functions, which are erased before rustc's lifetime check.
 
 A lifetime of the enclosing function in such a type (`fn g<'x>(x: &'x u8, d: &dyn for<'a> Tr<'a, &'x u8>)`) counts
 as a lifetime about which nothing is known, so a bound between it and a lifetime of the type's binder must follow from
