@@ -1344,22 +1344,6 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
             if non_auto.is_empty() {
                 unsupported_err!(span, "dyn without a principal trait");
             }
-            if let Some(principal) = preds.principal() {
-                use crate::rustc_type_ir::Upcast;
-                // (the principal trait of the object type, as a predicate of a dummy self type)
-                let clause: rustc_middle::ty::Clause<'tcx> =
-                    principal.with_self_ty(tcx, tcx.types.trait_object_dummy_self).upcast(tcx);
-                if let Some(msg) =
-                    crate::rustc_implied_bounds::higher_ranked_elaboration_loses_bound(
-                        tcx,
-                        param_env_src,
-                        clause,
-                        "this trait object type has a higher-ranked bound",
-                    )
-                {
-                    return err_span(span, msg);
-                }
-            }
             if non_auto.len() != 1 {
                 unsupported_err!(span, "dyn with more than one trait");
             }
@@ -1397,6 +1381,17 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
             let mut typ = dyn_typ;
             for a in auto_traits {
                 typ = Arc::new(TypX::Decorate(TypDecoration::AutoTrait(a), None, typ));
+            }
+            // (the principal trait and the associated type bindings of the object type, as
+            // predicates of a dummy self type; after the conversion of the types and the binders,
+            // whose errors are more specific)
+            if let Some(msg) = crate::rustc_implied_bounds::higher_ranked_type_loses_bound(
+                tcx,
+                param_env_src,
+                *ty,
+                None,
+            ) {
+                return err_span(span, msg);
             }
             (typ, false)
         }
@@ -2175,6 +2170,14 @@ fn check_generics_bounds_main<'tcx>(
         ) {
             return err_span(span, msg);
         }
+        if let Some(msg) = crate::rustc_implied_bounds::higher_ranked_types_lose_bound(
+            tcx,
+            def_id,
+            clause,
+            "this item has a where-clause (or supertrait bound)",
+        ) {
+            return err_span(span, msg);
+        }
     }
     let bounds =
         process_predicate_bounds(tcx, def_id, verus_items, predicates.clauses.iter(), generics)?;
@@ -2444,6 +2447,14 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                         "this `impl Trait` has a bound",
                     )
                 {
+                    return err_span(span, msg);
+                }
+                if let Some(msg) = crate::rustc_implied_bounds::higher_ranked_types_lose_bound(
+                    ctxt.tcx,
+                    alias_def_id,
+                    &clause,
+                    "this `impl Trait` has a bound",
+                ) {
                     return err_span(span, msg);
                 }
             }

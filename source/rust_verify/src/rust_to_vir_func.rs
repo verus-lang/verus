@@ -413,6 +413,7 @@ fn mk_bctx<'tcx>(
         mode,
         external_body,
         in_ghost: mode != Mode::Exec,
+        in_spec_expr: mode == Mode::Spec,
         atomically: None,
         migrate_postcondition_vars,
         in_fn_sig: false,
@@ -442,6 +443,14 @@ fn body_to_vir<'tcx>(
     is_async: bool,
 ) -> Result<(vir::ast::Expr, Vec<(vir::ast::Stmt, vir::ast::Stmt)>, BodyCtxt<'tcx>), VirErr> {
     let param_names = params.iter().map(|p| p.x.name.clone()).collect();
+    if !external_body {
+        // rust-lang/rust#152489 through the `dyn` types written in the body
+        if let Some((span, msg)) =
+            crate::rustc_implied_bounds::body_types_lose_bound(ctxt.tcx, fun_id, *id)
+        {
+            return err_span(span, msg);
+        }
+    }
     let bctx = mk_bctx(
         ctxt,
         fun_id,

@@ -3529,6 +3529,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     Ok(ExprOrPlace::Expr(e))
                 }
                 (Res::Def(DefKind::Fn, id) | Res::Def(DefKind::AssocFn, id), _) => {
+                    check_callable_value_higher_ranked(bctx, expr)?;
                     let path = bctx.ctxt.def_id_to_vir_path(id);
                     let fun = Arc::new(vir::ast::FunX { path });
                     mk_expr(ExprX::ExecFnByName(fun))
@@ -3914,6 +3915,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             )?))
         }
         ExprKind::Closure(Closure { .. }) => {
+            check_callable_value_higher_ranked(bctx, expr)?;
             Ok(ExprOrPlace::Expr(closure_to_vir(bctx, expr, expr_typ()?, false, None)?))
         }
         ExprKind::Index(tgt_expr, idx_expr, _span) => {
@@ -4800,6 +4802,38 @@ pub(crate) fn stmts_to_vir<'tcx>(
     }
 }
 
+/// rust-lang/rust#152489 through a function item or closure type: such a type implements the
+/// `Fn` traits for every instance of the lifetimes its signature binds, and rustc normalizes
+/// `<F as FnOnce<(&'x (),)>>::Output` to the instantiated output without checking that it is
+/// well-formed, so a generic function whose where-clauses imply no bound, called with the type,
+/// can rely on a bound that nobody proves. The type comes into code only from a function used as
+/// a value or from a closure expression, so it is checked there (rule 2 of
+/// `rustc_implied_bounds` for the `Fn` predicate and the `FnOnce::Output` projection of the
+/// signature), in exec code, proof functions and proof blocks (rustc's lifetime check covers
+/// them). Not in spec expressions (`in_spec_expr`: header clauses, `assert` conditions, the
+/// arguments of `call_requires`/`call_ensures`, `spec_fn` closure bodies, spec functions; vstd's
+/// `call_ensures(T::deref, ..)` in an `ensures`): the calls that take them are recorded as spec
+/// calls and a `spec_fn` closure body as erased, so they are not in the MIR that rustc
+/// borrow-checks, and a spec value has no memory to read after free.
+fn check_callable_value_higher_ranked<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    expr: &Expr<'tcx>,
+) -> Result<(), VirErr> {
+    if bctx.in_spec_expr || bctx.mode == Mode::Spec {
+        return Ok(());
+    }
+    let ty = bctx.types.node_type(expr.hir_id);
+    if let Some(msg) = crate::rustc_implied_bounds::higher_ranked_type_loses_bound(
+        bctx.ctxt.tcx,
+        bctx.fun_id,
+        ty,
+        Some("this function or closure used as a value"),
+    ) {
+        return err_span(expr.span, msg);
+    }
+    Ok(())
+}
+
 pub(crate) fn closure_to_vir<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     closure_expr: &Expr<'tcx>,
@@ -4843,7 +4877,8 @@ pub(crate) fn closure_to_vir<'tcx>(
         // the enclosing atomically block's update function.
         let bctx = &BodyCtxt { atomically: None, ..bctx.clone() };
         let body_bctx = if is_spec_fn {
-            bctx
+            // (the body of a `spec_fn` closure is erased)
+            &BodyCtxt { in_spec_expr: true, ..bctx.clone() }
         } else {
             let mut all_params = (*bctx.params).clone();
             all_params.push(params.iter().map(|p| p.name.clone()).collect());

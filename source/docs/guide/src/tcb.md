@@ -68,7 +68,7 @@ rejected. The list of shapes is not complete: a variant that the rules do not de
 | [#164416](https://github.com/rust-lang/rust/issues/164416) | open, `I-unsound`, `P-medium` | The same, through a projection whose arguments contain a higher-ranked `dyn` type, in a function signature. | Rejected: same rule. |
 | [#84591](https://github.com/rust-lang/rust/issues/84591) | open, `I-unsound`, `P-high` | A higher-ranked bound `S: for<'a, 'b> Subtrait<'a, 'b, &'b &'a ()>` is elaborated to `S: for<'a, 'b> Supertrait<'a, 'b>`, which has lost the bound `'a: 'b` that the arguments of the first imply. | Rejected: [higher-ranked bounds that lose an implied bound](#higher-ranked-bounds-that-lose-an-implied-bound). |
 | [#160598](https://github.com/rust-lang/rust/issues/160598) | open, `I-unsound`, `I-prioritize` | rustc's check of a two-phase borrow (`v.insert(match c { false => break 'b, true => 1 })`) treats the borrow as not yet activated at a later `&v`, although the call may have happened on another path. | Not rejected (also reborrowed `&mut` arguments, not only method receivers). A verified program with this shape verifies and compiles. |
-| [#152489](https://github.com/rust-lang/rust/issues/152489) | open, `I-unsound`, `P-medium` | Higher-ranked `dyn Trait`, function pointers and closures allow a projection to normalize to a type that is not well-formed. | Closure form: rejected by the [rule for higher-ranked bounds](#higher-ranked-bounds-that-lose-an-implied-bound), which rejects the higher-ranked predicates through which it is used. `dyn` and function pointer forms: blocked by existing limits of Verus (`dyn` with a projection bound, function pointer types are not supported). |
+| [#152489](https://github.com/rust-lang/rust/issues/152489) | open, `I-unsound`, `P-medium` | Higher-ranked `dyn Trait`, function pointers and closures allow a projection to normalize to a type that is not well-formed. | Rejected: [higher-ranked bounds that lose an implied bound](#higher-ranked-bounds-that-lose-an-implied-bound) for the bounds through which a type is used, and [higher-ranked types](#higher-ranked-types) for the `dyn`, function pointer, function item and closure types themselves, wherever they are written or used as values. |
 | [#129005](https://github.com/rust-lang/rust/issues/129005) | open, `I-unsound`, `P-medium` | Implied bounds from a projection in the signature of a function that is cast to a function pointer. | The function item with the projection in its signature is rejected by the rule for [unnormalized types](#implied-bounds-from-types-before-normalization); the cast needs function pointer types, which Verus does not support. |
 | [#164506](https://github.com/rust-lang/rust/issues/164506) | open, `I-unsound`, `P-medium` | A lifetime bound is bypassed by a projection in the type of an associated const (the const has a function pointer type). | The type of a const, associated const or static with the projection is rejected by the rule for [unnormalized types](#implied-bounds-from-types-before-normalization). The function pointer type of the issue's exploit is not supported by Verus. |
 | [#162066](https://github.com/rust-lang/rust/issues/162066) | open, `I-unsound`, `I-prioritize` | The implied bounds of a type with a projection are computed with a where-clause that makes the projection rigid in the item. | Rejected by the rule for unnormalized types (probed: a function signature of the shape of the issue). |
@@ -168,6 +168,54 @@ the bound. Each fix has a cost:
 A where-clause `B: 'a` with a lifetime of the function (not of the binder) does not help, since the bound is about the
 binder's lifetime. For other higher-ranked bounds (not `Fn`), state the outlives bound for lifetimes of the item, or
 change the types of the bound so that they do not imply it.
+
+The rule also rejects correct code in two more cases.
+
+* A higher-ranked bound whose self type or argument is a reference to a type parameter, such as
+  `where for<'a> &'a C: IntoIterator`, `where T: for<'a> Tr<&'a T, Out = u8>` and an argument
+  `&dyn for<'a> Cb<&'a T>`. The reference type `&'a C` implies `C: 'a` for the bound lifetime `'a`, and nothing in
+  the bound states it. Verus does not take the bound as given from a reference type in the bound's own arguments
+  (as it does for the input types of an `Fn` bound), because that is unsound in general: a caller proves such a
+  bound with an impl that never names `&'a C` for the lifetime, so nobody has proven `C: 'a` for it. The bound
+  `C: 'a` cannot be written for a lifetime that the bound introduces, so the fix is to avoid the bound: take the
+  iterator type as a parameter (`I: Iterator<Item = &'x u8>`), pass the iterable by value, or require `C: 'static`.
+  (The vstd trait `ExecSpecType` had a clause of this shape, `for<'a> &'a Self::ExecOwnedType:
+  ToRef<Self::ExecRefType<'a>>`, which is removed.)
+* A function used as a value, or a bound `F: Fn(&T) -> &T::A`, whose output is a reference to an associated type
+  (`o.map(T::deref)`, `apply(T::get, t)` with `fn get(&self) -> &Self::A`). The output implies
+  `<T as Tr>::A: 'a`. rustc derives it from the input `&'a T`, but Verus matches bounds on projections syntactically
+  and does not. Write a closure instead (`o.map(|x| x.deref())`).
+
+### Higher-ranked types
+
+Some types stand for higher-ranked bounds of their values, and rustc normalizes a projection on them to the
+instantiated binding or output without checking that it is well-formed
+([#152489](https://github.com/rust-lang/rust/issues/152489)): a `dyn` type stands for its principal trait and its
+associated type bindings (`dyn for<'h> Tr<'h, A = X>` for `for<'h> D: Tr<'h>` and `for<'h> <D as Tr<'h>>::A == X`),
+and a safe function pointer type, function item type or closure type for the `Fn` bound and the `FnOnce::Output`
+projection of its signature (`for<'h> fn(&'h ()) -> X` for `for<'h> F: Fn(&'h ())` and
+`for<'h> <F as FnOnce<(&'h (),)>>::Output == X`). Verus applies the rules for higher-ranked bounds to these bounds:
+
+* for every `dyn` type that Verus converts;
+* for every `dyn` type and function pointer type in the types of an item (its signature, impl header or const type),
+  its where-clauses, the bounds of its `impl Trait` types and the bounds and where-clauses of its associated types,
+  also inside a projection that normalizes the type away (Verus never converts such a type, and does not support
+  function pointer types, so this is where they can occur);
+* for the types written in a verified body (the types that rustc's type check records for them, so also through a
+  type alias). These types have their free lifetimes erased; each erased lifetime counts as a lifetime of its own, so
+  that a bound on one of them is never taken as proof of a bound on another. A written type for which rustc records no
+  type is rejected;
+* for a function used as a value (`apply(f, x)`) and for a closure expression, in exec code, proof functions and proof
+  blocks (rustc's lifetime check covers them). Not in spec expressions (specifications, `assert` conditions, the
+  arguments of `call_requires` and `call_ensures`, the bodies of `spec_fn` closures, spec functions), which are
+  erased before rustc's lifetime check.
+
+A lifetime of the enclosing function in such a type (`fn g<'x>(x: &'x u8, d: &dyn for<'a> Tr<'a, &'x u8>)`) counts
+as a lifetime about which nothing is known, so a bound between it and a lifetime of the type's binder must follow from
+the input types of an `Fn` bound on the same type. Passing `is_zero` or `|x: &u32| *x > 1` to an `F: Fn(&u32) -> bool`
+is accepted. Rejected are, for example, a function `fn mk<'a, 'h>(x: &'h ()) -> &'h &'a ()` passed as a value and a
+function pointer type `for<'h> fn(&'h ()) -> &'h &'a ()` written in a body, since their outputs imply `'a: 'h` and
+their inputs do not.
 
 ## No-cheating mode
 

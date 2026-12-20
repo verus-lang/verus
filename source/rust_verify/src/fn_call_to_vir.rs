@@ -704,7 +704,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                         "expected `requires`/`recommends`",
                         &args
                     );
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let subargs = extract_array(args[0]);
 
                     let vir_args = vec_map_result(&subargs, |arg| expr_to_vir_consume(&bctx, arg))?;
@@ -747,7 +752,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                 }
                 SpecItem::OpensInvariantMask => {
                     record_spec_fn_pure_args_only(bctx, expr);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let inner = expr_to_vir_consume(&bctx, args[0])?;
                     let ExprX::InvMask(mask_spec) = &inner.x else {
                         return err_span(
@@ -776,7 +786,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                 }
                 SpecItem::InvMaskList | SpecItem::InvMaskListCompl => {
                     record_spec_fn_pure_args_only(bctx, expr);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let subargs = extract_array(args[0]);
                     let mut vir_args = Vec::with_capacity(subargs.len());
                     for arg in subargs {
@@ -815,7 +830,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                     }
 
                     record_spec_fn_pure_args_only(bctx, expr);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let set_expr = expr_to_vir_consume(&bctx, args[0])?;
                     if !typ_is_int_iset(&set_expr.typ) {
                         return err_span(
@@ -833,7 +853,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                         record_spec_fn_pure_args_only(bctx, expr);
                     }
                     internal_err_unless!(args_len == 1, expr.span, "expected ensures", &args);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let header = extract_ensures(&bctx, args[0])?;
                     // extract_ensures does most of the necessary work, so we can return at this point
                     mk_expr_span(args[0].span, ExprX::Header(header))
@@ -841,7 +866,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                 SpecItem::AtomicSpec => {
                     record_spec_fn_pure_args_only(bctx, expr);
                     internal_err_unless!(args_len == 1, expr.span, "expected atomic spec", &args);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let expr = expr_to_vir_consume(&bctx, args[0])?;
                     mk_expr_span(
                         args[0].span,
@@ -862,7 +892,12 @@ fn verus_item_to_vir<'tcx, 'a>(
 
                     internal_err_unless!(args_len == 1, expr.span, "expected decreases", &args);
                     let subargs = extract_tuple(args[0]);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let vir_args = vec_map_result(&subargs, |arg| expr_to_vir_consume(&bctx, arg))?;
                     let header = Arc::new(HeaderExprX::Decreases(Arc::new(vir_args)));
                     mk_expr(ExprX::Header(header))
@@ -886,7 +921,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                             return err_span(arg.span, "`invariant` needs a `bool` expression");
                         }
                     }
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let vir_args = vec_map_result(&subargs, |arg| {
                         let mut vir_expr = expr_to_vir_consume(&bctx, arg)?;
                         // Wrap expressions with #[verus::internal(auto_decreases)] attribute
@@ -928,7 +968,12 @@ fn verus_item_to_vir<'tcx, 'a>(
                 }
                 SpecItem::NoUnwindWhen => {
                     record_spec_fn_pure_args_only(bctx, expr);
-                    let bctx = &BodyCtxt { external_body: false, in_ghost: true, ..bctx.clone() };
+                    let bctx = &BodyCtxt {
+                        external_body: false,
+                        in_ghost: true,
+                        in_spec_expr: true,
+                        ..bctx.clone()
+                    };
                     let arg = mk_one_vir_arg(bctx, expr.span, &args)?;
                     let header = Arc::new(HeaderExprX::NoUnwindWhen(arg));
                     mk_expr(ExprX::Header(header))
@@ -1505,6 +1550,7 @@ fn verus_item_to_vir<'tcx, 'a>(
             match assert_item {
                 AssertItem::Assert => {
                     internal_err_unless!(args_len == 1, expr.span, "expected assert", &args);
+                    let bctx = &BodyCtxt { in_spec_expr: true, ..bctx.clone() };
                     let exp = expr_to_vir_consume(bctx, &args[0])?;
                     mk_expr(ExprX::AssertAssume { is_assume: false, expr: exp, msg: None })
                 }
@@ -1516,7 +1562,8 @@ fn verus_item_to_vir<'tcx, 'a>(
                         &Arc::new(TypX::Bool),
                         ExprX::Const(Constant::Bool(true)),
                     );
-                    let ensure = expr_to_vir_consume(bctx, &args[0])?;
+                    let spec_bctx = &BodyCtxt { in_spec_expr: true, ..bctx.clone() };
+                    let ensure = expr_to_vir_consume(spec_bctx, &args[0])?;
                     let proof = expr_to_vir_consume(bctx, &args[1])?;
                     mk_expr(ExprX::AssertBy { vars, require, ensure, proof })
                 }
@@ -2342,9 +2389,11 @@ fn verus_item_to_vir<'tcx, 'a>(
                 BuiltinFunctionItem::ProofWithCallee => unreachable!(),
             };
 
+            // (the arguments of these spec functions are erased)
+            let spec_bctx = &BodyCtxt { in_spec_expr: true, ..bctx.clone() };
             let vir_args = args
                 .iter()
-                .map(|arg| expr_to_vir_consume(bctx, &arg))
+                .map(|arg| expr_to_vir_consume(spec_bctx, &arg))
                 .collect::<Result<Vec<_>, _>>()?;
 
             let typ_args = mk_typ_args(bctx, node_substs, f, expr.span)?;

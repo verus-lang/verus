@@ -429,3 +429,196 @@ test_verify_one_file! {
         impl<T> W<T> { pub const F: usize = 3; }
     } => Ok(())
 }
+
+// Higher-ranked types and values that rustc normalizes without checking well-formedness
+// (rust-lang/rust#152489). The higher-ranked type is named only inside a projection in a body,
+// where rustc normalizes it away and Verus never converts it, or it is the type of a function
+// used as a value.
+
+// a higher-ranked `dyn` type with an associated type binding, named in a projection in a body
+test_verify_one_file! {
+    #[test] dyn_with_binding_in_body_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        pub trait Trait<'hr> { type Assoc; }
+        fn extend_via<'a, 'b>(x: &'b u32) -> (r: &'a u32) ensures *r == *x {
+            <<dyn for<'hr> Trait<'hr, Assoc = W<&'a &'hr (), &'hr &'b ()>> as Trait<'_>>::Assoc
+                as Extend<'a, 'b>>::extend(x)
+        }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(x) }
+    } => Err(err) => assert_vir_error_msg(err, "has a higher-ranked bound")
+}
+
+// the same through a `dyn Fn` type, whose output is its binding
+test_verify_one_file! {
+    #[test] dyn_fn_in_body_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        fn extend_via<'a, 'b>(x: &'b u32) -> (r: &'a u32) ensures *r == *x {
+            <<dyn for<'hr> Fn(&'hr ()) -> W<&'a &'hr (), &'hr &'b ()> as FnOnce<(&(),)>>::Output
+                as Extend<'a, 'b>>::extend(x)
+        }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(x) }
+    } => Err(err) => assert_vir_error_msg(err, "has a higher-ranked bound")
+}
+
+// the same through a function pointer type in a body (Verus does not convert function pointer types here)
+test_verify_one_file! {
+    #[test] fn_ptr_in_body_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        fn extend_via<'a, 'b>(x: &'b u32) -> (r: &'a u32) ensures *r == *x {
+            <<for<'hr> fn(&'hr ()) -> W<&'a &'hr (), &'hr &'b ()> as FnOnce<(&(),)>>::Output
+                as Extend<'a, 'b>>::extend(x)
+        }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(x) }
+    } => Err(err) => assert_vir_error_msg(err, "has a higher-ranked bound")
+}
+
+// the same through a type alias for the function pointer type
+test_verify_one_file! {
+    #[test] fn_ptr_alias_in_body_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        pub type F<'a, 'b> = for<'hr> fn(&'hr ()) -> W<&'a &'hr (), &'hr &'b ()>;
+        fn extend_via<'a, 'b>(x: &'b u32) -> (r: &'a u32) ensures *r == *x {
+            <<F<'a, 'b> as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(x) }
+    } => Err(err) => assert_vir_error_msg(err, "has a higher-ranked bound")
+}
+
+// rustc records the types of a body with their free lifetimes erased; a bound that the input of the
+// type implies on one lifetime must not count as proof of the output's bound on another
+test_verify_one_file! {
+    #[test] fn_ptr_in_body_erased_regions_152489 verus_code! {
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        fn extend_via<'a, 'b>(x: &'b u32) -> (r: &'a u32) ensures *r == *x {
+            <<for<'hr> fn(&'b &'hr (), &'hr &'b ()) -> W<&'a &'hr (), &'hr &'b ()>
+                as FnOnce<(&'b &'b (), &'b &'b ())>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(x) }
+    } => Err(err) => assert_vir_error_msg(err, "has a higher-ranked bound")
+}
+
+// a function item with a higher-ranked output passed as a value to a generic function whose
+// where-clauses imply no bound
+test_verify_one_file_with_options! {
+    #[test] fn_item_value_in_exec_code_152489 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> { fn extend(x: &'b u32) -> (r: &'a u32) ensures *r == *x; }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            fn extend(x: &'b u32) -> (r: &'a u32) { x }
+        }
+        fn extend_via<'a, 'b, T>(_f: T, x: &'b u32) -> (r: &'a u32)
+            where
+                T: for<'hr> FnOnce<(&'hr (),)>,
+                for<'hr> <T as FnOnce<(&'hr (),)>>::Output: Extend<'a, 'b>,
+            ensures *r == *x,
+        {
+            <<T as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        fn mk<'hr, 'b>(_x: &'hr ()) -> W<&'static &'hr (), &'hr &'b ()> { W(&&(), &&()) }
+        fn extend<'b>(x: &'b u32) -> (r: &'static u32) ensures *r == *x { extend_via(mk::<'b>, x) }
+    } => Err(err) => assert_vir_error_msg(err, "this function or closure used as a value")
+}
+
+// the same in a proof function: rustc's lifetime check covers proof code
+test_verify_one_file_with_options! {
+    #[test] fn_item_value_in_proof_fn_152489 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) ensures r == x;
+        }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) { x }
+        }
+        proof fn extend_via<'a, 'b, T>(f: T, tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>)
+            where
+                T: for<'hr> FnOnce<(&'hr (),)>,
+                for<'hr> <T as FnOnce<(&'hr (),)>>::Output: Extend<'a, 'b>,
+            ensures r == x,
+        {
+            <<T as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        fn mk<'hr, 'b>(_x: &'hr ()) -> W<&'static &'hr (), &'hr &'b ()> { W(&&(), &&()) }
+        proof fn extend_ref<'b>(tracked x: &'b PointsTo<u32>) -> (tracked r: &'static PointsTo<u32>)
+            ensures r == x
+        {
+            extend_via(mk, x)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this function or closure used as a value")
+}
+
+// the same in a proof block of an exec function
+test_verify_one_file_with_options! {
+    #[test] fn_item_value_in_proof_block_152489 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::simple_pptr::*;
+        pub struct W<T, U>(T, U);
+        pub trait Extend<'a, 'b> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) ensures r == x;
+        }
+        impl<'a, 'hr, 'b> Extend<'a, 'b> for W<&'a &'hr (), &'hr &'b ()> {
+            proof fn extend(tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>) { x }
+        }
+        proof fn extend_via<'a, 'b, T>(f: T, tracked x: &'b PointsTo<u32>) -> (tracked r: &'a PointsTo<u32>)
+            where
+                T: for<'hr> FnOnce<(&'hr (),)>,
+                for<'hr> <T as FnOnce<(&'hr (),)>>::Output: Extend<'a, 'b>,
+            ensures r == x,
+        {
+            <<T as FnOnce<(&(),)>>::Output as Extend<'a, 'b>>::extend(x)
+        }
+        fn mk<'hr, 'b>(_x: &'hr ()) -> W<&'static &'hr (), &'hr &'b ()> { W(&&(), &&()) }
+        fn example() -> (v: u32) ensures v == 7 {
+            let (p, Tracked(perm)) = PPtr::new(7u32);
+            let tracked r;
+            proof { r = extend_via(mk, &perm); }
+            let _v = p.into_inner(Tracked(perm));
+            p.read(Tracked(r))
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this function or closure used as a value")
+}
+
+// a late-bound lifetime of the function in a higher-ranked `dyn` type of its signature is not an
+// error; and function items and closures used as values, and spec expressions that name
+// function items, are accepted
+test_verify_one_file_with_options! {
+    #[test] benign_higher_ranked_types_and_values ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr<'a, X> { fn get(&self) -> u8; }
+        fn g<'x>(_x: &'x u8, _d: &dyn for<'a> Tr<'a, &'x u8>) {}
+        pub fn is_zero(x: &u32) -> bool { *x == 0 }
+        #[verifier::external_body]
+        fn apply<F: Fn(&u32) -> bool>(f: F, x: &u32) -> bool { f(x) }
+        fn h(x: &u32) -> bool {
+            let a = apply(is_zero, x);
+            let b = apply(|y: &u32| *y > 1, x);
+            a && b
+        }
+        proof fn proof_with_spec_value(x: u32)
+            ensures call_ensures(is_zero, (&x,), true) == call_ensures(is_zero, (&x,), true),
+        {
+        }
+    } => Ok(())
+}

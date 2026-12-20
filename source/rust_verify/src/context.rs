@@ -141,6 +141,10 @@ pub(crate) struct BodyCtxt<'tcx> {
     pub(crate) mode: Mode,
     pub(crate) external_body: bool,
     pub(crate) in_ghost: bool,
+    /// In a spec expression (a header clause, an `assert` condition, an argument of `call_requires`
+    /// and the like, a `spec_fn` closure body, a spec function), which is erased before rustc's
+    /// lifetime check; unlike `in_ghost`, false in proof functions and proof blocks
+    pub(crate) in_spec_expr: bool,
     pub(crate) atomically: Option<Arc<AtomicallyCtxt>>,
     pub(crate) migrate_postcondition_vars: Option<std::collections::HashSet<vir::ast::VarIdent>>,
     /// Context to interpret a header if we encounter one

@@ -83,6 +83,8 @@ fn show_region<'tcx>(tcx: TyCtxt<'tcx>, r: Region<'tcx>, binder: bool) -> String
                 if n == "'_" && !binder { format!("'_#{}", d.index.as_u32()) } else { n }
             }
             ty::LateParamRegionKind::NamedAnon(_, n) => n.to_string(),
+            // (a region that stands for an erased one, see `distinct_erased_regions`)
+            ty::LateParamRegionKind::Anon(i) if i >= FRESH_REGION_BASE => "'_".to_string(),
             ty::LateParamRegionKind::Anon(i) => format!("'_{i}"),
             ty::LateParamRegionKind::ClosureEnv => "'env".to_string(),
         },
@@ -232,7 +234,10 @@ fn implied_by<'tcx>(known: &[Bound<'tcx>], b: &Bound<'tcx>) -> bool {
 }
 
 /// A type contains a projection one of whose arguments contains a higher-ranked `dyn` type
-/// (`dyn for<'h> Tr<'h>`; the object type has bound variables), rust-lang/rust#164416
+/// (`dyn for<'h> Tr<'h>`; the object type has bound variables), rust-lang/rust#164416, or a
+/// higher-ranked function pointer type (`for<'h> fn(&'h ())`, the same mechanism through the
+/// `FnOnce::Output` of the pointer; Verus does not convert function pointer types, but one can be
+/// written inside a projection that rustc normalizes away)
 struct ProjectionThroughHigherRankedDyn<'tcx> {
     in_projection: u32,
     found: Option<Ty<'tcx>>,
@@ -250,6 +255,15 @@ impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for ProjectionThroughHigherRankedDyn<'tcx> 
                 if self.in_projection > 0
                     && self.found.is_none()
                     && preds.iter().any(|p| !p.bound_vars().is_empty())
+                {
+                    self.found = Some(t);
+                }
+                t.super_visit_with(self);
+            }
+            TyKind::FnPtr(sig_tys, _) => {
+                if self.in_projection > 0
+                    && self.found.is_none()
+                    && !sig_tys.bound_vars().is_empty()
                 {
                     self.found = Some(t);
                 }
@@ -339,7 +353,7 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
         if let Some(d) = v.found {
             return Some(format!(
                 "{what}: the type `{ty}` contains a projection whose arguments go through the \
-                 higher-ranked trait object type `{d}`. rustc computes the outlives bounds that \
+                 higher-ranked type `{d}`. rustc computes the outlives bounds that \
                  the type implies before normalizing the projection, and assumes bounds that no \
                  caller proves (rust-lang/rust#164416). Verus relies on rustc's lifetime check \
                  and rejects such a signature"
@@ -399,6 +413,13 @@ pub(crate) fn unnormalized_implied_bound<'tcx>(
                     ));
                 }
             }
+        }
+    }
+    // (the `dyn` and function pointer types in the types of the item, also those that a
+    // projection normalizes away, see `higher_ranked_types_lose_bound`)
+    for ty in &tys {
+        if let Some(msg) = higher_ranked_types_lose_bound(tcx, id, ty, what) {
+            return Some(msg);
         }
     }
     None
@@ -635,6 +656,274 @@ pub(crate) fn higher_ranked_elaboration_loses_bound<'tcx>(
                     show_bound(tcx, b, true)
                 ));
             }
+        }
+    }
+    None
+}
+
+// `dyn` types with associated type bindings (`dyn Fn(&A) -> B`, `dyn for<'h> Tr<'h, A = X>`) and
+// function pointer types are higher-ranked types that stand for predicates of their values (`dyn for<'h> Tr<'h, A = X>` for `for<'h> D: Tr<'h>` and
+// `for<'h> <D as Tr<'h>>::A == X`; `for<'h> fn(&'h ()) -> X` for `for<'h> F: Fn<(&'h (),)>` and
+// `for<'h> <F as FnOnce<(&'h (),)>>::Output == X`), and rustc normalizes a projection on them to
+// the instantiated binding or output without checking that it is well-formed
+// (rust-lang/rust#152489), so rule 2 is applied to each of these predicates. Such a type can be
+// written inside a projection that normalizes it away (`<<dyn for<'h> Tr<'h, A = X> as
+// Tr<'_>>::A as Ext>::f`), where Verus never converts it, so the types are also found where they
+// are written: in the types and predicates of items, and in the types written in bodies.
+
+/// The `Fn` predicate and the `FnOnce::Output` projection of a callable type whose signature is
+/// `sig` (the tuple of the inputs and the output, under the signature's binder), with a dummy self
+/// type, as rustc's built-in impls give them
+fn fn_trait_predicates<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    sig: ty::Binder<'tcx, (Ty<'tcx>, Ty<'tcx>)>,
+) -> Vec<ty::Clause<'tcx>> {
+    let dummy = tcx.types.trait_object_dummy_self;
+    let (Some(fn_trait), Some(fn_once_output)) =
+        (tcx.lang_items().fn_trait(), tcx.lang_items().fn_once_output())
+    else {
+        return Vec::new();
+    };
+    let trait_pred: ty::PolyExistentialPredicate<'tcx> = sig.map_bound(|(tuple, _)| {
+        ty::ExistentialPredicate::Trait(ty::ExistentialTraitRef::new(tcx, fn_trait, [tuple]))
+    });
+    let output_pred: ty::PolyExistentialPredicate<'tcx> = sig.map_bound(|(tuple, output)| {
+        ty::ExistentialPredicate::Projection(ty::ExistentialProjection::new(
+            tcx,
+            fn_once_output,
+            [tuple],
+            output.into(),
+        ))
+    });
+    vec![trait_pred.with_self_ty(tcx, dummy), output_pred.with_self_ty(tcx, dummy)]
+}
+
+/// The predicates that a value of the higher-ranked type `ty` satisfies by the type alone (by
+/// rustc's built-in impls), with a dummy self type: the existential predicates of a `dyn` type;
+/// for a safe function pointer, a safe function item and a closure, the `Fn` predicate and the
+/// `FnOnce::Output` projection of its signature. An unsafe function pointer or function has no
+/// `Fn` impl.
+fn predicates_of_higher_ranked_type<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: Ty<'tcx>,
+) -> Vec<ty::Clause<'tcx>> {
+    let dummy = tcx.types.trait_object_dummy_self;
+    match ty.kind() {
+        TyKind::Dynamic(preds, _) => preds.iter().map(|p| p.with_self_ty(tcx, dummy)).collect(),
+        TyKind::FnPtr(sig_tys, hdr) if !hdr.safety().is_unsafe() => fn_trait_predicates(
+            tcx,
+            sig_tys.map_bound(|s| (Ty::new_tup(tcx, s.inputs()), s.output())),
+        ),
+        TyKind::FnDef(def_id, args) => {
+            let sig = tcx.fn_sig(*def_id).instantiate(tcx, args.skip_binder()).skip_norm_wip();
+            if sig.safety().is_unsafe() {
+                return Vec::new();
+            }
+            fn_trait_predicates(tcx, sig.map_bound(|s| (Ty::new_tup(tcx, s.inputs()), s.output())))
+        }
+        TyKind::Closure(_, args) => {
+            // (the inputs of a closure's signature are one tuple)
+            let sig = args.as_closure().sig();
+            match sig.skip_binder().inputs() {
+                [_] => fn_trait_predicates(tcx, sig.map_bound(|s| (s.inputs()[0], s.output()))),
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The index of the first region of `distinct_erased_regions` (above the indices of the
+/// anonymous late-bound regions of an item)
+const FRESH_REGION_BASE: u32 = 1 << 30;
+
+/// Replaces each erased region in `ty` by a free region of its own. The types that rustc's type
+/// check records for a body have their free regions erased, and all erased regions are equal, so
+/// the rule would take a bound on one of them (from the input types of an `Fn` predicate, say
+/// `'h: 'x` from `&'x &'h ()`) as proof of a bound on another (`'h: 'a` from `&'a &'h ()` in the
+/// output). With a region of its own for each occurrence, no bound on an erased region follows
+/// from another one (stricter: the same lifetime written twice counts as two).
+fn distinct_erased_regions<'tcx>(tcx: TyCtxt<'tcx>, scope: DefId, ty: Ty<'tcx>) -> Ty<'tcx> {
+    let mut next = FRESH_REGION_BASE;
+    rustc_type_ir::fold_regions(tcx, ty, |r, _| match r.kind() {
+        RegionKind::ReErased => {
+            next += 1;
+            Region::new_late_param(tcx, scope, ty::LateParamRegionKind::Anon(next))
+        }
+        _ => r,
+    })
+}
+
+/// Rule 2 for the predicates that the higher-ranked type `ty` stands for (see
+/// `predicates_of_higher_ranked_type`), in the typing environment of `param_env_src`. `place`
+/// names where the type occurs (`None`: the error is reported at the type). A lifetime of an
+/// enclosing binder (a late-bound lifetime of the function whose signature contains `ty`, or a
+/// lifetime of a higher-ranked type or predicate that contains `ty`) and an erased region (in a
+/// body) count as regions of their own (`distinct_erased_regions`).
+pub(crate) fn higher_ranked_type_loses_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env_src: DefId,
+    ty: Ty<'tcx>,
+    place: Option<&str>,
+) -> Option<String> {
+    let kind = match ty.kind() {
+        TyKind::Dynamic(..) => "trait object type",
+        TyKind::FnPtr(..) => "function pointer type",
+        TyKind::FnDef(..) => "function item type",
+        TyKind::Closure(..) => "closure type",
+        _ => return None,
+    };
+    let what = match place {
+        None => format!("this {kind} `{ty}` has a higher-ranked bound"),
+        Some(place) => format!("{place}: the {kind} `{ty}` has a higher-ranked bound"),
+    };
+    let erased = tcx.lifetimes.re_erased;
+    let ty = rustc_type_ir::fold_regions(tcx, ty, |r, depth| match r.kind() {
+        RegionKind::ReBound(ty::BoundVarIndexKind::Bound(db), _) if db >= depth => erased,
+        _ => r,
+    });
+    let ty = distinct_erased_regions(tcx, param_env_src, ty);
+    if ty.has_escaping_bound_vars() {
+        return Some(format!(
+            "{what}: the type has bound variables of an enclosing binder that are not \
+             lifetimes; its implied outlives bounds cannot be computed (rust-lang/rust#152489)"
+        ));
+    }
+    for clause in predicates_of_higher_ranked_type(tcx, ty) {
+        if let Some(msg) = higher_ranked_elaboration_loses_bound(tcx, param_env_src, clause, &what)
+        {
+            return Some(msg);
+        }
+    }
+    None
+}
+
+/// Collects the `dyn`, function pointer, function item and closure types in a type or predicate
+/// (also inside projections, other such types, and binders)
+struct HigherRankedTypes<'tcx> {
+    found: Vec<Ty<'tcx>>,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HigherRankedTypes<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if matches!(
+            t.kind(),
+            TyKind::Dynamic(..) | TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..)
+        ) {
+            self.found.push(t);
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// Rule 2 for every `dyn` and function pointer type in `value` (the types of an item, a predicate
+/// of an item, a type written in a body). A lifetime of an enclosing binder (a `dyn` type in the
+/// signature of a higher-ranked function pointer type that mentions its lifetimes) counts as a
+/// region of its own, about which nothing is known (see `higher_ranked_type_loses_bound`).
+pub(crate) fn higher_ranked_types_lose_bound<'tcx, T: TypeVisitable<TyCtxt<'tcx>>>(
+    tcx: TyCtxt<'tcx>,
+    param_env_src: DefId,
+    value: &T,
+    place: &str,
+) -> Option<String> {
+    let mut v = HigherRankedTypes { found: Vec::new() };
+    value.visit_with(&mut v);
+    for ty in v.found {
+        if let Some(msg) = higher_ranked_type_loses_bound(tcx, param_env_src, ty, Some(place)) {
+            return Some(msg);
+        }
+    }
+    None
+}
+
+/// Finds the types written in a body (and in its closures and constant blocks), with the types
+/// that rustc's type check recorded for them
+struct WrittenTypes<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typeck: Vec<&'tcx ty::TypeckResults<'tcx>>,
+    found: Vec<(rustc_span::Span, Option<Ty<'tcx>>)>,
+}
+
+impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for WrittenTypes<'tcx> {
+    type NestedFilter = rustc_middle::hir::nested_filter::OnlyBodies;
+
+    fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn visit_nested_body(&mut self, id: rustc_hir::BodyId) {
+        // closures share the results of their typeck root; constant blocks have their own
+        let owner = self.tcx.hir_body_owner_def_id(id);
+        self.typeck.push(self.tcx.typeck(owner));
+        let body = self.tcx.hir_body(id);
+        self.visit_body(body);
+        self.typeck.pop();
+    }
+
+    fn visit_ty(&mut self, t: &'tcx rustc_hir::Ty<'tcx, rustc_hir::AmbigArg>) {
+        let ty = self.typeck.last().and_then(|r| r.node_type_opt(t.hir_id));
+        self.found.push((t.span, ty));
+        rustc_hir::intravisit::walk_ty(self, t);
+    }
+}
+
+/// Rule 2 for the `dyn` and function pointer types in the types written in the body `body_id` of
+/// the item `owner` (also through a type alias). In a body, rustc normalizes a projection on such
+/// a type without Verus converting the type (`<<dyn for<'h> Fn(&'h ()) -> X as
+/// FnOnce<(&(),)>>::Output as Tr>::f`), so the types are taken where they are written. rustc's
+/// type check records the type of each written type, normalized and with its free regions erased
+/// (which the rule treats as regions it cannot place, so it is stricter there; the inner types of
+/// a projection are written types of their own). A written type without a recorded type is
+/// rejected.
+pub(crate) fn body_types_lose_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    owner: DefId,
+    body_id: rustc_hir::BodyId,
+) -> Option<(rustc_span::Span, String)> {
+    use rustc_hir::intravisit::Visitor;
+    let mut v = WrittenTypes { tcx, typeck: Vec::new(), found: Vec::new() };
+    v.visit_nested_body(body_id);
+    let mut checked: std::collections::HashSet<Ty<'tcx>> = std::collections::HashSet::new();
+    for (span, ty) in v.found {
+        let Some(ty) = ty else {
+            return Some((
+                span,
+                "Verus cannot find the type that rustc gives to this type, which it checks for \
+                 higher-ranked types (rust-lang/rust#152489)"
+                    .to_string(),
+            ));
+        };
+        if !checked.insert(ty) {
+            continue;
+        }
+        if let Some(msg) = higher_ranked_types_lose_bound(tcx, owner, &ty, "this type in a body") {
+            return Some((span, msg));
+        }
+    }
+    None
+}
+
+/// Rule 2 for an associated type of a trait (declared, or synthesized for `-> impl Trait` in a
+/// trait method): its bounds (`type A: for<'a> Tr<'a, &'a X>`, also on a generic associated
+/// type) and its own where-clauses (`type A<T> where for<'a> T: Tr<'a, &'a X>`), and the `dyn`
+/// and function pointer types in them
+pub(crate) fn associated_type_loses_bound<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> Option<String> {
+    let what = "this associated type has a bound";
+    for clause in tcx.item_bounds(id).skip_binder().iter() {
+        if let Some(msg) = higher_ranked_elaboration_loses_bound(tcx, id, clause, what) {
+            return Some(msg);
+        }
+        if let Some(msg) = higher_ranked_types_lose_bound(tcx, id, &clause, what) {
+            return Some(msg);
+        }
+    }
+    let what = "this associated type has a where-clause";
+    for (clause, _) in tcx.clauses_of(id).clauses.iter() {
+        if let Some(msg) = higher_ranked_elaboration_loses_bound(tcx, id, *clause, what) {
+            return Some(msg);
+        }
+        if let Some(msg) = higher_ranked_types_lose_bound(tcx, id, clause, what) {
+            return Some(msg);
         }
     }
     None
