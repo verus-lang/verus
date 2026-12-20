@@ -451,7 +451,7 @@ impl OrdSpecImpl for char {
         true
     }
 
-    // `max` and `min` compare as `u32` (`u32::max` / `u32::min`, 
+    // `max` and `min` compare as `u32` (`u32::max` / `u32::min`,
     // which call the no_unwind `integer_max` / `integer_min` intrinsics)
     // and convert back with `char::from_u32_unchecked` (`min_max_impl!`).
     // That conversion's only check, `assert_unsafe_precondition!`, aborts instead of unwinding,
