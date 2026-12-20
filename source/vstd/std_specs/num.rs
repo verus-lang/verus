@@ -76,6 +76,21 @@ macro_rules! num_specs {
                         Ordering::Equal
                     }
                 }
+
+                // core's `cmp` is the `three_way_compare` intrinsic, which doesn't unwind
+                open spec fn cmp_no_unwind() -> bool {
+                    true
+                }
+
+                // core's `max` and `min` are the `integer_max` and `integer_min` intrinsics,
+                // which don't unwind (`ord_impl!` and `min_max_impl!` in `cmp.rs`).
+                open spec fn max_no_unwind() -> bool {
+                    true
+                }
+
+                open spec fn min_no_unwind() -> bool {
+                    true
+                }
             }
 
             pub assume_specification[<$uN as PartialEq<$uN>>::eq](x: &$uN, y: &$uN) -> bool;
@@ -418,6 +433,21 @@ macro_rules! num_specs {
                     } else {
                         Ordering::Equal
                     }
+                }
+
+                // core's `cmp` is the `three_way_compare` intrinsic, which doesn't unwind
+                open spec fn cmp_no_unwind() -> bool {
+                    true
+                }
+
+                // core's `max` and `min` are the `integer_max` and `integer_min` intrinsics,
+                // which don't unwind (`ord_impl!` and `min_max_impl!` in `cmp.rs`).
+                open spec fn max_no_unwind() -> bool {
+                    true
+                }
+
+                open spec fn min_no_unwind() -> bool {
+                    true
                 }
             }
 
