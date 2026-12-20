@@ -481,23 +481,47 @@ fn unsize_source_and_dyn<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> Option<(Ty<'tcx>
     }
 }
 
+/// Folds the types of a value bottom-up with `op`, like `BottomUpFolder` with only a type
+/// operation, but measures each distinct type once: the types of nested futures share their
+/// parts (a future's arguments, captures and saved state all contain the inner future), so a fold
+/// that visits a shared part once per path takes time exponential in the nesting depth. `op` must
+/// depend on the type alone, so the result for a type is the same wherever it occurs.
+struct MemoFolder<'tcx, F: FnMut(Ty<'tcx>) -> Ty<'tcx>> {
+    tcx: TyCtxt<'tcx>,
+    op: F,
+    cache: HashMap<Ty<'tcx>, Ty<'tcx>>,
+}
+
+impl<'tcx, F: FnMut(Ty<'tcx>) -> Ty<'tcx>> rustc_middle::ty::TypeFolder<TyCtxt<'tcx>>
+    for MemoFolder<'tcx, F>
+{
+    fn cx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+        if let Some(r) = self.cache.get(&ty) {
+            return *r;
+        }
+        let folded = rustc_middle::ty::TypeSuperFoldable::super_fold_with(ty, self);
+        let r = (self.op)(folded);
+        self.cache.insert(ty, r);
+        r
+    }
+}
+
 /// `x` with the projections on `()` (that stands for an unknown `Self`) replaced by `()`
 fn fold_unit_projections<'tcx, T: TypeFoldable<TyCtxt<'tcx>>>(tcx: TyCtxt<'tcx>, x: T) -> T {
-    let mut folder = rustc_middle::ty::BottomUpFolder {
-        tcx,
-        ty_op: |t: Ty<'tcx>| match t.kind() {
-            TyKind::Alias(_, al)
-                if matches!(al.kind, rustc_middle::ty::AliasTyKind::Projection { .. })
-                    && al.args.types().next() == Some(tcx.types.unit) =>
-            {
-                tcx.types.unit
-            }
-            _ => t,
-        },
-        lt_op: |l| l,
-        ct_op: |c| c,
+    let op = |t: Ty<'tcx>| match t.kind() {
+        TyKind::Alias(_, al)
+            if matches!(al.kind, rustc_middle::ty::AliasTyKind::Projection { .. })
+                && al.args.types().next() == Some(tcx.types.unit) =>
+        {
+            tcx.types.unit
+        }
+        _ => t,
     };
-    x.fold_with(&mut folder)
+    x.fold_with(&mut MemoFolder { tcx, op, cache: HashMap::new() })
 }
 
 impl<'a, 'tcx> Cx<'a, 'tcx> {
@@ -1106,21 +1130,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     /// `x` with the opaque types that verified functions define replaced by their hidden types
     fn reveal_verified_opaques<T: TypeFoldable<TyCtxt<'tcx>>>(&self, x: T) -> T {
-        let mut folder = rustc_middle::ty::BottomUpFolder {
-            tcx: self.tcx,
-            ty_op: |t: Ty<'tcx>| match t.kind() {
-                TyKind::Alias(_, al) => match al.kind {
-                    rustc_middle::ty::AliasTyKind::Opaque { def_id } => {
-                        self.opaque_hidden_by_verified(def_id, al.args).unwrap_or(t)
-                    }
-                    _ => t,
-                },
+        let op = |t: Ty<'tcx>| match t.kind() {
+            TyKind::Alias(_, al) => match al.kind {
+                rustc_middle::ty::AliasTyKind::Opaque { def_id } => {
+                    self.opaque_hidden_by_verified(def_id, al.args).unwrap_or(t)
+                }
                 _ => t,
             },
-            lt_op: |l| l,
-            ct_op: |c| c,
+            _ => t,
         };
-        x.fold_with(&mut folder)
+        x.fold_with(&mut MemoFolder { tcx: self.tcx, op, cache: HashMap::new() })
     }
 
     /// Does a value of type `ty` hold a raw pointer that verified code may have put there?
