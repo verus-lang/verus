@@ -10,8 +10,7 @@ pub trait ExTuple {
     type ExternalTraitSpecificationFor: core::marker::Tuple;
 }
 
-// Built under `verus_verify_core` too, since rustlib can't verify these yet:
-// `FnOnce`, `FnMut` and `Fn` are `const trait`s, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExFnOnce<Args: core::marker::Tuple> {
     type ExternalTraitSpecificationFor: core::ops::FnOnce<Args>;
@@ -19,11 +18,13 @@ pub trait ExFnOnce<Args: core::marker::Tuple> {
     type Output;
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExFnMut<Args: core::marker::Tuple>: FnOnce<Args> {
     type ExternalTraitSpecificationFor: core::ops::FnMut<Args>;
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExFn<Args: core::marker::Tuple>: FnMut<Args> {
     type ExternalTraitSpecificationFor: core::ops::Fn<Args>;

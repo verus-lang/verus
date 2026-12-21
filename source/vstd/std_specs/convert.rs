@@ -55,8 +55,7 @@ impl<T, U: From<T>> IntoSpecImpl<U> for T {
     }
 }
 
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// the blanket `Into` impl is a `const impl`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, U: From<T>>[ <T as Into<U>>::into ](a: T) -> (ret: U)
     ensures
         call_ensures(U::from, (a,), ret),
