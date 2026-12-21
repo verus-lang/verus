@@ -2385,3 +2385,73 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    // The variables of a `while let` pattern are not in scope in the loop's invariants and
+    // decreases clauses: an error at the use (this used to panic with "missing mode")
+    #[test] while_let_pattern_variable_in_invariant verus_code! {
+        use vstd::prelude::*;
+        fn f() {
+            let mut stack: Vec<u64> = vec![1];
+            while let Some(&top) = stack.last()
+                invariant
+                    top < 10,
+                decreases stack.len(),
+            {
+                stack.pop();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the variable `top` is bound by the pattern of this `while let` loop")
+}
+
+test_verify_one_file! {
+    // an outer variable of the same name does not help: the invariant names the pattern's variable
+    #[test] while_let_pattern_variable_shadows_outer_in_invariant verus_code! {
+        use vstd::prelude::*;
+        fn f() {
+            let mut stack: Vec<u64> = vec![1];
+            let top: u64 = 0;
+            while let Some(&top) = stack.last()
+                invariant
+                    top < 10,
+                decreases stack.len(),
+            {
+                stack.pop();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the variable `top` is bound by the pattern of this `while let` loop")
+}
+
+test_verify_one_file! {
+    // the same for a decreases clause
+    #[test] while_let_pattern_variable_in_decreases verus_code! {
+        use vstd::prelude::*;
+        fn f() {
+            let mut stack: Vec<u64> = vec![1];
+            while let Some(&top) = stack.last()
+                invariant
+                    stack.len() < 10,
+                decreases top,
+            {
+                stack.pop();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the variable `top` is bound by the pattern of this `while let` loop")
+}
+
+test_verify_one_file! {
+    #[test] while_let_invariant_other_variable verus_code! {
+        use vstd::prelude::*;
+        fn f() {
+            let mut stack: Vec<u64> = vec![1];
+            while let Some(&top) = stack.last()
+                invariant
+                    stack.len() < 10,
+                decreases stack.len(),
+            {
+                assert(top == top);
+                stack.pop();
+            }
+        }
+    } => Ok(())
+}
