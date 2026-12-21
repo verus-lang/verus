@@ -443,12 +443,13 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
-// Singular's Groebner basis computation blows up on this lemma (unbounded time and memory),
-// so it must be stopped by the time limit derived from the rlimit
+// Singular's Groebner basis computation blows up on this lemma (unbounded time and memory).
+// Every hypothesis defines a variable (e.g. `p0` in the first one), so eliminating those
+// variables before calling Singular proves it immediately; `rlimit(1)` (200ms) checks that.
 test_verify_one_file! {
     #[test]
     #[cfg_attr(not(feature = "singular"), ignore)]
-    time_limit verus_code! {
+    eliminate_rows verus_code! {
         #[verifier::rlimit(1)]
         proof fn rows(
             p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
@@ -470,8 +471,193 @@ test_verify_one_file! {
                     == a * (b0 + b1 * r + b2 * r * r + b3 * r * r * r),
         {
         }
+    } => Ok(())
+}
+
+// The same lemma with every hypothesis doubled: no variable has coefficient ±1, so nothing can
+// be eliminated, and Singular's Groebner basis computation blows up. It must be stopped by the
+// time limit derived from the rlimit. (Over Z, the goal is not in the ideal anyway: only twice
+// the goal is.)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    time_limit verus_code! {
+        #[verifier::rlimit(1)]
+        proof fn rows(
+            p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
+            x1: int, x2: int, x3: int, x4: int, y2: int, y3: int, y4: int, y5: int,
+            z3: int, z4: int, z5: int, z6: int,
+            a: int, b0: int, b1: int, b2: int, b3: int, r: int,
+        ) by(integer_ring)
+            requires
+                2 * (p0 + x1 * r + x2 * r * r + x3 * r * r * r + x4 * r * r * r * r) == 2 * (b0 * a),
+                2 * (p1 + y2 * r + y3 * r * r + y4 * r * r * r + y5 * r * r * r * r)
+                    == 2 * (x1 + x2 * r + x3 * r * r + x4 * r * r * r + b1 * a),
+                2 * (p2 + z3 * r + z4 * r * r + z5 * r * r * r + z6 * r * r * r * r)
+                    == 2 * (y2 + y3 * r + y4 * r * r + y5 * r * r * r + b2 * a),
+                2 * (p3 + p4 * r + p5 * r * r + p6 * r * r * r + p7 * r * r * r * r)
+                    == 2 * (z3 + z4 * r + z5 * r * r + z6 * r * r * r + b3 * a),
+            ensures
+                p0 + p1 * r + p2 * r * r + p3 * r * r * r
+                    + (p4 + p5 * r + p6 * r * r + p7 * r * r * r) * (r * r * r * r)
+                    == a * (b0 + b1 * r + b2 * r * r + b3 * r * r * r),
+        {
+        }
     } => Err(err) => {
         assert_eq!(err.errors.len(), 1);
         assert!(err.errors[0].message.contains("integer_ring: Singular did not finish within the time limit (200ms)"));
     }
+}
+
+// Carry propagation across limbs, from veri-titan's OTBN RSA proofs; elimination removes every
+// hypothesis, so this is decided without Singular
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_carry_chain verus_code! {
+        #[verifier::rlimit(1)]
+        proof fn carry(
+            B: int, p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
+            p8: int, p9: int, p10: int, p11: int, p12: int, p13: int, p14: int, p15: int,
+            r0: int, r1: int, r2: int, r3: int, lh_r0: int, lh_r1: int, lh_r2: int, lh_r3: int,
+            uh_r0: int, uh_r1: int, uh_r2: int, uh_r3: int, wacc: int, t2: int, u2: int,
+        ) by(integer_ring)
+            requires
+                r0 == p0 + (p1 + p2) * B,
+                r1 == uh_r0 + p3 + p4 + p5 + (p6 + p7 + p8 + p9) * B,
+                r2 == uh_r1 + p10 + p11 + p12 + (p13 + p14) * B,
+                r3 == uh_r2 + p15,
+                r0 == lh_r0 + uh_r0 * B * B,
+                r1 == lh_r1 + uh_r1 * B * B,
+                r2 == lh_r2 + uh_r2 * B * B,
+                r3 == lh_r3 + uh_r3 * B * B,
+                wacc == uh_r3,
+                t2 == lh_r0 + lh_r1 * B * B,
+                u2 == lh_r2 + lh_r3 * B * B,
+            ensures
+                t2 + u2 * B * B * B * B + wacc * B * B * B * B * B * B * B * B
+                    == p0 + (p1 + p2) * B + (p3 + p4 + p5) * B * B + (p6 + p7 + p8 + p9) * B * B * B
+                    + (p10 + p11 + p12) * B * B * B * B + (p13 + p14) * B * B * B * B * B
+                    + p15 * B * B * B * B * B * B,
+        {
+        }
+    } => Ok(())
+}
+
+// 5-limb multiplication mod 2^255 - 19 with a symbolic radix, as in fiat-crypto
+// (Singular alone does not finish within a minute on this)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_mul_25519 verus_code! {
+        #[verifier::rlimit(1)]
+        proof fn mul_25519(
+            A: int, B: int, Bv: int, a0: int, a1: int, a2: int, a3: int, a4: int,
+            b0: int, b1: int, b2: int, b3: int, b4: int,
+            c0: int, c1: int, c2: int, c3: int, c4: int,
+        ) by(integer_ring)
+            requires
+                c0 == a0 * b0 + 19 * (a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1),
+                c1 == a0 * b1 + a1 * b0 + 19 * (a2 * b4 + a3 * b3 + a4 * b2),
+                c2 == a0 * b2 + a1 * b1 + a2 * b0 + 19 * (a3 * b4 + a4 * b3),
+                c3 == a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + 19 * (a4 * b4),
+                c4 == a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0,
+                A == a0 + a1 * B + a2 * B * B + a3 * B * B * B + a4 * B * B * B * B,
+                Bv == b0 + b1 * B + b2 * B * B + b3 * B * B * B + b4 * B * B * B * B,
+                B * B * B * B * B - 19 != 0,
+            ensures
+                (A * Bv) % (B * B * B * B * B - 19)
+                    == (c0 + c1 * B + c2 * B * B + c3 * B * B * B + c4 * B * B * B * B) % (B * B * B * B * B - 19),
+        {
+        }
+    } => Ok(())
+}
+
+// After substituting `lsv3`, the second hypothesis becomes `w - 12289 * v - k * m`; `v` has
+// coefficient 12289 there, so only `w` may be eliminated (not `v := w / 12289`)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_non_unit_coefficient verus_code! {
+        proof fn test(lsv3: int, v: int, w: int, m: int) by(integer_ring)
+            requires
+                (lsv3 - 3 * v * 4096) % m == 0,
+                (w - (lsv3 + v)) % m == 0,
+                m != 0,
+            ensures
+                (w - 12289 * v) % m == 0,
+        {
+        }
+    } => Ok(())
+}
+
+// `2 * x == 2 * y` implies `x == y` for integers, but `x - y` is not in the ideal generated by
+// `2 * x - 2 * y` over Z[x], so `integer_ring` must not prove it (in particular, `x` must not be
+// eliminated by dividing by 2)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_requires_unit_coefficient verus_code! {
+        proof fn test(x: int, y: int) by(integer_ring)
+            requires
+                2 * x == 2 * y,
+            ensures
+                x == y, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// Every hypothesis is eliminated, so these are decided without Singular
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_all_fails verus_code! {
+        proof fn test(x: int, y: int, z: int) by(integer_ring)
+            requires
+                y == x + 1,
+                z == y * y,
+            ensures
+                z == x * x + 2 * x + 1,
+                z == x * x + 1, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// Several `ensures`, some decided without Singular and some sent to the same Singular process.
+// (With a constant modulus, the modulus stays in the ideal, so the query goes to Singular.)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_multiple_ensures verus_code! {
+        proof fn test(x: int, y: int, z: int) by(integer_ring)
+            requires
+                (x - y) % 7 == 0,
+                z == x + 1,
+            ensures
+                (x * x - y * y) % 7 == 0,
+                z * z == x * x + 2 * x + 1,
+                (x * x * x - y * y * y) % 7 == 0,
+                (z * y - y * y - y) % 7 == 0,
+        {
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    eliminate_multiple_ensures_fails verus_code! {
+        proof fn test(x: int, y: int, z: int) by(integer_ring)
+            requires
+                (x - y) % 7 == 0,
+                z == x + 1,
+            ensures
+                (x * x - y * y) % 7 == 0,
+                z * z == x * x + 2 * x + 1,
+                (x * x - y) % 7 == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
 }

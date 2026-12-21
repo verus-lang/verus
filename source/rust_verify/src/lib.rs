@@ -70,6 +70,8 @@ pub mod rust_to_vir_path;
 pub mod rust_to_vir_trait;
 #[cfg(feature = "singular")]
 pub mod singular;
+#[cfg(feature = "singular")]
+mod singular_poly;
 mod spans;
 pub mod test_observer;
 pub mod trait_check;
