@@ -2322,7 +2322,7 @@ fn check_expr(
         }
         ExprX::NullaryOpr(crate::ast::NullaryOpr::ConstGeneric(_)) => Ok((Mode::Exec, Proph::No)),
         ExprX::NullaryOpr(crate::ast::NullaryOpr::TraitBound(..)) => Ok((Mode::Spec, Proph::No)),
-        ExprX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound(..)) => {
+        ExprX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound { .. }) => {
             Ok((Mode::Spec, Proph::No))
         }
         ExprX::NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(..)) => Ok((Mode::Spec, Proph::No)),

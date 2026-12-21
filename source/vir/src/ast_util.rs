@@ -254,12 +254,14 @@ pub fn types_equal(typ1: &Typ, typ2: &Typ) -> bool {
                 trait_path: trait_path1,
                 name: name1,
                 assoc_typ_args: assoc_typ_args1,
+                impl_paths: _,
             },
             TypX::Projection {
                 trait_typ_args: trait_typ_args2,
                 trait_path: trait_path2,
                 name: name2,
                 assoc_typ_args: assoc_typ_args2,
+                impl_paths: _,
             },
         ) => {
             n_types_equal(trait_typ_args1, trait_typ_args2)
@@ -346,14 +348,36 @@ pub fn generic_bounds_equal(b1: &GenericBound, b2: &GenericBound) -> bool {
             x1 == x2 && n_types_equal(ts1, ts2)
         }
         (
-            GenericBoundX::TypEquality(x1, ts1, a1, t1),
-            GenericBoundX::TypEquality(x2, ts2, a2, t2),
-        ) => x1 == x2 && n_types_equal(ts1, ts2) && a1 == a2 && types_equal(t1, t2),
+            GenericBoundX::TypEquality {
+                trait_path: x1,
+                trait_typ_args: ts1,
+                assoc_typ_name: a1,
+                assoc_typ_args: assoc_args1,
+                typ: t1,
+                impl_paths: _,
+            },
+            GenericBoundX::TypEquality {
+                trait_path: x2,
+                trait_typ_args: ts2,
+                assoc_typ_name: a2,
+                assoc_typ_args: assoc_args2,
+                typ: t2,
+                impl_paths: _,
+            },
+        ) => {
+            x1 == x2
+                && n_types_equal(ts1, ts2)
+                && a1 == a2
+                && n_types_equal(assoc_args1, assoc_args2)
+                && types_equal(t1, t2)
+        }
         (GenericBoundX::ConstTyp(t1, s1), GenericBoundX::ConstTyp(t2, s2)) => {
             types_equal(t1, t2) && types_equal(s1, s2)
         }
         (
-            GenericBoundX::Trait(..) | GenericBoundX::TypEquality(..) | GenericBoundX::ConstTyp(..),
+            GenericBoundX::Trait(..)
+            | GenericBoundX::TypEquality { .. }
+            | GenericBoundX::ConstTyp(..),
             _,
         ) => false,
     }
@@ -1185,7 +1209,7 @@ pub fn typ_to_diagnostic_str(typ: &Typ) -> String {
         }
         TypX::Boxed(typ) => typ_to_diagnostic_str(typ),
         TypX::TypParam(ident) => (&**ident).into(),
-        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, .. } => {
             let self_typ = typ_to_diagnostic_str(&trait_typ_args[0]);
             format!(
                 "<{self_typ} as {}{}>::{name}{}",

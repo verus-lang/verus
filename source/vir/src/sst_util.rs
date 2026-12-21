@@ -105,10 +105,24 @@ pub fn subst_typ_in_bound(typ_substs: &HashMap<Ident, Typ>, bound: &GenericBound
             let typs = typs.iter().map(|typ| subst_typ(&typ_substs, typ)).collect();
             GenericBoundX::Trait(path.clone(), Arc::new(typs))
         }
-        GenericBoundX::TypEquality(path, typs, name, typ) => {
-            let typs = typs.iter().map(|typ| subst_typ(&typ_substs, typ)).collect();
-            let typ = subst_typ(&typ_substs, typ);
-            GenericBoundX::TypEquality(path.clone(), Arc::new(typs), name.clone(), typ)
+        GenericBoundX::TypEquality {
+            trait_path,
+            trait_typ_args,
+            assoc_typ_name,
+            assoc_typ_args,
+            typ,
+            impl_paths,
+        } => {
+            let trait_typ_args = trait_typ_args.iter().map(|t| subst_typ(&typ_substs, t)).collect();
+            let assoc_typ_args = assoc_typ_args.iter().map(|t| subst_typ(&typ_substs, t)).collect();
+            GenericBoundX::TypEquality {
+                trait_path: trait_path.clone(),
+                trait_typ_args: Arc::new(trait_typ_args),
+                assoc_typ_name: assoc_typ_name.clone(),
+                assoc_typ_args: Arc::new(assoc_typ_args),
+                typ: subst_typ(&typ_substs, typ),
+                impl_paths: impl_paths.clone(),
+            }
         }
         GenericBoundX::ConstTyp(t1, t2) => {
             let t1 = subst_typ(&typ_substs, t1);
@@ -556,7 +570,7 @@ impl ExpX {
                 (format!("const_generic({:?})", c).to_string(), 99)
             }
             NullaryOpr(crate::ast::NullaryOpr::TraitBound(..)) => ("".to_string(), 99),
-            NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound(..)) => ("".to_string(), 99),
+            NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound { .. }) => ("".to_string(), 99),
             NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(..)) => ("".to_string(), 99),
             Unary(op, exp) => match op {
                 UnaryOp::Not | UnaryOp::BitNot(_) => {

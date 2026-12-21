@@ -173,7 +173,7 @@ fn gen_typ(state: &mut State, typ: &vir::ast::Typ) -> Typ {
                 Box::new(TypX::TypParam(state.typ_param(x.to_string(), None)))
             }
         }
-        vir::ast::TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+        vir::ast::TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, .. } => {
             let self_typ = gen_typ(state, &trait_typ_args[0]);
             let args = gen_typ_slice(state, &trait_typ_args[1..]);
             let path = state.trait_name(trait_path);
@@ -240,13 +240,21 @@ fn gen_generics(
                 // Just like in the conversion to AIR, we treat both MetaSized and PointeeSized
                 // as "unsized" here in order to catch conflicting assumptions on traits.
             }
-            GenericBoundX::TypEquality(path, typs, x, eq_typ) => {
-                let typ = gen_typ(state, &typs[0]);
-                let args = gen_typ_slice(state, &typs[1..]);
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ: eq_typ,
+                impl_paths: _,
+            } => {
+                let typ = gen_typ(state, &trait_typ_args[0]);
+                let args = gen_typ_slice(state, &trait_typ_args[1..]);
+                let assoc_typ_args = gen_typs(state, assoc_typ_args);
                 let eq_typ = gen_typ(state, eq_typ);
-                let trait_path = state.trait_name(&path);
-                let x = state.typ_param(x.to_string(), None);
-                let equality = Some((x, vec![], eq_typ));
+                let trait_path = state.trait_name(trait_path);
+                let assoc_typ_name = state.typ_param(assoc_typ_name.to_string(), None);
+                let equality = Some((assoc_typ_name, assoc_typ_args, eq_typ));
                 let bound = Bound::Trait { trait_path, args, equality };
                 generic_bounds.push(GenericBound { typ, bound_vars: vec![], bound });
             }

@@ -84,12 +84,13 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             TypX::Dyn(path, typs, impl_paths) => {
                 Arc::new(TypX::Dyn(self.trait_path(path), typs.clone(), impl_paths.clone()))
             }
-            TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+            TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, impl_paths } => {
                 Arc::new(TypX::Projection {
                     trait_typ_args: trait_typ_args.clone(),
                     trait_path: self.trait_path(trait_path),
                     name: name.clone(),
                     assoc_typ_args: assoc_typ_args.clone(),
+                    impl_paths: impl_paths.clone(),
                 })
             }
             _ => typ,
@@ -123,12 +124,19 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
                 self.trait_id(trait_id),
                 Arc::new(self.visit_typs(typs)?),
             )),
-            NullaryOpr::TypEqualityBound(path, typs, id, typ) => Ok(NullaryOpr::TypEqualityBound(
-                self.trait_path(path),
-                Arc::new(self.visit_typs(typs)?),
-                id.clone(),
-                self.visit_typ(typ)?,
-            )),
+            NullaryOpr::TypEqualityBound {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+            } => Ok(NullaryOpr::TypEqualityBound {
+                trait_path: self.trait_path(trait_path),
+                trait_typ_args: Arc::new(self.visit_typs(trait_typ_args)?),
+                assoc_typ_name: assoc_typ_name.clone(),
+                assoc_typ_args: Arc::new(self.visit_typs(assoc_typ_args)?),
+                typ: self.visit_typ(typ)?,
+            }),
             NullaryOpr::ConstGeneric(typ) => Ok(NullaryOpr::ConstGeneric(self.visit_typ(typ)?)),
             NullaryOpr::ConstTypBound(t1, t2) => {
                 Ok(NullaryOpr::ConstTypBound(self.visit_typ(t1)?, self.visit_typ(t2)?))
@@ -141,12 +149,21 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             GenericBoundX::Trait(trait_id, typs) => {
                 GenericBoundX::Trait(self.trait_id(trait_id), Arc::new(self.visit_typs(typs)?))
             }
-            GenericBoundX::TypEquality(path, typs, id, typ) => GenericBoundX::TypEquality(
-                self.trait_path(path),
-                Arc::new(self.visit_typs(typs)?),
-                id.clone(),
-                self.visit_typ(typ)?,
-            ),
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths,
+            } => GenericBoundX::TypEquality {
+                trait_path: self.trait_path(trait_path),
+                trait_typ_args: Arc::new(self.visit_typs(trait_typ_args)?),
+                assoc_typ_name: assoc_typ_name.clone(),
+                assoc_typ_args: Arc::new(self.visit_typs(assoc_typ_args)?),
+                typ: self.visit_typ(typ)?,
+                impl_paths: self.visit_impl_paths(impl_paths)?,
+            },
             GenericBoundX::ConstTyp(t1, t2) => {
                 GenericBoundX::ConstTyp(self.visit_typ(t1)?, self.visit_typ(t2)?)
             }

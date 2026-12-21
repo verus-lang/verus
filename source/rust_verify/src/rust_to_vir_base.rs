@@ -10,10 +10,10 @@ use rustc_ast::{BindingMode, ByRef, Mutability};
 use rustc_hir::{GenericParam, GenericParamKind, Generics, HirId, LifetimeParamKind, QPath, Ty};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{
-    AdtDef, AliasTerm, AliasTyKind, BoundVarIndexKind, BoundVarReplacerDelegate, Clause,
-    ClauseKind, ConstKind, GenericArg, GenericArgKind, GenericArgsRef, GenericParamDefKind,
-    IsRigid, TermKind, TyCtxt, TyKind, TypeFoldable, TypeFolder, TypeSuperFoldable,
-    TypeVisitableExt, TypingMode, ValTreeKind, Value, Visibility,
+    AdtDef, AliasTyKind, BoundVarIndexKind, BoundVarReplacerDelegate, Clause, ClauseKind,
+    ConstKind, GenericArg, GenericArgKind, GenericParamDefKind, IsRigid, TermKind, TyCtxt, TyKind,
+    TypeFoldable, TypeFolder, TypeSuperFoldable, TypeVisitableExt, TypingMode, ValTreeKind, Value,
+    Visibility,
 };
 use rustc_middle::ty::{TraitClause, TypingEnv};
 use rustc_span::Span;
@@ -318,6 +318,31 @@ pub(crate) fn get_impl_paths<'tcx>(
         remove_self_trait_bound,
         span,
     )
+}
+
+/// Impls selected for the associated type's own predicates at a projection or equality bound,
+/// such as `impl Mirror for u64` for `A: Mirror` in `<T as G>::F<u64>` or `T: G<F<u64> = X>`
+/// with `type F<A: Mirror>`.
+/// Parent-trait clauses are excluded; only the associated type's own clauses select impls.
+fn get_projection_impl_paths<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
+    param_env_src: DefId,
+    assoc_def_id: DefId,
+    args: rustc_middle::ty::GenericArgsRef<'tcx>,
+    span: Span,
+) -> Result<vir::ast::ImplPaths, VirErr> {
+    // Associated types with no own bounds have no predicates to select impls for
+    if tcx.clauses_of(assoc_def_id).clauses.is_empty() {
+        return Ok(Arc::new(vec![]));
+    }
+    let own_clauses = instantiate_pred_clauses(tcx, assoc_def_id, args)
+        .into_iter()
+        .filter(|(clause_source, _)| {
+            clause_source.as_ref().is_some_and(|source| source.source_id == assoc_def_id)
+        })
+        .collect();
+    get_impl_paths_for_clauses(tcx, verus_items, param_env_src, own_clauses, None, span)
 }
 
 pub(crate) fn get_impl_paths_for_clauses<'tcx>(
@@ -1248,11 +1273,20 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                                 }
                                 let trait_typ_args = Arc::new(trait_typ_args);
                                 let assoc_typ_args = Arc::new(assoc_typ_args);
+                                let impl_paths = get_projection_impl_paths(
+                                    tcx,
+                                    verus_items,
+                                    param_env_src,
+                                    def_id,
+                                    al_ty.args,
+                                    span,
+                                )?;
                                 let proj = TypX::Projection {
                                     trait_typ_args,
                                     trait_path,
                                     name,
                                     assoc_typ_args,
+                                    impl_paths,
                                 };
                                 return Ok((Arc::new(proj), false));
                             }
@@ -1770,26 +1804,7 @@ pub(crate) fn check_generic_bound<'tcx>(
         // TODO: when we have full support for auto traits, return Some, not None here
         Ok(None)
     } else {
-        let mut vir_args = vec![];
-        for arg in args.iter() {
-            match arg.kind() {
-                GenericArgKind::Lifetime(_) => {}
-                GenericArgKind::Type(ty) => {
-                    vir_args.push(mid_ty_to_vir(
-                        tcx,
-                        verus_items,
-                        None::<&mut HashMap<_, _>>,
-                        param_env_src,
-                        span,
-                        &ty,
-                        None,
-                    )?);
-                }
-                GenericArgKind::Const(cnst) => {
-                    vir_args.push(mid_ty_const_to_vir(tcx, Some(span), &cnst)?);
-                }
-            }
-        }
+        let vir_args = mid_generic_args_to_vir(tcx, verus_items, param_env_src, span, args)?;
         let trait_name = if Some(trait_def_id) == tcx.lang_items().sized_trait() {
             TraitId::Sizedness(Sizedness::Sized)
         } else if Some(trait_def_id) == tcx.lang_items().meta_sized_trait() {
@@ -1815,6 +1830,37 @@ pub(crate) fn check_generic_bound<'tcx>(
         };
         Ok(Some(Arc::new(GenericBoundX::Trait(trait_name, Arc::new(vir_args)))))
     }
+}
+
+/// Translate type and const arguments to VIR, erasing lifetime arguments
+fn mid_generic_args_to_vir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
+    param_env_src: DefId,
+    span: Span,
+    args: &[GenericArg<'tcx>],
+) -> Result<Vec<Typ>, VirErr> {
+    let mut vir_args = vec![];
+    for arg in args.iter() {
+        match arg.kind() {
+            GenericArgKind::Lifetime(_) => {}
+            GenericArgKind::Type(ty) => {
+                vir_args.push(mid_ty_to_vir(
+                    tcx,
+                    verus_items,
+                    None::<&mut HashMap<_, _>>,
+                    param_env_src,
+                    span,
+                    &ty,
+                    None,
+                )?);
+            }
+            GenericArgKind::Const(cnst) => {
+                vir_args.push(mid_ty_const_to_vir(tcx, Some(span), &cnst)?);
+            }
+        }
+    }
+    Ok(vir_args)
 }
 
 // These 2 functions map a GenericParamDef or ParamTy to the name we use for that type
@@ -1852,21 +1898,6 @@ pub(crate) fn param_ty_to_vir_name(param: &rustc_middle::ty::ParamTy) -> String 
     } else {
         name.to_string()
     }
-}
-
-/// The trait arguments of the projection in an equality bound `T: Tr<X = Y>`
-fn equality_bound_trait_args<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    projection_term: AliasTerm<'tcx>,
-    span: Span,
-) -> Result<GenericArgsRef<'tcx>, VirErr> {
-    let (trait_ref, own_args) = projection_term.trait_ref_and_own_args(tcx);
-    for arg in own_args.iter() {
-        if arg.as_region().is_none() {
-            unsupported_err!(span, "equality bounds on generic associated types");
-        }
-    }
-    Ok(trait_ref.args)
 }
 
 pub(crate) fn process_predicate_bounds<'tcx, 'a>(
@@ -1932,7 +1963,8 @@ where
                 } else {
                     return err_span(*span, "Verus does not currently support this type of bound");
                 };
-                let substs = equality_bound_trait_args(tcx, pred.projection_term, *span)?;
+                // For T: Tr<A, X<B> = Y>, trait args are [T, A] and own args are [B]
+                let (trait_ref, own_args) = pred.projection_term.trait_ref_and_own_args(tcx);
                 let trait_def_id = pred.projection_term.trait_def_id(tcx);
                 let assoc_item = tcx.associated_item(item_def_id);
                 let name = assoc_item_name(&assoc_item, *span)?;
@@ -1942,16 +1974,33 @@ where
                     param_env_src,
                     *span,
                     trait_def_id,
-                    substs,
+                    trait_ref.args,
                 )?;
                 if let Some(generic_bound) = generic_bound {
                     if let GenericBoundX::Trait(TraitId::Path(path), typs) = &*generic_bound {
-                        let bound = GenericBoundX::TypEquality(
-                            path.clone(),
-                            typs.clone(),
-                            name.clone(),
-                            typ.clone(),
-                        );
+                        let assoc_typ_args = mid_generic_args_to_vir(
+                            tcx,
+                            verus_items,
+                            param_env_src,
+                            *span,
+                            own_args,
+                        )?;
+                        let impl_paths = get_projection_impl_paths(
+                            tcx,
+                            verus_items,
+                            param_env_src,
+                            item_def_id,
+                            pred.projection_term.args,
+                            *span,
+                        )?;
+                        let bound = GenericBoundX::TypEquality {
+                            trait_path: path.clone(),
+                            trait_typ_args: typs.clone(),
+                            assoc_typ_name: name.clone(),
+                            assoc_typ_args: Arc::new(assoc_typ_args),
+                            typ: typ.clone(),
+                            impl_paths,
+                        };
                         bounds.push(Arc::new(bound));
                     } else {
                         return err_span(
@@ -2583,8 +2632,9 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                                 "Verus does not currently support this type of bound",
                             );
                         };
-                        let substs =
-                            equality_bound_trait_args(ctxt.tcx, pred.projection_term, span)?;
+                        // For T: Tr<A, X<B> = Y>, trait args are [T, A] and own args are [B]
+                        let (trait_ref, own_args) =
+                            pred.projection_term.trait_ref_and_own_args(ctxt.tcx);
                         let trait_def_id = pred.projection_term.trait_def_id(ctxt.tcx);
                         let assoc_item = ctxt.tcx.associated_item(item_def_id);
                         let name = assoc_item_name(&assoc_item, span)?;
@@ -2594,17 +2644,34 @@ pub(crate) fn opaque_def_to_vir<'tcx>(
                             alias_def_id.into(),
                             span,
                             trait_def_id,
-                            substs,
+                            trait_ref.args,
                         )?;
                         if let Some(generic_bound) = generic_bound {
                             if let GenericBoundX::Trait(TraitId::Path(path), typs) = &*generic_bound
                             {
-                                let bound = GenericBoundX::TypEquality(
-                                    path.clone(),
-                                    typs.clone(),
-                                    name.clone(),
-                                    typ.clone(),
-                                );
+                                let assoc_typ_args = mid_generic_args_to_vir(
+                                    ctxt.tcx,
+                                    &ctxt.verus_items,
+                                    alias_def_id.into(),
+                                    span,
+                                    own_args,
+                                )?;
+                                let impl_paths = get_projection_impl_paths(
+                                    ctxt.tcx,
+                                    &ctxt.verus_items,
+                                    alias_def_id.into(),
+                                    item_def_id,
+                                    pred.projection_term.args,
+                                    span,
+                                )?;
+                                let bound = GenericBoundX::TypEquality {
+                                    trait_path: path.clone(),
+                                    trait_typ_args: typs.clone(),
+                                    assoc_typ_name: name.clone(),
+                                    assoc_typ_args: Arc::new(assoc_typ_args),
+                                    typ: typ.clone(),
+                                    impl_paths,
+                                };
                                 trait_bounds.push(Arc::new(bound));
                             } else {
                                 return err_span(

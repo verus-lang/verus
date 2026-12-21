@@ -194,6 +194,23 @@ fn new_span_info_typ_node(span_infos: &mut Vec<Span>, span: Span, text: String) 
     node
 }
 
+// Selected impl paths can close a cycle regardless of the type's polarity.
+fn check_impl_path_cycles(
+    global: &CheckPositiveGlobal,
+    impl_paths: &crate::ast::ImplPaths,
+    owner_node: &TypNode,
+) -> Result<(), VirErr> {
+    for impl_path in impl_paths.iter() {
+        let impl_node = TypNode::TraitImpl(impl_path.clone());
+        if global.type_graph.in_same_scc(&impl_node, owner_node) {
+            let scc_rep = global.type_graph.get_scc_rep(owner_node);
+            let scc_nodes = global.type_graph.shortest_cycle_back_to_self(&scc_rep);
+            return Err(type_scc_error(&global.krate, &global.span_infos, owner_node, &scc_nodes));
+        }
+    }
+    Ok(())
+}
+
 // polarity = Some(true) for positive, Some(false) for negative, None for neither
 fn check_positive_uses(
     datatype: &Datatype,
@@ -202,23 +219,6 @@ fn check_positive_uses(
     polarity: Option<bool>,
     typ: &Typ,
 ) -> Result<(), VirErr> {
-    let check_impl_paths = |impl_paths: &crate::ast::ImplPaths, my_node: &TypNode| {
-        // REVIEW: this check isn't actually about polarity; should it be somewhere else?
-        for impl_path in impl_paths.iter() {
-            let impl_node = TypNode::TraitImpl(impl_path.clone());
-            if global.type_graph.in_same_scc(&impl_node, my_node) {
-                let scc_rep = global.type_graph.get_scc_rep(my_node);
-                let scc_nodes = global.type_graph.shortest_cycle_back_to_self(&scc_rep);
-                return Err(type_scc_error(
-                    &global.krate,
-                    &global.span_infos,
-                    &my_node,
-                    &scc_nodes,
-                ));
-            }
-        }
-        Ok(())
-    };
     match &**typ {
         TypX::Bool => Ok(()),
         TypX::Int(..) => Ok(()),
@@ -277,7 +277,7 @@ fn check_positive_uses(
                     if strictly_positive && polarity == Some(true) { Some(true) } else { None };
                 check_positive_uses(datatype, global, local, t_polarity, t)?;
             }
-            check_impl_paths(impl_paths, &my_node)?;
+            check_impl_path_cycles(global, impl_paths, &my_node)?;
             Ok(())
         }
         TypX::Dyn(trait_path, ts, impl_paths) => {
@@ -287,7 +287,7 @@ fn check_positive_uses(
             }
             let trait_node = TypNode::Trait(trait_path.clone());
             let my_node = TypNode::Datatype(Dt::Path(local.my_datatype.clone()));
-            check_impl_paths(impl_paths, &my_node)?;
+            check_impl_path_cycles(global, impl_paths, &my_node)?;
             if global.type_graph.in_same_scc(&trait_node, &my_node) {
                 let scc_rep = global.type_graph.get_scc_rep(&my_node);
                 let scc_nodes = global.type_graph.shortest_cycle_back_to_self(&scc_rep);
@@ -333,13 +333,15 @@ fn check_positive_uses(
                 )),
             }
         }
-        TypX::Projection { assoc_typ_args, .. } => {
+        TypX::Projection { assoc_typ_args, impl_paths, .. } => {
             // Treat projection as AcceptRecursiveType::Reject,
             // and rely on type_graph to reject any cycles
             for t in assoc_typ_args.iter() {
                 // As for dyn T, just reject recursive types going through these type args
                 check_positive_uses(datatype, global, local, None, t)?;
             }
+            let my_node = TypNode::Datatype(Dt::Path(local.my_datatype.clone()));
+            check_impl_path_cycles(global, impl_paths, &my_node)?;
             Ok(())
         }
         TypX::PointeeMetadata(_) => Ok(()),
@@ -368,6 +370,28 @@ fn add_one_type_to_graph(type_graph: &mut Graph<TypNode>, src: &TypNode, typ: &T
             type_graph.add_edge(src.clone(), TypNode::TraitImpl(impl_path.clone()));
         }
     }
+    if let TypX::Projection { impl_paths, .. } = &**typ {
+        for impl_path in impl_paths.iter() {
+            type_graph.add_edge(src.clone(), TypNode::TraitImpl(impl_path.clone()));
+        }
+    }
+}
+
+// Add an edge for each impl path stored on an equality bound.
+// Example: `B: G<F<u64> = X>` with `type F<A: Mirror>` stores `impl Mirror for u64`.
+pub(crate) fn add_typ_equality_impl_path_edges<N: Eq + std::hash::Hash + Clone>(
+    graph: &mut Graph<N>,
+    src: &N,
+    bounds: &[GenericBound],
+    make_trait_impl_node: fn(ImplPath) -> N,
+) {
+    for bound in bounds.iter() {
+        if let GenericBoundX::TypEquality { impl_paths, .. } = &**bound {
+            for impl_path in impl_paths.iter() {
+                graph.add_edge(src.clone(), make_trait_impl_node(impl_path.clone()));
+            }
+        }
+    }
 }
 
 pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) -> Graph<TypNode> {
@@ -379,23 +403,38 @@ pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) ->
     };
 
     // If datatype D1 has a field whose type mentions datatype D2, create a graph edge D1 --> D2
-    // If datatype D has bounds that mention T or fields that mention dyn T, add D --> T
+    // If datatype D has bounds that mention T or fields that mention dyn T, add D --> T.
+    // Also add D --> impl edges for projection and equality impl-path metadata.
     for datatype in &krate.datatypes {
         let src_node = TypNode::Datatype(datatype.x.name.clone());
         type_graph.add_node(src_node.clone());
+        add_typ_equality_impl_path_edges(
+            &mut type_graph,
+            &src_node,
+            &datatype.x.typ_bounds,
+            TypNode::TraitImpl,
+        );
         let mut visitor = WalkTypVisitorEnv { env: &mut (&mut type_graph, src_node), ft };
         visitor.visit_datatype(datatype).unwrap();
     }
 
-    // For trait T (including T's function decls) , add T --> D and T --> dyn T' edges
+    // For trait T (including T's function decls), add T --> datatype and T --> dyn T' edges,
+    // and T --> impl edges for projection and equality impl-path metadata.
     for tr in &krate.traits {
         let src_node = TypNode::Trait(tr.x.name.clone());
         type_graph.add_node(src_node.clone());
-        for bound in tr.x.all_bounds().iter() {
+        let all_bounds = tr.x.all_bounds();
+        for bound in all_bounds.iter() {
             if let GenericBoundX::Trait(TraitId::Path(u_path), _) = &**bound {
                 type_graph.add_edge(src_node.clone(), TypNode::Trait(u_path.clone()));
             }
         }
+        add_typ_equality_impl_path_edges(
+            &mut type_graph,
+            &src_node,
+            &all_bounds,
+            TypNode::TraitImpl,
+        );
         let mut visitor = WalkTypVisitorEnv { env: &mut (&mut type_graph, src_node), ft };
         visitor.visit_trait(tr).unwrap();
     }
@@ -403,6 +442,12 @@ pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) ->
         if let FunctionKind::TraitMethodDecl { trait_path, has_default: _ } = &f.x.kind {
             let src_node = TypNode::Trait(trait_path.clone());
             type_graph.add_node(src_node.clone());
+            add_typ_equality_impl_path_edges(
+                &mut type_graph,
+                &src_node,
+                &f.x.typ_bounds,
+                TypNode::TraitImpl,
+            );
             let mut visitor = WalkTypVisitorEnv { env: &mut (&mut type_graph, src_node), ft };
             visitor.visit_function(f).unwrap();
         }
@@ -421,6 +466,9 @@ pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) ->
         for impl_path in a.x.impl_paths.iter() {
             let dst = TypNode::TraitImpl(impl_path.clone());
             type_graph.add_edge(src.clone(), dst);
+        }
+        for bounds in [&a.x.typ_bounds, &a.x.assoc_typ_bounds] {
+            add_typ_equality_impl_path_edges(&mut type_graph, &src, bounds, TypNode::TraitImpl);
         }
 
         let mut ft = |type_graph: &mut Graph<TypNode>, typ: &Typ| {
@@ -460,7 +508,7 @@ pub(crate) fn check_recursive_types(krate: &Krate) -> Result<(), VirErr> {
         for bound in tr.x.typ_bounds.iter() {
             match &**bound {
                 GenericBoundX::Trait(..) => {}
-                GenericBoundX::TypEquality(..) => {}
+                GenericBoundX::TypEquality { .. } => {}
                 GenericBoundX::ConstTyp(..) => {}
             }
         }
@@ -479,13 +527,15 @@ pub(crate) fn check_recursive_types(krate: &Krate) -> Result<(), VirErr> {
         for bound in datatype.x.typ_bounds.iter() {
             match &**bound {
                 GenericBoundX::Trait(..) => {}
-                GenericBoundX::TypEquality(_, _, _, typ) => {
-                    // This bound introduces a name (an abbreviation) for typ,
-                    // so assume that we're going to use the typ in any position.
-                    // (Actually, Rust's type system probably already stops a datatype
-                    // from mentioning itself in its own type equality bound, but there's
-                    // no harm in checking again.)
-                    check_positive_uses(datatype, &global, &local, None, typ)?;
+                GenericBoundX::TypEquality { assoc_typ_args, typ, impl_paths, .. } => {
+                    // `typ` names the projection and may be used at any polarity.
+                    // Associated-type arguments and selected impl paths follow
+                    // `TypX::Projection`'s conservative checks.
+                    for t in assoc_typ_args.iter().chain([typ]) {
+                        check_positive_uses(datatype, &global, &local, None, t)?;
+                    }
+                    let my_node = TypNode::Datatype(datatype.x.name.clone());
+                    check_impl_path_cycles(&global, impl_paths, &my_node)?;
                 }
                 GenericBoundX::ConstTyp(..) => {}
             }
@@ -747,7 +797,7 @@ pub(crate) fn suppress_bound_in_trait_decl(
         GenericBoundX::Trait(TraitId::Sizedness(_), _) => {
             return false;
         }
-        GenericBoundX::TypEquality(..) => {
+        GenericBoundX::TypEquality { .. } => {
             return false;
         }
         GenericBoundX::ConstTyp(..) => {
@@ -770,6 +820,15 @@ pub(crate) fn suppress_bound_in_trait_decl(
     }
 }
 
+// Add src --> D: U if typ is a projection whose associated type's own bounds use D: U
+fn add_projection_impl_path_edges(call_graph: &mut Graph<Node>, src: &Node, typ: &Typ) {
+    if let TypX::Projection { impl_paths, .. } = &**typ {
+        for impl_path in impl_paths.iter() {
+            call_graph.add_edge(src.clone(), Node::TraitImpl(impl_path.clone()));
+        }
+    }
+}
+
 pub(crate) fn add_trait_type_edges(call_graph: &mut Graph<Node>, src: &Node, typ: &Typ) {
     match &**typ {
         TypX::Dyn(dyn_t_path, _, _) => {
@@ -777,15 +836,20 @@ pub(crate) fn add_trait_type_edges(call_graph: &mut Graph<Node>, src: &Node, typ
         }
         _ => {}
     }
+    add_projection_impl_path_edges(call_graph, src, typ);
 }
 
 pub(crate) fn add_trait_to_graph(call_graph: &mut Graph<Node>, trt: &Trait) {
     // For
     //   trait T<...> where ...: U1(...), ..., ...: Un(...)
     // Add T --> U1, ..., T --> Un edges (see comments below for more details.)
+    // Also add T --> V for any dyn V in these bounds, and T --> D: V for any projection
+    // or equality in these bounds whose associated type's own bounds use D: V
     let t_path = &trt.x.name;
     let t_node = Node::Trait(t_path.clone());
-    for bound in trt.x.all_bounds().iter() {
+    let all_bounds = trt.x.all_bounds();
+    add_typ_equality_impl_path_edges(call_graph, &t_node, &all_bounds, Node::TraitImpl);
+    for bound in all_bounds.iter() {
         use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
         let ft = &|call_graph: &mut Graph<Node>, t: &Typ| {
             add_trait_type_edges(call_graph, &t_node, t);
@@ -799,7 +863,7 @@ pub(crate) fn add_trait_to_graph(call_graph: &mut Graph<Node>, trt: &Trait) {
             GenericBoundX::Trait(TraitId::Sizedness(_), _) => {
                 continue;
             }
-            GenericBoundX::TypEquality(u_path, _, _, _) => u_path,
+            GenericBoundX::TypEquality { trait_path: u_path, .. } => u_path,
             GenericBoundX::ConstTyp(..) => {
                 continue;
             }
@@ -840,6 +904,19 @@ pub(crate) fn add_trait_impl_to_graph(
             call_graph.add_edge(req_ens_src_node.clone(), Node::TraitReqEns(imp.clone(), true));
         }
     }
+    // Add impl_T_for_* --> D: U for any projection in t1...tn or equality bound in the impl
+    // whose associated type's own bounds use D: U
+    use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
+    let ft = &|call_graph: &mut Graph<Node>, typ: &Typ| {
+        add_projection_impl_path_edges(call_graph, &src_node, typ);
+        Ok(())
+    };
+    let mut visitor = WalkTypVisitorEnv { env: call_graph, ft };
+    visitor.visit_typs(&t.x.trait_typ_args).unwrap();
+    // Impl-where projections are copied into member function/associated-type bounds or selected at
+    // concrete use sites. Equality dependencies normalize to the RHS, so their metadata stays here;
+    // memberless impls cannot create a method/associated-type definition cycle.
+    add_typ_equality_impl_path_edges(call_graph, &src_node, &t.x.typ_bounds, Node::TraitImpl);
     // Add impl_T_for_* --> T
     call_graph.add_edge(src_node, Node::Trait(t.x.trait_path.clone()));
 }
@@ -864,6 +941,18 @@ pub(crate) fn add_assoc_type_impl_to_graph(
             Node::TraitReqEns(impl_path.clone(), false),
             Node::TraitReqEns(imp.clone(), true),
         );
+    }
+    // Add src_node --> D: U for any projection or equality bound in the associated type definition
+    // whose associated type's own bounds use D: U
+    use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
+    let ft = &|call_graph: &mut Graph<Node>, typ: &Typ| {
+        add_projection_impl_path_edges(call_graph, &src_node, typ);
+        Ok(())
+    };
+    let mut visitor = WalkTypVisitorEnv { env: call_graph, ft };
+    visitor.visit_assoc_type_impl(a).unwrap();
+    for bounds in [&a.x.typ_bounds, &a.x.assoc_typ_bounds] {
+        add_typ_equality_impl_path_edges(call_graph, &src_node, bounds, Node::TraitImpl);
     }
 }
 

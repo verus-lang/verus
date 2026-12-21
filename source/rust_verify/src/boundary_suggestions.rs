@@ -303,6 +303,12 @@ fn build_where_clauses<'tcx>(
         .iter()
         .map(|(pred_clause, span)| (pred_clause.skip_norm_wip().fold_with(region_renamer), span))
         .collect();
+    // A projection clause prints as `Trait<.., X = ..>`, which subsumes its trait clause.
+    let projection_trait_refs: HashSet<_> = folded_clauses
+        .iter()
+        .filter_map(|(pred_clause, _)| pred_clause.as_projection_clause())
+        .map(|projection| projection.skip_binder().projection_term.trait_ref(ctxt.tcx))
+        .collect();
     let string_clauses = folded_clauses.iter().filter_map(|(pred_clause, _)| {
         match pred_clause.kind().skip_binder() {
             rustc_type_ir::ClauseKind::Trait(trait_predicate) => {
@@ -345,6 +351,8 @@ fn build_where_clauses<'tcx>(
                                 args_tuple_ty_str,
                             ),
                         ))
+                    } else if projection_trait_refs.contains(&trait_ref) {
+                        None
                     } else {
                         let trait_args = trait_predicate.trait_ref.args;
                         let trait_with_args_str = ctxt
@@ -376,7 +384,7 @@ fn build_where_clauses<'tcx>(
                 None // Some((outlives_predicate.0.to_string(), outlives_predicate.1.to_string()))
             }
             rustc_type_ir::ClauseKind::Projection(projection_predicate) => {
-                let (trait_ref, proj_term_args) =
+                let (trait_ref, assoc_typ_args) =
                     projection_predicate.projection_term.trait_ref_and_own_args(ctxt.tcx);
                 let projected_item_id =
                     projection_predicate.projection_term.expect_projection_def_id();
@@ -396,14 +404,32 @@ fn build_where_clauses<'tcx>(
                         ),
                     ))
                 } else {
+                    // Print `Trait<trait args, X<assoc args> = RHS>`, listing the trait args
+                    // as the trait clause does (without `Self` and trailing defaults).
+                    let trait_path = prepend_crate_if_local(
+                        trait_ref.def_id,
+                        ctxt.tcx.def_path_str(trait_ref.def_id),
+                    );
+                    let trait_args = ctxt
+                        .tcx
+                        .generics_of(trait_ref.def_id)
+                        .own_args_no_defaults(ctxt.tcx, trait_ref.args);
+                    let assoc_typ_name = ctxt.tcx.item_name(projected_item_id);
+                    let assoc_typ = if assoc_typ_args.is_empty() {
+                        assoc_typ_name.to_string()
+                    } else {
+                        format!("{}<{}>", assoc_typ_name, comma_separated(assoc_typ_args))
+                    };
+                    let assoc_typ_binding =
+                        format!("{} = {}", assoc_typ, projection_predicate.term);
+                    let bound_args = if trait_args.is_empty() {
+                        assoc_typ_binding
+                    } else {
+                        format!("{}, {}", comma_separated(trait_args), assoc_typ_binding)
+                    };
                     Some((
                         projection_predicate.self_ty().to_string(),
-                        format!(
-                            "{}<{} = {}>",
-                            ctxt.tcx.def_path_str_with_args(trait_ref.def_id, proj_term_args),
-                            ctxt.tcx.item_name(projected_item_id).as_str(),
-                            projection_predicate.term
-                        ),
+                        format!("{}<{}>", trait_path, bound_args),
                     ))
                 }
             }
@@ -431,7 +457,7 @@ fn build_where_clauses<'tcx>(
     }
 
     // Eliminate any clauses that are prefixes of other clauses.
-    // This hack removes the trait refs that are implied by projection clauses.
+    // This hack removes the trait refs that are implied by `Fn(..) -> ..` projection clauses.
     where_clauses.iter_mut().for_each(|(_, clause_set)| {
         let new_set = clause_set.clone();
         clause_set.retain(|c| !new_set.iter().any(|c2| c2.starts_with(c) && c2 != c));
@@ -446,6 +472,10 @@ fn build_where_clauses<'tcx>(
         })
         .collect();
     Ok(clause_vec)
+}
+
+fn comma_separated(args: &[GenericArg<'_>]) -> String {
+    args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>().join(", ")
 }
 
 fn build_generics_declarations<'tcx>(

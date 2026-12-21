@@ -258,6 +258,47 @@ test_verify_one_file! {
            where
            crate::S<'a>: crate::Bound,;")
 }
+test_verify_one_file! {
+    #[test] test_assume_specification_trait_and_gat_args_suggestion_made code! {
+        use vstd::prelude::*;
+        verus! {
+            pub trait T<P> {
+                type X<A>;
+                type Y<A, const N: usize>;
+            }
+        }
+        pub fn ext<B: T<u8, X<bool> = u16>, C: T<u8, Y<bool, 3> = u32>>(b: B, c: C) {}
+        verus! {
+            pub fn bar<B: T<u8, X<bool> = u16>, C: T<u8, Y<bool, 3> = u32>>(b: B, c: C) {
+                ext(b, c);
+            }
+        }
+    } => Err(err) => assert_help_error_msg(err, "pub assume_specification<B, C> [crate::ext] (_0: B, _1: C)
+           where
+           B: crate::T<u8, X<bool> = u16>,
+           C: crate::T<u8, Y<bool, 3> = u32>,;")
+}
+test_verify_one_file! {
+    #[test] test_assume_specification_trait_and_gat_args_suggestion_correct code! {
+        use vstd::prelude::*;
+        verus! {
+            pub trait T<P> {
+                type X<A>;
+                type Y<A, const N: usize>;
+            }
+        }
+        pub fn ext<B: T<u8, X<bool> = u16>, C: T<u8, Y<bool, 3> = u32>>(b: B, c: C) {}
+        verus! {
+            pub assume_specification<B, C> [crate::ext] (_0: B, _1: C)
+            where
+            B: crate::T<u8, X<bool> = u16>,
+            C: crate::T<u8, Y<bool, 3> = u32>,;
+            pub fn bar<B: T<u8, X<bool> = u16>, C: T<u8, Y<bool, 3> = u32>>(b: B, c: C) {
+                ext(b, c);
+            }
+        }
+    } => Ok(())
+}
 
 // Tests for external_type_specification
 test_verify_one_file! {

@@ -214,7 +214,7 @@ fn check_one_typ(
             }
             Ok(())
         }
-        TypX::Projection { trait_typ_args: _, trait_path, name, assoc_typ_args } => {
+        TypX::Projection { trait_path, name, assoc_typ_args, .. } => {
             if let Some(tr) = ctxt.lookup.merged_traits.trait_map.get(trait_path) {
                 if let Some(assoc_typ) =
                     tr.x.assoc_typs.iter().find(|assoc_typ| &assoc_typ.name == name)

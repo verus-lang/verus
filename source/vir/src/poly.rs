@@ -577,7 +577,7 @@ fn visit_exp(ctx: &Ctx, state: &mut State, exp: &Exp) -> Exp {
         }
         ExpX::NullaryOpr(NullaryOpr::ConstGeneric(_)) => exp.clone(),
         ExpX::NullaryOpr(NullaryOpr::TraitBound(..)) => exp.clone(),
-        ExpX::NullaryOpr(NullaryOpr::TypEqualityBound(..)) => exp.clone(),
+        ExpX::NullaryOpr(NullaryOpr::TypEqualityBound { .. }) => exp.clone(),
         ExpX::NullaryOpr(NullaryOpr::ConstTypBound(..)) => exp.clone(),
         ExpX::Unary(op, e1) => {
             let e1 = visit_exp(ctx, state, e1);

@@ -593,16 +593,326 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
-    #[test] gat_equality_bound_unsupported verus_code! {
+    #[test] gat_equality_bound_type_arg verus_code! {
         trait T {
             type X<A>;
         }
-        fn f<B: T<X<u8> = u16>>(b: B) {}
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support equality bounds on generic associated types")
+        struct S;
+        impl T for S {
+            type X<A> = u16;
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<B>(B);
+        impl<B: T<X<u8> = u16>> Tag for W<B> {
+            spec fn tag() -> int { 5 }
+        }
+        spec fn get<B: T<X<u8> = u16>>(x: B::X<u8>) -> u16 {
+            x
+        }
+        proof fn test<B: T<X<u8> = u16>>(x: B::X<u8>) {
+            assert(get::<B>(x) < 65536);
+            assert(<W<B> as Tag>::tag() == 5);
+            assert(<W<S> as Tag>::tag() == 5);
+        }
+        proof fn test_fail<B: T<X<u8> = u16>>() {
+            assert(<W<B> as Tag>::tag() == 6); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file! {
-    #[test] gat_external_trait_specification_unsupported verus_code! {
+    #[test] gat_equality_bound_const_arg verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            type X<const N: usize>;
+        }
+        struct S;
+        impl T for S {
+            type X<const N: usize> = [u8; N];
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<B>(B);
+        impl<B: T<X<3> = [u8; 3]>> Tag for W<B> {
+            spec fn tag() -> int { 5 }
+        }
+        spec fn len<B: T<X<3> = [u8; 3]>>(x: B::X<3>) -> nat {
+            x@.len()
+        }
+        proof fn test(x: <S as T>::X<3>) {
+            assert(len::<S>(x) == 3);
+            assert(<W<S> as Tag>::tag() == 5);
+        }
+        proof fn test_fail(x: <S as T>::X<3>) {
+            assert(len::<S>(x) == 4); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_trait_and_assoc_args verus_code! {
+        // The bounds below have trait args [B, u8] and associated type args [bool, 3, u16]
+        trait T<P> {
+            type X<A, const N: usize, C>;
+        }
+        struct S;
+        impl T<u8> for S {
+            type X<A, const N: usize, C> = (A, C);
+        }
+        trait U<Q> {
+            spec fn u() -> int;
+        }
+        // A is fixed by the bound, so the impl's axioms substitute the projection for A
+        impl<A, B: T<u8, X<bool, 3, u16> = A>> U<B> for u16 {
+            spec fn u() -> int { 7 }
+        }
+        // A is fixed only inside (bool, A), so the impl's axioms trigger on (bool, A)
+        impl<A, B: T<u8, X<bool, 3, u16> = (bool, A)>> U<B> for u32 {
+            spec fn u() -> int { 8 }
+        }
+        spec fn get<B: T<u8, X<bool, 3, u16> = (bool, u16)>>(x: B::X<bool, 3, u16>) -> u16 {
+            x.1
+        }
+        // x keeps a (bool, u16) term in scope for the u32 impl's trigger
+        proof fn test(x: (bool, u16)) {
+            assert(get::<S>((true, 4u16)) == 4);
+            assert(<u16 as U<S>>::u() == 7);
+            assert(<u32 as U<S>>::u() == 8);
+        }
+        proof fn test_fail() {
+            assert(<u16 as U<S>>::u() == 8); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_nested_projection verus_code! {
+        trait T {
+            type X<A>;
+        }
+        trait U {
+            type Y<A>;
+        }
+        struct S;
+        impl T for S {
+            type X<A> = (A, bool);
+        }
+        struct R;
+        impl U for R {
+            type Y<A> = u16;
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<B, C>(B, C);
+        impl<B: T, C: U<Y<B::X<u8>> = u16>> Tag for W<B, C> {
+            spec fn tag() -> int { 5 }
+        }
+        spec fn get<B: T, C: U<Y<B::X<u8>> = u16>>(y: C::Y<B::X<u8>>) -> u16 {
+            y
+        }
+        proof fn test<B: T, C: U<Y<B::X<u8>> = u16>>() {
+            assert(get::<S, R>(3u16) == 3);
+            assert(<W<B, C> as Tag>::tag() == 5);
+            assert(<W<S, R> as Tag>::tag() == 5);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_args_distinct_fail verus_code! {
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        impl Tag for u16 {
+            spec fn tag() -> int { 16 }
+        }
+        trait T {
+            type X<A>: Tag;
+        }
+        proof fn test<B: T<X<u8> = u16>>() {
+            assert(<B::X<u8> as Tag>::tag() == 16);
+            assert(<B::X<bool> as Tag>::tag() == 16); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_mismatch verus_code! {
+        trait T {
+            type X<A>;
+        }
+        struct S;
+        impl T for S {
+            type X<A> = (A, u8);
+        }
+        fn f<B: T<X<u16> = (u16, u16)>>() {}
+        fn test() {
+            f::<S>();
+        }
+    } => Err(err) => assert_rust_error_msg(err, "type mismatch resolving")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_with_ordinary_equality verus_code! {
+        trait T {
+            type X<A>;
+            type Y;
+        }
+        struct S;
+        impl T for S {
+            type X<A> = (A, u16);
+            type Y = u8;
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<B>(B);
+        impl<B: T<Y = u8, X<bool> = (bool, u16)>> Tag for W<B> {
+            spec fn tag() -> int { 5 }
+        }
+        spec fn get<B: T<Y = u8, X<bool> = (bool, u16)>>(y: B::Y, x: B::X<bool>) -> int {
+            y + x.1
+        }
+        proof fn test() {
+            assert(get::<S>(1u8, (true, 2u16)) == 3);
+            assert(<W<S> as Tag>::tag() == 5);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_opaque_type verus_code! {
+        trait T {
+            type X<A>;
+        }
+        struct S;
+        impl T for S {
+            type X<A> = u16;
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<B>(B);
+        impl<B: T<X<u8> = u16>> Tag for W<B> {
+            spec fn tag() -> int { 5 }
+        }
+        spec fn tag_of<B: Tag>(b: B) -> int {
+            B::tag()
+        }
+        fn mk() -> impl T<X<u8> = u16> {
+            S
+        }
+        fn test() {
+            let w = W(mk());
+            assert(tag_of(w) == 5);
+        }
+        fn test_fail() {
+            let w = W(mk());
+            assert(tag_of(w) == 6); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_on_datatype_and_supertrait verus_code! {
+        trait T<P> {
+            type X<A, const N: usize, C>;
+        }
+        struct D<B: T<u8, X<bool, 3, u16> = u16>>(B);
+        trait V: T<u8, X<bool, 3, u16> = u16> {
+            spec fn v() -> int;
+        }
+        struct S;
+        impl T<u8> for S {
+            type X<A, const N: usize, C> = u16;
+        }
+        impl V for S {
+            spec fn v() -> int { 3 }
+        }
+        spec fn get_v<B: V>() -> int {
+            B::v()
+        }
+        proof fn test(d: D<S>) {
+            assert(get_v::<S>() == 3);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_item_bound verus_code! {
+        trait U {
+            type Y<A>;
+        }
+        trait T {
+            type X<A>: U<Y<A> = A>;
+        }
+        struct V;
+        impl U for V {
+            type Y<A> = A;
+        }
+        struct S;
+        impl T for S {
+            type X<A> = V;
+        }
+        trait Tag {
+            spec fn tag() -> int;
+        }
+        struct W<C>(C);
+        impl<C: U<Y<u8> = u8>> Tag for W<C> {
+            spec fn tag() -> int { 5 }
+        }
+        // Only the item bound of T::X shows that <B::X<u8> as U>::Y<u8> == u8
+        proof fn test<B: T>() {
+            assert(<W<B::X<u8>> as Tag>::tag() == 5);
+        }
+        proof fn test_fail<B: T>() {
+            assert(<W<B::X<u8>> as Tag>::tag() == 6); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_datatype_param_through_arg verus_code! {
+        trait T {
+            type X<A>;
+        }
+        struct M<B: T<X<C> = u8>, C> {
+            b: B,
+            c: C,
+        }
+    } => Err(err) => assert_vir_error_msg(err, "must be declared `#[verifier::reject_recursive_types]` to be used in a non-positive position")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_datatype_param_ok verus_code! {
+        trait T {
+            type X<A>;
+        }
+        #[verifier::reject_recursive_types(C)]
+        struct M<B: T<X<C> = u8>, C> {
+            b: B,
+            c: C,
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_recursive_datatype_through_arg verus_code! {
+        trait T {
+            type X<A>;
+        }
+        struct L<B: T<X<Box<L<B>>> = u8>> {
+            b: B,
+        }
+    } => Err(err) => assert_vir_error_msg(err, "recursively uses type")
+}
+
+test_verify_one_file! {
+    #[test] gat_external_trait_specification_type_unsupported verus_code! {
         #[verifier::external]
         trait T {
             type X<A>;
@@ -611,6 +921,34 @@ test_verify_one_file! {
         trait ExT {
             type ExternalTraitSpecificationFor: T;
             type X<A>;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support generic associated types in `external_trait_specification`")
+}
+
+test_verify_one_file! {
+    #[test] gat_external_trait_specification_const_unsupported verus_code! {
+        #[verifier::external]
+        trait T {
+            type X<const N: usize>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            type X<const N: usize>;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support generic associated types in `external_trait_specification`")
+}
+
+test_verify_one_file! {
+    #[test] gat_external_trait_specification_lifetime_unsupported verus_code! {
+        #[verifier::external]
+        trait T {
+            type X<'a>;
+        }
+        #[verifier::external_trait_specification]
+        trait ExT {
+            type ExternalTraitSpecificationFor: T;
+            type X<'a>;
         }
     } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support generic associated types in `external_trait_specification`")
 }
@@ -676,6 +1014,800 @@ test_verify_one_file! {
             f: B::X<C>,
         }
     } => Err(err) => assert_vir_error_msg(err, "must be declared `#[verifier::reject_recursive_types]` to be used in a non-positive position")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_selects_recursive_impl verus_code! {
+        // B::F<u64> needs impl Mirror for u64, whose Assoc mentions L
+        trait Mirror {
+            type Assoc;
+        }
+        trait G {
+            type F<A: Mirror>;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+        }
+        impl Mirror for u64 {
+            type Assoc = L<u8>;
+        }
+        struct L<B: G> {
+            f: B::F<u64>,
+        }
+        spec fn diag(x: L<u8>) -> bool {
+            !((x.f)(x))
+        }
+        proof fn russell_paradox()
+            ensures false,
+        {
+            let b: L<u8> = L { f: |x: L<u8>| diag(x) };
+            assert(diag(b) == !((b.f)(b)));
+            assert((b.f)(b) == diag(b));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_where_clause_selects_recursive_impl verus_code! {
+        trait Mirror {
+            type Assoc;
+        }
+        trait G {
+            type F<A> where A: Mirror;
+        }
+        impl G for u8 {
+            type F<A> = spec_fn(A::Assoc) -> bool where A: Mirror;
+        }
+        impl Mirror for u64 {
+            type Assoc = L<u8>;
+        }
+        struct L<B: G> {
+            f: B::F<u64>,
+        }
+        spec fn diag(x: L<u8>) -> bool {
+            !((x.f)(x))
+        }
+        proof fn russell_paradox()
+            ensures false,
+        {
+            let b: L<u8> = L { f: |x: L<u8>| diag(x) };
+            assert(diag(b) == !((b.f)(b)));
+            assert((b.f)(b) == diag(b));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_const_own_where_clause_selects_recursive_impl verus_code! {
+        trait Mirror {
+            type Assoc;
+        }
+        struct K<const N: usize>;
+        trait G {
+            type F<const N: usize> where K<N>: Mirror;
+        }
+        impl G for u8 {
+            type F<const N: usize> = spec_fn(<K<N> as Mirror>::Assoc) -> bool where K<N>: Mirror;
+        }
+        impl Mirror for K<3> {
+            type Assoc = L<u8>;
+        }
+        struct L<B: G> {
+            f: B::F<3>,
+        }
+        spec fn diag(x: L<u8>) -> bool {
+            !((x.f)(x))
+        }
+        proof fn russell_paradox()
+            ensures false,
+        {
+            let b: L<u8> = L { f: |x: L<u8>| diag(x) };
+            assert(diag(b) == !((b.f)(b)));
+            assert((b.f)(b) == diag(b));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_selects_recursive_impl_in_spec_fn verus_code! {
+        // f uses impl Mirror for u64 through B::F<u64>, and Mirror for u64 calls f
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        spec fn f<B: G>() -> int {
+            <B::F<u64> as D>::d()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                f::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(f::<u8>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == f::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_generic_arg_recursive_impl verus_code! {
+        // B::F<C> selects no impl, but L<u8, u64> needs impl Mirror for u64 for C: Mirror
+        trait Mirror {
+            type Assoc;
+        }
+        trait G {
+            type F<A: Mirror>;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+        }
+        impl Mirror for u64 {
+            type Assoc = L<u8, u64>;
+        }
+        #[verifier::reject_recursive_types(C)]
+        struct L<B: G, C: Mirror> {
+            f: B::F<C>,
+        }
+        spec fn diag(x: L<u8, u64>) -> bool {
+            !((x.f)(x))
+        }
+        proof fn russell_paradox()
+            ensures false,
+        {
+            let b: L<u8, u64> = L { f: |x: L<u8, u64>| diag(x) };
+            assert(diag(b) == !((b.f)(b)));
+            assert((b.f)(b) == diag(b));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_generic_arg_ok verus_code! {
+        // M's B::F<C> selects no impl, so impl Mirror for u64 may mention M
+        trait Mirror {
+            type Assoc;
+        }
+        trait G {
+            type F<A: Mirror>;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+        }
+        impl Mirror for u16 {
+            type Assoc = u8;
+        }
+        impl Mirror for u64 {
+            type Assoc = M<u8, u16>;
+        }
+        #[verifier::reject_recursive_types(C)]
+        struct M<B: G, C: Mirror> {
+            f: B::F<C>,
+        }
+        proof fn test(m: M<u8, u16>, x: <u64 as Mirror>::Assoc) {
+            let f: spec_fn(u8) -> bool = m.f;
+            let y: M<u8, u16> = x;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_selects_impl_ok verus_code! {
+        trait Mirror {
+            type Assoc;
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        impl Mirror for u64 {
+            type Assoc = u16;
+            spec fn m() -> int {
+                7
+            }
+        }
+        struct M<B: G> {
+            f: B::F<u64>,
+        }
+        spec fn f<B: G>() -> int {
+            <B::F<u64> as D>::d()
+        }
+        proof fn test(m: M<u8>) {
+            let w: W<u64> = m.f;
+            assert(f::<u8>() == 7);
+        }
+        proof fn test_fail() {
+            assert(f::<u8>() == 8); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_in_trait_item_bound_selects_recursive_impl verus_code! {
+        // T's item bound B::F<u64> needs impl Mirror for u64, which uses impl T<u8> for S
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait D2<X> {
+            spec fn d2() -> int;
+        }
+        struct R;
+        impl<X: D> D2<X> for R {
+            spec fn d2() -> int {
+                X::d()
+            }
+        }
+        trait T<B: G> {
+            type Q: D2<B::F<u64>>;
+        }
+        struct S;
+        impl<B: G> T<B> for S {
+            type Q = R;
+        }
+        spec fn h<X: T<u8>>() -> int {
+            <X::Q as D2<<u8 as G>::F<u64>>>::d2()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h::<S>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h::<S>() == <R as D2<W<u64>>>::d2());
+            assert(<R as D2<W<u64>>>::d2() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h::<S>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_in_trait_item_bound_ok verus_code! {
+        // impl Mirror for u64 does not use T, so T's dependency on it adds no cycle
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait D2<X> {
+            spec fn d2() -> int;
+        }
+        struct R;
+        impl<X: D> D2<X> for R {
+            spec fn d2() -> int {
+                X::d()
+            }
+        }
+        trait T<B: G> {
+            type Q: D2<B::F<u64>>;
+        }
+        struct S;
+        impl<B: G> T<B> for S {
+            type Q = R;
+        }
+        spec fn h<X: T<u8>>() -> int {
+            <X::Q as D2<<u8 as G>::F<u64>>>::d2()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                5
+            }
+        }
+        proof fn test()
+            ensures h::<S>() == 5,
+        {
+            assert(h::<S>() == <R as D2<W<u64>>>::d2());
+            assert(<R as D2<W<u64>>>::d2() == <W<u64> as D>::d());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_in_assoc_type_value_selects_recursive_impl verus_code! {
+        // Q = B::F<u64> needs impl Mirror for u64, which uses impl T for S<u8>
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct S<B>(B);
+        impl<B: G> T for S<B> {
+            type Q = B::F<u64>;
+        }
+        spec fn h<X: T>() -> int {
+            <X::Q as D>::d()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h::<S<u8>>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h::<S<u8>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h::<S<u8>>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_own_bound_in_impl_trait_arg_selects_recursive_impl verus_code! {
+        // `impl Child<B::F<u64>> for Carrier<B>` selects `impl Mirror for u64`;
+        // that impl calls through `Child<W<u64>> for Carrier<u8>`.
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait Parent<X> {
+            spec fn value() -> int;
+        }
+        struct Carrier<B>(B);
+        impl<B, X: D> Parent<X> for Carrier<B> {
+            spec fn value() -> int {
+                X::d()
+            }
+        }
+        trait Child<X>: Parent<X> {}
+        impl<B: G> Child<B::F<u64>> for Carrier<B> {}
+        spec fn h<X: Child<W<u64>>>() -> int {
+            <X as Parent<W<u64>>>::value()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h::<Carrier<u8>>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h::<Carrier<u8>>() == <Carrier<u8> as Parent<W<u64>>>::value());
+            assert(<Carrier<u8> as Parent<W<u64>>>::value() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h::<Carrier<u8>>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_impl_where_clause_selects_recursive_impl verus_code! {
+        // B: G<F<u64> = X> needs impl Mirror for u64, which uses impl T for S<u8>.
+        // No type names B::F<u64>, since the equality replaces it with X.
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct S<B>(B);
+        impl<B: G<F<u64> = X>, X: D> T for S<B> {
+            type Q = X;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::Q as D>::d()
+        }
+        spec fn h2<B: G>() -> int {
+            h::<S<B>>()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h2::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h2::<u8>() == h::<S<u8>>());
+            assert(h::<S<u8>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h2::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_impl_where_clause_ok verus_code! {
+        // impl Mirror for u64 does not use T, so the impl's dependency on it adds no cycle
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct S<B>(B);
+        impl<B: G<F<u64> = X>, X: D> T for S<B> {
+            type Q = X;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::Q as D>::d()
+        }
+        spec fn h2<B: G>() -> int {
+            h::<S<B>>()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                5
+            }
+        }
+        proof fn test()
+            ensures h2::<u8>() == 5,
+        {
+            assert(h2::<u8>() == h::<S<u8>>());
+            assert(h::<S<u8>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_trait_param_analog_recursive_impl verus_code! {
+        // Non-GAT analog of gat_equality_bound_in_impl_where_clause_selects_recursive_impl,
+        // with A: Mirror as a trait parameter bound
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G<A: Mirror> {
+            type F: D;
+        }
+        impl G<u64> for u8 {
+            type F = W<u64>;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct S<B>(B);
+        impl<B: G<u64, F = X>, X: D> T for S<B> {
+            type Q = X;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::Q as D>::d()
+        }
+        spec fn h2<B: G<u64>>() -> int {
+            h::<S<B>>()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h2::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h2::<u8>() == h::<S<u8>>());
+            assert(h::<S<u8>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h2::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_assoc_type_item_bound_selects_recursive_impl verus_code! {
+        // T::Q's item bound G<F<u64> = Self::R> needs impl Mirror for u64,
+        // which uses impl T for S<u8>
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait T {
+            type Q: G<F<u64> = Self::R>;
+            type R: D;
+        }
+        struct S<B>(B);
+        impl<B: G<F<u64> = X>, X: D> T for S<B> {
+            type Q = B;
+            type R = X;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::R as D>::d()
+        }
+        spec fn h2<B: G>() -> int {
+            h::<S<B>>()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h2::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h2::<u8>() == h::<S<u8>>());
+            assert(h::<S<u8>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h2::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_selected_impl_selects_recursive_impl verus_code! {
+        // Wr<S<B>>: T selects S<B>: K, whose equality bound needs impl Mirror for u64
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        trait G {
+            type F<A: Mirror>: D;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = W<A>;
+        }
+        trait K {
+            type Out: D;
+        }
+        struct S<B>(B);
+        impl<B: G<F<u64> = X>, X: D> K for S<B> {
+            type Out = X;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct Wr<Z>(Z);
+        impl<Z: K> T for Wr<Z> {
+            type Q = Z::Out;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::Q as D>::d()
+        }
+        spec fn h2<B: G>() -> int {
+            h::<Wr<S<B>>>()
+        }
+        impl Mirror for u64 {
+            spec fn m() -> int {
+                h2::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h2::<u8>() == h::<Wr<S<u8>>>());
+            assert(h::<Wr<S<u8>>>() == <W<u64> as D>::d());
+            assert(<W<u64> as D>::d() == u64::m());
+            assert(u64::m() == h2::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_const_arg_selects_recursive_impl verus_code! {
+        // B: G<F<3> = X> needs impl Mirror for K<3>, which uses impl T for S<u8>
+        trait Mirror {
+            spec fn m() -> int;
+        }
+        trait D {
+            spec fn d() -> int;
+        }
+        struct W<A>(A);
+        impl<A: Mirror> D for W<A> {
+            spec fn d() -> int {
+                A::m()
+            }
+        }
+        struct K<const N: usize>;
+        trait G {
+            type F<const N: usize>: D where K<N>: Mirror;
+        }
+        impl G for u8 {
+            type F<const N: usize> = W<K<N>> where K<N>: Mirror;
+        }
+        trait T {
+            type Q: D;
+        }
+        struct S<B>(B);
+        impl<B: G<F<3> = X>, X: D> T for S<B> {
+            type Q = X;
+        }
+        spec fn h<Y: T>() -> int {
+            <Y::Q as D>::d()
+        }
+        spec fn h2<B: G>() -> int {
+            h::<S<B>>()
+        }
+        impl Mirror for K<3> {
+            spec fn m() -> int {
+                h2::<u8>() + 1
+            }
+        }
+        proof fn loop_false()
+            ensures false,
+        {
+            assert(h2::<u8>() == h::<S<u8>>());
+            assert(h::<S<u8>>() == <W<K<3>> as D>::d());
+            assert(<W<K<3>> as D>::d() == K::<3>::m());
+            assert(K::<3>::m() == h2::<u8>() + 1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] gat_equality_bound_in_impl_where_clause_selects_recursive_datatype verus_code! {
+        // L<S<u8>>.f is X = <u8 as G>::F<u64> = spec_fn(L<S<u8>>) -> bool,
+        // through impl Mirror for u64, which only the equality bound selects
+        trait Mirror {
+            type Assoc;
+        }
+        trait G {
+            type F<A: Mirror>;
+        }
+        impl G for u8 {
+            type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+        }
+        trait T {
+            type Q;
+        }
+        struct S<B>(B);
+        impl<B: G<F<u64> = X>, X> T for S<B> {
+            type Q = X;
+        }
+        struct L<B: T> {
+            f: B::Q,
+        }
+        impl Mirror for u64 {
+            type Assoc = L<S<u8>>;
+        }
+        spec fn diag(x: L<S<u8>>) -> bool {
+            !((x.f)(x))
+        }
+        proof fn russell_paradox()
+            ensures false,
+        {
+            let b: L<S<u8>> = L { f: |x: L<S<u8>>| diag(x) };
+            assert(diag(b) == !((b.f)(b)));
+            assert((b.f)(b) == diag(b));
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
 
 test_verify_one_file! {
@@ -866,4 +1998,185 @@ test_verify_crates! {
             }
         },
     ] => Err(err) => assert_one_fails(err)
+}
+
+test_verify_crates! {
+    #[test] gat_equality_bound_cross_crate [
+        "a" => verus_code! {
+            pub trait T<P> {
+                type X<A, const N: usize>;
+            }
+            pub struct S;
+            impl T<u8> for S {
+                type X<A, const N: usize> = (A, u16);
+            }
+            pub trait Tag {
+                spec fn tag() -> int;
+            }
+            pub struct W<B>(pub B);
+            impl<B: T<u8, X<bool, 3> = (bool, u16)>> Tag for W<B> {
+                open spec fn tag() -> int { 5 }
+            }
+            pub open spec fn get<B: T<u8, X<bool, 3> = (bool, u16)>>(x: B::X<bool, 3>) -> u16 {
+                x.1
+            }
+        },
+        "b" => verus_code! {
+            use a::*;
+            proof fn test<B: T<u8, X<bool, 3> = (bool, u16)>>() {
+                assert(get::<S>((true, 4u16)) == 4);
+                assert(<W<B> as Tag>::tag() == 5);
+                assert(<W<S> as Tag>::tag() == 5);
+            }
+            proof fn test_fail() {
+                assert(<W<S> as Tag>::tag() == 6); // FAILS
+            }
+        },
+    ] => Err(err) => assert_one_fails(err)
+}
+
+test_verify_crates! {
+    #[test] gat_own_bound_selects_recursive_impl_cross_crate [
+        "a" => verus_code! {
+            pub trait Mirror {
+                type Assoc;
+            }
+            pub trait G {
+                type F<A: Mirror>;
+            }
+            impl G for u8 {
+                type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+            }
+        },
+        "b" => verus_code! {
+            use a::*;
+            pub struct K;
+            impl Mirror for K {
+                type Assoc = L<u8>;
+            }
+            pub struct L<B: G> {
+                pub f: B::F<K>,
+            }
+            spec fn diag(x: L<u8>) -> bool {
+                !((x.f)(x))
+            }
+            proof fn russell_paradox()
+                ensures false,
+            {
+                let b: L<u8> = L { f: |x: L<u8>| diag(x) };
+                assert(diag(b) == !((b.f)(b)));
+                assert((b.f)(b) == diag(b));
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_crates! {
+    #[test] gat_own_bound_selects_recursive_blanket_impl_cross_crate [
+        "a" => verus_code! {
+            pub trait Holder {
+                type H;
+            }
+            pub trait Mirror {
+                type Assoc;
+            }
+            pub struct Wrap<X>(pub X);
+            impl<X: Holder> Mirror for Wrap<X> {
+                type Assoc = X::H;
+            }
+            pub trait G {
+                type F<A: Mirror>;
+            }
+            impl G for u8 {
+                type F<A: Mirror> = spec_fn(A::Assoc) -> bool;
+            }
+        },
+        "b" => verus_code! {
+            use a::*;
+            // B::F<Wrap<K>> needs a's impl Mirror for Wrap<X>, which needs impl Holder for K
+            pub struct K;
+            impl Holder for K {
+                type H = L<u8>;
+            }
+            pub struct L<B: G> {
+                pub f: B::F<Wrap<K>>,
+            }
+            spec fn diag(x: L<u8>) -> bool {
+                !((x.f)(x))
+            }
+            proof fn russell_paradox()
+                ensures false,
+            {
+                let b: L<u8> = L { f: |x: L<u8>| diag(x) };
+                assert(diag(b) == !((b.f)(b)));
+                assert((b.f)(b) == diag(b));
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_crates! {
+    #[test] gat_equality_bound_selects_recursive_blanket_impl_cross_crate [
+        "a" => verus_code! {
+            pub trait Mirror {
+                spec fn m() -> int;
+            }
+            pub trait D {
+                spec fn d() -> int;
+            }
+            pub struct W<A>(pub A);
+            impl<A: Mirror> D for W<A> {
+                open spec fn d() -> int {
+                    A::m()
+                }
+            }
+            pub trait G {
+                type F<A: Mirror>: D;
+            }
+            impl G for u8 {
+                type F<A: Mirror> = W<A>;
+            }
+            pub trait Holder {
+                spec fn hv() -> int;
+            }
+            pub struct Wrap<A>(pub A);
+            impl<A: Holder> Mirror for Wrap<A> {
+                open spec fn m() -> int {
+                    A::hv()
+                }
+            }
+            pub trait T {
+                type Q: D;
+            }
+            pub open spec fn h<Y: T>() -> int {
+                <Y::Q as D>::d()
+            }
+        },
+        "b" => verus_code! {
+            use a::*;
+            // B: G<F<Wrap<L>> = X> needs a's impl Mirror for Wrap<A>, which needs impl Holder for L
+            pub struct L;
+            pub struct S<B>(B);
+            impl<B: G<F<Wrap<L>> = X>, X: D> T for S<B> {
+                type Q = X;
+            }
+            pub open spec fn h2<B: G>() -> int {
+                h::<S<B>>()
+            }
+            impl Holder for L {
+                open spec fn hv() -> int {
+                    h2::<u8>() + 1
+                }
+            }
+            proof fn loop_false()
+                ensures false,
+            {
+                assert(h2::<u8>() == h::<S<u8>>());
+                assert(h::<S<u8>>() == <W<Wrap<L>> as D>::d());
+                assert(<W<Wrap<L>> as D>::d() == Wrap::<L>::m());
+                assert(Wrap::<L>::m() == L::hv());
+                assert(L::hv() == h2::<u8>() + 1);
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }

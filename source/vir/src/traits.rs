@@ -250,7 +250,7 @@ pub fn demote_external_traits(krate: &Krate, lookup: &DemoteTraitLookup) -> Resu
                 GenericBoundX::Trait(TraitId::Sizedness(_), _) => {
                     continue;
                 }
-                GenericBoundX::TypEquality(path, _, _, _) => path,
+                GenericBoundX::TypEquality { trait_path, .. } => trait_path,
                 GenericBoundX::ConstTyp(..) => continue,
             };
             let our_trait = traits.contains(trait_path);
@@ -373,7 +373,7 @@ pub fn rewrite_one_external_typ(from_path: &Path, to_path: &Path, typ: &Typ) -> 
             let fun = rewrite_fun(from_path, to_path, fun);
             Arc::new(TypX::FnDef(fun, typs.clone(), None))
         }
-        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args }
+        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, impl_paths }
             if trait_path == from_path =>
         {
             Arc::new(TypX::Projection {
@@ -381,6 +381,7 @@ pub fn rewrite_one_external_typ(from_path: &Path, to_path: &Path, typ: &Typ) -> 
                 trait_path: to_path.clone(),
                 name: name.clone(),
                 assoc_typ_args: assoc_typ_args.clone(),
+                impl_paths: impl_paths.clone(),
             })
         }
         _ => typ.clone(),
@@ -447,21 +448,42 @@ pub fn rewrite_external_bounds(
             GenericBoundX::Trait(TraitId::Path(path), ts) if path == from_path => {
                 Arc::new(GenericBoundX::Trait(TraitId::Path(to_path.clone()), ts.clone()))
             }
-            GenericBoundX::TypEquality(path, ts, x, t) if path == from_path => Arc::new(
-                GenericBoundX::TypEquality(to_path.clone(), ts.clone(), x.clone(), t.clone()),
-            ),
-            GenericBoundX::TypEquality(path, ts, x, t)
-                if path == to_path
-                    && (match &**t {
-                        // Generic associated types are rejected in external trait specifications,
-                        // so the projection has no associated type arguments to compare
-                        TypX::Projection { trait_typ_args, trait_path, name, .. } => {
-                            name == x
-                                && crate::ast_util::n_types_equal(trait_typ_args, ts)
-                                && trait_path == from_path
-                        }
-                        _ => false,
-                    }) =>
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths,
+            } if trait_path == from_path => Arc::new(GenericBoundX::TypEquality {
+                trait_path: to_path.clone(),
+                trait_typ_args: trait_typ_args.clone(),
+                assoc_typ_name: assoc_typ_name.clone(),
+                assoc_typ_args: assoc_typ_args.clone(),
+                typ: typ.clone(),
+                impl_paths: impl_paths.clone(),
+            }),
+            GenericBoundX::TypEquality {
+                trait_path, trait_typ_args, assoc_typ_name, typ, ..
+            } if trait_path == to_path
+                && (match &**typ {
+                    // Generic associated types are rejected in external trait specifications,
+                    // so the projection has no associated type arguments to compare
+                    TypX::Projection {
+                        trait_typ_args: projection_trait_typ_args,
+                        trait_path: projection_trait_path,
+                        name: projection_name,
+                        ..
+                    } => {
+                        projection_name == assoc_typ_name
+                            && crate::ast_util::n_types_equal(
+                                projection_trait_typ_args,
+                                trait_typ_args,
+                            )
+                            && projection_trait_path == from_path
+                    }
+                    _ => false,
+                }) =>
             {
                 // In order to aid Rust type checking of external trait specs,
                 // allow external trait specs to match associated types with the real trait via:
@@ -525,7 +547,7 @@ pub fn remove_self_is_itself_bound(
                 }
             }
             GenericBoundX::Trait(TraitId::Sizedness(_), _tp) => {}
-            GenericBoundX::TypEquality(..) => {}
+            GenericBoundX::TypEquality { .. } => {}
             GenericBoundX::ConstTyp(..) => {}
         }
         true
@@ -1190,13 +1212,21 @@ pub(crate) fn trait_bounds_to_ast(ctx: &Ctx, span: &Span, typ_bounds: &GenericBo
                 let op = crate::ast::NullaryOpr::TraitBound(trait_id.clone(), typ_args.clone());
                 ExprX::NullaryOpr(op)
             }
-            GenericBoundX::TypEquality(path, typ_args, name, typ) => {
-                let op = crate::ast::NullaryOpr::TypEqualityBound(
-                    path.clone(),
-                    typ_args.clone(),
-                    name.clone(),
-                    typ.clone(),
-                );
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths: _,
+            } => {
+                let op = crate::ast::NullaryOpr::TypEqualityBound {
+                    trait_path: trait_path.clone(),
+                    trait_typ_args: trait_typ_args.clone(),
+                    assoc_typ_name: assoc_typ_name.clone(),
+                    assoc_typ_args: assoc_typ_args.clone(),
+                    typ: typ.clone(),
+                };
                 ExprX::NullaryOpr(op)
             }
             GenericBoundX::ConstTyp(t1, t2) => {
@@ -1241,20 +1271,23 @@ pub(crate) fn trait_bound_to_air(
 pub(crate) fn typ_equality_bound_to_air(
     ctx: &Ctx,
     trait_path: &Path,
-    typ_args: &Typs,
-    name: &Ident,
+    trait_typ_args: &Typs,
+    assoc_typ_name: &Ident,
+    assoc_typ_args: &Typs,
     typ: &Typ,
 ) -> air::ast::Expr {
+    // AIR projection arguments are trait arguments followed by associated-type arguments,
+    // matching sst_to_air::typ_to_ids.
     let mut typ_exprs: Vec<air::ast::Expr> = Vec::new();
-    for t in typ_args.iter() {
+    for t in trait_typ_args.iter().chain(assoc_typ_args.iter()) {
         typ_exprs.extend(typ_to_ids(ctx, t));
     }
     let ids = typ_to_ids(ctx, typ);
     assert!(ids.len() == 2);
     let idd = &ids[0];
     let idt = &ids[1];
-    let pd = ident_apply(&ctx.name_ctxt.projection(true, trait_path, name), &typ_exprs);
-    let pt = ident_apply(&ctx.name_ctxt.projection(false, trait_path, name), &typ_exprs);
+    let pd = ident_apply(&ctx.name_ctxt.projection(true, trait_path, assoc_typ_name), &typ_exprs);
+    let pt = ident_apply(&ctx.name_ctxt.projection(false, trait_path, assoc_typ_name), &typ_exprs);
     let eqd = air::ast_util::mk_eq(idd, &pd);
     let eqt = air::ast_util::mk_eq(idt, &pt);
     air::ast_util::mk_and(&vec![eqd, eqt])
@@ -1279,8 +1312,22 @@ pub(crate) fn trait_bounds_to_air(ctx: &Ctx, typ_bounds: &GenericBounds) -> Vec<
                     bound_exprs.push(bound);
                 }
             }
-            GenericBoundX::TypEquality(path, typ_args, name, typ) => {
-                bound_exprs.push(typ_equality_bound_to_air(ctx, path, typ_args, name, typ));
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths: _,
+            } => {
+                bound_exprs.push(typ_equality_bound_to_air(
+                    ctx,
+                    trait_path,
+                    trait_typ_args,
+                    assoc_typ_name,
+                    assoc_typ_args,
+                    typ,
+                ));
             }
             GenericBoundX::ConstTyp(c, t) => {
                 bound_exprs.push(const_typ_bound_to_air(ctx, c, t));
@@ -1462,6 +1509,7 @@ fn assoc_typ_bounds_to_air(ctx: &Ctx, tr: &Trait, assoc_typ: &AssocTypDecl) -> V
         trait_path: tr.x.name.clone(),
         name: assoc_typ.name.clone(),
         assoc_typ_args: Arc::new(assoc_typ_args),
+        impl_paths: Arc::new(vec![]),
     });
     // the trait's type parameters are bound by the enclosing forall
     let mut binders: Vec<air::ast::Binder<air::ast::Typ>> = Vec::new();
@@ -1740,44 +1788,54 @@ pub(crate) fn fix_missing_trigger_params(
     // First, look for variables A that can be eliminated from typ_params via substitution
     // (this is the good case where we can strictly improve the triggering)
     loop {
-        // Collect all candidates A for which an equality bound T(args)::X == A
-        // Compute free vars of args of all candidates
-        let mut candidates: Vec<(usize, Ident, (Path, Typs, Ident))> = Vec::new();
+        // Collect all candidates A for which an equality bound T(args)::X<assoc_args> == A
+        // Compute free vars of args and assoc_args of all candidates
+        let mut candidates: Vec<(usize, Ident, Typ)> = Vec::new();
         let mut candidate_free_vars: HashSet<Ident> = HashSet::new();
         for (i, bound) in typ_bounds.iter().enumerate() {
-            if let GenericBoundX::TypEquality(path, args, assoc, typ) = &**bound {
+            if let GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args: bound_trait_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths,
+            } = &**bound
+            {
                 if let TypX::TypParam(a) = &**typ {
                     if typ_params.contains(a) && !already_in_trigger.contains(a) {
-                        let candidate = (i, a.clone(), (path.clone(), args.clone(), assoc.clone()));
-                        candidates.push(candidate);
-                        for t in args.iter() {
-                            crate::sst_util::free_vars_typ_insert(t, &mut candidate_free_vars);
-                        }
+                        let projection = Arc::new(TypX::Projection {
+                            trait_typ_args: bound_trait_args.clone(),
+                            trait_path: trait_path.clone(),
+                            name: assoc_typ_name.clone(),
+                            assoc_typ_args: assoc_typ_args.clone(),
+                            impl_paths: impl_paths.clone(),
+                        });
+                        crate::sst_util::free_vars_typ_insert(
+                            &projection,
+                            &mut candidate_free_vars,
+                        );
+                        candidates.push((i, a.clone(), projection));
                     }
                 }
             }
         }
         // Pick an A that does not appear in candidate_free_vars
-        if let Some((i, a, g)) =
+        if let Some((i, a, projection)) =
             candidates.iter().find(|(_, a, _)| !candidate_free_vars.contains(a))
         {
-            let (trait_path, trait_typ_args, name) = g.clone();
-            let assoc_typ_args = Arc::new(vec![]);
-            let a_typ =
-                Arc::new(TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args });
-
             // Substitute to eliminate A
             Arc::make_mut(typ_params).retain(|p| p != a);
             Arc::make_mut(typ_bounds).remove(*i);
             let mut typ_substs: HashMap<Ident, Typ> = HashMap::new();
-            typ_substs.insert(a.clone(), a_typ.clone());
+            typ_substs.insert(a.clone(), projection.clone());
             for (_, t) in substitutions.iter_mut() {
                 *t = crate::sst_util::subst_typ(&typ_substs, t);
             }
             for bound in Arc::make_mut(typ_bounds).iter_mut() {
                 *bound = crate::sst_util::subst_typ_in_bound(&typ_substs, bound);
             }
-            substitutions.push((a.clone(), a_typ));
+            substitutions.push((a.clone(), projection.clone()));
             // Repeat to find next round candidates in revised typ_bounds
             continue;
         }
@@ -1794,9 +1852,15 @@ pub(crate) fn fix_missing_trigger_params(
             GenericBoundX::Trait(_, typs) => {
                 candidate_terms2.extend(typs.iter().cloned());
             }
-            GenericBoundX::TypEquality(_, typs, _, typ) => {
+            GenericBoundX::TypEquality {
+                trait_typ_args: bound_trait_args,
+                assoc_typ_args,
+                typ,
+                ..
+            } => {
                 candidate_terms1.push(typ.clone());
-                candidate_terms2.extend(typs.iter().cloned());
+                candidate_terms2
+                    .extend(bound_trait_args.iter().chain(assoc_typ_args.iter()).cloned());
             }
             GenericBoundX::ConstTyp(t1, t2) => {
                 candidate_terms2.push(t1.clone());

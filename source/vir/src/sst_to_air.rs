@@ -388,7 +388,7 @@ pub fn typ_to_ids(ctx: &Ctx, typ: &Typ) -> Vec<Expr> {
         TypX::TypParam(x) => {
             suffix_typ_param_ids(x).iter().map(|x| ident_var(&x.lower())).collect()
         }
-        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+        TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, .. } => {
             let mut args: Vec<Expr> = Vec::new();
             for t in trait_typ_args.iter().chain(assoc_typ_args.iter()) {
                 args.extend(typ_to_ids(ctx, t));
@@ -1072,9 +1072,20 @@ pub(crate) fn exp_to_expr(ctx: &Ctx, exp: &Exp, expr_ctxt: &ExprCtxt) -> Result<
                 _ => air::ast_util::mk_true(),
             }
         }
-        ExpX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound(p, ts, x, t)) => {
-            crate::traits::typ_equality_bound_to_air(ctx, p, ts, x, t)
-        }
+        ExpX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound {
+            trait_path,
+            trait_typ_args,
+            assoc_typ_name,
+            assoc_typ_args,
+            typ,
+        }) => crate::traits::typ_equality_bound_to_air(
+            ctx,
+            trait_path,
+            trait_typ_args,
+            assoc_typ_name,
+            assoc_typ_args,
+            typ,
+        ),
         ExpX::NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(t1, t2)) => {
             crate::traits::const_typ_bound_to_air(ctx, t1, t2)
         }

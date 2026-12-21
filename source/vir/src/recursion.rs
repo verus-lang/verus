@@ -531,7 +531,8 @@ pub(crate) fn expand_call_graph(
     // See recursive_types::check_traits for more documentation
     let f_node = Node::Fun(function.x.name.clone());
 
-    // Add f -> T nodes for any dyn T in f
+    // Add f -> T edges for any dyn T in f and f -> D: T edges for any projection
+    // whose associated type's own bounds use D: T
     use crate::ast_visitor::{AstVisitor, WalkTypVisitorEnv};
     let ft = &|call_graph: &mut Graph<Node>, t: &Typ| {
         crate::recursive_types::add_trait_type_edges(call_graph, &f_node, t);
@@ -539,6 +540,13 @@ pub(crate) fn expand_call_graph(
     };
     let mut visitor = WalkTypVisitorEnv { env: call_graph, ft };
     visitor.visit_function(function).unwrap();
+    // Equality bounds are not types, so the visitor above does not see their impl paths.
+    crate::recursive_types::add_typ_equality_impl_path_edges(
+        call_graph,
+        &f_node,
+        &function.x.typ_bounds,
+        Node::TraitImpl,
+    );
 
     // Add T --> f if T declares method f
     if let FunctionKind::TraitMethodDecl { trait_path, has_default: _ } = &function.x.kind {
@@ -594,7 +602,7 @@ pub(crate) fn expand_call_graph(
             GenericBoundX::Trait(TraitId::Sizedness(_), _) => {
                 continue;
             }
-            GenericBoundX::TypEquality(tr, _, _, _) => tr,
+            GenericBoundX::TypEquality { trait_path: tr, .. } => tr,
             GenericBoundX::ConstTyp(_, _) => {
                 continue;
             }

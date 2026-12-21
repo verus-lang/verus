@@ -393,9 +393,9 @@ fn traverse_generic_bounds(
             crate::ast::GenericBoundX::Trait(TraitId::Sizedness(_), _) => {
                 continue;
             }
-            crate::ast::GenericBoundX::TypEquality(path, _, name, _) => {
-                reach_assoc_type_decl(ctxt, state, &(path.clone(), name.clone()));
-                path
+            crate::ast::GenericBoundX::TypEquality { trait_path, assoc_typ_name, .. } => {
+                reach_assoc_type_decl(ctxt, state, &(trait_path.clone(), assoc_typ_name.clone()));
+                trait_path
             }
             crate::ast::GenericBoundX::ConstTyp(_, _) => {
                 continue;
@@ -1268,9 +1268,16 @@ pub fn prune_krate_for_module_or_krate(
                         bound_types.push(typ_to_reached_type(t));
                     }
                 }
-                crate::ast::GenericBoundX::TypEquality(path, typ_args, _name, typ) => {
-                    bound_traits.push(path.clone());
-                    for t in typ_args.iter() {
+                crate::ast::GenericBoundX::TypEquality {
+                    trait_path,
+                    trait_typ_args,
+                    assoc_typ_name: _,
+                    assoc_typ_args,
+                    typ,
+                    impl_paths: _,
+                } => {
+                    bound_traits.push(trait_path.clone());
+                    for t in trait_typ_args.iter().chain(assoc_typ_args.iter()) {
                         bound_types.push(typ_to_reached_type(t));
                     }
                     bound_types.push(typ_to_reached_type(typ));

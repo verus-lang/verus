@@ -256,7 +256,7 @@ fn check_trigger_expr(
         ExpX::NullaryOpr(crate::ast::NullaryOpr::TraitBound(..)) => {
             Err(error(&exp.span, "triggers cannot contain trait bounds"))
         }
-        ExpX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound(..)) => {
+        ExpX::NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound { .. }) => {
             Err(error(&exp.span, "triggers cannot contain trait bounds"))
         }
         ExpX::NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(..)) => {

@@ -338,7 +338,7 @@ Note that Verus is in active development. If a feature is unsupported, it might 
   </tr>
   <tr>
     <td>Generic associated types</td>
-    <td>Partially supported (only lifetimes are supported)</td>
+    <td>Partially supported (type, const, and lifetime parameters; not in external trait specifications)</td>
   </tr>
   <tr>
     <td>Higher-ranked trait bounds</td>

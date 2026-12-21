@@ -89,8 +89,22 @@ pub fn opaque_types_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Command
                             bound_exprs.push(bound);
                         }
                     }
-                    GenericBoundX::TypEquality(path, typ_args, name, typ) => {
-                        bound_exprs.push(typ_equality_bound_to_air(ctx, path, typ_args, name, typ));
+                    GenericBoundX::TypEquality {
+                        trait_path,
+                        trait_typ_args,
+                        assoc_typ_name,
+                        assoc_typ_args,
+                        typ,
+                        impl_paths: _,
+                    } => {
+                        bound_exprs.push(typ_equality_bound_to_air(
+                            ctx,
+                            trait_path,
+                            trait_typ_args,
+                            assoc_typ_name,
+                            assoc_typ_args,
+                            typ,
+                        ));
                     }
                     GenericBoundX::ConstTyp(c, t) => {
                         bound_exprs.push(const_typ_bound_to_air(ctx, c, t));
@@ -112,8 +126,22 @@ pub fn opaque_types_to_air(ctx: &Ctx, opaque_types: &Vec<OpaqueType>) -> Command
                             bound_exprs.push(bound);
                         }
                     }
-                    GenericBoundX::TypEquality(path, typ_args, name, typ) => {
-                        bound_exprs.push(typ_equality_bound_to_air(ctx, path, typ_args, name, typ));
+                    GenericBoundX::TypEquality {
+                        trait_path,
+                        trait_typ_args,
+                        assoc_typ_name,
+                        assoc_typ_args,
+                        typ,
+                        impl_paths: _,
+                    } => {
+                        bound_exprs.push(typ_equality_bound_to_air(
+                            ctx,
+                            trait_path,
+                            trait_typ_args,
+                            assoc_typ_name,
+                            assoc_typ_args,
+                            typ,
+                        ));
                     }
                     GenericBoundX::ConstTyp(c, t) => {
                         bound_exprs.push(const_typ_bound_to_air(ctx, c, t));

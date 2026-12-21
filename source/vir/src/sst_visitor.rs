@@ -268,16 +268,24 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                     exp_new(ExpX::NullaryOpr(NullaryOpr::TraitBound(p.clone(), R::get_vec_a(ts))))
                 })
             }
-            ExpX::NullaryOpr(NullaryOpr::TypEqualityBound(p, ts, x, t)) => {
-                let ts = self.visit_typs(ts)?;
-                let t = self.visit_typ(t)?;
+            ExpX::NullaryOpr(NullaryOpr::TypEqualityBound {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+            }) => {
+                let trait_typ_args = self.visit_typs(trait_typ_args)?;
+                let assoc_typ_args = self.visit_typs(assoc_typ_args)?;
+                let typ = self.visit_typ(typ)?;
                 R::ret(|| {
-                    exp_new(ExpX::NullaryOpr(NullaryOpr::TypEqualityBound(
-                        p.clone(),
-                        R::get_vec_a(ts),
-                        x.clone(),
-                        R::get(t),
-                    )))
+                    exp_new(ExpX::NullaryOpr(NullaryOpr::TypEqualityBound {
+                        trait_path: trait_path.clone(),
+                        trait_typ_args: R::get_vec_a(trait_typ_args),
+                        assoc_typ_name: assoc_typ_name.clone(),
+                        assoc_typ_args: R::get_vec_a(assoc_typ_args),
+                        typ: R::get(typ),
+                    }))
                 })
             }
             ExpX::NullaryOpr(NullaryOpr::ConstTypBound(t1, t2)) => {
@@ -622,16 +630,26 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                 let ts = self.visit_typs(ts)?;
                 R::ret(|| Arc::new(GenericBoundX::Trait(p.clone(), R::get_vec_a(ts))))
             }
-            GenericBoundX::TypEquality(p, ts, x, t) => {
-                let ts = self.visit_typs(ts)?;
-                let t = self.visit_typ(t)?;
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths,
+            } => {
+                let trait_typ_args = self.visit_typs(trait_typ_args)?;
+                let assoc_typ_args = self.visit_typs(assoc_typ_args)?;
+                let typ = self.visit_typ(typ)?;
                 R::ret(|| {
-                    Arc::new(GenericBoundX::TypEquality(
-                        p.clone(),
-                        R::get_vec_a(ts),
-                        x.clone(),
-                        R::get(t),
-                    ))
+                    Arc::new(GenericBoundX::TypEquality {
+                        trait_path: trait_path.clone(),
+                        trait_typ_args: R::get_vec_a(trait_typ_args),
+                        assoc_typ_name: assoc_typ_name.clone(),
+                        assoc_typ_args: R::get_vec_a(assoc_typ_args),
+                        typ: R::get(typ),
+                        impl_paths: impl_paths.clone(),
+                    })
                 })
             }
             GenericBoundX::ConstTyp(t1, t2) => {

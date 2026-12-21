@@ -252,16 +252,22 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 let ts = self.visit_typs(typs)?;
                 R::ret(|| NullaryOpr::TraitBound(trait_id.clone(), R::get_vec_a(ts)))
             }
-            NullaryOpr::TypEqualityBound(path, typs, id, typ) => {
-                let ts = self.visit_typs(typs)?;
-                let t = self.visit_typ(typ)?;
-                R::ret(|| {
-                    NullaryOpr::TypEqualityBound(
-                        path.clone(),
-                        R::get_vec_a(ts),
-                        id.clone(),
-                        R::get(t),
-                    )
+            NullaryOpr::TypEqualityBound {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+            } => {
+                let trait_typ_args = self.visit_typs(trait_typ_args)?;
+                let assoc_typ_args = self.visit_typs(assoc_typ_args)?;
+                let typ = self.visit_typ(typ)?;
+                R::ret(|| NullaryOpr::TypEqualityBound {
+                    trait_path: trait_path.clone(),
+                    trait_typ_args: R::get_vec_a(trait_typ_args),
+                    assoc_typ_name: assoc_typ_name.clone(),
+                    assoc_typ_args: R::get_vec_a(assoc_typ_args),
+                    typ: R::get(typ),
                 })
             }
             NullaryOpr::ConstTypBound(t1, t2) => {
@@ -1061,15 +1067,17 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 let t = self.visit_typ(t)?;
                 R::ret(|| Arc::new(TypX::Boxed(R::get(t))))
             }
-            TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args } => {
+            TypX::Projection { trait_typ_args, trait_path, name, assoc_typ_args, impl_paths } => {
                 let trait_typ_args = self.visit_typs(trait_typ_args)?;
                 let assoc_typ_args = self.visit_typs(assoc_typ_args)?;
+                let impl_paths = self.visit_impl_paths(impl_paths)?;
                 R::ret(|| {
                     Arc::new(TypX::Projection {
                         trait_typ_args: R::get_vec_a(trait_typ_args),
                         trait_path: trait_path.clone(),
                         name: name.clone(),
                         assoc_typ_args: R::get_vec_a(assoc_typ_args),
+                        impl_paths: R::get(impl_paths),
                     })
                 })
             }
@@ -1090,16 +1098,27 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 let ts = self.visit_typs(typs)?;
                 R::ret(|| Arc::new(GenericBoundX::Trait(trait_id.clone(), R::get_vec_a(ts))))
             }
-            GenericBoundX::TypEquality(path, typs, id, typ) => {
-                let ts = self.visit_typs(typs)?;
-                let t = self.visit_typ(typ)?;
+            GenericBoundX::TypEquality {
+                trait_path,
+                trait_typ_args,
+                assoc_typ_name,
+                assoc_typ_args,
+                typ,
+                impl_paths,
+            } => {
+                let trait_typ_args = self.visit_typs(trait_typ_args)?;
+                let assoc_typ_args = self.visit_typs(assoc_typ_args)?;
+                let typ = self.visit_typ(typ)?;
+                let impl_paths = self.visit_impl_paths(impl_paths)?;
                 R::ret(|| {
-                    Arc::new(GenericBoundX::TypEquality(
-                        path.clone(),
-                        R::get_vec_a(ts),
-                        id.clone(),
-                        R::get(t),
-                    ))
+                    Arc::new(GenericBoundX::TypEquality {
+                        trait_path: trait_path.clone(),
+                        trait_typ_args: R::get_vec_a(trait_typ_args),
+                        assoc_typ_name: assoc_typ_name.clone(),
+                        assoc_typ_args: R::get_vec_a(assoc_typ_args),
+                        typ: R::get(typ),
+                        impl_paths: R::get(impl_paths),
+                    })
                 })
             }
             GenericBoundX::ConstTyp(t1, t2) => {

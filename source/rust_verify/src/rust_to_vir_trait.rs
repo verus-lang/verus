@@ -512,13 +512,17 @@ pub(crate) fn translate_trait<'tcx>(
                     "Verus does not currently support associated types with a concrete type",
                 );
             }
+            // Unlike item_generics_params, own_params includes lifetime parameters
+            TraitItemKind::Type(_, None)
+                if ex_trait_ref_for.is_some()
+                    && !tcx.generics_of(owner_id.to_def_id()).own_params.is_empty() =>
+            {
+                crate::unsupported_err!(
+                    *span,
+                    "generic associated types in `external_trait_specification`"
+                );
+            }
             TraitItemKind::Type(_generic_bounds, None) if item_generics_params.len() != 0 => {
-                if ex_trait_ref_for.is_some() {
-                    crate::unsupported_err!(
-                        *span,
-                        "generic associated types in `external_trait_specification`"
-                    );
-                }
                 let (typ_params, typ_bounds) = check_generics_bounds_no_polarity(
                     tcx,
                     &ctxt.verus_items,

@@ -90,8 +90,8 @@ pub fn check_krate_simplified(krate: &Krate) {
                         .expect("function param bound uses node that should have been simplified");
                     }
                 }
-                GenericBoundX::TypEquality(_, ts, _, t) => {
-                    for t in ts.iter().chain(vec![t].into_iter()) {
+                GenericBoundX::TypEquality { trait_typ_args, assoc_typ_args, typ, .. } => {
+                    for t in trait_typ_args.iter().chain(assoc_typ_args.iter()).chain([typ]) {
                         typ_visitor_check(t, &mut |t| {
                             check_typ_simplified(t, &function.x.typ_params)
                         })

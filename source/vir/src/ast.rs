@@ -381,6 +381,10 @@ pub enum TypX {
         name: Ident,
         // type arguments of a generic associated type, such as S in <D as T>::X<S>
         assoc_typ_args: Typs,
+        // Concrete impls selected to satisfy the associated type's own bounds, such as
+        // `impl Mirror for u64` for `type F<A: Mirror>` instantiated with `A = u64`.
+        // This recursion-checking metadata is not part of type identity.
+        impl_paths: ImplPaths,
     },
     /// <T as Pointee>::Metadata (see https://doc.rust-lang.org/beta/core/ptr/trait.Pointee.html)
     /// For the msot part, this should be treated identically to a Projection, but the AIR
@@ -432,8 +436,17 @@ pub enum NullaryOpr {
     ConstGeneric(Typ),
     /// predicate representing a satisfied trait bound T(t1, ..., tn) for trait T
     TraitBound(TraitId, Typs),
-    /// predicate representing a type equality bound T<t1, ..., tn, X = typ> for trait T
-    TypEqualityBound(Path, Typs, Ident, Typ),
+    /// predicate representing a type equality bound
+    /// T<t1, ..., tn, X<s1, ..., sm> = typ> for trait T
+    TypEqualityBound {
+        trait_path: Path,
+        // trait_typ_args[0] is Self type
+        trait_typ_args: Typs,
+        assoc_typ_name: Ident,
+        // type arguments of a generic associated type, such as S in T<X<S> = typ>
+        assoc_typ_args: Typs,
+        typ: Typ,
+    },
     /// predicate representing const type bound, e.g., `const X: usize`
     ConstTypBound(Typ, Typ),
 }
@@ -1583,8 +1596,20 @@ pub enum GenericBoundX {
     // REVIEW: add ImplPaths here?
     Trait(TraitId, Typs),
     /// An equality bound for associated type X of trait T(t1, ..., tn),
-    /// written in Rust as T<t1, ..., tn, X = typ>
-    TypEquality(Path, Typs, Ident, Typ),
+    /// written in Rust as T<t1, ..., tn, X<s1, ..., sm> = typ>
+    TypEquality {
+        trait_path: Path,
+        // trait_typ_args[0] is Self type
+        trait_typ_args: Typs,
+        assoc_typ_name: Ident,
+        // type arguments of a generic associated type, such as S in T<X<S> = typ>
+        assoc_typ_args: Typs,
+        typ: Typ,
+        // Concrete impls selected to satisfy the associated type's own bounds, such as
+        // `impl Mirror for u64` for `type F<A: Mirror>` instantiated with `A = u64`.
+        // This recursion-checking metadata is not part of bound identity.
+        impl_paths: ImplPaths,
+    },
     /// Const param has type (e.g., const X: usize)
     ConstTyp(Typ, Typ),
 }
