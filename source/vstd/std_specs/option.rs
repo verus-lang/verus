@@ -313,7 +313,9 @@ pub assume_specification<T, F: FnOnce() -> T>[ Option::<T>::unwrap_or_else ](
 ;
 
 // clone
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet: the impl is a `const impl`, which `verus!` can't parse.
+// rustlib can't verify this yet: the impl's `clone_from` calls `T::clone_from`,
+// which Verus doesn't support. Nothing built under `verus_verify_core` needs this spec.
+#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
 pub assume_specification<T: Clone>[ <Option<T> as Clone>::clone ](opt: &Option<T>) -> (res: Option<
     T,
 >)
@@ -337,7 +339,7 @@ impl<T: super::cmp::PartialEqSpec> super::cmp::PartialEqSpecImpl for Option<T> {
     }
 }
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet: the impl is a `const impl`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T: PartialEq>[ <Option<T> as PartialEq>::eq ](
     x: &Option<T>,
     y: &Option<T>,
@@ -360,7 +362,7 @@ impl<T: super::cmp::PartialOrdSpec> super::cmp::PartialOrdSpecImpl for Option<T>
     }
 }
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet: the impl is a `const impl`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T: PartialOrd>[ <Option<T> as PartialOrd>::partial_cmp ](
     x: &Option<T>,
     y: &Option<T>,
@@ -382,7 +384,7 @@ impl<T: super::cmp::OrdSpec> super::cmp::OrdSpecImpl for Option<T> {
     }
 }
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet: the impl is a `const impl`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T: Ord>[ <Option<T> as Ord>::cmp ](
     x: &Option<T>,
     y: &Option<T>,

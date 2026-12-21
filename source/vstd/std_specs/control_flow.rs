@@ -14,13 +14,16 @@ verus! {
 pub struct ExControlFlow<B, C>(ControlFlow<B, C>);
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Residual` is a `const trait`, which `verus!` can't parse.
+// when rustlib declares `Residual` (with its `TryType`), Verus reports a cyclic self-reference
+// between each `Try` impl's `Residual` and the matching `Residual` impl's `TryType`.
 #[verifier::external_trait_specification]
 pub trait ExResidual<O>: Sized {
     type ExternalTraitSpecificationFor: core::ops::Residual<O>;
 }
 
 /// The result of `?` need not have a canonical representation.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `external_trait_extension` only works on external trait specifications.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(TrySpec via TrySpecImpl)]
 pub trait ExTry: FromResidual<Self::Residual> {
@@ -47,6 +50,8 @@ pub trait ExTry: FromResidual<Self::Residual> {
     fn from_output(output: Self::Output) -> Self where Self: Sized;
 }
 
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `external_trait_extension` only works on external trait specifications.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(FromResidualSpec via FromResidualSpecImpl)]
 pub trait ExFromResidual<R> {
@@ -162,9 +167,7 @@ pub broadcast proof fn lemma_control_flow_try_laws<B, C>()
 {
 }
 
-// The `Try` and `FromResidual` specs below are built under `verus_verify_core` too,
-// since rustlib can't verify them yet:
-// the `Try` and `FromResidual` impls are `const impl`s, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, E>[ Result::<T, E>::branch ](result: Result<T, E>) -> (cf: ControlFlow<
     <Result<T, E> as Try>::Residual,
     <Result<T, E> as Try>::Output,
@@ -176,6 +179,7 @@ pub assume_specification<T, E>[ Result::<T, E>::branch ](result: Result<T, E>) -
         },
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T, E>[ Result::<T, E>::from_output ](
     output: <Result<T, E> as Try>::Output,
 ) -> (ret: Result<T, E>)
@@ -183,12 +187,14 @@ pub assume_specification<T, E>[ Result::<T, E>::from_output ](
         ret == Ok(output),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::from_output ](output: <Option<T> as Try>::Output) -> (ret:
     Option<T>)
     ensures
         ret == Some(output),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<B, C>[ ControlFlow::<B, C>::from_output ](
     output: <ControlFlow<B, C> as Try>::Output,
 ) -> (ret: ControlFlow<B, C>)
@@ -196,6 +202,7 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::from_output ](
         ret == ControlFlow::Continue(output),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<B, C>[ ControlFlow::<B, C>::branch ](cf: ControlFlow<B, C>) -> (ret:
     ControlFlow<<ControlFlow<B, C> as Try>::Residual, <ControlFlow<B, C> as Try>::Output>)
     ensures
@@ -205,6 +212,7 @@ pub assume_specification<B, C>[ ControlFlow::<B, C>::branch ](cf: ControlFlow<B,
         },
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<T>[ Option::<T>::branch ](option: Option<T>) -> (cf: ControlFlow<
     <Option<T> as Try>::Residual,
     <Option<T> as Try>::Output,
@@ -216,6 +224,10 @@ pub assume_specification<T>[ Option::<T>::branch ](option: Option<T>) -> (cf: Co
         },
 ;
 
+// The `from_residual` specs below are built under `verus_verify_core` too,
+// since rustlib can't verify them yet:
+// they rule out the residual's `Some(!)` / `Continue(!)` variant,
+// but Verus treats `!` as an inhabited type.
 pub assume_specification<T>[ Option::<T>::from_residual ](option: Option<Infallible>) -> (option2:
     Option<T>)
     ensures
@@ -247,7 +259,8 @@ pub broadcast axiom fn spec_from_from_spec<S: FromSpec<T>, T>(t: T, s: S)
 ;
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// the `FromResidual` impl is a `const impl`, which `verus!` can't parse.
+// it rules out the residual's `Ok(!)` variant, but Verus treats `!` as an inhabited type,
+// and `spec_from` is uninterpreted.
 pub assume_specification<T, E, F: From<E>>[ Result::<T, F>::from_residual ](
     result: Result<Infallible, E>,
 ) -> (result2: Result<T, F>)
