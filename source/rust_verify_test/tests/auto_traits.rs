@@ -24,6 +24,15 @@ fn assert_auto_trait_error(err: TestErr, message: &str, rendered: &[&str]) {
     }
 }
 
+fn assert_auto_trait_errors(err: TestErr, errors: &[(&str, &str)]) {
+    assert_eq!(err.errors.len(), errors.len());
+    for (error, (message, text)) in err.errors.iter().zip(errors) {
+        assert!(error.code.is_none());
+        assert_eq!(error.message, *message);
+        assert!(error.rendered.contains(text), "missing in the error: {}", text);
+    }
+}
+
 fn assert_auto_trait_warning(err: TestErr, message: &str, note: &str) {
     assert_vir_warning_msg(err.clone(), message);
     let rendered = &err.warnings[0].rendered;
@@ -789,6 +798,589 @@ test_verify_one_file! {
 
         impl Tr for S {}
     } => Ok(())
+}
+
+// Verus rejects `impl Trait` in type aliases inside `verus!`, so these tests add ghost code with
+// `proof!` outside it. Crate attributes must come before the prelude, so the tests add the prelude
+// themselves.
+fn type_alias_prelude() -> String {
+    FEATURE_PRELUDE.to_string()
+        + code_str! {
+            #![feature(type_alias_impl_trait)]
+            #![feature(impl_trait_in_assoc_type)]
+        }
+        + USE_PRELUDE
+        + COMMON
+}
+
+const MK: &str = code_str! {
+    pub trait Mk {
+        type Out: Fn();
+        fn mk(&self) -> Self::Out;
+    }
+
+    pub trait MkFuture {
+        type Fut: std::future::Future<Output = u64>;
+        fn mk(&self) -> Self::Fut;
+    }
+};
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_closure_captures_tracked_only_in_proof ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        pub type F = impl Fn();
+
+        #[define_opaque(F)]
+        pub fn f() -> F {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `f`)",
+                "for example `let _ = &t;`",
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_impl_associated_type_closure_captures_tracked_only_in_proof ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + verus_code_str! {
+        pub struct S;
+    } + code_str! {
+        impl Mk for S {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the associated type `<S as Mk>::Out` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `<S as Mk>::mk`)",
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_async_tracked_local_across_await ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        pub type Fut = impl std::future::Future<Output = u64>;
+
+        #[define_opaque(Fut)]
+        pub fn f() -> Fut {
+            async move {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                g().await;
+                proof! { use_rc(t.borrow()); }
+                0
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `Fut` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_impl_associated_type_async_tracked_local_across_await ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + verus_code_str! {
+        pub struct S;
+    } + code_str! {
+        impl MkFuture for S {
+            type Fut = impl std::future::Future<Output = u64>;
+
+            fn mk(&self) -> Self::Fut {
+                async move {
+                    let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                    g().await;
+                    proof! { use_rc(t.borrow()); }
+                    0
+                }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the associated type `<S as MkFuture>::Fut` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_without_ghost_code ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + verus_code_str! {
+        pub struct S;
+    } + code_str! {
+        pub type F = impl Fn();
+
+        #[define_opaque(F)]
+        pub fn f() -> F {
+            move || {}
+        }
+
+        impl Mk for S {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                move || {}
+            }
+        }
+
+        impl MkFuture for S {
+            type Fut = impl std::future::Future<Output = u64>;
+
+            fn mk(&self) -> Self::Fut {
+                async move {
+                    g().await;
+                    0
+                }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_tracked_used_in_exec ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + verus_code_str! {
+        pub struct S;
+    } + code_str! {
+        pub type F = impl Fn();
+
+        #[define_opaque(F)]
+        pub fn f() -> F {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { let _ = &t; proof! { use_rc(t.borrow()); } }
+        }
+
+        impl Mk for S {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { let _ = &t; proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        impl MkFuture for S {
+            type Fut = impl std::future::Future<Output = u64>;
+
+            fn mk(&self) -> Self::Fut {
+                async move {
+                    let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                    g().await;
+                    proof! { use_rc(t.borrow()); }
+                    let _ = t;
+                    0
+                }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_returned_by_two_functions ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        pub type F = impl Fn();
+
+        #[define_opaque(F)]
+        pub fn f() -> F {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+
+        pub fn h() -> Option<F> {
+            Some(f())
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] generic_type_alias_closure_captures_tracked_rc_beside_generic_exec_capture ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        // Neither closure is `Send` for every `T`, but only the compiled one is `Send` for
+        // `T = u64`
+        pub type F<T> = impl Fn();
+
+        #[define_opaque(F)]
+        pub fn f<T>(x: T) -> F<T> {
+            let r: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { let _ = &x; proof! { use_rc(r.borrow()); } }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &["`r` (type `Tracked<Rc<u64>>`) is captured only by ghost code"],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_from_one_macro_in_two_modules ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        macro_rules! mk {
+            ($t:ty) => {
+                pub type F = impl Fn();
+
+                #[define_opaque(F)]
+                pub fn f() -> F {
+                    let t: Tracked<$t> = Tracked::assume_new();
+                    move || { proof! { use_t(t.borrow()); } }
+                }
+            };
+        }
+
+        pub mod a { use super::*; mk!(Rc<u64>); }
+        pub mod b { use super::*; mk!(u64); }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `a::F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_impl_associated_type_from_one_macro_on_two_types ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + code_str! {
+        macro_rules! mk {
+            ($s:ident, $t:ty) => {
+                pub struct $s;
+
+                impl Mk for $s {
+                    type Out = impl Fn();
+
+                    fn mk(&self) -> Self::Out {
+                        let t: Tracked<$t> = Tracked::assume_new();
+                        move || { proof! { use_t(t.borrow()); } }
+                    }
+                }
+            };
+        }
+
+        mk!(A, Rc<u64>);
+        mk!(B, u64);
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the associated type `<A as Mk>::Out` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] reexported_type_alias_closure_captures_tracked_only_in_proof ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        mod m {
+            use super::*;
+
+            pub type F = impl Fn();
+
+            #[define_opaque(F)]
+            pub fn f() -> F {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        pub use m::{F, f};
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `m::F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_in_private_module_returned_by_public_function ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        mod m {
+            use super::*;
+
+            pub type F = impl Fn();
+
+            #[define_opaque(F)]
+            pub fn f() -> F {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        pub fn h() -> m::F {
+            m::f()
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `m::F` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_in_private_field_of_public_struct ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        type Q = impl Fn();
+
+        pub struct W {
+            q: Q,
+        }
+
+        #[define_opaque(Q)]
+        fn mk_q() -> Q {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+
+        pub fn w() -> W {
+            W { q: mk_q() }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `Q` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `mk_q`)",
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] type_alias_in_private_bound_of_public_function ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        type R = impl Fn();
+
+        #[define_opaque(R)]
+        fn mk_r() -> R {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+
+        #[allow(private_bounds)]
+        pub fn with<C: FnOnce(R)>(c: C) {
+            c(mk_r())
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the type alias `R` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `mk_r`)",
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] trait_impl_associated_type_in_private_field_of_public_struct ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + code_str! {
+        struct P;
+
+        impl Mk for P {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        pub struct W {
+            o: <P as Mk>::Out,
+        }
+
+        pub fn w() -> W {
+            W { o: P.mk() }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_error(
+            err,
+            "the auto-trait conditions of the associated type `<P as Mk>::Out` differ before and after ghost code is erased: `Send`, `Sync`",
+            &[
+                "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `<P as Mk>::mk`)",
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] unreachable_type_alias_closure_captures_tracked_only_in_proof ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + code_str! {
+        type F = impl Fn();
+
+        #[define_opaque(F)]
+        fn f() -> F {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+
+        mod m {
+            use super::*;
+
+            pub type G = impl Fn();
+
+            #[define_opaque(G)]
+            pub fn g() -> G {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        struct P;
+
+        impl Mk for P {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_errors(
+            err,
+            &[
+                (
+                    "the auto-trait conditions of the type alias `F` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "(in `f`)",
+                ),
+                (
+                    "the auto-trait conditions of the type alias `m::G` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "(in `m::g`)",
+                ),
+                (
+                    "the auto-trait conditions of the associated type `<P as Mk>::Out` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "(in `<P as Mk>::mk`)",
+                ),
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] unreachable_type_alias_tracked_used_in_exec ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + code_str! {
+        type F = impl Fn();
+
+        #[define_opaque(F)]
+        fn f() -> F {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { let _ = &t; proof! { use_rc(t.borrow()); } }
+        }
+
+        mod m {
+            use super::*;
+
+            pub type G = impl Fn();
+
+            #[define_opaque(G)]
+            pub fn g() -> G {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { let _ = &t; proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        struct P;
+
+        impl Mk for P {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { let _ = &t; proof! { use_rc(t.borrow()); } }
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] returns_private_type_alias_closure_capturing_tracked ["no-auto-import-verus_builtin"] => type_alias_prelude() + code_str! {
+        type P = impl Fn();
+
+        #[define_opaque(P)]
+        fn mk_p() -> P {
+            let t: Tracked<Rc<u64>> = Tracked::assume_new();
+            move || { proof! { use_rc(t.borrow()); } }
+        }
+
+        pub fn f() -> impl Fn() {
+            let p = mk_p();
+            move || { let _ = &p; }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_errors(
+            err,
+            &[
+                (
+                    "the auto-trait conditions of the type alias `P` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `mk_p`)",
+                ),
+                (
+                    "the auto-trait conditions of the return type of `f` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `mk_p`)",
+                ),
+            ],
+        )
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] returns_private_trait_impl_associated_type_closure_capturing_tracked ["no-auto-import-verus_builtin"] => type_alias_prelude() + MK + code_str! {
+        struct P;
+
+        impl Mk for P {
+            type Out = impl Fn();
+
+            fn mk(&self) -> Self::Out {
+                let t: Tracked<Rc<u64>> = Tracked::assume_new();
+                move || { proof! { use_rc(t.borrow()); } }
+            }
+        }
+
+        pub fn f() -> impl Fn() {
+            let o = P.mk();
+            move || { let _ = &o; }
+        }
+    } => Err(err) => {
+        assert_eq!(err.warnings.len(), 0);
+        assert_auto_trait_errors(
+            err,
+            &[
+                (
+                    "the auto-trait conditions of the associated type `<P as Mk>::Out` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `<P as Mk>::mk`)",
+                ),
+                (
+                    "the auto-trait conditions of the return type of `f` differ before and after ghost code is erased: `Send`, `Sync`",
+                    "`t` (type `Tracked<Rc<u64>>`) is captured only by ghost code, so the compiled closure does not capture it (in `<P as Mk>::mk`)",
+                ),
+            ],
+        )
+    }
 }
 
 test_verify_one_file! {

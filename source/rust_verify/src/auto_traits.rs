@@ -2,7 +2,10 @@
 //!
 //! The checked roots are the opaque return types of functions that other crates can reach,
 //! including trait methods with a body, such as the future of `pub async fn f` or of
-//! `async fn h` in `impl Tr for S`. Both passes reduce each auto trait of a root to a condition.
+//! `async fn h` in `impl Tr for S`. The opaque types of all type aliases and associated types,
+//! such as `impl Fn()` in `type F = impl Fn();`, are roots too, even private ones, because other
+//! crates can still reach them, e.g. through a public struct with a private field of type `F`.
+//! Both passes reduce each auto trait of a root to a condition.
 //! The verified and compiled conditions must match. A definite mismatch is an error; an unknown
 //! comparison is a warning.
 //!
@@ -10,9 +13,11 @@
 //! erased compilation (driver.rs), which reads the encoded GHOST records from its stdin. Missing
 //! or malformed records stop that subprocess with an error.
 //!
-//! Futures under `--no-lifetime` are not checked. Some values that only spec code uses still
-//! count: a closure captures values used in `let ghost` or in a `Ghost(..)` argument, and a future
-//! holds values that spec code reads after an `.await`.
+//! Futures under `--no-lifetime` are not checked. A ghost-only difference in a private alias is an
+//! error even if no other crate can reach the alias; deciding that would need a walk over every
+//! reachable interface. Some values that only spec code uses still count: a closure captures
+//! values used in `let ghost` or in a `Ghost(..)` argument, and a future holds values that spec
+//! code reads after an `.await`.
 
 use crate::auto_trait_requirements::{
     AutoTraitCondition, Comparison, Constituent, ConstituentKind, LocalDefinitionKey,
@@ -178,13 +183,14 @@ pub(crate) fn decode_ghost_records(data: &[u8]) -> Result<(), ()> {
 fn root_key(tcx: TyCtxt<'_>, opaque: LocalDefId) -> (LocalDefinitionKey, SourcePosition) {
     let parent = opaque_parent(tcx, opaque);
     let Some(key) = local_definition_key(tcx, parent) else {
-        panic!("internal error: auto_traits root {parent:?} is not a named function");
+        panic!("internal error: auto_traits root {parent:?} has no definition key");
     };
     (key, source_position(tcx, opaque))
 }
 
-/// Finds opaque return types whose parent function is reachable from another crate.
-/// For example, the future of `pub async fn f<T>` or of `async fn h` in `impl Tr for S`.
+/// Finds opaque return types whose parent function is reachable from another crate, and all
+/// type-alias opaque types. For example, the future of `pub async fn f<T>` or of `async fn h` in
+/// `impl Tr for S`, and `impl Fn()` in a private `type F = impl Fn();`.
 fn root_opaques(tcx: TyCtxt<'_>) -> Vec<LocalDefId> {
     let effective_visibilities = tcx.effective_visibilities(());
     let is_root = |opaque: &LocalDefId| match tcx.opaque_ty_origin(opaque.to_def_id()) {
@@ -198,7 +204,7 @@ fn root_opaques(tcx: TyCtxt<'_>) -> Vec<LocalDefId> {
                 parent.as_local().is_some_and(|parent| effective_visibilities.is_reachable(parent));
             has_hidden_type && is_reachable
         }
-        _ => false,
+        OpaqueTyOrigin::TyAlias { .. } => true,
     };
     tcx.hir_crate_items(()).opaques().filter(is_root).collect()
 }
@@ -495,12 +501,15 @@ pub(crate) fn check(tcx: TyCtxt<'_>) -> Result<(), ErrorGuaranteed> {
     result
 }
 
-/// Names `opaque` in diagnostics: "future returned by `f`" or "return type of `g`".
+/// Names `opaque` in diagnostics: "future returned by `f`", "return type of `g`",
+/// "type alias `F`", or "associated type `<S as Mk>::Out`".
 fn opaque_description(tcx: TyCtxt<'_>, opaque: LocalDefId) -> String {
-    let parent = tcx.def_path_str(opaque_parent(tcx, opaque));
+    let parent = opaque_parent(tcx, opaque).to_def_id();
+    let name = tcx.def_path_str(parent);
     match tcx.opaque_ty_origin(opaque.to_def_id()) {
-        OpaqueTyOrigin::AsyncFn { .. } => format!("future returned by `{parent}`"),
-        _ => format!("return type of `{parent}`"),
+        OpaqueTyOrigin::AsyncFn { .. } => format!("future returned by `{name}`"),
+        OpaqueTyOrigin::FnReturn { .. } => format!("return type of `{name}`"),
+        OpaqueTyOrigin::TyAlias { .. } => format!("{} `{name}`", tcx.def_descr(parent)),
     }
 }
 

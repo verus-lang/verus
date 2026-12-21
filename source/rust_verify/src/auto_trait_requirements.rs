@@ -45,11 +45,14 @@ enum DefinitionKind {
     Function,
     /// One method root
     AssociatedFunction,
+    /// One type-alias root, `F` in `type F = impl Fn();`
+    TypeAlias,
     Struct,
     Enum,
     Union,
     ForeignType,
     Trait,
+    /// `Tr::Assoc`, or one associated-type root, `Out` in `type Out = impl Fn();`
     AssociatedType,
     /// `N` in `dyn Tr<N = 3>`
     AssociatedConst,
@@ -61,6 +64,7 @@ impl DefinitionKind {
         let kind = match def_kind {
             DefKind::Fn => DefinitionKind::Function,
             DefKind::AssocFn => DefinitionKind::AssociatedFunction,
+            DefKind::TyAlias => DefinitionKind::TypeAlias,
             DefKind::Struct => DefinitionKind::Struct,
             DefKind::Enum => DefinitionKind::Enum,
             DefKind::Union => DefinitionKind::Union,
@@ -329,7 +333,8 @@ pub(crate) fn compare(verified: &AutoTraitCondition, compiled: &AutoTraitConditi
     Comparison::Mismatch { verified: verified.clone(), verified_only }
 }
 
-/// The item that declares `opaque`, e.g. `f` for the future of `async fn f()`.
+/// The item that declares `opaque`, e.g. `f` for the future of `async fn f()` and `F` for
+/// `type F = impl Fn();`.
 pub(crate) fn opaque_parent(tcx: TyCtxt<'_>, opaque: LocalDefId) -> LocalDefId {
     match tcx.opaque_ty_origin(opaque.to_def_id()) {
         OpaqueTyOrigin::FnReturn { parent, .. }
