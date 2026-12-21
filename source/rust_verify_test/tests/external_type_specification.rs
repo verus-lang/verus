@@ -432,6 +432,60 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "disallowed: constructor for an opaque datatype")
 }
 
+test_verify_one_file! {
+    // `e is A` needs the variants of the datatype; an opaque datatype has none in the encoding
+    // (this used to panic with an ill-typed AIR error)
+    #[test] external_body_is_variant_rejected code! {
+        use vstd::prelude::*;
+        pub enum E { A(u8), B }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            pub struct ExE(E);
+
+            pub fn f(e: &E) -> (r: bool)
+                ensures r ==> !(e is A),
+            {
+                false
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "disallowed: variant test (`is`) for an opaque datatype")
+}
+
+test_verify_one_file! {
+    #[test] external_body_matches_variant_rejected code! {
+        use vstd::prelude::*;
+        pub enum E { A(u8), B }
+        verus! {
+            #[verifier::external_type_specification]
+            #[verifier::external_body]
+            pub struct ExE(E);
+
+            pub open spec fn g(e: E) -> bool {
+                matches!(e, E::A(_))
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "disallowed: pattern constructor for an opaque datatype")
+}
+
+test_verify_one_file! {
+    // control: without `external_body` the type specification is transparent
+    #[test] external_type_specification_is_variant_ok code! {
+        use vstd::prelude::*;
+        pub enum E { A(u8), B }
+        verus! {
+            #[verifier::external_type_specification]
+            pub struct ExE(E);
+
+            pub fn f(e: &E) -> (r: bool)
+                ensures r ==> !(e is A),
+            {
+                false
+            }
+        }
+    } => Ok(())
+}
+
 // positivity
 
 test_verify_one_file! {
