@@ -1,5 +1,5 @@
 //! Rejects the shapes through which open rustc soundness bugs let verified code prove false
-//! `ensures` (rust-lang/rust#100051, #164416, #84591).
+//! `ensures` (rust-lang/rust#100051, #164416, #84591, #84366).
 //!
 //! Verus relies on rustc's lifetime and borrow check for exec code. rustc checks the body of an
 //! item under the outlives bounds that the item's assumed-well-formed types imply (the types of
@@ -15,6 +15,12 @@
 //! borrow checker calls. The computation fails closed (a failing query or normalization, a region
 //! that the computation cannot place and a type it cannot handle are errors), and the shapes that
 //! the rules recognize are rejected. The list of shapes is not complete.
+//!
+//! The outlives components of a closure, function item or coroutine type leave out the regions of
+//! its signature (#84366); `hidden_region_type_in` rejects such a type where a callee or
+//! another type can use a projection of it. (rust-lang/rust#97405, which is closed, was the
+//! other path to the same bound: #97406 made rustc's two outlives paths agree on the permissive
+//! rule that #84366 is about.)
 use rustc_data_structures::smallvec::SmallVec;
 use rustc_infer::infer::canonical::OriginalQueryValues;
 use rustc_infer::infer::{InferCtxt, InferOk, TyCtxtInferExt};
@@ -24,8 +30,8 @@ use rustc_middle::infer::canonical::QueryRegionConstraints;
 use rustc_middle::traits::ObligationCause;
 use rustc_middle::ty::outlives::{Component, push_outlives_components};
 use rustc_middle::ty::{
-    self, ClauseKind, ParamEnv, Region, RegionKind, Ty, TyCtxt, TyKind, TypeSuperVisitable,
-    TypeVisitable, TypeVisitableExt, TypeVisitor, TypingMode, Unnormalized,
+    self, ClauseKind, IsRigid, ParamEnv, Region, RegionKind, Ty, TyCtxt, TyKind, TypeFoldable,
+    TypeSuperVisitable, TypeVisitable, TypeVisitableExt, TypeVisitor, TypingMode, Unnormalized,
 };
 use rustc_span::def_id::DefId;
 use rustc_trait_selection::traits::ObligationCtxt;
@@ -929,6 +935,1331 @@ pub(crate) fn associated_type_loses_bound<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) ->
     None
 }
 
+/// The projections that mention a type parameter and that a type reaches
+/// through its components, the arguments of its ADTs and (to a bounded depth) the types of the
+/// fields of its ADTs (a struct with a field `Option<I::Item>` hides `I::Item` although
+/// `Two<I>` names only `I`) and the captures of its closures and coroutines (a closure that
+/// captures a value of the projection's type has the projection's components as its own).
+struct HiddenAliases<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typing_env: ty::TypingEnv<'tcx>,
+    out: Vec<Ty<'tcx>>,
+    seen: std::collections::HashSet<Ty<'tcx>>,
+    depth: u32,
+    /// do not enter `Ghost` and `PhantomData`: they hold no value that code can use as one
+    skip_ghost: bool,
+    /// the first ADT whose fields were not entered because the nesting ran out of `FIELD_DEPTH`
+    /// (the walk fails closed: such a type counts as hiding a projection)
+    too_deep: Option<Ty<'tcx>>,
+}
+
+/// Whether `def` is `Ghost` or `PhantomData`, whose type arguments are not held by a value that
+/// code can use as one. Not `Tracked`: a tracked value (a permission, or a reference to one) is
+/// held for proofs, and a tracked reference that outlives what it refers to justifies a read of
+/// freed memory.
+fn holds_no_value(tcx: TyCtxt<'_>, def: ty::AdtDef<'_>) -> bool {
+    let id = def.did();
+    tcx.lang_items().phantom_data() == Some(id)
+        || tcx.get_diagnostic_item(rustc_span::Symbol::intern("verus::verus_builtin::Ghost"))
+            == Some(id)
+}
+
+/// How deep the fields of ADTs are entered by `HiddenAliases` (a field of a field of a field
+/// ...). The types that are repeated are entered once (`seen`), so the bound only stops types
+/// that nest this deeply (or grow with every level). A type that reaches the bound counts as
+/// hiding a projection (`too_deep`): the walk fails closed.
+const FIELD_DEPTH: u32 = 32;
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HiddenAliases<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        let t = self
+            .tcx
+            .try_normalize_erasing_regions(self.typing_env, Unnormalized::new_wip(t))
+            .unwrap_or(t);
+        if !self.seen.insert(t) {
+            return;
+        }
+        match t.kind() {
+            // (an opaque type is not collected: rustc checks that its hidden type names only the
+            // parameters that the opaque type captures, which are its arguments)
+            TyKind::Alias(_, alias)
+                if matches!(alias.kind, ty::AliasTyKind::Projection { .. }) && t.has_param() =>
+            {
+                self.out.push(t);
+            }
+            TyKind::Adt(def, _) if self.skip_ghost && holds_no_value(self.tcx, *def) => {}
+            TyKind::Adt(def, args) => {
+                for a in args.iter() {
+                    a.visit_with(self);
+                }
+                if self.depth >= FIELD_DEPTH {
+                    if self.too_deep.is_none()
+                        && def.variants().iter().any(|v| !v.fields.is_empty())
+                    {
+                        self.too_deep = Some(t);
+                    }
+                } else {
+                    self.depth += 1;
+                    for variant in def.variants() {
+                        for field in &variant.fields {
+                            field.ty(self.tcx, args).visit_with(self);
+                        }
+                    }
+                    self.depth -= 1;
+                }
+            }
+            // the values that a closure or coroutine holds (its outlives components)
+            TyKind::Closure(_, args) => args.as_closure().upvar_tys().visit_with(self),
+            TyKind::Coroutine(_, args) => args.as_coroutine().upvar_tys().visit_with(self),
+            TyKind::FnDef(..) => {}
+            _ => t.super_visit_with(self),
+        }
+    }
+}
+
+/// Whether `alias` is known to outlive every region without the help of rustc's rule for the
+/// components of its arguments: `item_bounds` of the associated type say `'static`.
+fn alias_is_static<'tcx>(tcx: TyCtxt<'tcx>, alias: Ty<'tcx>) -> bool {
+    let TyKind::Alias(_, a) = alias.kind() else { return false };
+    let ty::AliasTyKind::Projection { def_id } = a.kind else { return false };
+    tcx.item_bounds(def_id).iter_instantiated(tcx, a.args).any(|c| {
+        let c = c.skip_norm_wip();
+        matches!(
+            c.as_type_outlives_clause().and_then(|c| c.no_bound_vars()),
+            Some(ty::OutlivesClause(t, r)) if t == alias && r.is_static()
+        )
+    })
+}
+
+/// The outlives bounds that the item `def` assumes: those of its where-clauses and those that the
+/// types of its signature imply (`&'a F` implies `F: 'a`), as `(type, region)` for `type: 'region`
+/// and `(region, region)` for `'a: 'b`. `None` when rustc cannot compute them.
+struct ItemBounds<'tcx> {
+    types: Vec<(Ty<'tcx>, Region<'tcx>)>,
+    regions: Vec<(Region<'tcx>, Region<'tcx>)>,
+}
+
+fn item_bounds_of<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Option<ItemBounds<'tcx>> {
+    let local = def.as_local()?;
+    let env = tcx.param_env(def);
+    let mut out = ItemBounds { types: Vec::new(), regions: Vec::new() };
+    for c in env.caller_bounds() {
+        if let Some(ty::OutlivesClause(t, r)) =
+            c.as_type_outlives_clause().and_then(|c| c.no_bound_vars())
+        {
+            out.types.push((t, r));
+        }
+        if let Some(ty::OutlivesClause(a, b)) =
+            c.as_region_outlives_clause().and_then(|c| c.no_bound_vars())
+        {
+            out.regions.push((a, b));
+        }
+    }
+    let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
+    for (ty, _) in tcx.assumed_wf_types(local).iter() {
+        for b in query_bounds(&infcx, env, *ty).ok()? {
+            match b {
+                OutlivesBound::RegionSubRegion(sub, sup) => out.regions.push((sup, sub)),
+                OutlivesBound::RegionSubParam(sub, p) => out.types.push((p.to_ty(tcx), sub)),
+                OutlivesBound::RegionSubAlias(sub, a) => {
+                    // the rigidity of the alias is not part of what the bound says
+                    out.types.push((Ty::new_alias(tcx, IsRigid::Yes, a), sub));
+                    out.types.push((Ty::new_alias(tcx, IsRigid::No, a), sub));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether a bound for one of the regions `stated` covers the region `r`: it is `r`, `'static`,
+/// or a region that the bounds of the item say outlives `r` (`'a: 'b`, transitively)
+fn covers<'tcx>(bounds: &ItemBounds<'tcx>, stated: &[Region<'tcx>], r: Region<'tcx>) -> bool {
+    let mut reached: Vec<Region<'tcx>> = stated.to_vec();
+    let mut i = 0;
+    while i < reached.len() {
+        let from = reached[i];
+        i += 1;
+        if from.is_static() || from == r {
+            return true;
+        }
+        for (a, b) in &bounds.regions {
+            if *a == from && !reached.contains(b) {
+                reached.push(*b);
+            }
+        }
+    }
+    false
+}
+
+/// The type parameters that `alias` mentions
+fn params_of<'tcx>(alias: Ty<'tcx>) -> Vec<Ty<'tcx>> {
+    struct Params<'tcx>(Vec<Ty<'tcx>>);
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for Params<'tcx> {
+        fn visit_ty(&mut self, t: Ty<'tcx>) {
+            if let TyKind::Param(_) = t.kind() {
+                self.0.push(t);
+            }
+            t.super_visit_with(self);
+        }
+    }
+    let mut params = Params(Vec::new());
+    alias.visit_with(&mut params);
+    params.0
+}
+
+/// A projection that `ty` hides and that the where-clauses of the item `def` do
+/// not say outlives anything (a clause `A: 'r` for exactly that type `A`, up to regions)
+fn unstated_hidden_alias<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    ty: Ty<'tcx>,
+    needs_static: bool,
+) -> Option<(Ty<'tcx>, bool)> {
+    let mut v = HiddenAliases {
+        tcx,
+        typing_env: ty::TypingEnv::non_body_analysis(tcx, def),
+        out: Vec::new(),
+        seen: Default::default(),
+        depth: 0,
+        skip_ghost: false,
+        too_deep: None,
+    };
+    ty.visit_with(&mut v);
+    if let Some(deep) = v.too_deep {
+        return Some((deep, true));
+    }
+    let bounds = item_bounds_of(tcx, def);
+    'next: for a in v.out {
+        let erased = tcx.erase_and_anonymize_regions(a);
+        if alias_is_static(tcx, a) {
+            continue;
+        }
+        // Unknown bounds (rustc cannot compute the implied bounds): nothing is accepted.
+        if let Some(bounds) = &bounds {
+            // the regions of the bounds that state `a: 'r`
+            let stated: Vec<Region<'tcx>> = bounds
+                .types
+                .iter()
+                .filter(|(t, _)| tcx.erase_and_anonymize_regions(*t) == erased)
+                .map(|(_, r)| *r)
+                .collect();
+            if needs_static {
+                if stated.iter().any(|r| r.is_static()) {
+                    continue 'next;
+                }
+            } else if !stated.is_empty() {
+                // rustc proves `a: 'x` from `P: 'r` of a parameter `P` of `a` (the components
+                // of the projection) for every `'x` that `'r` outlives, so a stated bound has
+                // to cover the regions of the bounds on the parameters
+                let params = params_of(a);
+                if bounds
+                    .types
+                    .iter()
+                    .filter(|(t, _)| params.contains(t))
+                    .all(|(_, r)| covers(bounds, &stated, *r))
+                {
+                    continue 'next;
+                }
+            }
+        }
+        return Some((a, false));
+    }
+    None
+}
+
+/// Whether `ty` contains a `dyn` type
+struct HasDyn(bool);
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HasDyn {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if matches!(t.kind(), TyKind::Dynamic(..)) {
+            self.0 = true;
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// The places in a body where rustc needs that a type outlives a region, for which rustc can
+/// accept a type that hides a projection (`needs_outlives`): the source of an unsizing coercion
+/// to a `dyn` type, which must outlive the `dyn` type's region bound, and the type of a callee
+/// clause `T: 'r` (instantiated), which the call must prove.
+struct OutlivesNeeds<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a rustc_middle::mir::Body<'tcx>,
+    /// (span, type, why, whether the region is `'static`: the where-clause or impl that needs
+    /// the bound says `'static`; the region of every other need is unknown)
+    needs: Vec<(rustc_span::Span, Ty<'tcx>, &'static str, bool)>,
+    /// the sources of the unsizing coercions to `dyn` types (span, type)
+    unsizings: Vec<(rustc_span::Span, Ty<'tcx>)>,
+    /// the trait predicates that the code needs to hold (a callee's where-clause, the principal
+    /// trait of a `dyn` type for the type that is coerced to it), for the impls that rustc
+    /// selects for them and whose where-clauses can need a bound `T: 'r`
+    trait_preds: Vec<(rustc_span::Span, ty::PolyTraitClause<'tcx>, &'static str)>,
+    /// The types `T` of the bounds `T: 'r` that the signature of a callee implies (`&'a T` implies
+    /// `T: 'a`), instantiated at the call. The call proves them from the types of its arguments
+    /// and result, so they are needs of the same kind as a callee's where-clause. They are
+    /// checked by `hidden_region_in_projecting_adt` only: a generic body that passes `&'a F::Out`
+    /// has the bound from the signature it was given (see the guide).
+    implied: Vec<(rustc_span::Span, Ty<'tcx>, &'static str)>,
+    /// the implied bounds of a callee (types over its own parameters), computed once
+    implied_cache: std::collections::HashMap<DefId, Vec<(Ty<'tcx>, bool)>>,
+    /// the same for `implied_output_bound_types`
+    implied_output_cache: std::collections::HashMap<DefId, Vec<Ty<'tcx>>>,
+}
+
+/// The types `T` of the bounds `T: 'r` that the types of the signature of `callee` imply, over
+/// the parameters of `callee` (`assumed_wf_types`, as `item_bounds_of`, for any item whose
+/// signature rustc can read, also one of another crate)
+fn implied_bound_types<'tcx>(tcx: TyCtxt<'tcx>, callee: DefId) -> Vec<(Ty<'tcx>, bool)> {
+    let env = tcx.param_env(callee);
+    let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
+    let mut out = Vec::new();
+    let tys: Vec<Ty<'tcx>> = if let Some(local) = callee.as_local() {
+        tcx.assumed_wf_types(local).iter().map(|(t, _)| *t).collect()
+    } else {
+        // (an item of another crate: the types of its signature and of the impl that it is in)
+        let mut tys = Vec::new();
+        if tcx.def_kind(callee).is_fn_like() {
+            let sig = tcx.liberate_late_bound_regions(
+                callee,
+                tcx.fn_sig(callee).instantiate_identity().skip_norm_wip(),
+            );
+            tys.extend(sig.inputs_and_output.iter());
+        }
+        if let Some(parent) = tcx.opt_parent(callee)
+            && matches!(tcx.def_kind(parent), rustc_hir::def::DefKind::Impl { .. })
+        {
+            tys.push(tcx.type_of(parent).instantiate_identity().skip_norm_wip());
+        }
+        tys
+    };
+    for ty in tys.iter() {
+        let Ok(bounds) = query_bounds(&infcx, env, *ty) else { continue };
+        for b in bounds {
+            match b {
+                OutlivesBound::RegionSubParam(r, p) => out.push((p.to_ty(tcx), r.is_static())),
+                OutlivesBound::RegionSubAlias(r, a) => {
+                    out.push((Ty::new_alias(tcx, IsRigid::No, a), r.is_static()))
+                }
+                OutlivesBound::RegionSubRegion(..) => {}
+            }
+        }
+    }
+    out
+}
+
+/// The regions of the types that it visits
+struct RegionsOf<'tcx>(Vec<Region<'tcx>>);
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for RegionsOf<'tcx> {
+    fn visit_region(&mut self, r: Region<'tcx>) {
+        self.0.push(r);
+    }
+}
+
+/// The types `T` of the bounds `T: 'r` that the result type of `callee` implies for a region `'r`
+/// that no argument type has (`leak<'a>(b: Box<T>) -> &'a mut T`: the caller chooses `'a`), over
+/// the parameters of `callee`. A value with a named region of the caller that is not given by its
+/// signature comes from such a result, so the caller needs `T: 'r` for it; the bounds that an
+/// argument type implies (`&'a T` implies `T: 'a`) are those of the signature of the item that
+/// produced the argument.
+fn implied_output_bound_types<'tcx>(tcx: TyCtxt<'tcx>, callee: DefId) -> Vec<Ty<'tcx>> {
+    let mut out = Vec::new();
+    if !tcx.def_kind(callee).is_fn_like() {
+        return out;
+    }
+    let env = tcx.param_env(callee);
+    let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
+    let sig = tcx.liberate_late_bound_regions(
+        callee,
+        tcx.fn_sig(callee).instantiate_identity().skip_norm_wip(),
+    );
+    let mut inputs = RegionsOf(Vec::new());
+    for t in sig.inputs() {
+        t.visit_with(&mut inputs);
+    }
+    if let Some(parent) = tcx.opt_parent(callee)
+        && matches!(tcx.def_kind(parent), rustc_hir::def::DefKind::Impl { .. })
+    {
+        tcx.type_of(parent).instantiate_identity().skip_norm_wip().visit_with(&mut inputs);
+    }
+    let Ok(bounds) = query_bounds(&infcx, env, sig.output()) else { return out };
+    for b in bounds {
+        match b {
+            OutlivesBound::RegionSubParam(r, p) if !inputs.0.contains(&r) => out.push(p.to_ty(tcx)),
+            OutlivesBound::RegionSubAlias(r, a) if !inputs.0.contains(&r) => {
+                out.push(Ty::new_alias(tcx, IsRigid::No, a))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The predicate `source: Trait` for the principal trait of the `dyn` type that a (smart or
+/// plain) pointer to `source` is coerced to
+fn unsize_principal<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    source: Ty<'tcx>,
+    target: Ty<'tcx>,
+) -> Option<ty::PolyTraitClause<'tcx>> {
+    let (mut source, mut target) = (source, target);
+    loop {
+        match (source.kind(), target.kind()) {
+            (TyKind::Ref(_, s, _), TyKind::Ref(_, t, _))
+            | (TyKind::RawPtr(s, _), TyKind::RawPtr(t, _)) => (source, target) = (*s, *t),
+            (TyKind::Adt(d1, a1), TyKind::Adt(d2, a2)) if d1 == d2 => {
+                (source, target) = (a1.types().next()?, a2.types().next()?)
+            }
+            (_, TyKind::Dynamic(preds, _)) => {
+                let principal = preds.principal()?;
+                let trait_ref = principal.with_self_ty(tcx, source);
+                let clause: ty::Clause<'tcx> = ty::Upcast::upcast(trait_ref, tcx);
+                return clause.as_trait_clause();
+            }
+            _ => return None,
+        }
+    }
+}
+
+impl<'a, 'tcx> rustc_middle::mir::visit::Visitor<'tcx> for OutlivesNeeds<'a, 'tcx> {
+    fn visit_rvalue(
+        &mut self,
+        rvalue: &rustc_middle::mir::Rvalue<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        use rustc_middle::mir::{CastKind, Rvalue};
+        use rustc_middle::ty::adjustment::PointerCoercion;
+        if let Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::Unsize, _), op, target) =
+            rvalue
+        {
+            let mut has_dyn = HasDyn(false);
+            target.visit_with(&mut has_dyn);
+            if has_dyn.0 {
+                let source = op.ty(&self.body.local_decls, self.tcx);
+                let span = self.body.source_info(location).span;
+                self.needs.push((
+                    span,
+                    source,
+                    "the source of an unsizing coercion to a `dyn` type",
+                    false,
+                ));
+                self.unsizings.push((span, source));
+                if let Some(pred) = unsize_principal(self.tcx, source, *target) {
+                    self.trait_preds.push((
+                        span,
+                        pred,
+                        "an impl for the trait of a `dyn` type, selected for the type that is \
+                         coerced to it",
+                    ));
+                }
+            }
+        }
+        self.super_rvalue(rvalue, location);
+    }
+
+    fn visit_terminator(
+        &mut self,
+        terminator: &rustc_middle::mir::Terminator<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        use rustc_middle::mir::{Operand, TerminatorKind};
+        if let TerminatorKind::Call { func: Operand::Constant(c), .. }
+        | TerminatorKind::TailCall { func: Operand::Constant(c), .. } = &terminator.kind
+            && let TyKind::FnDef(callee, args) = c.const_.ty().kind()
+        {
+            let tcx = self.tcx;
+            let implied = self
+                .implied_cache
+                .entry(*callee)
+                .or_insert_with(|| implied_bound_types(tcx, *callee))
+                .clone();
+            for (t, is_static) in implied {
+                let t = ty::EarlyBinder::bind(tcx, t).instantiate(tcx, args.skip_binder());
+                let t = t.skip_norm_wip();
+                self.implied.push((
+                    c.span,
+                    t,
+                    "a bound that the signature of a callee implies for this type",
+                ));
+                if is_static {
+                    // (`&'static T` in the signature: the call needs `T: 'static`, whatever the
+                    // caller does)
+                    self.needs.push((
+                        c.span,
+                        t,
+                        "a bound `T: 'static` that the signature of a callee implies for this type",
+                        true,
+                    ));
+                }
+            }
+            let produced = self
+                .implied_output_cache
+                .entry(*callee)
+                .or_insert_with(|| implied_output_bound_types(tcx, *callee))
+                .clone();
+            for t in produced {
+                let t = ty::EarlyBinder::bind(tcx, t).instantiate(tcx, args.skip_binder());
+                self.needs.push((
+                    c.span,
+                    t.skip_norm_wip(),
+                    "a bound that the result type of a callee implies for a region that no argument has",
+                    false,
+                ));
+            }
+            let mut ids = vec![*callee];
+            if self.tcx.generics_of(*callee).parent.is_some() {
+                ids.extend(self.tcx.opt_parent(*callee));
+            }
+            for id in ids {
+                for (clause, _) in
+                    self.tcx.clauses_of(id).instantiate_own(self.tcx, args.skip_binder())
+                {
+                    let clause = clause.skip_norm_wip();
+                    if let Some(ty::OutlivesClause(t, r)) =
+                        clause.as_type_outlives_clause().and_then(|c| c.no_bound_vars())
+                    {
+                        self.needs.push((
+                            c.span,
+                            t,
+                            "a callee with a bound `T: 'r` on this type",
+                            r.is_static(),
+                        ));
+                    }
+                    if let Some(pred) = clause.as_trait_clause() {
+                        self.trait_preds.push((
+                            c.span,
+                            pred,
+                            "an impl that is selected for a where-clause of a callee",
+                        ));
+                    }
+                }
+            }
+        }
+        self.super_terminator(terminator, location);
+    }
+}
+
+/// The types `T` of the bounds `T: 'r` that the where-clauses of the impls need that rustc
+/// selects for the trait predicate `pred` (and, in turn, for the trait predicates among their
+/// where-clauses), in the item `def`. A call of a trait method, or a coercion to a `dyn` type,
+/// needs the impl's bounds as well as the callee's: `impl<T: 'static> Leak for T` needs
+/// `T: 'static` for every `T` that calls `leak`.
+fn outlives_needs_of_impls<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    pred: ty::PolyTraitClause<'tcx>,
+) -> Vec<(Ty<'tcx>, bool)> {
+    use rustc_trait_selection::traits::{Obligation, SelectionContext};
+    // shortcut: the impls of at most this many trait predicates are looked at (one call needs
+    // few: its where-clauses and those of the impls that they select)
+    const MAX_SELECTIONS: usize = 64;
+    let typing_env = ty::TypingEnv::non_body_analysis(tcx, def);
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let mut selcx = SelectionContext::new(&infcx);
+    // (the regions of a body are erased: use `'static`, which selection does not look at)
+    let to_static =
+        |p: ty::PolyTraitClause<'tcx>| ty::fold_regions(tcx, p, |_, _| tcx.lifetimes.re_static);
+    let mut work = vec![to_static(pred)];
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(p) = work.pop() {
+        if seen.len() >= MAX_SELECTIONS || !seen.insert(p) {
+            continue;
+        }
+        let obligation: Obligation<'tcx, ty::PolyTraitClause<'tcx>> =
+            Obligation::new(tcx, ObligationCause::dummy(), param_env, p);
+        let Ok(Some(source)) = selcx.poly_select(&obligation) else { continue };
+        for nested in source.nested_obligations() {
+            let nested = nested.predicate.fold_with(
+                &mut rustc_infer::infer::resolve::DeepResolverIgnoringRegions::new(&infcx),
+            );
+            let Some(clause) = nested.as_clause() else { continue };
+            let kind = clause.kind();
+            match kind.skip_binder() {
+                ClauseKind::TypeOutlives(ty::OutlivesClause(t, r)) if !kind.has_bound_vars() => {
+                    out.push((t, r.is_static()))
+                }
+                ClauseKind::Trait(tp) => work.push(to_static(kind.rebind(tp))),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The impls that rustc selects for the trait predicate `pred` and for the predicates of its
+/// supertraits (the impls that a value of the `dyn` type of that trait dispatches to, when the
+/// value is the source of an unsizing coercion), with the generic arguments of the impl for the
+/// type that is coerced. Not the impls of the where-clauses of those impls: a method of the
+/// trait runs the body of the selected impl only. The second component is `true` when a
+/// selection could not be made exactly (an error, an ambiguity, or an impl whose arguments still
+/// hold an inference variable): the caller then counts the coerced type itself as used by an
+/// unknown impl (fail closed).
+fn selected_impls<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    pred: ty::PolyTraitClause<'tcx>,
+) -> (Vec<(DefId, ty::GenericArgsRef<'tcx>)>, bool) {
+    use rustc_middle::traits::ImplSource;
+    use rustc_trait_selection::traits::{Obligation, SelectionContext};
+    let typing_env = ty::TypingEnv::non_body_analysis(tcx, def);
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let mut selcx = SelectionContext::new(&infcx);
+    // (the regions of a body are erased: give each a region variable, which selection does not
+    // look at, and which keeps a region of the coerced type that is not `'static` apart from
+    // `'static` in the arguments of the impl)
+    let fresh = |p: ty::PolyTraitClause<'tcx>| {
+        ty::fold_regions(tcx, p, |r, _| match r.kind() {
+            RegionKind::ReStatic => r,
+            _ => infcx.next_region_var(rustc_infer::infer::RegionVariableOrigin::Misc(
+                rustc_span::DUMMY_SP,
+            )),
+        })
+    };
+    let mut preds = vec![fresh(pred)];
+    for tr in rustc_infer::traits::util::supertraits(tcx, pred.map_bound(|p| p.trait_ref)) {
+        let clause: ty::Clause<'tcx> = ty::Upcast::upcast(tr, tcx);
+        if let Some(c) = clause.as_trait_clause() {
+            preds.push(fresh(c));
+        }
+    }
+    let mut out = Vec::new();
+    let mut unknown = false;
+    for p in preds {
+        let obligation: Obligation<'tcx, ty::PolyTraitClause<'tcx>> =
+            Obligation::new(tcx, ObligationCause::dummy(), param_env, p);
+        match selcx.poly_select(&obligation) {
+            Ok(Some(ImplSource::UserDefined(d))) => {
+                let args = d.args.fold_with(
+                    &mut rustc_infer::infer::resolve::DeepResolverIgnoringRegions::new(&infcx),
+                );
+                if args.has_non_region_infer() {
+                    unknown = true;
+                } else if !out.contains(&(d.impl_def_id, args)) {
+                    out.push((d.impl_def_id, args));
+                }
+            }
+            // a where-clause of the item (the impl is chosen by its callers, which pass the
+            // type to this item: a use that the caller-side rule checks at their call), or a
+            // built-in impl (an object type coerced to a supertrait's object type: its methods
+            // run the impls checked where the object was made)
+            Ok(Some(ImplSource::Param(..))) | Ok(Some(ImplSource::Builtin(..))) => {}
+            Ok(None) | Err(_) => unknown = true,
+        }
+    }
+    (out, unknown)
+}
+
+/// The rule against rust-lang/rust#84366 in the body `body` of the item `root`: the
+/// body must not need that a projection of a type parameter outlives a region
+/// unless a where-clause of the item says so. rustc proves `<F as Tr>::A: 'r` from `F: 'r`
+/// (the components of a projection are its arguments), which is false for a closure, function
+/// item or coroutine type `F` whose signature mentions a shorter region (its components leave
+/// the regions of its signature out), so a generic body that relies on it is unsound for such
+/// an `F`: the body is checked once for all `F`. A caller (of this crate or of another crate
+/// that Verus verifies) then needs no rule of its own for these bodies. The regions of the MIR
+/// that this rule sees are erased, so every region counts as a region that the type might not
+/// outlive (also `'static`): where `F::A: 'static` is needed, the item must say so.
+fn unstated_outlives_of_alias<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+    body: &rustc_middle::mir::Body<'tcx>,
+) -> Option<(rustc_span::Span, String)> {
+    use rustc_middle::mir::visit::Visitor;
+    let mut v = OutlivesNeeds {
+        tcx,
+        body,
+        needs: Vec::new(),
+        unsizings: Vec::new(),
+        trait_preds: Vec::new(),
+        implied: Vec::new(),
+        implied_cache: Default::default(),
+        implied_output_cache: Default::default(),
+    };
+    v.visit_body(body);
+    for annotation in body.user_type_annotations.iter() {
+        let mut w = WrittenReferences { found: Vec::new() };
+        match &annotation.user_ty.value.kind {
+            ty::UserTypeKind::Ty(t) => t.visit_with(&mut w),
+            ty::UserTypeKind::TypeOf(_, args) => args.args.visit_with(&mut w),
+        }
+        for (t, is_static) in w.found {
+            v.needs.push((
+                annotation.span,
+                t,
+                "a reference type with a named lifetime that the code writes",
+                is_static,
+            ));
+        }
+    }
+    for (span, pred, why) in std::mem::take(&mut v.trait_preds) {
+        for (ty, is_static) in outlives_needs_of_impls(tcx, root.to_def_id(), pred) {
+            v.needs.push((span, ty, why, is_static));
+        }
+    }
+    for (span, ty, why, is_static) in v.needs.iter().copied() {
+        if let Some(msg) = unstated_alias_message(tcx, root, ty, why, is_static) {
+            return Some((span, msg));
+        }
+    }
+    // The rule for types that hide the projection in a field (`hidden_region_in_projecting_adt`)
+    // at every place where rustc proves that a type outlives a region: the same sites as above
+    // and the bounds that the signature of a callee implies.
+    // (the coercion to a `dyn` type counts a field that only `Ghost` holds as well)
+    for (span, ty) in v.unsizings.iter().copied() {
+        if let Some(msg) = hidden_region_in_projecting_adt_message(
+            tcx,
+            root,
+            ty,
+            "the source of an unsizing coercion to a `dyn` type",
+            false,
+        ) {
+            return Some((span, msg));
+        }
+    }
+    for (span, ty, why, _) in v.needs.iter().copied() {
+        if let Some(msg) = hidden_region_in_projecting_adt_message(tcx, root, ty, why, true) {
+            return Some((span, msg));
+        }
+    }
+    for (span, ty, why) in v.implied {
+        if let Some(msg) = hidden_region_in_projecting_adt_message(tcx, root, ty, why, true) {
+            return Some((span, msg));
+        }
+    }
+    None
+}
+
+/// The message for `unstated_hidden_alias`, if `ty` (needed to outlive a region because of `why`)
+/// hides an alias that the where-clauses of the item `root` leave out
+fn unstated_alias_message<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+    ty: Ty<'tcx>,
+    why: &str,
+    needs_static: bool,
+) -> Option<String> {
+    let (alias, too_deep) = unstated_hidden_alias(tcx, root.to_def_id(), ty, needs_static)?;
+    if too_deep {
+        return Some(format!(
+            "this code (as rustc checks it, after the erasure of spec code) needs that a type \
+             outlives a region (through {why}: `{ty}`), and `{alias}` inside it is too deeply \
+             nested for the check of the projections that its fields hide (rust-lang/rust#84366) \
+             to finish. Use a type with fewer levels of fields"
+        ));
+    }
+    Some(format!(
+        "this code (as rustc checks it, after the erasure of spec code) needs that `{alias}` \
+         outlives a region (through {why}: `{ty}`), and the where-clauses of the item do not say \
+         so. rustc proves such a bound from the components of the arguments of the projection \
+         (`F: 'a` for `<F as Trait>::Assoc: 'a`), which is wrong for a closure, function item or \
+         coroutine `F` whose signature mentions a shorter region (rust-lang/rust#84366). \
+         Add a where-clause `{alias}: 'r` for the region `'r` (the callers must then \
+         prove it; it must be `'static` if a bound on the callee or the impl says `'static`)"
+    ))
+}
+
+/// The message for `hidden_region_in_projecting_adt`, if the type `ty` of a value that the code
+/// uses where rustc needs it to outlive a region (`what`) holds a closure with a hidden region
+fn hidden_region_in_projecting_adt_message<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+    ty: Ty<'tcx>,
+    what: &str,
+    skip_ghost: bool,
+) -> Option<String> {
+    let (closure, why) = hidden_region_in_projecting_adt(tcx, root, ty, skip_ghost)?;
+    Some(format!(
+        "this code (as rustc checks it, after the erasure of spec code) needs that a type outlives \
+         a region (through {what}), and the type, `{ty}`, has a field with a projection of an argument (or is too deeply nested to check for one) that holds a closure, \
+         function item or coroutine: {why}: `{closure}`. rustc does not include the regions of the signature of such a type in its outlives components, so it accepts that \
+         the value outlives a region that the projection's type does not (rust-lang/rust#84366)"
+    ))
+}
+
+/// The types `T` behind the references `&'r T` with a region `'r` that the user wrote (`'static`
+/// or a lifetime parameter, not `'_` or an elided one) in the type annotations that the MIR of a
+/// body keeps (`let n: Option<&'static T> = None;`, the type arguments of a path): rustc proves
+/// `T: 'r` for each from the well-formedness of the written type, and the types of the MIR have
+/// no regions to show it. (The annotations of erased spec code are not in the MIR.)
+struct WrittenReferences<'tcx> {
+    /// (`T`, whether `'r` is `'static`)
+    found: Vec<(Ty<'tcx>, bool)>,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for WrittenReferences<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if let TyKind::Ref(r, inner, _) = t.kind()
+            && matches!(
+                r.kind(),
+                RegionKind::ReStatic | RegionKind::ReEarlyParam(_) | RegionKind::ReLateParam(_)
+            )
+        {
+            self.found.push((*inner, r.is_static()));
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// The rule for generic bodies (`unstated_outlives_of_alias`) for the hidden type of an
+/// `impl Trait` that the body `root` defines (the type of the value that it returns): rustc checks
+/// that the hidden type outlives the region bounds of the opaque type (`impl Show + 'a`), and
+/// proves it from the components of the hidden type like any other bound. (The rule for bodies
+/// without type parameters is not needed: rustc's own check of the regions of the hidden type
+/// of a value that holds a reference to a local rejects the return.)
+fn hidden_types_of_impl_trait<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+) -> Option<(rustc_span::Span, String)> {
+    for hidden in tcx.typeck(root).hidden_types.values() {
+        let ty = hidden.ty.instantiate_identity().skip_norm_wip();
+        let why = "the hidden type of an `impl Trait` that the code returns";
+        if let Some(msg) = unstated_alias_message(tcx, root, ty, why, false) {
+            return Some((hidden.span, msg));
+        }
+        if let Some(msg) = hidden_region_in_projecting_adt_message(tcx, root, ty, why, true) {
+            return Some((hidden.span, msg));
+        }
+    }
+    None
+}
+
+/// Finds a region in a value that is not bound inside the value (a free region, an erased region
+/// in a body) and is not `'static`
+struct FreeRegion {
+    depth: u32,
+    found: bool,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for FreeRegion {
+    fn visit_binder<T: TypeVisitable<TyCtxt<'tcx>>>(&mut self, t: &ty::Binder<'tcx, T>) {
+        self.depth += 1;
+        t.super_visit_with(self);
+        self.depth -= 1;
+    }
+
+    fn visit_region(&mut self, r: Region<'tcx>) {
+        match r.kind() {
+            RegionKind::ReStatic => {}
+            RegionKind::ReBound(ty::BoundVarIndexKind::Bound(db), _)
+                if db.as_u32() < self.depth => {}
+            _ => self.found = true,
+        }
+    }
+}
+
+fn has_free_region<'tcx, T: TypeVisitable<TyCtxt<'tcx>>>(value: &T) -> bool {
+    let mut v = FreeRegion { depth: 0, found: false };
+    value.visit_with(&mut v);
+    v.found
+}
+
+/// Describes why the outlives components of the closure, function item or coroutine type `ty`
+/// leave out a region of its signature, if they do (rust-lang/rust#84366): the
+/// components of a closure type are the types of its captures, those of a function item type its
+/// type and constant arguments (not its lifetime arguments, rust-lang/rust#70917), and those of a
+/// coroutine type its captures. So `F: 'a` holds for a closure, function item or coroutine `F`
+/// whose signature mentions a shorter region, and rustc then proves `<F as Tr>::Assoc: 'a` from
+/// `F: 'a` by the components of the projection. A region of the signature that is neither
+/// `'static` nor bound by the signature is such a region: the regions in the types that a body
+/// uses are erased, so no region of the signature is known to be a region of the captures (and
+/// the regions of a closure's signature are distinct from those of its captures anyway).
+fn hidden_region_reason<'tcx>(ty: Ty<'tcx>) -> Option<&'static str> {
+    match ty.kind() {
+        TyKind::Closure(_, args) => has_free_region(&args.as_closure().sig()).then_some(
+            "the closure type has a region in its signature that is not `'static` and not \
+             bound by the signature",
+        ),
+        TyKind::FnDef(_, args) => args
+            .skip_binder()
+            .iter()
+            .filter_map(|a| a.as_region())
+            .any(|r| !matches!(r.kind(), RegionKind::ReStatic))
+            .then_some(
+                "the function item type has a lifetime argument that is not `'static` (a \
+                 lifetime parameter that is early-bound: it occurs in a where-clause or in the \
+                 generics of the impl)",
+            ),
+        TyKind::Coroutine(_, args) => {
+            let c = args.as_coroutine();
+            (has_free_region(&c.return_ty())
+                || has_free_region(&c.yield_ty())
+                || has_free_region(&c.resume_ty()))
+            .then_some(
+                "the coroutine (async block or the future of an `async fn`) type has a region in \
+                 its result type that is not `'static`",
+            )
+        }
+        TyKind::CoroutineClosure(_, args) => {
+            has_free_region(&args.as_coroutine_closure().coroutine_closure_sig()).then_some(
+                "the async closure type has a region in its signature that is not `'static` and \
+                 not bound by the signature",
+            )
+        }
+        _ => None,
+    }
+}
+/// Finds a closure, function item or coroutine type whose signature has a region that its
+/// outlives components leave out (`hidden_region_reason`), inside a type that has a field with a
+/// projection of its arguments (`hiding`: on the path from the root type to the type, there is
+/// such an ADT, like `Two<I>` with a field `Option<I::Item>`, or `Peekable<I>`). The projection
+/// in the field is `<I as Iterator>::Item` for the closure's `I`, a type that holds the
+/// signature's region and that the type's outlives components do not mention, so rustc accepts
+/// `Two<Map<Iter<'static, u32>, C>>: 'static` from the components of `C` alone. A closure that is
+/// not inside such an ADT is not entered by this walk (a closure itself, `Option<C>`,
+/// `Map<Iter, C>`). rustc does not require the trait arguments of the `dyn` type to outlive the
+/// bound of the object, so the region of the signature is not checked by rustc there either: the
+/// impls that a method call through the object runs are checked at the coercion as callees
+/// (`selected_impls` in `check_borrowck_mir_types`).
+struct HiddenInProjectingAdt<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    typing_env: ty::TypingEnv<'tcx>,
+    /// a field that only `Ghost` or `PhantomData` hold does not count as a field
+    /// with a projection (the rule for the coercion to a `dyn` type counts it)
+    skip_ghost: bool,
+    hiding: bool,
+    seen: std::collections::HashSet<(Ty<'tcx>, bool)>,
+    found: Option<(Ty<'tcx>, &'static str)>,
+}
+
+/// Whether the ADT `def` has a field whose type has a projection of the
+/// parameters of the ADT (`HiddenAliases` on the identity instance of the ADT)
+fn adt_has_projection_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: ty::AdtDef<'tcx>,
+    skip_ghost: bool,
+) -> bool {
+    let mut v = HiddenAliases {
+        tcx,
+        typing_env: ty::TypingEnv::non_body_analysis(tcx, def.did()),
+        out: Vec::new(),
+        seen: Default::default(),
+        depth: 0,
+        skip_ghost,
+        too_deep: None,
+    };
+    ty::Ty::new_adt(tcx, def, ty::GenericArgs::identity_for_item(tcx, def.did()))
+        .visit_with(&mut v);
+    !v.out.is_empty() || v.too_deep.is_some()
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HiddenInProjectingAdt<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if self.found.is_some() {
+            return;
+        }
+        let t = self
+            .tcx
+            .try_normalize_erasing_regions(self.typing_env, Unnormalized::new_wip(t))
+            .unwrap_or(t);
+        if !self.seen.insert((t, self.hiding)) {
+            return;
+        }
+        match t.kind() {
+            TyKind::Closure(_, args) => {
+                if self.hiding
+                    && let Some(why) = hidden_region_reason(t)
+                {
+                    self.found = Some((t, why));
+                    return;
+                }
+                args.as_closure().upvar_tys().visit_with(self);
+            }
+            TyKind::Coroutine(_, args) => {
+                if self.hiding
+                    && let Some(why) = hidden_region_reason(t)
+                {
+                    self.found = Some((t, why));
+                    return;
+                }
+                args.as_coroutine().upvar_tys().visit_with(self);
+            }
+            TyKind::FnDef(_, args) => {
+                if self.hiding
+                    && let Some(why) = hidden_region_reason(t)
+                {
+                    self.found = Some((t, why));
+                    return;
+                }
+                args.visit_with(self);
+            }
+            TyKind::Adt(def, args) => {
+                let saved = self.hiding;
+                self.hiding |= adt_has_projection_field(self.tcx, *def, self.skip_ghost);
+                args.visit_with(self);
+                self.hiding = saved;
+            }
+            _ => t.super_visit_with(self),
+        }
+    }
+}
+
+/// The rule against rust-lang/rust#84366 for a body whose types are concrete: a type
+/// `ty` that rustc must prove to outlive a region (the source of an unsizing coercion to a `dyn`
+/// type, the type of a callee clause `T: 'r`, of a bound that the signature of a callee implies
+/// or of an impl clause that rustc selects, the hidden type of a returned `impl Trait`) must not hold a closure, function
+/// item or coroutine with a hidden region (`hidden_region_reason`) inside an ADT with a field
+/// that has a projection of the ADT's parameters (`HiddenInProjectingAdt`). The generic bodies
+/// are checked by `unstated_outlives_of_alias` (nothing in a body without type parameters
+/// names a projection that this rule could see: `Two<Map<Iter<'static, u32>, C>>: 'static`
+/// follows from the components of `C` and rustc forgets the field's reference when it coerces
+/// the value to `dyn Show + 'static`).
+fn hidden_region_in_projecting_adt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+    ty: Ty<'tcx>,
+    skip_ghost: bool,
+) -> Option<(Ty<'tcx>, &'static str)> {
+    let mut v = HiddenInProjectingAdt {
+        tcx,
+        typing_env: ty::TypingEnv::post_analysis(tcx, root.to_def_id()),
+        skip_ghost,
+        hiding: false,
+        seen: Default::default(),
+        found: None,
+    };
+    ty.visit_with(&mut v);
+    v.found
+}
+
+/// Finds the type of a function item that has a lifetime argument that is not `'static`
+/// (`hidden_region_reason` for function item types)
+struct EarlyBoundFnItem<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: Option<(Ty<'tcx>, &'static str)>,
+    /// the message for an `async fn` whose output hides a parameter
+    async_found: Option<String>,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for EarlyBoundFnItem<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if self.found.is_some() || self.async_found.is_some() {
+            return;
+        }
+        if let TyKind::FnDef(def, _) = t.kind() {
+            if let Some(why) = hidden_region_reason(t) {
+                self.found = Some((t, why));
+                return;
+            }
+            if let Some(msg) = async_fn_output_hides_parameter(self.tcx, *def) {
+                self.async_found = Some(msg);
+                return;
+            }
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// The rule against rust-lang/rust#84366 for function items: a function item type
+/// that a body uses as a generic argument of a callee, and that has a lifetime argument that is
+/// not `'static`. The outlives components of a function item type leave its lifetime arguments out
+/// (rust-lang/rust#70917), so `F: 'static` holds for `fn mk<'s>(..) -> &'s u32 where 's: 's`
+/// instantiated with a shorter region, and the rules for generic bodies and for coercions rely
+/// on the components of the type. The lifetimes of such an item are the ones that the
+/// where-clause or the generics of its impl mention: other lifetimes are late-bound and not
+/// arguments. A call of the function item itself is not a use of its type, and neither is a
+/// local that holds it (a value that nothing passes to a callee or coerces: erased spec code
+/// holds the function items of the spec functions that it calls in tuples, and the call that
+/// produces them, `erased_ghost_value`, is not a use). A value is used when
+/// a callee receives it (the type is then an argument of the callee, also inside a type such as
+/// `Option<F>` or `Holder<F>`), and when it is coerced to a `dyn` type (the rule for
+/// coercions looks at the types that it holds). (The same walk looks for the type of an
+/// `async fn` that is passed to a callee, `async_fn_output_hides_parameter`.)
+fn early_bound_fn_item_in<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<String> {
+    let mut v = EarlyBoundFnItem { tcx, found: None, async_found: None };
+    ty.visit_with(&mut v);
+    if v.async_found.is_some() {
+        return v.async_found;
+    }
+    let (t, why) = v.found?;
+    Some(format!(
+        "this code (as rustc checks it, after the erasure of spec code) uses {why}: `{t}`. rustc \
+         does not include the lifetime arguments of a function item type in its outlives \
+         components, so `F: 'a` holds for such a type `F` whatever its lifetime arguments are \
+         (rust-lang/rust#84366, #70917). Verus rejects such a type as the type of a \
+         value or as a generic argument of a callee (call the function directly, wrap it in a \
+         closure, or make the lifetime late-bound by removing it from the where-clauses)"
+    ))
+}
+
+/// The rule against rust-lang/rust#84366 for the future of an `async fn`: the
+/// outlives components of the future (a coroutine type) are the types of its captures, the
+/// arguments of the function, and the type of its output is not among them. rustc captures every
+/// generic parameter of the function in the future's opaque type, so a parameter that only the
+/// output mentions is still an argument of the opaque type, but Verus does not rely on that:
+/// the output of an `async fn` that mentions a lifetime or type parameter that no argument type
+/// mentions is rejected, as is any use of the function. (An `async fn` of a trait is not
+/// checked: its future is the projection of the trait's opaque type.)
+fn async_fn_output_hides_parameter(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
+    use rustc_hir::def::DefKind;
+    if !matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+        || !tcx.asyncness(def).is_async()
+    {
+        return None;
+    }
+    let output = tcx.fn_sig(def).skip_binder().skip_binder().output();
+    let TyKind::Alias(_, alias) = output.kind() else { return None };
+    let ty::AliasTyKind::Opaque { def_id: opaque } = alias.kind else { return None };
+    let hidden = tcx.type_of(opaque).instantiate_identity().skip_norm_wip();
+    let TyKind::Coroutine(_, args) = hidden.kind() else { return None };
+    // The parameters by kind and index for types and by name for lifetimes (the opaque type
+    // duplicates the lifetime parameters of the function, with indices of its own).
+    struct Params<'tcx>(std::collections::HashSet<(bool, String)>, TyCtxt<'tcx>);
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for Params<'tcx> {
+        fn visit_ty(&mut self, t: Ty<'tcx>) {
+            if let TyKind::Param(p) = t.kind() {
+                self.0.insert((false, p.index.to_string()));
+            }
+            t.super_visit_with(self);
+        }
+        fn visit_region(&mut self, r: Region<'tcx>) {
+            // (a lifetime that the output elides is tied to an argument by the elision rules)
+            match r.kind() {
+                RegionKind::ReEarlyParam(p) if p.name.as_str() != "'_" => {
+                    self.0.insert((true, p.name.to_string()));
+                }
+                RegionKind::ReBound(_, b) => {
+                    if let ty::BoundRegionKind::Named(def) = b.kind {
+                        self.0.insert((true, self.1.item_name(def).to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut in_output, mut in_arguments) =
+        (Params(Default::default(), tcx), Params(Default::default(), tcx));
+    args.as_coroutine().return_ty().visit_with(&mut in_output);
+    for t in tcx.fn_sig(def).skip_binder().skip_binder().inputs() {
+        t.visit_with(&mut in_arguments);
+    }
+    in_output.0.iter().any(|p| !in_arguments.0.contains(p)).then(|| {
+        format!(
+            "this code (as rustc checks it, after the erasure of spec code) uses the `async fn` \
+             `{}`, whose output mentions a lifetime or type parameter that no argument mentions. \
+             rustc does not include the output type of the future of an `async fn` in its \
+             outlives components (rust-lang/rust#84366), so Verus rejects the function \
+             (make the parameter occur in the type of an argument)",
+            tcx.def_path_str(def)
+        )
+    })
+}
+
+/// The type parameters of the function or type `def` (by index, counting the parameters of its
+/// parent) for which an argument can be used through a projection whose outlives bound rustc
+/// proves from the components of its arguments (`<F as Tr>::A: 'a` from `F: 'a`). For an item
+/// of the crate (whose body Verus does not look into here), these are the parameters that a
+/// where-clause mentions other than by a bound `Sized` (or `MetaSized`, `PointeeSized`) or an
+/// outlives bound: `T` in `T: Tr`, `U: Tr<T>`, `<T as Tr>::A == X` and `T: Fn(X) -> R`. Only through a clause can the code of an item use an
+/// operation or a projection of a parameter, and any clause lets it pass a type that contains the
+/// parameter on to an item that does (`Box<F>` for `F: Fn(X) -> R`, to an item that uses
+/// `<Box<F> as Call<X>>::Out`, which is `R`). For an item of another crate (an external function
+/// or type is trusted, and rustc checks its body as usual; its body is trusted not to derive the
+/// outlives bound of a projection from the components of its arguments), the parameters that
+/// occur in a projection type that is not normalized by a where-clause (`<F as Call<X>>::Out`, as
+/// opposed to `U` with `<F as Fn(X)>::Output == U`) in its signature, its fields or its
+/// where-clauses.
+fn hazardous_params<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> std::collections::HashSet<u32> {
+    struct Params {
+        out: std::collections::HashSet<u32>,
+        /// (for an item of another crate) only the parameters inside a projection type that is
+        /// not in `normalized`
+        in_projection: Option<()>,
+        normalized: Vec<String>,
+        inside: bool,
+    }
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for Params {
+        fn visit_ty(&mut self, t: Ty<'tcx>) {
+            match t.kind() {
+                TyKind::Param(p) if self.in_projection.is_none() || self.inside => {
+                    self.out.insert(p.index);
+                }
+                TyKind::Alias(_, alias)
+                    if self.in_projection.is_some()
+                        && matches!(alias.kind, ty::AliasTyKind::Projection { .. })
+                        && !self.normalized.contains(&format!("{alias:?}")) =>
+                {
+                    let saved = self.inside;
+                    self.inside = true;
+                    t.super_visit_with(self);
+                    self.inside = saved;
+                    return;
+                }
+                _ => {}
+            }
+            t.super_visit_with(self);
+        }
+    }
+    let verified = !def.is_local() && is_verified_crate(tcx, def);
+    let mut params = Params {
+        out: std::collections::HashSet::new(),
+        in_projection: (!def.is_local() && !verified).then_some(()),
+        normalized: Vec::new(),
+        inside: false,
+    };
+    let env = tcx.param_env(def);
+    if params.in_projection.is_some() {
+        for clause in env.caller_bounds() {
+            if let ClauseKind::Projection(p) = clause.kind().skip_binder()
+                && matches!(p.projection_term.kind, ty::AliasTermKind::ProjectionTy { .. })
+            {
+                params.normalized.push(format!("{:?}", p.projection_term.expect_ty()));
+            }
+        }
+        match tcx.def_kind(def) {
+            rustc_hir::def::DefKind::Fn
+            | rustc_hir::def::DefKind::AssocFn
+            | rustc_hir::def::DefKind::Ctor(..) => {
+                tcx.fn_sig(def).instantiate_identity().skip_norm_wip().visit_with(&mut params);
+            }
+            rustc_hir::def::DefKind::Struct
+            | rustc_hir::def::DefKind::Enum
+            | rustc_hir::def::DefKind::Union => {
+                for variant in tcx.adt_def(def).variants() {
+                    for field in &variant.fields {
+                        tcx.type_of(field.did)
+                            .instantiate_identity()
+                            .skip_norm_wip()
+                            .visit_with(&mut params);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for clause in env.caller_bounds() {
+        match clause.kind().skip_binder() {
+            ClauseKind::TypeOutlives(_) | ClauseKind::RegionOutlives(_) => continue,
+            ClauseKind::Trait(p)
+                if [
+                    tcx.lang_items().sized_trait(),
+                    tcx.lang_items().meta_sized_trait(),
+                    tcx.lang_items().pointee_sized_trait(),
+                ]
+                .contains(&Some(p.def_id())) =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        clause.visit_with(&mut params);
+    }
+    if verified {
+        // (a parameter with an implied outlives bound, for a callee that Verus verified)
+        for (t, _) in implied_bound_types(tcx, def) {
+            if let TyKind::Param(p) = t.kind() {
+                params.out.insert(p.index);
+            } else {
+                t.visit_with(&mut params);
+            }
+        }
+    }
+    params.out
+}
+
+/// How a type is used in the code (for `hidden_region_type_in`)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum UseKind {
+    /// a generic argument of a callee of the crate
+    LocalCallee,
+    /// a generic argument of a callee of another crate (trusted: rustc checks its body as usual)
+    ExternalCallee,
+}
+
+struct HiddenRegionTypes<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    /// the type is in an argument of an item (a callee or a type) of another crate, outside any
+    /// type of the crate: a type of another crate is entered at the parameters that it can use
+    /// through a projection only (see `hidden_region_type_in`)
+    trusted: bool,
+    found: Option<(Ty<'tcx>, &'static str)>,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HiddenRegionTypes<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if self.found.is_some() {
+            return;
+        }
+        if let Some(why) = hidden_region_reason(t) {
+            self.found = Some((t, why));
+            return;
+        }
+        if let TyKind::Adt(def, args) = t.kind() {
+            if self.trusted && !def.did().is_local() {
+                // A type of another crate in an argument of an item of another crate: only the
+                // arguments for parameters that the type can use through a projection are entered
+                // (and walked in full)
+                let bounded = hazardous_params(self.tcx, def.did());
+                let saved = self.trusted;
+                for (i, a) in args.iter().enumerate() {
+                    if bounded.contains(&(i as u32)) {
+                        self.trusted = false;
+                        a.visit_with(self);
+                    }
+                }
+                self.trusted = saved;
+                return;
+            }
+            // a type of the crate: its impls can use any of its arguments through a projection
+            let saved = self.trusted;
+            self.trusted = false;
+            t.super_visit_with(self);
+            self.trusted = saved;
+            return;
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// The rule against rust-lang/rust#84366 for the type `ty` that is a generic argument
+/// of a callee (`kind`: of a callee of the crate or of another crate). Rejects a closure,
+/// function item or coroutine type that occurs in it, when its signature has a region that its
+/// outlives components leave out (`hidden_region_reason`), for a parameter that the callee can use
+/// through a projection (`hazardous_params`, applied by the caller). The argument is walked in
+/// full (every type nested in it: ADT arguments of any ADT, `dyn` and opaque types, captures and
+/// signatures of closures): a type that wraps the closure, such as `Box<C>`, is the argument of
+/// the callee and the callee can use a projection of it. Only a type of another crate in the
+/// argument of a callee of another crate is entered at the parameters that it can use through a
+/// projection. A value that nothing passes to a callee (or coerces to a `dyn` type, which
+/// `unstated_outlives_of_alias` checks) cannot use the bound, so the type of a local is not
+/// looked at.
+fn hidden_region_type_in<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, kind: UseKind) -> Option<String> {
+    let mut v = HiddenRegionTypes { tcx, trusted: kind == UseKind::ExternalCallee, found: None };
+    ty.visit_with(&mut v);
+    let (t, why) = v.found?;
+    Some(format!(
+        "this code (as rustc checks it, after the erasure of spec code): {why}: `{t}`. rustc \
+         does not include the regions of the signature of a closure, function item or coroutine \
+         in its outlives components, so a bound `F: 'a` on such a type `F` holds even when the \
+         signature mentions a shorter region, and rustc then proves that a projection \
+         `<F as Trait>::Assoc` outlives `'a` from it (rust-lang/rust#84366). Verus \
+         rejects such a type as an argument of a callee or of another type (use a closure or \
+         a function whose signature has only lifetimes that it binds)"
+    ))
+}
+
+/// The stable crate ids of the crates that Verus imported (it verified them)
+static VERIFIED_CRATES: std::sync::RwLock<Option<std::collections::HashSet<u64>>> =
+    std::sync::RwLock::new(None);
+
+pub(crate) fn set_verified_crates(ids: std::collections::HashSet<u64>) {
+    *VERIFIED_CRATES.write().unwrap() = Some(ids);
+}
+
+/// Whether `def` is in a crate that Verus imported (it verified the crate), other than vstd. The
+/// callees of such a crate get the treatment of the callees of the crate that is checked: Verus
+/// checked their bodies, and the rules see through them. vstd is part of what the rules trust,
+/// like std: its `external_body` items are reviewed with Verus, and the helpers that its loops
+/// and iterators use take the closures that the user writes (identified as the crate that
+/// defines vstd's identifying diagnostic item, not by the name).
+fn is_verified_crate(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let id = tcx.stable_crate_id(def.krate).as_u64();
+    VERIFIED_CRATES.read().unwrap().as_ref().is_some_and(|s| s.contains(&id))
+        && !matches!(crate::rust_to_vir_path::mk_crate_id(tcx, def.krate), vir::ast::CrateId::Vstd)
+}
+
 /// The typeck roots whose MIR is checked by `check_borrowck_mir_types` (the verified functions,
 /// as in `run_lifetime_checks_on_verus_aware_items`)
 static MIR_CHECKED_ROOTS: std::sync::RwLock<
@@ -947,11 +2278,91 @@ pub(crate) fn set_mir_checked_roots(
 /// generic arguments are taken (`extend_via::<{mk}>`): rustc checks the instantiated signature of
 /// a function that is called directly for well-formedness, and the callee's own higher-ranked
 /// signature is not used through a projection.
-struct MirTypes<'tcx> {
+struct MirTypes<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a rustc_middle::mir::Body<'tcx>,
     found: Vec<(rustc_span::Span, Ty<'tcx>)>,
+    /// the functions that the body calls directly
+    callees: Vec<(rustc_span::Span, DefId)>,
+    /// the type arguments of the functions that the body calls directly
+    callee_args: Vec<(rustc_span::Span, Ty<'tcx>)>,
+    /// The types for `hidden_region_type_in`: (span, type, how the body uses it)
+    uses: Vec<(rustc_span::Span, Ty<'tcx>, UseKind)>,
+    /// the unsizing coercions to `dyn` types: (span, the predicate `source: Trait` for the
+    /// principal trait of the `dyn` type)
+    dyn_sources: Vec<(rustc_span::Span, ty::PolyTraitClause<'tcx>)>,
 }
 
-impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'tcx> {
+/// The function item types in a type
+struct FnItems<'tcx>(Vec<(DefId, ty::GenericArgsRef<'tcx>)>);
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for FnItems<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if let TyKind::FnDef(def, args) = t.kind() {
+            self.0.push((*def, args.skip_binder()));
+        }
+        t.super_visit_with(self);
+    }
+}
+
+/// How a body that uses an item of `def` is treated: as a callee of the crate or as one of another
+/// crate
+fn use_kind_of(tcx: TyCtxt<'_>, def: DefId) -> UseKind {
+    if def.is_local() || is_verified_crate(tcx, def) {
+        UseKind::LocalCallee
+    } else {
+        UseKind::ExternalCallee
+    }
+}
+
+impl<'a, 'tcx> MirTypes<'a, 'tcx> {
+    /// A function item type that the body forms (a constant operand that is not the callee of a
+    /// direct call, the `Self` of a call of an `Fn*` method, a type inside the generic arguments
+    /// of a callee or the source of a coercion) is a use of the item that it names: its generic
+    /// arguments get the check of a call of the item, for the parameters that the item can use
+    /// through a projection. The type of a function item holds the arguments of the item, and
+    /// the item's body, run through the value, is the same body as the one that a call runs.
+    fn fn_item_uses(&mut self, span: rustc_span::Span, ty: Ty<'tcx>) {
+        let mut items = FnItems(Vec::new());
+        ty.visit_with(&mut items);
+        for (def, args) in items.0 {
+            let bounded = hazardous_params(self.tcx, def);
+            for (i, a) in args.iter().enumerate() {
+                if let Some(t) = a.as_type()
+                    && bounded.contains(&(i as u32))
+                {
+                    self.uses.push((span, t, use_kind_of(self.tcx, def)));
+                }
+            }
+        }
+    }
+}
+
+impl<'a, 'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'a, 'tcx> {
+    fn visit_rvalue(
+        &mut self,
+        rvalue: &rustc_middle::mir::Rvalue<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        use rustc_middle::mir::{CastKind, Rvalue};
+        use rustc_middle::ty::adjustment::PointerCoercion;
+        if let Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::Unsize, _), op, target) =
+            rvalue
+        {
+            let mut has_dyn = HasDyn(false);
+            target.visit_with(&mut has_dyn);
+            if has_dyn.0 {
+                let source = op.ty(&self.body.local_decls, self.tcx);
+                let span = self.body.source_info(location).span;
+                self.fn_item_uses(span, source);
+                if let Some(pred) = unsize_principal(self.tcx, source, *target) {
+                    self.dyn_sources.push((span, pred));
+                }
+            }
+        }
+        self.super_rvalue(rvalue, location);
+    }
+
     fn visit_local_decl(
         &mut self,
         _local: rustc_middle::mir::Local,
@@ -966,6 +2377,7 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'tcx> {
         _location: rustc_middle::mir::Location,
     ) {
         self.found.push((c.span, c.const_.ty()));
+        self.fn_item_uses(c.span, c.const_.ty());
     }
 
     fn visit_terminator(
@@ -979,9 +2391,32 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'tcx> {
             | TerminatorKind::TailCall { func: Operand::Constant(c), args, .. }
                 if matches!(c.const_.ty().kind(), TyKind::FnDef(..)) =>
             {
-                if let TyKind::FnDef(_, fn_args) = c.const_.ty().kind() {
-                    for t in fn_args.skip_binder().types() {
+                if let TyKind::FnDef(callee, fn_args) = c.const_.ty().kind() {
+                    self.callees.push((c.span, *callee));
+                    // (the type of the erased spec expression is an argument of the call that
+                    // erased code makes to produce its value: erased code holds the function
+                    // items of the spec functions that it calls)
+                    let erased = self.tcx.get_diagnostic_item(rustc_span::Symbol::intern(
+                        "verus::verus_builtin::erased_ghost_value",
+                    )) == Some(*callee);
+                    // the `Fn*` methods of a closure or function item (a call of it) have
+                    // its signature as their own, not a projection of its type
+                    let fn_trait_method =
+                        self.tcx.trait_of_assoc(*callee).is_some_and(|t| self.tcx.is_fn_trait(t));
+                    let bounded = hazardous_params(self.tcx, *callee);
+                    for (i, a) in fn_args.skip_binder().iter().enumerate() {
+                        let Some(t) = a.as_type() else { continue };
                         self.found.push((c.span, t));
+                        if !erased {
+                            self.callee_args.push((c.span, t));
+                            // (a function item type anywhere in an argument, also for a
+                            // parameter that the callee cannot use through a projection, and as
+                            // the `Self` of a call of it)
+                            self.fn_item_uses(c.span, t);
+                        }
+                        if bounded.contains(&(i as u32)) && !(fn_trait_method && i == 0) {
+                            self.uses.push((c.span, t, use_kind_of(self.tcx, *callee)));
+                        }
                     }
                 }
                 for a in args.iter() {
@@ -1025,12 +2460,21 @@ pub(crate) fn check_borrowck_mir_types<'tcx>(
             );
             return;
         }
-        let mut v = MirTypes { found: Vec::new() };
+        let body = steal.borrow();
+        let mut v = MirTypes {
+            tcx,
+            body: &body,
+            dyn_sources: Vec::new(),
+            callee_args: Vec::new(),
+            callees: Vec::new(),
+            found: Vec::new(),
+            uses: Vec::new(),
+        };
         {
             use rustc_middle::mir::visit::Visitor;
-            let body = steal.borrow();
             v.visit_body(&body);
         }
+        let mut seen_args: std::collections::HashSet<Ty<'tcx>> = std::collections::HashSet::new();
         for (span, ty) in v.found {
             if !seen.insert(ty) {
                 continue;
@@ -1044,6 +2488,76 @@ pub(crate) fn check_borrowck_mir_types<'tcx>(
                 tcx.dcx().span_err(span, msg);
                 return;
             }
+        }
+        for (span, ty) in v.callee_args {
+            if !seen_args.insert(ty) {
+                continue;
+            }
+            if let Some(msg) = early_bound_fn_item_in(tcx, ty) {
+                tcx.dcx().span_err(span, msg);
+                return;
+            }
+        }
+        let mut seen_uses: std::collections::HashSet<(Ty<'tcx>, UseKind)> =
+            std::collections::HashSet::new();
+        for (span, ty, kind) in v.uses {
+            if !seen_uses.insert((ty, kind)) {
+                continue;
+            }
+            if let Some(msg) = hidden_region_type_in(tcx, ty, kind) {
+                tcx.dcx().span_err(span, msg);
+                return;
+            }
+        }
+        for (span, callee) in v.callees {
+            if let Some(msg) = async_fn_output_hides_parameter(tcx, callee) {
+                tcx.dcx().span_err(span, msg);
+                return;
+            }
+        }
+        // An unsizing coercion of `X` to a `dyn` type is a use of `X` as the `Self` of the impls
+        // that rustc selects for the trait: a method call through the object runs one of them.
+        // An impl of this crate or of a crate that Verus verified is a callee of that crate: its
+        // arguments (for `X`, the parameters that the impl's where-clauses use) get the check
+        // of a call. The bodies of std, of vstd and of crates that Verus does not verify are
+        // trusted.
+        for (span, pred) in v.dyn_sources {
+            let (impls, unknown) = selected_impls(tcx, root.to_def_id(), pred);
+            if unknown {
+                let t = pred.skip_binder().self_ty();
+                if seen_uses.insert((t, UseKind::LocalCallee))
+                    && let Some(msg) = hidden_region_type_in(tcx, t, UseKind::LocalCallee)
+                {
+                    tcx.dcx().span_err(span, msg);
+                    return;
+                }
+            }
+            for (imp, args) in impls {
+                if use_kind_of(tcx, imp) != UseKind::LocalCallee {
+                    continue;
+                }
+                let bounded = hazardous_params(tcx, imp);
+                for (i, a) in args.iter().enumerate() {
+                    let Some(t) = a.as_type() else { continue };
+                    if bounded.contains(&(i as u32))
+                        && seen_uses.insert((t, UseKind::LocalCallee))
+                        && let Some(msg) = hidden_region_type_in(tcx, t, UseKind::LocalCallee)
+                    {
+                        tcx.dcx().span_err(span, msg);
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some((span, msg)) = unstated_outlives_of_alias(tcx, root, &body) {
+            tcx.dcx().span_err(span, msg);
+            return;
+        }
+        if d == root
+            && let Some((span, msg)) = hidden_types_of_impl_trait(tcx, root)
+        {
+            tcx.dcx().span_err(span, msg);
+            return;
         }
     }
 }

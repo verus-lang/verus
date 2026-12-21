@@ -3223,6 +3223,9 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                     return rustc_driver::Compilation::Stop;
                 }
             };
+        crate::rustc_implied_bounds::set_verified_crates(
+            imported.metadatas.iter().map(|c| c.crate_id).collect(),
+        );
         let time_import1 = Instant::now();
         self.verifier.time_import = time_import1 - time_import0;
         let verus_items = Arc::new(crate::verus_items::from_diagnostic_items(tcx));
