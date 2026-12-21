@@ -127,9 +127,9 @@ pub uninterp spec fn obeys_range_step_spec<A>() -> bool;
 /// obeys_partial_cmp_spec. Specifically, the comparison must be deterministic, and `lt` (less than)
 /// and `le` (less than or equal to) must define total orders.
 /// If using Range::contains with types that do not satisfy obeys_partial_cmp_spec, no spec is provided.
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `contains` has `[const]` trait bounds and calls `RangeBounds::contains`,
-// and `RangeBounds` is a `const trait`, which `verus!` can't parse.
+// Built under `verus_verify_core` too: rustlib could verify this
+// given a spec for the default method `RangeBounds::contains`, which `ExRangeBounds` doesn't have.
+// That spec would be trusted, since `RangeBounds` stays external (it needs `external_trait_extension`).
 pub assume_specification<Idx: PartialOrd<Idx>, U>[ Range::<Idx>::contains ](
     r: &Range<Idx>,
     i: &U,
@@ -239,7 +239,8 @@ impl<A: core::iter::Step> super::iter::IteratorSpecImpl for RangeInclusive<A> {
 }
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// the impl is a `const impl`, which `verus!` can't parse.
+// `next` calls `RangeIteratorImpl::spec_next`, which uses specialization (`default fn`),
+// and Verus doesn't support specialization.
 pub assume_specification<A: core::iter::Step>[ <Range<A> as Iterator>::next ](
     range: &mut Range<A>,
 ) -> (r: Option<A>)
@@ -281,8 +282,7 @@ pub open spec fn bound_as_ref<T>(b: &Bound<T>) -> Bound<&T> {
 // Per-type specifications for `RangeBounds::start_bound`/`end_bound`. Each spec
 // agrees with the corresponding `RangeBoundsSpecImpl`, and so with the
 // `ExRangeBounds` ensures below.
-// Built under `verus_verify_core` too, since rustlib can't verify these yet:
-// the `RangeBounds` impls are `const impl`s, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::start_bound ](
     range: &'s Range<T>,
 ) -> (result: Bound<&'s T>)
@@ -290,6 +290,7 @@ pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::start_bound ](
         result == Bound::Included(&range.start),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::end_bound ](
     range: &'s Range<T>,
 ) -> (result: Bound<&'s T>)
@@ -297,6 +298,7 @@ pub assume_specification<'s, T>[ <Range<T> as RangeBounds<T>>::end_bound ](
         result == Bound::Excluded(&range.end),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::start_bound ](
     range: &'s RangeFull,
 ) -> (result: Bound<&'s T>)
@@ -304,6 +306,7 @@ pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::start_bo
         result == Bound::Unbounded,
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::end_bound ](
     range: &'s RangeFull,
 ) -> (result: Bound<&'s T>)
@@ -311,6 +314,7 @@ pub assume_specification<'s, T: ?Sized>[ <RangeFull as RangeBounds<T>>::end_boun
         result == Bound::Unbounded,
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeFrom<T>,
 ) -> (result: Bound<&'s T>)
@@ -318,6 +322,7 @@ pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::start_bound ]
         result == Bound::Included(&range.start),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeFrom<T>,
 ) -> (result: Bound<&'s T>)
@@ -325,6 +330,7 @@ pub assume_specification<'s, T>[ <RangeFrom<T> as RangeBounds<T>>::end_bound ](
         result == Bound::Unbounded,
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeTo<T>,
 ) -> (result: Bound<&'s T>)
@@ -332,6 +338,7 @@ pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::start_bound ](
         result == Bound::Unbounded,
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeTo<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeTo<T>,
 ) -> (result: Bound<&'s T>)
@@ -356,6 +363,9 @@ pub open spec fn spec_range_inclusive_end_bound<T>(r: &RangeInclusive<T>) -> Bou
     }
 }
 
+// The two `RangeInclusive` specs below are built under `verus_verify_core` too:
+// they're stated in terms of vstd's view of a `RangeInclusive`, which is uninterpreted
+// (its fields are private to core). rustlib could verify them if it defined the view from the fields.
 pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -370,6 +380,7 @@ pub assume_specification<'s, T>[ <RangeInclusive<T> as RangeBounds<T>>::end_boun
         result == spec_range_inclusive_end_bound(range),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::start_bound ](
     range: &'s RangeToInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -377,6 +388,7 @@ pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::start_
         result == Bound::Unbounded,
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::end_bound ](
     range: &'s RangeToInclusive<T>,
 ) -> (result: Bound<&'s T>)
@@ -384,6 +396,7 @@ pub assume_specification<'s, T>[ <RangeToInclusive<T> as RangeBounds<T>>::end_bo
         result == Bound::Included(&range.end),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::start_bound ](
     range: &'s (Bound<T>, Bound<T>),
 ) -> (result: Bound<&'s T>)
@@ -391,6 +404,7 @@ pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::start
         result == bound_as_ref(&range.0),
 ;
 
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::end_bound ](
     range: &'s (Bound<T>, Bound<T>),
 ) -> (result: Bound<&'s T>)
@@ -406,6 +420,8 @@ pub assume_specification<'s, T>[ <(Bound<T>, Bound<T>) as RangeBounds<T>>::end_b
 /// `<[T]>::copy_within` (see `vstd::std_specs::slice`). Implementations must
 /// return these spec bounds from `start_bound`/`end_bound`, since std's
 /// `copy_within` calls those methods.
+// Built under `verus_verify_core` too, since rustlib can't verify this yet:
+// `external_trait_extension` only works on external trait specifications.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(RangeBoundsSpec via RangeBoundsSpecImpl)]
 pub trait ExRangeBounds<T: ?Sized> {
@@ -426,6 +442,7 @@ pub trait ExRangeBounds<T: ?Sized> {
     ;
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for Range<T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Included(&self.start)
@@ -436,6 +453,7 @@ impl<T> RangeBoundsSpecImpl<T> for Range<T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T: ?Sized> RangeBoundsSpecImpl<T> for RangeFull {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Unbounded
@@ -446,6 +464,7 @@ impl<T: ?Sized> RangeBoundsSpecImpl<T> for RangeFull {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeFrom<T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Included(&self.start)
@@ -456,6 +475,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeFrom<T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeTo<T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Unbounded
@@ -476,6 +496,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeInclusive<T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeToInclusive<T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Unbounded
@@ -486,6 +507,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeToInclusive<T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for (Bound<T>, Bound<T>) {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         bound_as_ref(&self.0)
@@ -496,6 +518,7 @@ impl<T> RangeBoundsSpecImpl<T> for (Bound<T>, Bound<T>) {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<'a, T: ?Sized + 'a> RangeBoundsSpecImpl<T> for (Bound<&'a T>, Bound<&'a T>) {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         self.0
@@ -506,6 +529,7 @@ impl<'a, T: ?Sized + 'a> RangeBoundsSpecImpl<T> for (Bound<&'a T>, Bound<&'a T>)
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeFrom<&T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Included(self.start)
@@ -516,6 +540,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeFrom<&T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeTo<&T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Unbounded
@@ -526,6 +551,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeTo<&T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for Range<&T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Included(self.start)
@@ -554,6 +580,7 @@ impl<T> RangeBoundsSpecImpl<T> for RangeInclusive<&T> {
     }
 }
 
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 impl<T> RangeBoundsSpecImpl<T> for RangeToInclusive<&T> {
     open spec fn spec_start_bound(&self) -> Bound<&T> {
         Bound::Unbounded
