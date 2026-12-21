@@ -3989,6 +3989,146 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
+test_verify_one_file! {
+    // `checked_neg`, `checked_pow`, `checked_shl`, `checked_shr` and `abs_diff` of the primitive
+    // integer types: edge cases (MIN, MAX, BITS - 1, BITS, the overflow exponent) at several widths
+    #[test] checked_neg_pow_shl_shr_abs_diff verus_code! {
+        use vstd::prelude::*;
+        proof fn neg() {
+            assert(0u8.checked_neg() == Some(0u8)) by (compute);
+            assert(1u8.checked_neg() == None::<u8>) by (compute);
+            assert(u8::MAX.checked_neg() == None::<u8>) by (compute);
+            assert(0u64.checked_neg() == Some(0u64)) by (compute);
+            assert(u64::MAX.checked_neg() == None::<u64>) by (compute);
+            assert(u128::MAX.checked_neg() == None::<u128>) by (compute);
+            assert(i8::MIN.checked_neg() == None::<i8>) by (compute);
+            assert(i8::MAX.checked_neg() == Some(-127i8)) by (compute);
+            assert(0i8.checked_neg() == Some(0i8)) by (compute);
+            assert((-1i16).checked_neg() == Some(1i16)) by (compute);
+            assert(i16::MIN.checked_neg() == None::<i16>) by (compute);
+            assert(i32::MIN.checked_neg() == None::<i32>) by (compute);
+            assert(i64::MIN.checked_neg() == None::<i64>) by (compute);
+            assert(i64::MAX.checked_neg() == Some(-9223372036854775807i64)) by (compute);
+            assert(i128::MIN.checked_neg() == None::<i128>) by (compute);
+            assert(isize::MIN.checked_neg() == None::<isize>) by (compute);
+        }
+        proof fn shifts() {
+            assert(0x80u8.checked_shl(1) == Some(0u8)) by (compute);
+            assert(1u8.checked_shl(7) == Some(0x80u8)) by (compute);
+            assert(1u8.checked_shl(8) == None::<u8>) by (compute);
+            assert(1u16.checked_shl(15) == Some(0x8000u16)) by (compute);
+            assert(1u16.checked_shl(16) == None::<u16>) by (compute);
+            assert(1u32.checked_shl(31) == Some(0x8000_0000u32)) by (compute);
+            assert(1u32.checked_shl(32) == None::<u32>) by (compute);
+            assert(1u64.checked_shl(63) == Some(0x8000_0000_0000_0000u64)) by (compute);
+            assert(1u64.checked_shl(64) == None::<u64>) by (compute);
+            assert(1u128.checked_shl(127) == Some(0x8000_0000_0000_0000_0000_0000_0000_0000u128)) by (compute);
+            assert(1u128.checked_shl(128) == None::<u128>) by (compute);
+            assert(1usize.checked_shl(usize::BITS) == None::<usize>) by (compute);
+            assert(64i8.checked_shl(1) == Some(-128i8)) by (compute);
+            assert(1i8.checked_shl(7) == Some(-128i8)) by (compute);
+            assert(1i8.checked_shl(8) == None::<i8>) by (compute);
+            assert(1i32.checked_shl(31) == Some(i32::MIN)) by (compute);
+            assert(1i32.checked_shl(32) == None::<i32>) by (compute);
+            assert(1i64.checked_shl(64) == None::<i64>) by (compute);
+            assert(0x80u8.checked_shr(7) == Some(1u8)) by (compute);
+            assert(0x80u8.checked_shr(8) == None::<u8>) by (compute);
+            assert(0u8.checked_shr(8) == None::<u8>) by (compute);
+            assert(u16::MAX.checked_shr(15) == Some(1u16)) by (compute);
+            assert(u16::MAX.checked_shr(16) == None::<u16>) by (compute);
+            assert(u32::MAX.checked_shr(31) == Some(1u32)) by (compute);
+            assert(u32::MAX.checked_shr(32) == None::<u32>) by (compute);
+            assert(u64::MAX.checked_shr(64) == None::<u64>) by (compute);
+            assert(u128::MAX.checked_shr(127) == Some(1u128)) by (compute);
+            assert(u128::MAX.checked_shr(128) == None::<u128>) by (compute);
+            assert((-8i8).checked_shr(1) == Some(-4i8)) by (compute);
+            assert(i8::MIN.checked_shr(7) == Some(-1i8)) by (compute);
+            assert(i8::MIN.checked_shr(8) == None::<i8>) by (compute);
+            assert(i16::MIN.checked_shr(15) == Some(-1i16)) by (compute);
+            assert(i32::MIN.checked_shr(32) == None::<i32>) by (compute);
+            assert(i64::MIN.checked_shr(63) == Some(-1i64)) by (compute);
+            assert(i128::MIN.checked_shr(128) == None::<i128>) by (compute);
+        }
+        proof fn pows() {
+            reveal_with_fuel(vstd::arithmetic::power::pow, 40);
+            assert(0u8.checked_pow(0) == Some(1u8));
+            assert(0u8.checked_pow(5) == Some(0u8));
+            assert(3u8.checked_pow(5) == Some(243u8));
+            assert(3u8.checked_pow(6) == None::<u8>);
+            assert(2u8.checked_pow(7) == Some(128u8));
+            assert(2u8.checked_pow(8) == None::<u8>);
+            assert(2u16.checked_pow(15) == Some(0x8000u16));
+            assert(2u16.checked_pow(16) == None::<u16>);
+            assert(2u32.checked_pow(31) == Some(0x8000_0000u32));
+            assert(2u32.checked_pow(32) == None::<u32>);
+            assert((-2i8).checked_pow(7) == Some(-128i8));
+            assert((-2i8).checked_pow(8) == None::<i8>);
+            assert(2i8.checked_pow(7) == None::<i8>);
+            assert(2i8.checked_pow(6) == Some(64i8));
+            assert((-1i8).checked_pow(3) == Some(-1i8));
+            assert((-2i16).checked_pow(15) == Some(i16::MIN));
+            assert((-2i16).checked_pow(16) == None::<i16>);
+            assert((-2i32).checked_pow(31) == Some(i32::MIN));
+            assert((-2i32).checked_pow(32) == None::<i32>);
+            assert(2i32.checked_pow(31) == None::<i32>);
+        }
+        proof fn abs_diffs() {
+            assert(0u8.abs_diff(255u8) == 255u8) by (compute);
+            assert(255u8.abs_diff(0u8) == 255u8) by (compute);
+            assert(200u8.abs_diff(255u8) == 55u8) by (compute);
+            assert(7u16.abs_diff(7u16) == 0u16) by (compute);
+            assert(u32::MAX.abs_diff(0u32) == u32::MAX) by (compute);
+            assert(u64::MAX.abs_diff(1u64) == (u64::MAX - 1) as u64) by (compute);
+            assert(0u128.abs_diff(u128::MAX) == u128::MAX) by (compute);
+            assert(i8::MIN.abs_diff(i8::MAX) == 255u8) by (compute);
+            assert(i8::MAX.abs_diff(i8::MIN) == 255u8) by (compute);
+            assert((-1i8).abs_diff(1i8) == 2u8) by (compute);
+            assert(i16::MIN.abs_diff(i16::MAX) == 0xFFFFu16) by (compute);
+            assert(i32::MIN.abs_diff(i32::MAX) == u32::MAX) by (compute);
+            assert(i64::MIN.abs_diff(0i64) == 0x8000_0000_0000_0000u64) by (compute);
+            assert(i128::MIN.abs_diff(i128::MAX) == u128::MAX) by (compute);
+            assert(isize::MIN.abs_diff(isize::MIN) == 0usize) by (compute);
+        }
+        fn exec_calls(x: u8, y: i8) {
+            let n = x.checked_neg();
+            assert(x == 0 ==> n == Some(0u8));
+            let a = y.abs_diff(y);
+            assert(a == 0);
+            let s = 1u32.checked_shl(5);
+            assert(s == 1u32.checked_shl(5));
+            assert(1u32.checked_shl(5) == Some(32u32)) by (compute);
+            let p = 10u8.checked_pow(2);
+            assert(p == Some(100u8)) by { reveal_with_fuel(vstd::arithmetic::power::pow, 3); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a wrong claim about each of `checked_neg`, `checked_pow`, `checked_shl`, `checked_shr` and
+    // `abs_diff` is rejected, for the unsigned and the signed type
+    #[test] checked_neg_pow_shl_shr_abs_diff_wrong verus_code! {
+        use vstd::prelude::*;
+        proof fn wrong_neg_u() { assert(1u8.checked_neg() == Some(255u8)); } // FAILS
+        proof fn wrong_neg_i() { assert(i8::MIN.checked_neg() == Some(i8::MIN)); } // FAILS
+        proof fn wrong_shl_u() { assert(1u8.checked_shl(8) == Some(0u8)); } // FAILS
+        proof fn wrong_shl_i() { assert(64i8.checked_shl(1) == Some(64i8)); } // FAILS
+        proof fn wrong_shr_u() { assert(1u8.checked_shr(8) == Some(0u8)); } // FAILS
+        proof fn wrong_shr_i() { assert((-8i8).checked_shr(1) == Some(124i8)); } // FAILS
+        proof fn wrong_pow_u() {
+            reveal_with_fuel(vstd::arithmetic::power::pow, 10);
+            assert(2u8.checked_pow(8) == Some(0u8)); // FAILS
+        }
+        proof fn wrong_pow_i() {
+            reveal_with_fuel(vstd::arithmetic::power::pow, 10);
+            assert(2i8.checked_pow(7) == Some(-128i8)); // FAILS
+        }
+        proof fn wrong_abs_diff_u() { assert(3u8.abs_diff(5u8) == 254u8); } // FAILS
+        proof fn wrong_abs_diff_i() {
+            assert(i8::MIN.abs_diff(i8::MAX) == 0u8); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 10)
+}
+
 // `Ghost` and `Tracked` implement `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` (and `Ghost`
 // `Debug`, `Default`) as an absent field would: std's derives then compile for a struct with a
 // ghost field.
