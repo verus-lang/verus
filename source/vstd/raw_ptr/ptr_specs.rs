@@ -18,7 +18,8 @@ verus! {
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
+// Verus lowers the primitive `==` in `eq`'s body (`*self == *other`) to a call to `eq` itself,
+// so it reports "recursive function must have a `decreases` clause".
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*mut T>>::eq ](
     x: &*mut T,
@@ -33,7 +34,8 @@ pub assume_specification<T: core::marker::PointeeSized>[ <*mut T as PartialEq<*m
 /// Note that this does NOT compare provenance, which does not exist in the runtime
 /// pointer representation (i.e., it only exists in the Rust abstract machine).
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// Verus reads the primitive `==` in `eq`'s body as a recursive call to `eq`.
+// Verus lowers the primitive `==` in `eq`'s body (`*self == *other`) to a call to `eq` itself,
+// so it reports "recursive function must have a `decreases` clause".
 #[cfg(verus_keep_ghost)]
 pub assume_specification<T: core::marker::PointeeSized>[ <*const T as PartialEq<*const T>>::eq ](
     x: &*const T,

@@ -107,7 +107,8 @@ pub trait ExAllocatorClone: core::alloc::Allocator + Clone {
 }
 
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Freeze` is an `auto trait`, which `verus!` can't parse.
+// `Freeze` is an `auto trait`, which Verus doesn't support as a non-external item
+// (`rust_to_vir` only accepts traits with `is_auto: No`).
 #[verifier::external_trait_specification]
 pub trait ExFreeze: PointeeSized {
     type ExternalTraitSpecificationFor: core::marker::Freeze;
@@ -165,7 +166,7 @@ pub trait ExHash: PointeeSized {
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
 // wrapping `Pointee` in `verus!` breaks Verus's trait-conflict checker,
 // which states its `Metadata` bounds as where-clauses on `<Self as Pointee>::Metadata`,
-// so items like `Thin` must prove those bounds and can't.
+// so items like `Thin` (below) must prove those bounds and can't.
 #[verifier::external_trait_specification]
 pub trait ExPtrPointee: PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Pointee;
@@ -174,8 +175,9 @@ pub trait ExPtrPointee: PointeeSized {
         Copy + Send + Sync + Ord + core::hash::Hash + Unpin + core::fmt::Debug + Sized + core::marker::Freeze;
 }
 
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Thin` is a trait alias, which `verus!` can't declare.
+// Built under `verus_verify_core` too, since rustlib needs it (`specs/core/intrinsics.rs`)
+// and can't verify it yet: `Thin` is a trait alias,
+// which Verus doesn't support as a non-external item (`rust_to_vir` has no case for trait aliases).
 #[verifier::external_trait_specification]
 pub trait ExThin: core::ptr::Pointee<Metadata = ()> + PointeeSized {
     type ExternalTraitSpecificationFor: core::ptr::Thin;
