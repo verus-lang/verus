@@ -18,7 +18,7 @@ def plot_survival_curve(times, name, total_solved, errors):
     plt.xlim(0.1)
     plt.xscale("log")
     plt.xlabel("Time Log Scale (ms)")
-    plt.ylabel("Instances Soveld")
+    plt.ylabel("Instances Solved")
     plt.grid()
     os.makedirs("fig/survival", exist_ok=True)
     plt.savefig(f"fig/survival/{name}.pdf")
