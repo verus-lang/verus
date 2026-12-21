@@ -74,7 +74,7 @@ rejected. The list of shapes is not complete: a variant that the rules do not de
 | [#162066](https://github.com/rust-lang/rust/issues/162066) | open, `I-unsound`, `I-prioritize` | The implied bounds of a type with a projection are computed with a where-clause that makes the projection rigid in the item. | Rejected by the rule for unnormalized types (probed: a function signature of the shape of the issue). |
 | [#164163](https://github.com/rust-lang/rust/issues/164163) | open, `I-unsound`, `P-high` | A two-phase borrow with an assignment that the borrow checker accepts. | Rejected by an existing check of Verus ("assigning during a mutable borrow like this"). |
 | [#166316](https://github.com/rust-lang/rust/issues/166316) | open, `I-unsound`, `P-medium` | The two-phase activation test is also wrong when the activation post-dominates the reservation (a variant of #160598 with a loop). | Not rejected, with #160598. |
-| [#84366](https://github.com/rust-lang/rust/issues/84366) | open, `I-unsound`, `P-high` | The outlives components of a closure type are only its captures, and those of a function item only its type and const arguments, so `F: 'a` holds for a closure, function item or future whose signature mentions a shorter lifetime (or a type parameter that it does not capture), and `<F as Tr>::Output: 'a` follows from `F: 'a`. A generic function can then keep the output, for example as `Box<dyn Show + 'a>`, after that lifetime has ended. | Not rejected. A verified program with this shape verifies and compiles. |
+| [#84366](https://github.com/rust-lang/rust/issues/84366) | open, `I-unsound`, `P-high` | The outlives components of a closure type are its captures, those of a function item type its type and constant arguments (not its lifetime arguments, [#70917](https://github.com/rust-lang/rust/issues/70917)), and those of a coroutine (a future) its captures; the regions of their signatures are left out. So `F: 'a` holds for such an `F` whose signature mentions a shorter region (or a type parameter that it does not capture), and rustc proves `<F as Tr>::Assoc: 'a` from it. A generic function can then keep the output, for example as `Box<dyn Show + 'a>`, after that lifetime has ended. | Rejected: [closures, function items and futures with a hidden region](#closures-function-items-and-futures-with-a-hidden-region), except where an item that Verus does not verify uses the bound. |
 | [#25860](https://github.com/rust-lang/rust/issues/25860) | open, `I-unsound`, `P-medium` | Implied bounds on nested references and variance: a function can be used at a type that no longer implies the bound that it assumes. | Not rejected. Function pointer types, one route to it, are not supported by Verus. Other routes (trait impls) are not checked here. |
 
 This list is not complete. It contains the issues that were found to reach verified code, and it is only as good
@@ -225,6 +225,142 @@ the input types of an `Fn` bound on the same type. Passing `is_zero` or `|x: &u3
 is accepted. Rejected are, for example, a function `fn mk<'a, 'h>(x: &'h ()) -> &'h &'a ()` passed as a value and a
 function pointer type `for<'h> fn(&'h ()) -> &'h &'a ()` written in a body, since their outputs imply `'a: 'h` and
 their inputs do not.
+
+### Closures, function items and futures with a hidden region
+
+The outlives components of a closure type are the types of its captures. Those of a function item type are its type
+and constant arguments, but not its lifetime arguments
+([#70917](https://github.com/rust-lang/rust/issues/70917)), and those of a coroutine type (an `async` block, the
+future of an `async fn`) its captures. The regions of the signature are not among them. So `F: 'a` holds for a closure
+`F` whose signature mentions a shorter region (`|v: &'static u32| -> &u32 { v }` has the bound `F: 'static`), and for
+the function item of `fn mk<'s>(v: &'static u32) -> &'s u32 where 's: 's`. rustc proves `<F as Call<X>>::Out: 'a` for
+a projection from `F: 'a`, because the components of a projection are its arguments. Code that relies on this bound
+can keep the output of `F`, which is a reference to a local, after the local is gone: a generic function can return
+it as `Box<dyn Show + 'a>`
+([#84366](https://github.com/rust-lang/rust/issues/84366); [#97405](https://github.com/rust-lang/rust/issues/97405) is
+closed: [#97406](https://github.com/rust-lang/rust/pull/97406) made rustc's two outlives paths agree on this permissive
+rule, which is what #84366 is about).
+The rustc bug is in the proof of the bound, so the bound itself is not an implied bound of the checks of the previous
+sections.
+
+Verus rejects the code that relies on the bound, with these rules:
+
+* **A generic body must state the bound that it needs.** The MIR of each verified function (after Verus erases its spec
+  code) is searched for the places where rustc needs that a type outlives a region: the source of an unsizing
+  coercion to a `dyn` type, the hidden type of an `impl Trait` that the function returns, a callee with a where-clause
+  `T: 'r`, a callee whose result type implies `T: 'r` for a region that no argument type has (`Box::leak`: the caller
+  chooses the region of `&'a mut T`; what an argument type implies, such as `&'a T` implying `T: 'a`, is the bound of
+  the item that produced the argument), a callee whose signature implies `T: 'static` (`Option<&'static T>`), a
+  reference type with a named lifetime that the body writes (`let n: Option<&'static T> = None;`), and the
+  where-clauses of the impls that rustc selects for the trait where-clauses of a callee and the trait of a `dyn` type
+  (`impl<T: 'static> Leak for T`). If the type hides a projection or opaque type of a type parameter
+  (it is one, or has one as a generic argument, as a type that a field of one of its ADTs has, or as a capture of one of
+  its closures), a where-clause of the item must say `<F as Call<X>>::Out: 'r` for it; `'static` if the callee or impl
+  says `'static`. Any other region counts as the same unknown region, since the MIR has no regions. A caller that
+  instantiates the item must prove the bound, which it does after normalizing the projection, so it fails for a
+  closure that returns a reference to a local. A caller needs no rule of its own for such an item, in this crate or in
+  another crate that Verus verifies.
+* **A closure in a type with a projecting field, where rustc proves an outlives bound.** The type
+  `Two<Map<Iter<'static, u32>, C>>` for a closure `C` with a region in its signature is `'static` by the components of
+  `C`, and its field `Option<I::Item>` holds a reference to a local that the `dyn` type forgets. In a body that has no
+  type parameter, rustc proves such a bound for the same places as in the first rule (the source of an unsizing
+  coercion to a `dyn` type, the hidden type of a returned `impl Trait`, a callee with a where-clause `T: 'r`, the
+  where-clauses of the selected impls) and for the bounds that the signature of a callee implies at the call (`&'a T`
+  and `&'a mut T` imply `T: 'a`; the callee need not state anything, and can be verified, in another crate, or
+  `external_body`). Verus rejects a type at these places that holds a closure, function item or coroutine with a region
+  in its signature inside an ADT that has a field with a projection of its parameters (`Two<I>`, or a struct that has
+  such a struct as a field), also in a closure that captures it. The fields are entered to 32 levels (a type that
+  repeats is entered once); a type that nests deeper counts as having such a field, and the first rule reports that it
+  is too deeply nested to check. A field that only `Ghost` or `PhantomData` holds has no value that code can use and
+  does not count at these places, except at a coercion to a `dyn` type (the wrapper of a `for` loop over
+  `v.iter().map(|x| ..)` has such a field). A field that `Tracked` holds counts: a tracked reference that outlives what
+  it refers to could justify a read of freed memory. A closure in a type without such a field is accepted by this
+  rule. rustc does not require the trait arguments of the `dyn` type to outlive the bound of the object
+  (`Box<dyn Maker<&'x u32>>` is `'static` for a short `'x`), so the region of a closure that is coerced in this way
+  is not checked by rustc either; what this rule leaves to the last rule is the impl that a method call through
+  the object runs (see "Items that Verus does not verify"). A body with a type parameter
+  that passes on a reference that its own signature gives it needs no rule: the bound it implies is the signature's, and
+  every caller proves it.
+* **A function item with an early-bound lifetime.** A function item type that has a lifetime argument (a lifetime
+  parameter of the function or its impl that a where-clause mentions, as in `fn mk<'s>(..) where 's: 's`, or a method of
+  `impl<'a> S<'a>`) is rejected as a generic argument of a callee, also inside another type (`Option<F>`). A direct call
+  is not a use of the type.
+* **An `async fn` whose output has a parameter that no argument has.** A direct call of an `async fn` (or its type as a
+  generic argument of a callee) whose output type mentions a type parameter or lifetime that no argument type mentions
+  is rejected. rustc captures every parameter in the future, so this is defensive. An `async fn` of a trait is not
+  checked.
+* **Items that Verus does not verify.** A function of the standard library or of a crate that Verus does not verify
+  (`external_body`, or another crate that is not verified) can derive the bound for the `F` that its caller chooses. A
+  closure, function item or coroutine type whose signature has a region that is not `'static` and not bound by the
+  signature is rejected as a generic argument of a callee for a parameter that the callee can use through a projection.
+  A generic argument of a callee is walked in full (`Box<C>`, `Option<C>`, a struct of the crate, `Map<_, C>`). For a
+  callee of the crate it is a parameter that a where-clause other than an outlives bound mentions (`F: Fn(X) -> R` too: the callee can pass `Box<F>` on to an item
+  that projects). A callee of another crate that Verus verified (imported with `--import`) gets the same criterion as a
+  callee of the crate, and a parameter with an outlives bound that the signature implies (`&'a F`) is hazardous too:
+  the bodies that Verus checked in that crate do not make its `external_body` items or the impls that its bounds
+  select any safer. For a callee of the standard library or of vstd it is a parameter that occurs in a
+  projection type in the signature, fields or where-clauses that no where-clause normalizes (`<F as Call<X>>::Out`, as
+  opposed to `U` for `F: Fn(X) -> U`); a type of another crate in such an argument is entered only at the parameters
+  that it can use through a projection. Two other uses count like a call. A function item type that a body
+  forms (a function used as a value, `let f = use_maker::<_, _>; f(it, r)`, also inside the argument of a callee such
+  as `Some(p).map(use_pair)`, in a field, a tuple or a capture) holds the generic arguments of the item, and they get
+  the check of a call of that item (the check that applies to the crate that the item is of). An unsizing coercion of a type `X` to `dyn Tr` is a use
+  of `X` as `Self` of the impls that rustc selects for `X: Tr` and its supertraits: when such an impl is of the crate
+  or of a crate that Verus verified (other than vstd), its arguments for the parameters that its where-clauses
+  mention get the check of a callee of the crate; an impl of the standard library or of vstd is trusted.
+  (vstd is identified as the crate that defines vstd's identifying diagnostic
+  item. Its loop helpers take the iterators that user code writes, as in a `for` loop over
+  `v.iter().map(|x: &u32| *x)`.)
+
+A region of the signature is a region that is not `'static` and not bound by the signature itself: the regions of a
+body's types are erased, so a `'static` region is not told apart from other free regions, and nothing is known about
+which of them the captures contain.
+
+What is not rejected, and not checked:
+
+* the bodies of the standard library, of vstd, and of crates that Verus does not verify: they are trusted not to derive
+  `<F as Tr>::Assoc: 'a` from `F: 'a` for a caller's `F`. A body counts when a callee reaches it through trait dispatch
+  or a nested call (the method of an impl that a bound of the callee selects), not only when it is the callee's own
+  body. The bodies of `external` and `external_body` items of this crate and of crates that Verus verified (other than
+  vstd) are not trusted this way: the last rule rejects a closure with a region in its signature that is passed to
+  them, or to a callee of such a crate that has a parameter that a where-clause or an implied bound mentions. It does
+  not cover an item of another crate that Verus does not verify, or of vstd: the body and the impls of the crate that it
+  uses are trusted. It does not cover a closure whose signature mentions a type
+  parameter of the enclosing function that the closure does not capture (it is not a region): only the first rule
+  checks that, in the bodies that Verus verifies;
+* spec code and ghost code, which Verus erases before rustc's lifetime check;
+* a method call through a trait object, other than through the impls that rustc selects at the coercion to the
+  `dyn` type (a `dyn` type that the code receives from elsewhere, or a coercion in a body that Verus does not verify,
+  is not followed to the impls that its methods run);
+* a function pointer: Verus does not support the coercion of a function item or a closure to a function pointer;
+* the places where rustc needs an outlives bound other than those of the first rule. The ones that were tried are the
+  well-formedness of a type that a body writes (it is implied or assumed for the types of a signature, and a local
+  type with a bound such as `struct H<'a, T: 'a>` needs a call or a coercion to do harm), the output type of the function,
+  and a reference `&'a <F as Tr>::Out` (the same).
+  The first rule does not use rustc's regions (the MIR has none), so it treats a stated bound for any region as stated,
+  except for the `'static` that a callee or impl declares;
+* the second rule is approximate in the other direction too: an ADT with a projection field that holds a closure
+  with a free region in its signature is rejected at these places, also when the regions are the same (a correct
+  program that passes such a value to a generic function with a `'static` bound is rejected as well);
+* the list of places is argued, not derived from the borrow checker: in a body without type parameters every
+  projection normalizes except one in a field type of an ADT, so the bound that the components skip is on such an
+  ADT, or on a closure that captures one, and rustc proves it where it needs a bound `X: 'r` for a type `X` that the
+  body names: a coercion, a callee clause, a bound that a signature implies, a selected impl's clause, a hidden type.
+
+The rules reject some correct code: a closure with a region in its signature (`|i| &v[i]`, or `|x| &x.f` for a bound
+`F: Fn(&'a S) -> &'a u32`) that is passed to a generic function of the crate with a bound on that parameter, a
+function item of a method of an impl with a lifetime parameter or the constructor of a struct with a lifetime
+parameter, passed to a generic function (`iter.map(Wrapper)`), a generic function that coerces a projection to a `dyn`
+type without stating that it outlives a region, and a generic function that calls a trait method of an impl with an
+`'static` bound on a projection. The most common case is the iterator idiom: a closure with a region in its signature
+that an iterator adapter gives (`v.iter().map(|x| *x)`), passed to a generic function of the crate, or of another crate
+that Verus verifies, whose parameter has a trait bound such as `I: Iterator`. It is rejected also as a function item
+value (`takes::<_>`) and when it is coerced to a `dyn` type whose impl has such a bound (`impl<I: Iterator> Run for I`).
+Workarounds: collect the iterator first; pass an iterator without a closure (`v.into_iter()`); iterate in the callee;
+use a closure instead of a function item; or state the bound in the where-clause of the item (the callers must then
+prove it). Annotating the closure does not help where `map` fixes its signature (`v.iter().map(|x: &u32| *x)` is
+rejected as well); a closure `|x: &u32| ..` is accepted where the callee's bound is `F: Fn(&u32) -> R`. A function
+that returns a value without a region is not affected.
 
 ## No-cheating mode
 
