@@ -272,6 +272,11 @@ macro_rules! do_split_trait_method {
         let x = &$fun.sig.ident;
         let span = x.span();
         $spec_fun.sig.ident = $s::Ident::new(&format!("{VERUS_SPEC}{x}"), span);
+        // Don't copy attributes that uniquely identify an item, like `rustc_diagnostic_item` or `lang`,
+        // to the VERUS_SPEC__<method> copy: the compiler rejects duplicates
+        $spec_fun.attrs.retain(|attr| {
+            !(attr.path().is_ident("rustc_diagnostic_item") || attr.path().is_ident("lang"))
+        });
         $spec_fun.attrs.push($mk_rust_attr(span, "doc", quote! { hidden }));
         // Some traits, like core::ops::Add, declare functions whose parameters or return values
         // aren't guaranteed to be Sized.  This is allowed when the function has no default
