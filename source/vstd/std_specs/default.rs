@@ -4,8 +4,7 @@ use core::marker::PointeeSized;
 
 verus! {
 
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Default` is a `const trait`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExDefault: Sized {
     type ExternalTraitSpecificationFor: core::default::Default;
@@ -17,7 +16,7 @@ pub trait ExDefault: Sized {
 macro_rules! assume_default_value {
     ($t:ty, $default_value:expr) => {
         verus! {
-            #[cfg(not(verus_verify_core))] // not verified in rustlib yet
+            #[cfg(not(verus_verify_core))] // verified in rustlib
             pub assume_specification [ <$t as core::default::Default>::default ]() -> (r: $t)
                 ensures
                     r == $default_value,

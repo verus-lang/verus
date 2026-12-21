@@ -34,8 +34,7 @@ pub trait ExPartialEq<Rhs: PointeeSized = Self>: PointeeSized {
             call_ensures(Self::eq, (self, other), !r);
 }
 
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Eq` is a `const trait`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExEq: PartialEq + PointeeSized {
     type ExternalTraitSpecificationFor: Eq;

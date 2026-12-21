@@ -3,8 +3,7 @@ use core::clone::Clone;
 
 verus! {
 
-// Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `Clone` is a `const trait`, which `verus!` can't parse.
+#[cfg(not(verus_verify_core))]  // defined in rustlib
 #[verifier::external_trait_specification]
 pub trait ExClone: Sized {
     type ExternalTraitSpecificationFor: core::clone::Clone;
@@ -23,7 +22,7 @@ pub trait ExCopy: Clone {
 // for each `TrivialClone` impl, Verus adds `ensures ret == self`
 // to the corresponding `Clone::clone` implementation.
 // Built under `verus_verify_core` too, since rustlib can't verify this yet:
-// `TrivialClone` is a `const trait`, which `verus!` can't parse.
+// `TrivialClone` is a `#[marker]` trait, which Verus doesn't support.
 #[verifier::external_trait_specification]
 pub unsafe trait ExTrivialClone: Clone {
     type ExternalTraitSpecificationFor: core::clone::TrivialClone;
@@ -37,19 +36,19 @@ pub fn ex_clone_clone_from<T: Clone>(a: &mut T, b: &T)
 }
 */
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification[ <bool as Clone>::clone ](b: &bool) -> (res: bool)
     returns
         b,
 ;
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 pub assume_specification[ <char as Clone>::clone ](c: &char) -> (res: char)
     returns
         c,
 ;
 
-#[cfg(not(verus_verify_core))]  // not verified in rustlib yet
+#[cfg(not(verus_verify_core))]  // verified in rustlib
 #[allow(suspicious_double_ref_op)]
 pub assume_specification<'b, T: core::marker::PointeeSized, 'a>[ <&'b T as Clone>::clone ](
     b: &'a &'b T,

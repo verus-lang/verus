@@ -191,15 +191,6 @@ pub trait ExStructural {
     type ExternalTraitSpecificationFor: Structural;
 }
 
-// Since this trait involves the unstable library feature `const_destruct`,
-// we only enable it when verifying core.
-// rustlib can't declare it yet: `Destruct` is a `const trait`, which `verus!` can't parse.
-#[cfg(verus_verify_core)]
-#[verifier::external_trait_specification]
-trait ExDestruct: PointeeSized {
-    type ExternalTraitSpecificationFor: core::marker::Destruct;
-}
-
 #[cfg(not(verus_verify_core))]
 #[verifier::external_trait_specification]
 pub trait ExMetaSized {
