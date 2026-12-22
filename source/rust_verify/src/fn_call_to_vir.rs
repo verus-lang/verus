@@ -2365,6 +2365,7 @@ fn verus_item_to_vir<'tcx, 'a>(
         VerusItem::ErasedGhostValue
         | VerusItem::ShadowGhostValue
         | VerusItem::MutableReferenceTie
+        | VerusItem::SharedReferenceTie
         | VerusItem::TwoPhaseMutableReferenceTie
         | VerusItem::GetFirst => {
             return err_span(
@@ -2529,6 +2530,7 @@ fn uncompilable_verus_fn(verus_item: &VerusItem) -> bool {
         | VerusItem::ErasedGhostValue
         | VerusItem::ShadowGhostValue
         | VerusItem::MutableReferenceTie
+        | VerusItem::SharedReferenceTie
         | VerusItem::TwoPhaseMutableReferenceTie
         | VerusItem::GetFirst
         | VerusItem::MutRefTracked => true,
@@ -2565,6 +2567,7 @@ fn is_place_ok_for_spec_after_borrow(place: &Place) -> bool {
         PlaceX::WithExpr(..) => false,
         PlaceX::Index(..) => false,
         PlaceX::UserDefinedTypInvariantObligation(..) => false,
+        PlaceX::DerefRaw(..) => false,
     }
 }
 

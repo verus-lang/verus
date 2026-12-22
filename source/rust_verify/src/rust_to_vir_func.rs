@@ -424,6 +424,7 @@ fn mk_bctx<'tcx>(
         external_opaque_type_map,
         label_map: std::rc::Rc::new(std::cell::RefCell::new((HashMap::new(), 0))),
         erasure_info: std::rc::Rc::new(std::cell::RefCell::new(ErasureInfo::new())),
+        permission_vars: std::rc::Rc::new(std::cell::RefCell::new(vec![])),
     }
 }
 
