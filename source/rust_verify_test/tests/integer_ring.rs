@@ -458,11 +458,12 @@ test_verify_one_file! {
 }
 
 // Singular's Groebner basis computation blows up on this lemma (unbounded time and memory),
-// so it must be stopped by the time limit derived from the rlimit
+// but reducing the goal by the hypotheses as given already yields 0, so the pre-check proves
+// it without computing a Groebner basis; `rlimit(1)` (200ms) checks that
 test_verify_one_file! {
     #[test]
     #[cfg_attr(not(feature = "singular"), ignore)]
-    time_limit verus_code! {
+    precheck_rows verus_code! {
         #[verifier::rlimit(1)]
         proof fn rows(
             p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
@@ -484,8 +485,77 @@ test_verify_one_file! {
                     == a * (b0 + b1 * r + b2 * r * r + b3 * r * r * r),
         {
         }
+    } => Ok(())
+}
+
+// The same lemma with every hypothesis doubled: the leading coefficient 2 blocks the
+// pre-check's reduction (Z has no division), so Singular falls back to the Groebner basis,
+// which blows up. It must be stopped by the time limit derived from the rlimit. (Over Z, the
+// goal is not in the ideal anyway: only twice the goal is.)
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    time_limit verus_code! {
+        #[verifier::rlimit(1)]
+        proof fn rows(
+            p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
+            x1: int, x2: int, x3: int, x4: int, y2: int, y3: int, y4: int, y5: int,
+            z3: int, z4: int, z5: int, z6: int,
+            a: int, b0: int, b1: int, b2: int, b3: int, r: int,
+        ) by(integer_ring)
+            requires
+                2 * (p0 + x1 * r + x2 * r * r + x3 * r * r * r + x4 * r * r * r * r) == 2 * (b0 * a),
+                2 * (p1 + y2 * r + y3 * r * r + y4 * r * r * r + y5 * r * r * r * r)
+                    == 2 * (x1 + x2 * r + x3 * r * r + x4 * r * r * r + b1 * a),
+                2 * (p2 + z3 * r + z4 * r * r + z5 * r * r * r + z6 * r * r * r * r)
+                    == 2 * (y2 + y3 * r + y4 * r * r + y5 * r * r * r + b2 * a),
+                2 * (p3 + p4 * r + p5 * r * r + p6 * r * r * r + p7 * r * r * r * r)
+                    == 2 * (z3 + z4 * r + z5 * r * r + z6 * r * r * r + b3 * a),
+            ensures
+                p0 + p1 * r + p2 * r * r + p3 * r * r * r
+                    + (p4 + p5 * r + p6 * r * r + p7 * r * r * r) * (r * r * r * r)
+                    == a * (b0 + b1 * r + b2 * r * r + b3 * r * r * r),
+        {
+        }
     } => Err(err) => {
         assert_eq!(err.errors.len(), 1);
         assert!(err.errors[0].message.contains("integer_ring: Singular did not finish within the time limit (200ms)"));
     }
+}
+
+// Several `ensures` become separate queries in one Singular session, some proved by the
+// pre-check and some by the Groebner basis fallback
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    precheck_multiple_ensures verus_code! {
+        proof fn test(x: int, y: int, z: int) by(integer_ring)
+            requires
+                (x - y) % 7 == 0,
+                z == x + 1,
+            ensures
+                (x * x - y * y) % 7 == 0,
+                z * z == x * x + 2 * x + 1,
+                (x * x * x - y * y * y) % 7 == 0,
+                (z * y - y * y - y) % 7 == 0,
+        {
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    precheck_multiple_ensures_fails verus_code! {
+        proof fn test(x: int, y: int, z: int) by(integer_ring)
+            requires
+                (x - y) % 7 == 0,
+                z == x + 1,
+            ensures
+                (x * x - y * y) % 7 == 0,
+                z * z == x * x + 2 * x + 1,
+                (x * x - y) % 7 == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
 }

@@ -24,6 +24,9 @@ const TO_INTEGER_RING: &str = "integer";
 const RING_R: &str = "ring_R";
 const IDEAL_I: &str = "ideal_I";
 const IDEAL_G: &str = "ideal_G";
+const IDEAL_P: &str = "ideal_P";
+const POLY_GOAL: &str = "poly_goal";
+const POLY_REM: &str = "poly_rem";
 const TMP_PREFIX: &str = "singular_tmp_";
 const USER_VAR_PREFIX: &str = "user_var_";
 
@@ -457,12 +460,26 @@ impl SingularEncoder {
 
         let ideal_string = format!("{} {} = {}", IDEAL_DECL, IDEAL_I, ideals);
 
-        let ideal_to_groebner =
-            format!("{} {} = {}({})", IDEAL_DECL, IDEAL_G, GROEBNER_APPLY, IDEAL_I);
-        let reduce_string =
-            format!("{}({}, {})", REDUCE_APPLY, ens.eq0.to_singular_string(), IDEAL_G);
+        let goal_string = ens.eq0.to_singular_string();
 
-        format!("{};\n{};\n{};\n{};\n", ring_string, ideal_string, ideal_to_groebner, reduce_string)
+        // Computing a Groebner basis can blow up even when the goal follows directly from the
+        // hypotheses, so first reduce the goal by the hypotheses as given. Marking a copy of
+        // the ideal as a standard basis (`isSB`) keeps `reduce` from warning that it is not
+        // one. This is sound: the remainder always differs from the goal by a combination of
+        // the hypotheses, so a zero remainder proves ideal membership. It is incomplete, so a
+        // nonzero remainder falls back to the Groebner basis. Under the degree ordering `dp`,
+        // reduction never raises degrees, so exponents stay bounded by the input's.
+        format!(
+            "{ring_string};\n\
+             {ideal_string};\n\
+             poly {POLY_GOAL} = {goal_string};\n\
+             {IDEAL_DECL} {IDEAL_P} = {IDEAL_I};\n\
+             attrib({IDEAL_P}, \"isSB\", 1);\n\
+             poly {POLY_REM} = {REDUCE_APPLY}({POLY_GOAL}, {IDEAL_P});\n\
+             if ({POLY_REM} != 0) {{ {IDEAL_DECL} {IDEAL_G} = {GROEBNER_APPLY}({IDEAL_I}); \
+             {POLY_REM} = {REDUCE_APPLY}({POLY_GOAL}, {IDEAL_G}); }}\n\
+             {POLY_REM};\n",
+        )
     }
 }
 
