@@ -3296,11 +3296,11 @@ dependencies = [
 
 [[package]]
 name = "verus_builtin"
-version = "0.0.0-2026-11-22-0344"
+version = "0.0.0-2026-12-13-1030"
 
 [[package]]
 name = "verus_builtin_macros"
-version = "0.0.0-2026-12-06-0432"
+version = "0.0.0-2026-12-20-0236"
 dependencies = [
  "convert_case",
  "proc-macro2",

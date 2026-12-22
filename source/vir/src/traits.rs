@@ -1436,12 +1436,22 @@ pub(crate) fn dyn_spec_fn_axiom(
     // trait_typ_args = t0 t1..tm
     // Note: we don't need anything for exec/proof functions,
     // because dyn T just uses T's requires/ensures.
+    // Note: the receiver is what keeps the impls apart:
+    // (to_dyn%T t0 t1..tm self!) remembers t0, so each impl only constrains f at dyn T
+    // on values coerced from its own t0.
+    // Without a receiver, the axiom would equate f at dyn T with f at every impl at once,
+    // so we emit no axiom, and f at dyn T is uninterpreted.
+    // (Rust requires `Self: Sized` for such an f in a dyn-compatible trait,
+    // so only an external_trait_extension's f can be called on dyn T.)
     use crate::ast_util::LowerUniqueVar;
     let FunctionKind::TraitMethodImpl { method, trait_typ_args, .. } = &function.x.kind else {
         panic!("dyn_spec_fn_axiom expects TraitMethodImpl");
     };
-    let typ_args =
-        trait_method_impl_typ_args(&ctx.func_map[method], trait_typ_args, &function.x.typ_params);
+    let trait_method = &ctx.func_map[method];
+    if !trait_method.x.params.first().is_some_and(|p| p.x.name.0.as_str() == "self") {
+        return;
+    }
+    let typ_args = trait_method_impl_typ_args(trait_method, trait_typ_args, &function.x.typ_params);
     let typ_ids: Vec<air::ast::Expr> =
         trait_typ_args.iter().flat_map(|targ| typ_to_ids(ctx, targ)).collect();
     let mut lhs_args: Vec<air::ast::Expr> = Vec::new();

@@ -213,15 +213,47 @@ test_verify_one_file! {
     #[cfg_attr(not(feature = "singular"), ignore)]
     div_by_zero_fail verus_code! {
         proof fn may_div_zero(x : int) by(integer_ring)
+            requires x != 0
             ensures x % x == 0
         {}
 
         proof fn div_by_zero_fails() {
             let a = 0int;
-            may_div_zero(a);
-            assert(a % a == 0); // FAILS , `x` shouldn't be zero
+            may_div_zero(a); // FAILS , `x` shouldn't be zero
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    missing_nonzero_divisor verus_code! {
+        proof fn may_div_zero(x : int) by(integer_ring)
+            ensures x % x == 0
+        {}
+    } => Err(err) => assert_vir_error_msg(err, "integer_ring: this lemma must have `x != 0` as a precondition")
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    literal_divisor_ok verus_code! {
+        proof fn lit(x : int) by(integer_ring)
+            ensures (x * 4) % 4 == 0
+        {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    mod_zero_via_trait_impl verus_code! {
+        // Callers of a trait method see the trait's spec (ordinary `%`), not `singular_mod`,
+        // so an `integer_ring` impl must not be able to prove facts about `x % 0`.
+        trait T { proof fn f(x: int) ensures x % 0 == x; }
+        struct S;
+        impl T for S { proof fn f(x: int) by(integer_ring) {} }
+    } => Err(err) => assert_vir_error_msg(err, "integer_ring: this lemma must have `0 != 0` as a precondition")
 }
 
 test_verify_one_file! {
@@ -302,13 +334,10 @@ test_verify_one_file! {
             ensures
                 (tmp1 - tmp2) % d == 0
         {}
-    } => Ok(err) => {
-        assert_eq!(err.errors.len(), 0);
-        dbg!(&err.warnings);
-        assert_eq!(err.warnings.len(), 3);
-        assert!(err.warnings[0].message.contains("integer_ring: this precondition is superfluous and has no impact on the `integer_ring` decision procedure"));
-        assert!(err.warnings[1].message.contains("integer_ring: this lemma should have `d != 0` as a precondition, since this expression is used as a divisor (this will be a hard error in the future)"));
-        assert!(err.warnings[2].message.contains("2 warnings emitted"));
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("integer_ring: this lemma must have `d != 0` as a precondition, since this expression is used as a divisor"));
+        assert!(err.warnings.iter().any(|w| w.message.contains("integer_ring: this precondition is superfluous and has no impact on the `integer_ring` decision procedure")));
     }
 }
 
@@ -371,4 +400,92 @@ test_verify_one_file! {
         {
         }
     } => Ok(())
+}
+
+// A goal `g` with a modulus `m` is proved when `g` is in the ideal of the requires plus `m`.
+// These are false, but `c * g` is in that ideal for a constant `c`, so they would be "proved"
+// if Singular's reduction ever scaled the goal by a constant (pseudo-division).
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    mod_scaled_goal_bad1 verus_code! {
+        proof fn bad(x: int) by(integer_ring)
+            ensures
+                x % 2 == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    mod_scaled_goal_bad2 verus_code! {
+        proof fn bad(x: int) by(integer_ring)
+            ensures
+                (2 * x) % 4 == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    mod_scaled_goal_bad3 verus_code! {
+        proof fn bad(x: int, y: int) by(integer_ring)
+            requires
+                2 * x == 2 * y + 6,
+            ensures
+                (x - y) % 6 == 0, // FAILS
+        {
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// as with the SMT solvers, an rlimit of 0 means no limit, rather than a 0ms time limit
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    rlimit_zero_no_limit verus_code! {
+        #[verifier::rlimit(0)]
+        proof fn test(x: int, y: int, m: int) by(integer_ring)
+            requires m != 0, (x - y) % m == 0,
+            ensures (x * x - y * y) % m == 0,
+        {
+        }
+    } => Ok(())
+}
+
+// Singular's Groebner basis computation blows up on this lemma (unbounded time and memory),
+// so it must be stopped by the time limit derived from the rlimit
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    time_limit verus_code! {
+        #[verifier::rlimit(1)]
+        proof fn rows(
+            p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: int, p7: int,
+            x1: int, x2: int, x3: int, x4: int, y2: int, y3: int, y4: int, y5: int,
+            z3: int, z4: int, z5: int, z6: int,
+            a: int, b0: int, b1: int, b2: int, b3: int, r: int,
+        ) by(integer_ring)
+            requires
+                p0 + x1 * r + x2 * r * r + x3 * r * r * r + x4 * r * r * r * r == b0 * a,
+                p1 + y2 * r + y3 * r * r + y4 * r * r * r + y5 * r * r * r * r
+                    == x1 + x2 * r + x3 * r * r + x4 * r * r * r + b1 * a,
+                p2 + z3 * r + z4 * r * r + z5 * r * r * r + z6 * r * r * r * r
+                    == y2 + y3 * r + y4 * r * r + y5 * r * r * r + b2 * a,
+                p3 + p4 * r + p5 * r * r + p6 * r * r * r + p7 * r * r * r * r
+                    == z3 + z4 * r + z5 * r * r + z6 * r * r * r + b3 * a,
+            ensures
+                p0 + p1 * r + p2 * r * r + p3 * r * r * r
+                    + (p4 + p5 * r + p6 * r * r + p7 * r * r * r) * (r * r * r * r)
+                    == a * (b0 + b1 * r + b2 * r * r + b3 * r * r * r),
+        {
+        }
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("integer_ring: Singular did not finish within the time limit (200ms)"));
+    }
 }

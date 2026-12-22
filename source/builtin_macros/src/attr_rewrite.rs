@@ -967,7 +967,7 @@ pub(crate) fn proof_rewrite(erase: EraseGhost, input: TokenStream) -> proc_macro
         let block: TokenStream =
             syntax::proof_block(erase, quote_spanned!(input.span() => {#input}).into()).into();
         quote! {
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 #block;
             }
@@ -1060,7 +1060,9 @@ fn rewrite_verus_spec_on_expr_local(
 fn apply_follows(erase: &EraseGhost, expr: &mut Expr, follow_tokens: TokenStream) {
     let follow: TokenStream =
         syntax::rewrite_expr(erase.clone(), false, follow_tokens.into()).into();
-    *expr = Expr::Verbatim(quote_spanned!(expr.span() => (#expr, #follow)));
+    *expr = Expr::Verbatim(
+        quote_spanned!(expr.span() => #[#VERUS_INTERNAL(proof_with_follow)] (#expr, #follow)),
+    );
 }
 
 fn is_tracked_ghost_expr(expr: &verus_syn::Expr) -> bool {

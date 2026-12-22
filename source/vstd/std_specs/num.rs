@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::super::arithmetic::div_mod::{rust_div, rust_rem};
+use super::super::arithmetic::power::pow;
 use super::super::prelude::*;
 use super::super::wrapping::*;
 
@@ -149,6 +150,35 @@ macro_rules! num_specs {
                 opens_invariants none
                 no_unwind;
 
+            // `unchecked_add`, `unchecked_sub` and `unchecked_mul` are undefined behaviour when the
+            // exact result is outside the type's range
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_add](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    x + y <= <$uN>::MAX,
+                ensures
+                    res == x + y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_sub](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    y <= x,
+                ensures
+                    res == x - y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::unchecked_mul](x: $uN, y: $uN) -> (res: $uN)
+                requires
+                    x * y <= <$uN>::MAX,
+                ensures
+                    res == x * y,
+                opens_invariants none
+                no_unwind;
+
             #[verifier::allow_in_spec]
             #[cfg(not(verus_verify_core))]
             pub assume_specification[<$uN>::checked_add](x: $uN, y: $uN) -> Option<$uN>
@@ -159,6 +189,42 @@ macro_rules! num_specs {
                         Some((x + y) as $uN)
                     }
                 )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_neg](x: $uN) -> Option<$uN>
+                returns (if x == 0 { Some(0 as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_shl](x: $uN, rhs: u32) -> Option<$uN>
+                returns (if rhs < <$uN>::BITS { Some((x << rhs) as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_shr](x: $uN, rhs: u32) -> Option<$uN>
+                returns (if rhs < <$uN>::BITS { Some((x >> rhs) as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_pow](x: $uN, exp: u32) -> Option<$uN>
+                returns (
+                    if pow(x as int, exp as nat) > <$uN>::MAX {
+                        None
+                    } else {
+                        Some(pow(x as int, exp as nat) as $uN)
+                    }
+                )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::abs_diff](x: $uN, y: $uN) -> $uN
+                returns (if x < y { (y - x) as $uN } else { (x - y) as $uN })
                 no_unwind;
 
             #[verifier::allow_in_spec]
@@ -427,6 +493,35 @@ macro_rules! num_specs {
                 opens_invariants none
                 no_unwind;
 
+            // `unchecked_add`, `unchecked_sub` and `unchecked_mul` are undefined behaviour when the
+            // exact result is outside the type's range
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_add](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x + y <= <$iN>::MAX,
+                ensures
+                    res == x + y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_sub](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x - y <= <$iN>::MAX,
+                ensures
+                    res == x - y,
+                opens_invariants none
+                no_unwind;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::unchecked_mul](x: $iN, y: $iN) -> (res: $iN)
+                requires
+                    <$iN>::MIN <= x * y <= <$iN>::MAX,
+                ensures
+                    res == x * y,
+                opens_invariants none
+                no_unwind;
+
             #[verifier::allow_in_spec]
             #[cfg(not(verus_verify_core))]
             pub assume_specification[<$iN>::checked_add](x: $iN, y: $iN) -> Option<$iN>
@@ -437,6 +532,43 @@ macro_rules! num_specs {
                         Some((x + y) as $iN)
                     }
                 )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_neg](x: $iN) -> Option<$iN>
+                returns (if x == <$iN>::MIN { None } else { Some((-x) as $iN) })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_shl](x: $iN, rhs: u32) -> Option<$iN>
+                returns (if rhs < <$iN>::BITS { Some((x << rhs) as $iN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_shr](x: $iN, rhs: u32) -> Option<$iN>
+                returns (if rhs < <$iN>::BITS { Some((x >> rhs) as $iN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_pow](x: $iN, exp: u32) -> Option<$iN>
+                returns (
+                    if pow(x as int, exp as nat) > <$iN>::MAX || pow(x as int, exp as nat)
+                        < <$iN>::MIN {
+                        None
+                    } else {
+                        Some(pow(x as int, exp as nat) as $iN)
+                    }
+                )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::abs_diff](x: $iN, y: $iN) -> $uN
+                returns (if x < y { (y - x) as $uN } else { (x - y) as $uN })
                 no_unwind;
 
             #[verifier::allow_in_spec]

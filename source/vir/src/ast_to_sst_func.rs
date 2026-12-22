@@ -1131,6 +1131,9 @@ pub fn function_to_sst(
         is_recursive: crate::recursion::fun_is_recursive(ctx, function),
     };
 
+    // Without a fuel ID, there is no definition axiom to hide
+    let hidden = function.x.hidden.iter().filter(|f| ctx.has_fuel_id(f));
+
     let functionx = FunctionSstX {
         name: function.x.name.clone(),
         kind: function.x.kind.clone(),
@@ -1153,7 +1156,7 @@ pub fn function_to_sst(
         exec_proof_check,
         recommends_check,
         safe_api_check,
-        hidden: function.x.hidden.clone(),
+        hidden: Arc::new(hidden.cloned().collect()),
     };
     Ok(function.new_x(functionx))
 }

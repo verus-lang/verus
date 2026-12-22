@@ -573,7 +573,7 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
             // to
             //   fn f(verus_tmp_x: Tracked<T>) {
             //       #[verus::internal(header_unwrap_parameter)] let t;
-            //       #[verifier::proof_block] { t = verus_tmp_x.get() };
+            //       #[verus::internal(proof_block)] { t = verus_tmp_x.get() };
             let span = pat.span();
             let x = wrapped_pat_id.ident;
             let tmp_id =
@@ -585,10 +585,10 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
                     span => #[#VERUS_INTERNAL(header_unwrap_parameter)] let #x));
                 if tracked_wrapper {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
-                        span => #[verifier::proof_block] { #x = #tmp_id.get() }));
+                        span => #[#VERUS_INTERNAL(proof_block)] { #x = #tmp_id.get() }));
                 } else {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
-                        span => #[verifier::proof_block] { #x = #tmp_id.view() }));
+                        span => #[#VERUS_INTERNAL(proof_block)] { #x = #tmp_id.view() }));
                 }
             }
         }
@@ -2519,6 +2519,19 @@ impl Visitor {
             semi,
         } = assume_specification.clone();
         let ex_ident = get_ex_ident_mangle_path(&qself, &path);
+        // The proxy function's `unsafe`, `fn`, visibility and braces, and those of the `unsafe`
+        // block that calls the specified function, have the item's location and this macro's
+        // syntax context: rustc's `unsafe_code` lint does not report code from another crate's
+        // macro, so that a crate with `#![forbid(unsafe_code)]` can state an
+        // `assume_specification`. The proxy stays an `unsafe fn`: calling it still needs
+        // `unsafe` (the specified function may be an `unsafe fn`).
+        let macro_span = span.resolved_at(Span::mixed_site());
+        let mut vis = vis;
+        match &mut vis {
+            Visibility::Public(token) => token.span = macro_span,
+            Visibility::Restricted(restricted) => restricted.pub_token.span = macro_span,
+            _ => {}
+        }
 
         let (is_const, paren_token, inputs) = match inputs {
             None => (true, token::Paren { span: into_spans(span) }, Punctuated::new()),
@@ -2529,11 +2542,11 @@ impl Visitor {
             publish: Publish::Default,
             constness: None,
             asyncness: None,
-            unsafety: Some(token::Unsafe { span }),
+            unsafety: Some(token::Unsafe { span: macro_span }),
             abi: None,
             broadcast: None,
             mode: FnMode::Default,
-            fn_token: token::Fn { span },
+            fn_token: token::Fn { span: macro_span },
             ident: ex_ident,
             generics: generics,
             paren_token,
@@ -2574,8 +2587,10 @@ impl Visitor {
             quote! { non_snake_case },
         ));
 
-        let block =
-            Box::new(Block { brace_token: token::Brace { span: into_spans(span) }, stmts: vec![] });
+        let block = Box::new(Block {
+            brace_token: token::Brace { span: into_spans(macro_span) },
+            stmts: vec![],
+        });
         let mut item_fn = ItemFn { attrs, vis, sig, block, semi_token: None };
 
         if self.rustdoc {
@@ -2636,9 +2651,9 @@ impl Visitor {
         // We wrap the function call in an 'unsafe' block, since the user might be applying
         // a specification to an unsafe function.
         let e = if is_const {
-            Expr::Verbatim(quote_spanned!(span => unsafe { #callee }))
+            Expr::Verbatim(quote_spanned!(macro_span => unsafe { #callee }))
         } else {
-            Expr::Verbatim(quote_spanned! { span =>
+            Expr::Verbatim(quote_spanned! { macro_span =>
                 unsafe { #callee(#(#args),*) }
             })
         };
@@ -3879,7 +3894,7 @@ impl Visitor {
             *expr = self.maybe_erase_expr(
                 span,
                 Expr::Verbatim(
-                    quote_spanned!(span => #[verifier::proof_block] /* vattr */ { {#inner}; } ),
+                    quote_spanned!(span => #[#VERUS_INTERNAL(proof_block)] { {#inner}; } ),
                 ),
             );
         }
@@ -3962,7 +3977,7 @@ impl Visitor {
                     let e = if is_inside_ghost {
                         quote_spanned!(span => #[verifier::proof_in_spec] /* vattr */ #inner)
                     } else {
-                        quote_spanned!(span => #[verifier::proof_block] /* vattr */ #inner)
+                        quote_spanned!(span => #[#VERUS_INTERNAL(proof_block)] #inner)
                     };
                     *expr = self.maybe_erase_expr(span, Expr::Verbatim(e));
                 }
@@ -4382,23 +4397,22 @@ impl Visitor {
         // we desugar the for-loop into a loop with a break here.
         // (See https://doc.rust-lang.org/reference/expressions/loop-expr.html for the
         // official definition of the desugaring that we follow.)
+        // As in that desugaring, `into_iter(e)` is the scrutinee of a `match`, so the
+        // temporaries of `e` live until the loop ends.
         // Specifically, we desugar:
         //  'label: for x in y: e invariant inv { body }
         // into:
         //  {
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter_init = e;
-        //       #[allow(non_snake_case)]
-        //       let VERUS_iter = VerusForLoopWrapper::new(
-        //          ::core::iter::IntoIterator::into_iter(VERUS_iter_init),
-        //      );
-        //      // Hold on to the initial value so that after the loop, we know it didn't change
         //      #[allow(non_snake_case)]
-        //      #[verus::internal(spec)]
-        //      let y = VERUS_OLD_y.snapshot.view();
-        //      #[allow(non_snake_case)]
-        //      let VERUS_loop_result = match VERUS_iter {
-        //         mut y => {
+        //      let VERUS_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(e) {
+        //         #[allow(non_snake_case)]
+        //         VERUS_exec_iter => {
+        //             #[allow(non_snake_case)]
+        //             let mut y = VerusForLoopWrapper::new(VERUS_exec_iter);
+        //             // Hold on to the initial value so that after the loop, we know it didn't change
+        //             #[allow(non_snake_case)]
+        //             #[verus::internal(spec)]
+        //             let VERUS_old_snap = y.snapshot.view();
         //             #[verifier::allow_complex_invariants]
         //             'label: loop
         //                  invariant_except_break
@@ -4495,6 +4509,13 @@ impl Visitor {
             });
         }
 
+        // `cfg` and `cfg_attr` apply to the `for` statement as a whole (`#[cfg(test)] for .. {}`,
+        // which rustc removes when the cfg is not set): they go on the desugared block, which
+        // takes the statement's place. On the inner `loop`, an arm of a `match`, rustc could not
+        // remove the expression.
+        let (cfg_attrs, mut attrs): (Vec<Attribute>, Vec<Attribute>) = attrs
+            .into_iter()
+            .partition(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
         attrs.push(mk_verus_attr(span, quote! { for_loop }));
         let decrease_is_some_msg = "Failed to prove that the iterator always returns a decreases metric.
             If you don't expect the iterator to provide such a metric, try adding #[verifier::exec_allows_no_decreases_clause].
@@ -4508,8 +4529,6 @@ impl Visitor {
 
         // Generated locals are hygienic so they can't capture or be captured by user names
         let hygienic = |name: &str| Ident::new(name, Span::mixed_site().located_at(span));
-        // Initial value of the expression (e)
-        let x_verus_iter_init = hygienic("VERUS_iter_init");
         // Name for the iterator (y)
         let x_iter_name = if let Some(x_ghost_iter_box) = expr_name {
             // user-provided name, visible to user invariants and body
@@ -4520,8 +4539,6 @@ impl Visitor {
         };
         // Name for the exec iterator we create from `e`
         let x_exec_iter = hygienic("VERUS_exec_iter");
-        // Name for the result of wrapping the original iterator in a VerusForLoopWrapper
-        let x_wrapped_iter = hygienic("VERUS_iter");
         // Name that "remembers" the initial snapshot
         let x_snapshot = hygienic("VERUS_old_snap");
         // Name that "remembers" the initial iterator at the start of the loop body
@@ -4537,7 +4554,6 @@ impl Visitor {
         // not `&mut { it }`), otherwise the iterator would be moved into a temporary
         // and never advance.
         let loop_spanned_arg = |e: TokenStream| quote_spanned!(span => { #e });
-        let x_iter_init_arg = loop_spanned_arg(quote_spanned!(span => #x_verus_iter_init));
         let x_exec_iter_arg = loop_spanned_arg(quote_spanned!(span => #x_exec_iter));
         let x_iter_decrease_arg = loop_spanned_arg(quote_spanned!(span => &#x_iter_name.iter));
         let x_iter_next_arg = loop_spanned_arg(quote_spanned!(span => &mut #x_iter_name));
@@ -4644,7 +4660,7 @@ impl Visitor {
             #[#VERUS_INTERNAL(spec)]
             #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_body_old;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 #x_iter_body_old = #x_iter_name;
             }
@@ -4657,7 +4673,7 @@ impl Visitor {
                 ::core::option::Option::None => break,
             };
             let #pat = #x_loop_next;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 // This assertion helps add the results of the peek operation into Z3's context
                 #vstd::prelude::assert_(#vstd::std_specs::iter::trigger_peek_implications(
@@ -4667,7 +4683,7 @@ impl Visitor {
             #[#VERUS_INTERNAL(spec)]
             #[#VERUS_INTERNAL(unwrapped_binding)]
             let #x_iter_name;
-            #[verifier::proof_block]
+            #[#VERUS_INTERNAL(proof_block)]
             {
                 #x_iter_name = #x_iter_body_old;
             }
@@ -4679,34 +4695,34 @@ impl Visitor {
         let mut loop_expr: ExprLoop = parse_quote_spanned!(span => loop #body);
         loop_expr.label = label;
         loop_expr.attrs = attrs;
+        // The `_` in `<_ as IntoIterator>` has the loop's span, so when `e` is not an iterator,
+        // rustc reports "`T` is not an iterator" once, at the loop, for this call and for
+        // `VerusForLoopWrapper::new`, which needs the same bound.
         let f = Expr::Verbatim(quote_spanned_vstd!(vstd, span => {
             #[allow(non_snake_case)]
-            let #x_verus_iter_init = #expr;
-            #[allow(non_snake_case)]
-            let #x_exec_iter = ::core::iter::IntoIterator::into_iter(#x_iter_init_arg);
-            #[allow(non_snake_case)]
-            let #x_wrapped_iter = #vstd::std_specs::iter::VerusForLoopWrapper::new(
-                #x_exec_iter_arg,
-            );
-            // Hold on to the initial snapshot value so that after the loop, we know it didn't change
-            #[allow(non_snake_case)]
-            #[#VERUS_INTERNAL(spec)]
-            #[#VERUS_INTERNAL(unwrapped_binding)]
-            let #x_snapshot;
-            #[verifier::proof_block]
-            {
-                #x_snapshot = #x_wrapped_iter.snapshot.view();
-            }
-            #[allow(non_snake_case)]
-            let #x_loop_result = match #x_wrapped_iter {
+            let #x_loop_result = match <_ as ::core::iter::IntoIterator>::into_iter(#expr) {
                 #[allow(non_snake_case)]
-                mut #x_iter_name =>
+                #x_exec_iter => {
+                    #[allow(non_snake_case)]
+                    let mut #x_iter_name = #vstd::std_specs::iter::VerusForLoopWrapper::new(
+                        #x_exec_iter_arg,
+                    );
+                    // Hold on to the initial snapshot value so that after the loop, we know it didn't change
+                    #[allow(non_snake_case)]
+                    #[#VERUS_INTERNAL(spec)]
+                    #[#VERUS_INTERNAL(unwrapped_binding)]
+                    let #x_snapshot;
+                    #[#VERUS_INTERNAL(proof_block)]
+                    {
+                        #x_snapshot = #x_iter_name.snapshot.view();
+                    }
                     #[verifier::allow_complex_invariants]
                     #loop_expr
+                }
             };
             #x_loop_result
         }));
-        let f = Expr::Verbatim(quote_spanned!(span => {
+        let f = Expr::Verbatim(quote_spanned!(span => #(#cfg_attrs)* {
             #[#VERUS_INTERNAL(loop_isolation_boundary)]
             #f
         }));
@@ -5904,10 +5920,58 @@ pub(crate) fn rewrite_items_inner(
     }
     visitor.visit_items_post(items);
     let mut new_stream = TokenStream::new();
-    for item in items {
+    for item in items.iter() {
+        if visitor.erase_ghost.keep() {
+            if let Item::Macro(item_macro) = item {
+                if item_macro.ident.is_none() {
+                    let (begin, end) = item_macro_call_markers(item_macro);
+                    new_stream.extend(begin);
+                    item.to_tokens(&mut new_stream);
+                    new_stream.extend(end);
+                    continue;
+                }
+            }
+        }
         item.to_tokens(&mut new_stream);
     }
     proc_macro::TokenStream::from(new_stream)
+}
+
+/// The verus! macro cannot see the expansion of a macro call in item position,
+/// so the items produced by the call do not get the verus_macro attribute.
+/// Surround the call with begin and end markers so that rust_verify can recognize
+/// (and reject) the items between them, rather than silently treating them as external.
+/// The begin marker's first token is spanned at the start of the call and its last
+/// token at the end of the call, so that the begin marker's span covers the call
+/// (rust_verify uses this span to point at the call in error messages).
+fn item_macro_call_markers(item_macro: &verus_syn::ItemMacro) -> (TokenStream, TokenStream) {
+    let start = match &item_macro.mac.path.leading_colon {
+        Some(colon) => colon.spans[0],
+        None => match item_macro.mac.path.segments.first() {
+            Some(segment) => segment.ident.span(),
+            None => item_macro.mac.path.span(),
+        },
+    };
+    let end = match &item_macro.semi_token {
+        Some(semi) => semi.span,
+        None => match &item_macro.mac.delimiter {
+            verus_syn::MacroDelimiter::Paren(p) => p.span.close(),
+            verus_syn::MacroDelimiter::Brace(b) => b.span.close(),
+            verus_syn::MacroDelimiter::Bracket(b) => b.span.close(),
+        },
+    };
+    let mut begin = quote_spanned! { start =>
+        #[#VERUS_INTERNAL(item_macro_call_begin)]
+        #[verifier::external]
+        const _: () = ()
+    };
+    begin.extend(quote_spanned! { end => ; });
+    let end = quote_spanned! { end =>
+        #[#VERUS_INTERNAL(item_macro_call_end)]
+        #[verifier::external]
+        const _: () = ();
+    };
+    (begin, end)
 }
 
 pub(crate) fn rewrite_impl_items(

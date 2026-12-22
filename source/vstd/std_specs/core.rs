@@ -243,6 +243,14 @@ pub assume_specification<T>[ bool::then_some ](b: bool, value: T) -> (ret: Optio
         ret == if b { Some(value) } else { None },
 ;
 
+// `assert_unchecked(cond)` is undefined behaviour when `cond` is false
+pub assume_specification[ core::hint::assert_unchecked ](cond: bool)
+    requires
+        cond,
+    opens_invariants none
+    no_unwind
+;
+
 pub assume_specification<T> [core::hint::must_use] (value: T) -> (ret: T)
     ensures
         ret == value,

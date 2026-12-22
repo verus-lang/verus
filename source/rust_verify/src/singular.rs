@@ -4,7 +4,7 @@ use air::ast::{
 use air::context::{QueryContext, SmtSolver, ValidityResult};
 use air::messages::Diagnostics;
 use air::printer::Printer;
-use air::singular_manager::SingularManager;
+use air::singular_manager::{SingularError, SingularManager};
 use indexmap::IndexSet;
 use sise::TreeNode as Node;
 use std::collections::HashMap;
@@ -471,7 +471,7 @@ fn diagnostics_for_ne0(
     ens_clauses: &Vec<(SingularEnsClause, vir::messages::Message)>,
     diagnostics: &impl Diagnostics,
     func_span: &vir::messages::Span,
-) {
+) -> Result<(), ValidityResult> {
     let mut provided: Vec<(SingularExpr, vir::messages::Span)> = vec![];
     let mut expected_set: IndexSet<SingularExpr> = IndexSet::new();
     for (r, span) in req_clauses.iter() {
@@ -502,12 +502,29 @@ fn diagnostics_for_ne0(
         provided_set.insert(c);
     }
 
+    // The encoding translates `a % d` into `a - d * tmp`, which is only valid when `d != 0`
+    // (Verus leaves `a % 0` unspecified). So every divisor must be known to be nonzero:
+    // either a nonzero literal, or syntactically matched by a `d != 0` precondition.
+    // Callers that see this lemma's spec through `singular_mod` would be protected anyway,
+    // but callers of a trait method implemented with `integer_ring` see the trait's spec,
+    // which uses the ordinary `%`; without this check, e.g. `ensures x % 0 == x` would leak.
     for e in expected_set.iter() {
-        if !provided_set.contains(e) {
-            diagnostics.report(&vir::messages::warning(func_span,
-                format!("integer_ring: this lemma should have `{:} != 0` as a precondition, since this expression is used as a divisor (this will be a hard error in the future)", e.to_diagnostic_string())).to_any());
+        let is_nonzero_literal = matches!(e, SingularExpr::Literal(l) if **l != "0");
+        if !is_nonzero_literal && !provided_set.contains(e) {
+            return Err(ValidityResult::Invalid(
+                None,
+                Some(error(
+                    func_span,
+                    format!(
+                        "integer_ring: this lemma must have `{:} != 0` as a precondition, since this expression is used as a divisor",
+                        e.to_diagnostic_string()
+                    ),
+                )),
+                None,
+            ));
         }
     }
+    Ok(())
 }
 
 fn encode_singular_queries(
@@ -575,7 +592,7 @@ fn encode_singular_queries(
     // Check if the preconditions of the form `d != 0` are correct
     // (i.e., that they line up with divisors d used in the other expressions)
 
-    diagnostics_for_ne0(&req_clauses, &ens_clauses, diagnostics, func_span);
+    diagnostics_for_ne0(&req_clauses, &ens_clauses, diagnostics, func_span)?;
 
     let mut req_clauses = req_clauses
         .into_iter()
@@ -602,6 +619,34 @@ fn encode_singular_queries(
     return Ok(());
 }
 
+/// Error for a Singular query that produced no answer (time limit reached, or Singular exited)
+fn singular_failure(
+    ens_err: &vir::messages::Message,
+    singular_err: SingularError,
+) -> vir::messages::Message {
+    let span = &ens_err.spans[0];
+    match singular_err {
+        SingularError::TimedOut(limit) => error(
+            span,
+            format!("integer_ring: Singular did not finish within the time limit ({:?})", limit),
+        )
+        .primary_label(span, "Singular timed out on this `ensures`")
+        .help(
+            "simplify the lemma (fewer variables, lower degree, or split it into smaller lemmas), \
+             or raise the limit with `#[verifier::rlimit(...)]` or `--rlimit`",
+        ),
+        SingularError::Exited(status) => {
+            let status = match status {
+                Some(status) => format!(" ({})", status),
+                None => "".to_string(),
+            };
+            error(span, format!("integer_ring: Singular exited unexpectedly{}", status))
+                .primary_label(span, "Singular exited while checking this `ensures`")
+                .help("Singular may have run out of memory; check its output above")
+        }
+    }
+}
+
 pub fn check_singular_valid(
     context: &mut air::context::Context,
     command: &Command,
@@ -621,12 +666,31 @@ pub fn check_singular_valid(
         return res;
     }
 
-    let singular_manager = SingularManager::new();
-    let mut singular_process = singular_manager.launch();
+    let singular_process = SingularManager::new().and_then(|manager| manager.launch());
+    let mut singular_process = match singular_process {
+        Ok(process) => process,
+        Err(msg) => {
+            return ValidityResult::Invalid(
+                None,
+                Some(error(func_span, format!("integer_ring: {}", msg))),
+                None,
+            );
+        }
+    };
+    let time_limit = context.get_singular_time_limit();
 
     for (query, err) in queries {
         air::singular_manager::log_singular(context, &query, &func_span.as_string);
-        let res = singular_process.send_commands(query.as_bytes().to_vec());
+        let res = match singular_process.send_commands(query.as_bytes().to_vec(), time_limit) {
+            Ok(res) => res,
+            Err(singular_err) => {
+                return ValidityResult::Invalid(
+                    None,
+                    Some(singular_failure(&err, singular_err)),
+                    None,
+                );
+            }
+        };
         if (res.len() == 1) && (res[0] == "0") {
             // this query is ok (poly reduced to 0)
             continue;
@@ -636,7 +700,7 @@ pub fn check_singular_valid(
             // ignore the first line of the output, which is a comment on the redefinition
             assert!(res[0].contains("// ** redefining"));
             continue;
-        } else if res[0].contains("?") {
+        } else if res.is_empty() || res.iter().any(|line| line.contains("?")) {
             /*
                 if the contains "?", it generally indicates an error in the query, for example:
 
@@ -650,7 +714,7 @@ pub fn check_singular_valid(
             */
             return ValidityResult::UnexpectedOutput(String::from(format!(
                 "{}\ngenerated singular query: {}",
-                res[0].as_str(),
+                res.join("\n"),
                 query
             )));
         } else {

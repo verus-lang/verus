@@ -1216,6 +1216,13 @@ fn check_function_inner(
                     "trait method implementation cannot declare `ensures` clauses because the trait declaration is marked `impls_cannot_extend_spec`",
                 ));
             }
+            // (a `returns` clause becomes an `ensures` clause in ast_simplify)
+            if function.x.returns.is_some() {
+                return Err(error(
+                    &function.span,
+                    "trait method implementation cannot declare a `returns` clause because the trait declaration is marked `impls_cannot_extend_spec`",
+                ));
+            }
         }
 
         if orig_decl.x.returns && function.x.returns.is_some() {
@@ -1457,7 +1464,10 @@ fn check_function_inner(
         emit.emit_deferred_err(msg);
     }
 
-    if function.x.attrs.assume_compatibility_with_trait_spec && ctxt.no_cheating {
+    if function.x.attrs.assume_compatibility_with_trait_spec
+        && ctxt.no_cheating
+        && !ctxt.assumptions_allowed(function)
+    {
         let msg = error(
             &function.span,
             "`#[verifier::assume_compatibility_with_trait_spec]` not allowed with `--no-cheating`",
@@ -1763,6 +1773,25 @@ fn check_function_inner(
             || "if `exec_allows_no_decreases_clause` is set, decreases checks in exec functions do not guarantee termination of functions with loops",
             |msg| emit.emit(VirErrAs::Warning(msg)),
         );
+    }
+
+    for f in function.x.hidden.iter() {
+        if ctxt.lookup.reveal_groups.contains(f) {
+            continue;
+        }
+        let Ok(f) = check_path_and_get_function(&ctxt, f, None, &function.span, emit)? else {
+            continue;
+        };
+        if f.x.mode != Mode::Spec && !f.x.attrs.broadcast_forall {
+            return Err(error(
+                &function.span,
+                format!(
+                    "hide statements require a spec-mode function, but `{:}` is {:}-mode",
+                    path_as_friendly_rust_name(&f.x.name.path),
+                    f.x.mode
+                ),
+            ));
+        }
     }
 
     if let Some(body) = &function.x.body {

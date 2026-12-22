@@ -278,7 +278,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// ```ignore
     /// fn f(verus_tmp_x: Tracked<T>) {
     ///     #[verus::internal(header_unwrap_parameter)] let x;
-    ///     #[verifier::proof_block] { x = verus_tmp_x.get() };
+    ///     #[verus::internal(proof_block)] { x = verus_tmp_x.get() };
     /// ```
     /// so the mode is determined by the type of the parameter (`Ghost` or `Tracked`).
     fn verus_unwrapped_param_mode(&self, var_id: HirId) -> Option<GhostVarMode> {
