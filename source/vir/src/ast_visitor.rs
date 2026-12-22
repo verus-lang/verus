@@ -827,7 +827,8 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
     }
 
     fn visit_arm(&mut self, arm: &Arm) -> Result<R::Ret<Arm>, Err> {
-        let ArmX { pattern: p, guard, body } = &arm.x;
+        let ArmX { pre_check, pattern: p, guard, body } = &arm.x;
+        let pre_check = self.visit_opt_expr(pre_check)?;
         let pattern = self.visit_pattern(p)?;
         self.push_scope();
         self.insert_pattern_bindings(R::get_or(&pattern, p), true);
@@ -837,7 +838,12 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
         R::ret(|| {
             Spanned::new(
                 arm.span.clone(),
-                ArmX { pattern: R::get(pattern), guard: R::get(guard), body: R::get(body) },
+                ArmX {
+                    pre_check: R::get_opt(pre_check),
+                    pattern: R::get(pattern),
+                    guard: R::get(guard),
+                    body: R::get(body),
+                },
             )
         })
     }
