@@ -269,8 +269,19 @@ Verus rejects the code that relies on the bound, with these rules:
   and `&'a mut T` imply `T: 'a`; the callee need not state anything, and can be verified, in another crate, or
   `external_body`). Verus rejects a type at these places that holds a closure, function item or coroutine with a region
   in its signature inside an ADT that has a field with a projection of its parameters (`Two<I>`, or a struct that has
-  such a struct as a field), also in a closure that captures it. The fields are entered to 32 levels (a type that
-  repeats is entered once); a type that nests deeper counts as having such a field, and the first rule reports that it
+  such a struct as a field), also in a closure that captures it. The field counts only when both hold for the actual
+  type: the closure, function item or coroutine is in the arguments of the projection (also in the arguments of a
+  projection inside them), and the projection, normalized in the typing environment of the body, has a region (any
+  region, `'static` too, because the check runs on types with erased regions), or a closure, function item or
+  coroutine type, or is not fully normalized (a type parameter, a projection) or cannot be normalized. In a body without type parameters the regions of a normalized projection
+  come from its arguments, so a region that the components of the type forget needs such a type among them, and a
+  value whose type has no region and no such type cannot keep a reference. So `Peekable<Map<Iter<'a, u64>, C>>`
+  (the field `Option<Option<I::Item>>` normalizes to `Option<Option<u64>>`) is accepted by this rule, and so is
+  `FlatMap<Iter<'a, Vec<u64>>, slice::Iter<'a, u64>, C>` (the projection's argument is `U`, a type argument of
+  the `FlatMap` of its own, so its regions are among the components of the type); the same types over a closure
+  that returns a reference, or whose inner iterator holds the closure, are rejected. (A call of a method of such
+  a type is a callee, which the rule for items that Verus does not verify can still reject.) The fields are entered
+  to 32 levels (a type that repeats is entered once); a type that nests deeper counts as having such a field, and the first rule reports that it
   is too deeply nested to check. A field that only `Ghost` or `PhantomData` holds has no value that code can use and
   does not count at these places, except at a coercion to a `dyn` type (the wrapper of a `for` loop over
   `v.iter().map(|x| ..)` has such a field). A field that `Tracked` holds counts: a tracked reference that outlives what
@@ -339,9 +350,10 @@ What is not rejected, and not checked:
   and a reference `&'a <F as Tr>::Out` (the same).
   The first rule does not use rustc's regions (the MIR has none), so it treats a stated bound for any region as stated,
   except for the `'static` that a callee or impl declares;
-* the second rule is approximate in the other direction too: an ADT with a projection field that holds a closure
-  with a free region in its signature is rejected at these places, also when the regions are the same (a correct
-  program that passes such a value to a generic function with a `'static` bound is rejected as well);
+* the second rule is approximate in the other direction too: an ADT with a projection field whose normalized type
+  holds a region, and whose projection has a closure with a free region in its signature among its arguments, is
+  rejected at these places, also when the regions are the same (a correct program that passes such a value to a
+  generic function with a `'static` bound is rejected as well);
 * the list of places is argued, not derived from the borrow checker: in a body without type parameters every
   projection normalizes except one in a field type of an ADT, so the bound that the components skip is on such an
   ADT, or on a closure that captures one, and rustc proves it where it needs a bound `X: 'r` for a type `X` that the
@@ -352,8 +364,9 @@ The rules reject some correct code: a closure with a region in its signature (`|
 function item of a method of an impl with a lifetime parameter or the constructor of a struct with a lifetime
 parameter, passed to a generic function (`iter.map(Wrapper)`), a generic function that coerces a projection to a `dyn`
 type without stating that it outlives a region, and a generic function that calls a trait method of an impl with an
-`'static` bound on a projection. The most common case is the iterator idiom: a closure with a region in its signature
-that an iterator adapter gives (`v.iter().map(|x| *x)`), passed to a generic function of the crate, or of another crate
+`'static` bound on a projection, and a returned `impl Trait` whose hidden type is a projection of a type
+parameter (`fn f<T: Make>(..) -> impl Ptr where T::P: Ptr`). The most common case is the iterator idiom: a closure
+with a region in its signature that an iterator adapter gives (`v.iter().map(|x| *x)`), passed to a generic function of the crate, or of another crate
 that Verus verifies, whose parameter has a trait bound such as `I: Iterator`. It is rejected also as a function item
 value (`takes::<_>`) and when it is coerced to a `dyn` type whose impl has such a bound (`impl<I: Iterator> Run for I`).
 Workarounds: collect the iterator first; pass an iterator without a closure (`v.into_iter()`); iterate in the callee;
