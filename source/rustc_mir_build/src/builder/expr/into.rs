@@ -560,6 +560,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
                 debug!("expr_into_dest: fn_span={:?}", fn_span);
 
+                crate::builder::verus_builder::record_local_invariant_anchor(
+                    this, block, expr_id, &args,
+                );
                 crate::builder::verus_builder::emit_extra_constraints(this, block, expr_id);
                 crate::builder::verus_builder::record_call_inhabitedness(
                     this,

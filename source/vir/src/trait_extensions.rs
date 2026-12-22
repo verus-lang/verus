@@ -263,6 +263,7 @@ fn preserve_intra_impl_calls(
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } = &expr.x
         else {
             return Ok(expr.clone());
@@ -296,6 +297,7 @@ fn preserve_intra_impl_calls(
             args: args.clone(),
             post_args: post_args.clone(),
             body: body.clone(),
+            must_check_no_unwind: must_check_no_unwind.clone(),
         }))
     };
     let mut map: VisitorScopeMap = ScopeMap::new();

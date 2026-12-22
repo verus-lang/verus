@@ -73,6 +73,19 @@ pub(crate) struct PreLocalDecl {
     pub kind: PreLocalDeclKind,
 }
 
+/// An invariant opened by an OpenInvariantBegin that has not yet been closed
+/// by the matching OpenInvariantEnd
+struct OpenInvState {
+    /// The id of the OpenInvariantBegin (see ExprX::OpenInvariantBegin)
+    id: u64,
+    /// Temporary variable holding the invariant (constant for the entire block)
+    inv_tmp: Exp,
+    typ_args: Typs,
+    atomicity: InvAtomicity,
+    /// The mask before the invariant was opened
+    outer_mask: Option<MaskSet>,
+}
+
 pub(crate) struct State<'a> {
     // View exec/proof code as spec
     // (used for is_const functions, which are viewable both as spec and exec)
@@ -117,6 +130,10 @@ pub(crate) struct State<'a> {
     loop_result_dests: HashMap<Label, VarIdent>,
 
     pub mask: Option<MaskSet>,
+
+    /// Invariants that are currently open (see ExprX::OpenInvariantBegin),
+    /// innermost last
+    open_invariants: Vec<OpenInvState>,
 
     /// Function arguments to be used in the construction of the update
     /// predicate for the atomic update by the atomic function call.
@@ -263,6 +280,7 @@ impl<'a> State<'a> {
             loop_id_counter: 0,
             loop_result_dests: HashMap::new(),
             mask: None,
+            open_invariants: Vec::new(),
             au_pred_args: Vec::new(),
             au_var_exp_to_resolve: None,
             au_var_exp: None,
@@ -863,6 +881,7 @@ struct ReturnedCall {
     obligations: Vec<Obligation>,
     may_unwind: bool,
     body: Option<Stm>,
+    must_check_no_unwind: Option<Span>,
 }
 
 fn get_call_args(
@@ -988,7 +1007,7 @@ fn expr_get_call(
     expr: &Expr,
 ) -> Result<Option<(Vec<Stm>, Maybe<ReturnedCall>)>, VirErr> {
     match &expr.x {
-        ExprX::Call { target, args, post_args, body } => match target {
+        ExprX::Call { target, args, post_args, body, must_check_no_unwind } => match target {
             CallTarget::FnSpec(..) => {
                 panic!("internal error: CallTarget::FnSpec");
             }
@@ -1087,6 +1106,7 @@ fn expr_get_call(
                             UnwindSpec::NoUnwind
                         ),
                         body,
+                        must_check_no_unwind: must_check_no_unwind.clone(),
                     }),
                 )))
             }
@@ -1114,6 +1134,7 @@ fn expr_must_be_call_stm(
             args: _,
             post_args: _,
             body: _,
+            must_check_no_unwind: _,
         } if !function_can_be_exp(ctx, state, expr, x, &kind.resolved())? => {
             expr_get_call(ctx, state, disallow_poly_ret, expr)
         }
@@ -1476,6 +1497,7 @@ fn stm_call(
     args: Exps,
     dest: Vec<Dest>,
     body: Option<Stm>,
+    must_check_no_unwind: Option<Span>,
 ) -> Result<Stm, VirErr> {
     let fun = get_function(ctx, span, &name)?;
     let mut stms: Vec<Stm> = Vec::new();
@@ -1525,6 +1547,7 @@ fn stm_call(
         dest: Arc::new(dest),
         assert_id: state.next_assert_id(),
         body,
+        must_check_no_unwind,
     };
 
     stms.push(Spanned::new(span.clone(), call));
@@ -1754,7 +1777,13 @@ pub(crate) fn expr_to_stm_opt(
 
             Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))))
         }
-        ExprX::Call { target: CallTarget::FnSpec(e0), args, post_args, body } => {
+        ExprX::Call {
+            target: CallTarget::FnSpec(e0),
+            args,
+            post_args,
+            body,
+            must_check_no_unwind: _,
+        } => {
             assert!(post_args.is_none());
             assert!(body.is_none());
             let (mut check_stms, e0) = expr_to_pure_exp_check(ctx, state, e0)?;
@@ -1772,6 +1801,7 @@ pub(crate) fn expr_to_stm_opt(
             args,
             post_args,
             body,
+            must_check_no_unwind: _,
         } => {
             assert!(post_args.is_none());
             assert!(body.is_none());
@@ -1797,7 +1827,13 @@ pub(crate) fn expr_to_stm_opt(
                 )))),
             ))
         }
-        ExprX::Call { target: CallTarget::Fun(..), args: _, post_args: _, body: _ } => {
+        ExprX::Call {
+            target: CallTarget::Fun(..),
+            args: _,
+            post_args: _,
+            body: _,
+            must_check_no_unwind: _,
+        } => {
             match expr_get_call(ctx, state, None, expr)?.expect("Call") {
                 (stms, Maybe::Never) => Ok((stms, Maybe::Never)),
                 (
@@ -1812,6 +1848,7 @@ pub(crate) fn expr_to_stm_opt(
                         obligations,
                         may_unwind,
                         body,
+                        must_check_no_unwind,
                     }),
                 ) => {
                     if function_can_be_exp(ctx, state, expr, &x, &resolved_method)? {
@@ -1841,6 +1878,7 @@ pub(crate) fn expr_to_stm_opt(
                             args.clone(),
                             vec![dest],
                             body,
+                            must_check_no_unwind.clone(),
                         )?);
                         // REVIEW: this emits a StmX::Assign to set the value of the destination when,
                         // in recommends checking, the StmX::Call is used to check its recommends, however
@@ -1881,6 +1919,7 @@ pub(crate) fn expr_to_stm_opt(
                             args,
                             vec![],
                             body,
+                            must_check_no_unwind.clone(),
                         )?);
                         let ti = if may_unwind { TypInv::UnwindError } else { TypInv::Call(x) };
                         typ_inv_obligations(ctx, state, &mut stms, obligations, ti)?;
@@ -1889,7 +1928,13 @@ pub(crate) fn expr_to_stm_opt(
                 }
             }
         }
-        ExprX::Call { target: CallTarget::AssumeExternal, args, post_args, body } => {
+        ExprX::Call {
+            target: CallTarget::AssumeExternal,
+            args,
+            post_args,
+            body,
+            must_check_no_unwind,
+        } => {
             let (mut stms, all_obligations, exps, body) = get_call_args(
                 ctx,
                 state,
@@ -1922,6 +1967,7 @@ pub(crate) fn expr_to_stm_opt(
                 dest: Arc::new(vec![dest]),
                 assert_id: None,
                 body,
+                must_check_no_unwind: must_check_no_unwind.clone(),
             };
             stms.push(Spanned::new(expr.span.clone(), call));
             let ti = TypInv::UnwindError; // exec functions are may_unwind = true by default
@@ -2959,50 +3005,48 @@ pub(crate) fn expr_to_stm_opt(
                 Ok((stms, Maybe::Never))
             }
         }
-        ExprX::OpenInvariant(credit, inv, binder, body, atomicity) => {
+        ExprX::OpenInvariantBegin(credit, inv, atomicity, id) => {
             // credit;
             // let inv_tmp = inv;
-            // OpenInvariantBlock(inv_tmp.namespace(), {
-            //   let mut inner = inner_tmp;
-            //   assume(inv_tmp.inv(inner));
+            // let guard_tmp, inner_tmp = arbitrary;
+            // assert(inv_tmp.namespace() in mask);
+            // assume(inv_tmp.inv(inner_tmp));
+            // (guard_tmp, inner_tmp)
             //
-            //   ...
-            //
-            //   assert(inv_tmp.inv(inner));
-            // });
+            // and then, until the matching OpenInvariantEnd, the mask has the namespace removed.
+            // (modes.rs checks that the begin and end are properly paired and nested,
+            // and resolution_inference checks that the code in between cannot exit early;
+            // calls in between that might unwind are marked must_check_no_unwind.)
 
-            let (mut stms0, credit_exp) = expr_to_stm_opt(ctx, state, credit)?;
-            let _credit_exp = to_exp_or_return_never!(credit_exp, stms0);
+            let (mut stms, credit_exp) = expr_to_stm_opt(ctx, state, credit)?;
+            let _credit_exp = to_exp_or_return_never!(credit_exp, stms);
 
             // Evaluate `inv`
             let (stms_inv, big_inv_exp) = expr_to_stm_opt(ctx, state, inv)?;
-            stms0.extend(stms_inv);
-            let big_inv_exp = to_exp_or_return_never!(big_inv_exp, stms0);
+            stms.extend(stms_inv);
+            let big_inv_exp = to_exp_or_return_never!(big_inv_exp, stms);
 
             // Assign it to a constant tmp variable to ensure it is constant
             // across the entire block. sst_to_air also relies on this.
             let (inv_tmp_id, inv_tmp_var) = state.declare_temp_assign(&big_inv_exp.span, &inv.typ);
-            stms0.push(init_var(&big_inv_exp.span, &inv_tmp_id, &big_inv_exp));
+            stms.push(init_var(&big_inv_exp.span, &inv_tmp_id, &big_inv_exp));
 
-            // Declare the inner_tmp variable
-            let mut stms1 = vec![];
-            let inner_typ = &binder.a;
-            let (arb_id, arb_exp) = state.declare_temp_var_stm(
-                &big_inv_exp.span,
-                &inner_typ,
-                PreLocalDeclKind::Immutable(Immutable(LocalDeclKind::OpenInvariantInnerTemp)),
-            );
-            stms1.push(assume_has_typ(&arb_id, &inner_typ, &expr.span));
+            let TypX::Datatype(Dt::Tuple(2), tup_typs, _) = &*expr.typ else {
+                return Err(internal_error(&expr.span, "expected tuple type for open invariant"));
+            };
 
-            // Assign to the bound variable
-            let ident = state.get_var_unique_id(&binder.name);
-            state.pre_local_decls.push(PreLocalDecl {
-                ident: ident.clone(),
-                typ: inner_typ.clone(),
-                kind: PreLocalDeclKind::StmtLet,
-            });
-            stms1.push(init_var(&expr.span, &ident, &arb_exp));
-            let inner_var = SpannedTyped::new(&expr.span, &inner_typ, ExpX::Var(ident));
+            // Declare the guard and inner_tmp variables
+            let mut tmps = vec![];
+            for typ in tup_typs.iter() {
+                let (arb_id, arb_exp) = state.declare_temp_var_stm(
+                    &big_inv_exp.span,
+                    typ,
+                    PreLocalDeclKind::Immutable(Immutable(LocalDeclKind::OpenInvariantInnerTemp)),
+                );
+                stms.push(assume_has_typ(&arb_id, typ, &expr.span));
+                tmps.push(arb_exp);
+            }
+            let inner_var = tmps[1].clone();
 
             // Check that the invariant namespace is not already opened
             let typ_args = get_inv_typ_args(&big_inv_exp.typ);
@@ -3015,51 +3059,66 @@ pub(crate) fn expr_to_stm_opt(
                     &expr.span,
                     MaskQueryKind::OpenInvariant,
                 ) {
-                    stms1.push(Spanned::new(
+                    stms.push(Spanned::new(
                         expr.span.clone(),
                         StmX::Assert(state.next_assert_id(), Some(assertion.err), assertion.cond),
                     ))
                 }
             }
 
-            let mut inner_mask = Some(state.mask.as_ref().unwrap().remove(&ns_exp));
-
             // Assume the invariant
             let main_inv = call_inv(ctx, &inv_tmp_var, &inner_var, &typ_args, *atomicity);
-            stms1.push(Spanned::new(expr.span.clone(), StmX::Assume(main_inv.clone())));
+            stms.push(Spanned::new(expr.span.clone(), StmX::Assume(main_inv)));
 
-            // Process the body
-            state.push_scope();
-            std::mem::swap(&mut state.mask, &mut inner_mask);
-            let (body_stms, body_e) = expr_to_stm_opt(ctx, state, body)?;
-            std::mem::swap(&mut state.mask, &mut inner_mask);
-            state.pop_scope();
+            // Remove the namespace from the mask until the invariant is closed
+            let inner_mask = Some(state.mask.as_ref().unwrap().remove(&ns_exp));
+            let outer_mask = std::mem::replace(&mut state.mask, inner_mask);
+            state.open_invariants.push(OpenInvState {
+                id: *id,
+                inv_tmp: inv_tmp_var,
+                typ_args,
+                atomicity: *atomicity,
+                outer_mask,
+            });
 
-            let body_stm = stms_to_one_stm(&expr.span, body_stms);
-            stms1.push(body_stm);
+            let tup = crate::sst_util::sst_tuple(&expr.span, &Arc::new(tmps));
+            return Ok((stms, Maybe::Some(Value::Exp(tup))));
+        }
+        ExprX::OpenInvariantEnd(guard, value, id) => {
+            // guard;
+            // assert(inv_tmp.inv(value));
+            // and then restore the mask from before the invariant was opened
 
-            // Assert the invariant at the end
-            match body_e.to_maybe_exp() {
-                Maybe::Some(_e) => {
-                    if !ctx.checking_spec_preconditions() {
-                        let error =
-                            error(&expr.span, "cannot show invariant holds at end of block");
-                        // Note, we re-use the `main_inv` exp here, but it contains a mutable
-                        stms1.push(Spanned::new(
-                            expr.span.clone(),
-                            StmX::Assert(state.next_assert_id(), Some(error), main_inv),
-                        ));
-                    }
-                }
-                Maybe::Never => {
-                    // It might be impossible to reach the end of the block
-                    stms1.push(assume_false(&expr.span));
-                }
+            let (mut stms, guard_exp) = expr_to_stm_opt(ctx, state, guard)?;
+            let _guard_exp = to_exp_or_return_never!(guard_exp, stms);
+            let (stms_value, value_exp) = expr_to_stm_opt(ctx, state, value)?;
+            stms.extend(stms_value);
+            let value_exp = to_exp_or_return_never!(value_exp, stms);
+
+            let Some(open) = state.open_invariants.pop() else {
+                return Err(internal_error(
+                    &expr.span,
+                    "OpenInvariantEnd without OpenInvariantBegin",
+                ));
+            };
+            if open.id != *id {
+                return Err(internal_error(
+                    &expr.span,
+                    "OpenInvariantEnd does not match the innermost OpenInvariantBegin",
+                ));
             }
+            state.mask = open.outer_mask;
 
-            let block_stm = stms_to_one_stm(&expr.span, stms1);
-            stms0.push(Spanned::new(expr.span.clone(), StmX::OpenInvariant(block_stm)));
-            return Ok((stms0, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
+            if !ctx.checking_spec_preconditions() {
+                let main_inv =
+                    call_inv(ctx, &open.inv_tmp, &value_exp, &open.typ_args, open.atomicity);
+                let error = error(&expr.span, "cannot show invariant holds at end of block");
+                stms.push(Spanned::new(
+                    expr.span.clone(),
+                    StmX::Assert(state.next_assert_id(), Some(error), main_inv),
+                ));
+            }
+            return Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
         }
         ExprX::TryOpenAtomicUpdate(au_expr, x_bind, body) => {
             // This is roughtly what the generated SST looks like:
@@ -3771,6 +3830,7 @@ pub(crate) fn expr_to_stm_opt(
             let mut binds: Vec<Bnd> = Vec::new();
             let mut is_pure_exp = true;
             let mut never_return = false;
+            let open_invariants_before = state.open_invariants.len();
             state.push_scope();
             for stmt in stmts.iter() {
                 let (mut stms0, e0, decl_bnd_opt) = stmt_to_stm(ctx, state, stmt)?;
@@ -3808,8 +3868,8 @@ pub(crate) fn expr_to_stm_opt(
             }
             let exp = if never_return {
                 Maybe::Never
-            } else if let Some(expr) = body_opt {
-                let (mut stms1, exp) = expr_to_stm_opt(ctx, state, expr)?;
+            } else if let Some(body) = body_opt {
+                let (mut stms1, exp) = expr_to_stm_opt(ctx, state, body)?;
                 if stms1.len() > 0 {
                     is_pure_exp = false;
                 }
@@ -3818,6 +3878,17 @@ pub(crate) fn expr_to_stm_opt(
             } else {
                 Maybe::Some(Value::ImplicitUnit(expr.span.clone()))
             };
+            if matches!(exp, Maybe::Never) && state.open_invariants.len() > open_invariants_before {
+                // We never reach the ends of the invariants opened in this block
+                // (including any opened in proof blocks that are statements of this block),
+                // so restore the mask for any code that follows (e.g., in another branch).
+                let opens = state.open_invariants.split_off(open_invariants_before);
+                state.mask = opens.into_iter().next().unwrap().outer_mask;
+            }
+            // Otherwise, any invariants still open here must have been opened
+            // in a proof block that is a statement of an enclosing block,
+            // which is where the matching OpenInvariantEnd will be
+            // (modes.rs checks this).
             for _ in pre_local_decls.iter() {
                 state.pop_scope();
             }
@@ -3876,6 +3947,7 @@ pub(crate) fn expr_to_stm_opt(
                     args: Arc::new(vec![e.clone()]),
                     post_args: None,
                     body: None,
+                    must_check_no_unwind: None,
                 },
             );
             let rewritten = expr_to_stm_opt(ctx, state, &call_expr)?;
@@ -4719,6 +4791,7 @@ fn pure_place_to_loc(ctx: &Ctx, state: &mut State, place: &Place) -> Result<Exp,
 /// expression or LocalDecls to construct an impure one.
 /// (Note: a declaration by itself being marked 'mutable' doesn't matter for determining
 /// purity; it only matters if there are assignments later.)
+
 fn stmt_to_stm(
     ctx: &Ctx,
     state: &mut State,
@@ -4768,6 +4841,7 @@ fn stmt_to_stm(
                             obligations,
                             may_unwind,
                             body,
+                            must_check_no_unwind,
                         }),
                     )) => {
                         // Special case: convert to a Call
@@ -4787,6 +4861,7 @@ fn stmt_to_stm(
                             args,
                             vec![dest],
                             body,
+                            must_check_no_unwind.clone(),
                         )?);
                         // REVIEW: for a similar case in `ExprX::Call` we emit a StmX::Assign to set the
                         // value of the destination when, in recommends checking, the StmX::Call is used
