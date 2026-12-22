@@ -5437,3 +5437,64 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file_with_options! {
+    #[test] trait_impl_restrictions_and_final_methods ["no-auto-import-verus_builtin"] => code! {
+        #![feature(impl_restriction)]
+        #![feature(final_associated_functions)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+            pub impl(self) unsafe trait Restricted {
+                fn value(&self) -> (r: u8)
+                    ensures r < 10;
+
+                final fn doubled(&self) -> (r: u8)
+                    ensures r < 20,
+                {
+                    self.value() * 2
+                }
+            }
+
+            pub(crate) impl(crate) trait CrateRestricted {}
+
+            mod inner {
+                pub impl(in crate::inner) trait Scoped {}
+            }
+
+            struct S;
+            unsafe impl Restricted for S {
+                fn value(&self) -> (r: u8) {
+                    3
+                }
+            }
+            impl CrateRestricted for S {}
+
+            fn test() {
+                let r = S.doubled();
+                assert(r < 20);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] final_method_ensures_checked ["no-auto-import-verus_builtin"] => code! {
+        #![feature(final_associated_functions)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+            trait T {
+                fn value(&self) -> u8;
+
+                final fn small(&self) -> (r: u8)
+                    ensures r < 10, // FAILS
+                {
+                    self.value()
+                }
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
