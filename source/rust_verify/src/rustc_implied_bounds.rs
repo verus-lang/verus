@@ -1824,13 +1824,14 @@ struct HiddenInProjectingAdt<'tcx> {
     found: Option<(Ty<'tcx>, &'static str)>,
 }
 
-/// Whether the ADT `def` has a field whose type has a projection of the
-/// parameters of the ADT (`HiddenAliases` on the identity instance of the ADT)
-fn adt_has_projection_field<'tcx>(
+/// The projections of the parameters of the ADT `def` that its fields hold (`HiddenAliases` on the
+/// identity instance of the ADT), and whether the walk ran out of depth (then a field may hold
+/// any projection)
+fn adt_projection_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: ty::AdtDef<'tcx>,
     skip_ghost: bool,
-) -> bool {
+) -> (Vec<Ty<'tcx>>, bool) {
     let mut v = HiddenAliases {
         tcx,
         typing_env: ty::TypingEnv::non_body_analysis(tcx, def.did()),
@@ -1842,13 +1843,69 @@ fn adt_has_projection_field<'tcx>(
     };
     ty::Ty::new_adt(tcx, def, ty::GenericArgs::identity_for_item(tcx, def.did()))
         .visit_with(&mut v);
-    !v.out.is_empty() || v.too_deep.is_some()
+    (v.out, v.too_deep.is_some())
+}
+
+/// Whether a value of the type `ty` (normalized in `typing_env`) may hold a region that the
+/// outlives components of a type that names the projection do not mention: it has a region (every
+/// region counts, `'static` too: the normalization erases them), or a closure, function item or
+/// coroutine type (which can hold a region in its signature), or it is not fully normalized (a type
+/// parameter, a projection, an inference or placeholder variable, an error), or it cannot be
+/// normalized
+fn may_hold_region<'tcx>(tcx: TyCtxt<'tcx>, typing_env: ty::TypingEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+    struct V {
+        found: bool,
+    }
+    impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for V {
+        fn visit_ty(&mut self, t: Ty<'tcx>) {
+            if matches!(
+                t.kind(),
+                TyKind::Closure(..)
+                    | TyKind::FnDef(..)
+                    | TyKind::Coroutine(..)
+                    | TyKind::CoroutineClosure(..)
+                    | TyKind::CoroutineWitness(..)
+                    | TyKind::Param(..)
+                    | TyKind::Alias(..)
+                    | TyKind::Placeholder(..)
+                    | TyKind::Infer(..)
+                    | TyKind::Bound(..)
+                    | TyKind::Dynamic(..)
+                    | TyKind::Error(..)
+            ) {
+                self.found = true;
+            } else {
+                t.super_visit_with(self);
+            }
+        }
+        fn visit_region(&mut self, r: Region<'tcx>) {
+            if !matches!(r.kind(), RegionKind::ReStatic) {
+                self.found = true;
+            }
+        }
+    }
+    let Ok(ty) = tcx.try_normalize_erasing_regions(typing_env, Unnormalized::new_wip(ty)) else {
+        return true;
+    };
+    let mut v = V { found: false };
+    ty.visit_with(&mut v);
+    v.found
 }
 
 impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HiddenInProjectingAdt<'tcx> {
     fn visit_ty(&mut self, t: Ty<'tcx>) {
         if self.found.is_some() {
             return;
+        }
+        // inside the arguments of a projection, a closure that only an inner projection
+        // names is in the arguments of that projection (normalizing it drops them)
+        if self.hiding
+            && let TyKind::Alias(_, a) = t.kind()
+        {
+            a.args.visit_with(self);
+            if self.found.is_some() {
+                return;
+            }
         }
         let t = self
             .tcx
@@ -1886,10 +1943,33 @@ impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for HiddenInProjectingAdt<'tcx> {
                 args.visit_with(self);
             }
             TyKind::Adt(def, args) => {
-                let saved = self.hiding;
-                self.hiding |= adt_has_projection_field(self.tcx, *def, self.skip_ghost);
+                if !self.hiding {
+                    // a closure counts when it is in the arguments of a projection that a field
+                    // holds and the projection's type may hold a region (`may_hold_region`);
+                    // when the walk of the fields ran out of depth, any closure in the
+                    // arguments counts
+                    let (projections, too_deep) =
+                        adt_projection_fields(self.tcx, *def, self.skip_ghost);
+                    if too_deep {
+                        self.hiding = true;
+                        args.visit_with(self);
+                        self.hiding = false;
+                    }
+                    for alias in projections {
+                        if self.found.is_some() {
+                            return;
+                        }
+                        let alias = ty::EarlyBinder::bind(self.tcx, alias)
+                            .instantiate(self.tcx, *args)
+                            .skip_norm_wip();
+                        if may_hold_region(self.tcx, self.typing_env, alias) {
+                            self.hiding = true;
+                            alias.visit_with(self);
+                            self.hiding = false;
+                        }
+                    }
+                }
                 args.visit_with(self);
-                self.hiding = saved;
             }
             _ => t.super_visit_with(self),
         }

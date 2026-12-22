@@ -2990,3 +2990,239 @@ test_verify_crates! {
         },
     ] => Ok(())
 }
+
+// Rule 2 only counts a projecting field whose projection can hold a region that the outlives
+// components of the type leave out: the closure is in the arguments of the projection, and its
+// normalized type holds a region or a closure, function item or coroutine type. A struct that
+// `Peekable` or `FlatMap` resemble, with an item type without a reference, is correct code.
+
+// `Peekable`-like struct whose item type has no reference, over a closure with a region in its signature
+test_verify_one_file! {
+    #[test] projecting_field_item_without_region_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        exec static F: [u64; 1] ensures F@.len() == 1 { [3] }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        fn go() {
+            let p = Peek { it: F.iter().map(|x: &u64| *x), peeked: None };
+            let _r: &dyn Show = &p;
+        }
+    } => Ok(())
+}
+
+// the same struct inside another struct
+test_verify_one_file! {
+    #[test] projecting_field_nested_item_without_region_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        exec static F: [u64; 1] ensures F@.len() == 1 { [3] }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        pub struct Outer<I: Iterator> { pub inner: Peek<I> }
+        fn go() {
+            let p = Outer { inner: Peek { it: F.iter().map(|x: &u64| *x), peeked: None } };
+            let _r: &dyn Show = &p;
+        }
+    } => Ok(())
+}
+
+// `FlatMap`-like struct: the region of the inner iterator is a type argument of the struct itself
+test_verify_one_file! {
+    #[test] projecting_field_flat_map_inner_region_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        fn go<'a>(v: &'a Vec<Vec<u64>>) {
+            let cl = |inner: &'a Vec<u64>| inner.iter();
+            let p: Flat<core::slice::Iter<'a, Vec<u64>>, core::slice::Iter<'a, u64>, _> = Flat { it: v.iter(), f: cl, front: None };
+            let _r: &dyn Show = &p;
+        }
+    } => Ok(())
+}
+
+// a method call with `&mut self` on the same struct
+test_verify_one_file! {
+    #[test] projecting_field_flat_map_inner_region_method_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        impl<I: Iterator, U: IntoIterator, F> Flat<I, U, F> { pub fn touch(&mut self) -> bool { self.front.is_none() } }
+        fn go<'a>(v: &'a Vec<Vec<u64>>) -> bool {
+            let cl = |inner: &'a Vec<u64>| inner.iter();
+            let mut p: Flat<core::slice::Iter<'a, Vec<u64>>, core::slice::Iter<'a, u64>, _> = Flat { it: v.iter(), f: cl, front: None };
+            p.touch()
+        }
+    } => Ok(())
+}
+
+// `Peekable`-like struct whose item is a reference that the closure returns
+test_verify_one_file! {
+    #[test] projecting_field_item_reference_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        fn go() {
+            let cl = |v: &'static u32| -> &u32 { v };
+            let p = Peek { it: E.iter().map(cl), peeked: None };
+            let _r: &dyn Show = &p;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// the same struct inside another struct
+test_verify_one_file! {
+    #[test] projecting_field_nested_item_reference_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        pub struct Outer<I: Iterator> { pub inner: Peek<I> }
+        fn go() {
+            let cl = |v: &'static u32| -> &u32 { v };
+            let p = Outer { inner: Peek { it: E.iter().map(cl), peeked: None } };
+            let _r: &dyn Show = &p;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// `FlatMap`-like struct whose closure returns an adapter that holds a closure with a region in its signature
+test_verify_one_file! {
+    #[test] projecting_field_inner_iterator_holds_closure_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        #[verifier::reject_recursive_types(U)]
+        #[verifier::reject_recursive_types(I)]
+        #[verifier::reject_recursive_types(F)]
+        pub struct Flat<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        fn go() {
+            let inner = |x: &'static u32| -> &u32 { x };
+            let cl = |v: &'static u32| { E.iter().map(inner) };
+            let p = Flat { it: E.iter(), f: cl, front: None };
+            let _r: &dyn Show = &p;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// a field whose type normalizes to a closure type
+test_verify_one_file! {
+    #[test] projecting_field_normalizes_to_closure_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        pub struct Cmk<C>(pub Option<C>);
+        impl<C> Mk for Cmk<C> { type Out = C; }
+        fn go() {
+            let cl = |v: &'static u32| -> &u32 { v };
+            let t = Hold { m: Some(Cmk(Some(cl))), h: None };
+            let _r: &dyn Show = &t;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// a field whose projection has the closure only in the argument of an inner projection
+test_verify_one_file! {
+    #[test] projecting_field_closure_in_inner_projection_84366 verus_code! {
+        use vstd::prelude::*;
+        pub trait Show { fn show(&self) -> u32; }
+        impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+        pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        pub struct Flat<I: Iterator, U: IntoIterator, F> { pub it: I, pub f: F, pub front: Option<U::IntoIter> }
+        pub trait Mk { type Out; }
+        pub struct Hold<M: Mk> { pub m: Option<M>, pub h: Option<M::Out> }
+
+        pub trait Mk2 { type Out2; }
+        pub struct Ret<C>(pub Option<C>);
+        impl<R, C: FnOnce(&'static u32) -> R> Mk for Ret<C> { type Out = R; }
+        impl<'a> Mk2 for &'a u32 { type Out2 = &'a u32; }
+        pub struct Hold2<M: Mk> where M::Out: Mk2 { pub m: Option<M>, pub h: Option<<M::Out as Mk2>::Out2> }
+        fn go() {
+            let cl = |v: &'static u32| -> &u32 { v };
+            let t = Hold2 { m: Some(Ret(Some(cl))), h: None };
+            let _r: &dyn Show = &t;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// the struct in another crate, the closure and the coercion in this one
+test_verify_crates! {
+    #[test] projecting_field_item_reference_two_crates_84366 [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            pub trait Show { fn show(&self) -> u32; }
+            impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+            pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use a::*;
+            exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
+            fn go() {
+                let cl = |v: &'static u32| -> &u32 { v };
+                let p = Peek { it: E.iter().map(cl), peeked: None };
+                let _r: &dyn Show = &p;
+            }
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// the same with an item type without a reference
+test_verify_crates! {
+    #[test] projecting_field_item_without_region_two_crates_84366 [
+        "a" => verus_code! {
+            use vstd::prelude::*;
+            pub trait Show { fn show(&self) -> u32; }
+            impl<T> Show for T { fn show(&self) -> u32 { 0 } }
+            pub struct Peek<I: Iterator> { pub it: I, pub peeked: Option<Option<I::Item>> }
+        },
+        "b" => verus_code! {
+            use vstd::prelude::*;
+            use a::*;
+            exec static F: [u64; 1] ensures F@.len() == 1 { [3] }
+            fn go() {
+                let p = Peek { it: F.iter().map(|x: &u64| *x), peeked: None };
+                let _r: &dyn Show = &p;
+            }
+        },
+    ] => Ok(())
+}
