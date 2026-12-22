@@ -443,6 +443,20 @@ test_verify_one_file! {
     } => Err(err) => assert_one_fails(err)
 }
 
+// as with the SMT solvers, an rlimit of 0 means no limit, rather than a 0ms time limit
+test_verify_one_file! {
+    #[test]
+    #[cfg_attr(not(feature = "singular"), ignore)]
+    rlimit_zero_no_limit verus_code! {
+        #[verifier::rlimit(0)]
+        proof fn test(x: int, y: int, m: int) by(integer_ring)
+            requires m != 0, (x - y) % m == 0,
+            ensures (x * x - y * y) % m == 0,
+        {
+        }
+    } => Ok(())
+}
+
 // Singular's Groebner basis computation blows up on this lemma (unbounded time and memory),
 // so it must be stopped by the time limit derived from the rlimit
 test_verify_one_file! {

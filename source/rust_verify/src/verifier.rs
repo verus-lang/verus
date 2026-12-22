@@ -1153,10 +1153,11 @@ impl Verifier {
     /// Singular has no resource counter, so `integer_ring` gets a wall-clock limit instead.
     /// Unlike the SMT rlimit, this can always be changed (e.g., per function with cvc5).
     fn set_singular_time_limit(air_context: &mut air::context::Context, rlimit: f32) {
-        // an infinite or negative rlimit means no limit, as it does for the SMT solvers
+        // a zero, negative, or infinite rlimit means no limit, as it does for the SMT solvers
+        // (which treat a zero rlimit as infinity)
         let millis = (rlimit as f64 * SINGULAR_MILLIS_PER_RLIMIT).round();
         air_context.set_singular_time_limit(
-            (millis.is_finite() && millis >= 0.0 && millis < u64::MAX as f64)
+            (millis.is_finite() && millis > 0.0 && millis < u64::MAX as f64)
                 .then(|| Duration::from_millis(millis as u64)),
         );
     }
