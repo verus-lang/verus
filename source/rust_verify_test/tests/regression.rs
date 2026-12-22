@@ -226,6 +226,42 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] hide_unused_function_issue_3764 verus_code! {
+        mod m {
+            use super::*;
+            pub open spec fn unused(x: int) -> bool { x > 0 }
+            pub closed spec fn closed_fn(x: int) -> bool { x > 0 }
+            pub open spec fn used(x: int) -> bool { x > 0 }
+        }
+
+        spec fn local(x: int) -> bool { x > 0 }
+
+        #[verifier::spinoff_prover]
+        proof fn test_spinoff() {
+            hide(local);
+        }
+
+        proof fn test() {
+            hide(m::unused);
+            hide(m::closed_fn);
+            hide(m::used);
+            assert(m::closed_fn(1) || !m::closed_fn(1));
+            assert(m::used(1)); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] hide_exec_fn_issue_3764 verus_code! {
+        fn foo() {}
+
+        proof fn test() {
+            hide(foo);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "hide statements require a spec-mode function")
+}
+
+test_verify_one_file! {
     #[test] let_with_parens_issue_260 verus_code! {
         fn f() {
             let (x):usize = 0;

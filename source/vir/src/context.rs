@@ -909,16 +909,28 @@ impl Ctx {
         self.module.x.path.clone()
     }
 
+    /// Whether `Ctx::fuel` declares a fuel ID for `fun`.
+    /// Pruned functions and spec functions with no visible body have none.
+    pub(crate) fn has_fuel_id(&self, fun: &Fun) -> bool {
+        if self.reveal_group_set.contains(fun) {
+            return true;
+        }
+        let Some(function) = self.func_map.get(fun) else {
+            return false;
+        };
+        match (function.x.mode, function.x.body.as_ref(), function.x.attrs.broadcast_forall) {
+            (Mode::Spec, Some(_), false) | (Mode::Proof, _, true) => true,
+            _ => false,
+        }
+    }
+
     pub fn fuel(&self) -> Commands {
         let mut ids: Vec<air::ast::Expr> = Vec::new();
         let mut commands: Vec<Command> = Vec::new();
         let mut names: Vec<Fun> = Vec::new();
         for function in &self.functions {
-            match (function.x.mode, function.x.body.as_ref(), function.x.attrs.broadcast_forall) {
-                (Mode::Spec, Some(_), false) | (Mode::Proof, _, true) => {
-                    names.push(function.x.name.clone());
-                }
-                _ => {}
+            if self.has_fuel_id(&function.x.name) {
+                names.push(function.x.name.clone());
             }
         }
         for group in &self.reveal_groups {
