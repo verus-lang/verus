@@ -1775,6 +1775,25 @@ fn check_function_inner(
         );
     }
 
+    for f in function.x.hidden.iter() {
+        if ctxt.lookup.reveal_groups.contains(f) {
+            continue;
+        }
+        let Ok(f) = check_path_and_get_function(&ctxt, f, None, &function.span, emit)? else {
+            continue;
+        };
+        if f.x.mode != Mode::Spec && !f.x.attrs.broadcast_forall {
+            return Err(error(
+                &function.span,
+                format!(
+                    "hide statements require a spec-mode function, but `{:}` is {:}-mode",
+                    path_as_friendly_rust_name(&f.x.name.path),
+                    f.x.mode
+                ),
+            ));
+        }
+    }
+
     if let Some(body) = &function.x.body {
         let BodyVisibility::Visibility(body_visibility) = &function.x.body_visibility else {
             internal_err!(function.span.clone(), "an uninterpreted function cannot have a body");
