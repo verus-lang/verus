@@ -134,6 +134,8 @@ pub struct Context {
     >,
     pub(crate) ignore_unexpected_smt: bool,
     pub(crate) rlimit: u32,
+    /// Wall-clock limit for each Singular query (`None` means no limit)
+    pub(crate) singular_time_limit: Option<Duration>,
     pub(crate) air_initial_log: Emitter,
     pub(crate) air_middle_log: Emitter,
     pub(crate) air_final_log: Emitter,
@@ -191,6 +193,7 @@ impl Context {
             query_result_observer: None,
             ignore_unexpected_smt: false,
             rlimit: 0,
+            singular_time_limit: None,
             air_initial_log: Emitter::new(
                 message_interface.clone(),
                 false,
@@ -331,6 +334,14 @@ impl Context {
                 self.smt_log.log_set_option("rlimit-per", &rlimit.to_string());
             }
         }
+    }
+
+    pub fn set_singular_time_limit(&mut self, limit: Option<Duration>) {
+        self.singular_time_limit = limit;
+    }
+
+    pub fn get_singular_time_limit(&self) -> Option<Duration> {
+        self.singular_time_limit
     }
 
     /// Can the rlimit be adjusted for each check-sat query?
