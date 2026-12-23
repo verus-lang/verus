@@ -790,6 +790,10 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     crate::rust_to_vir_adts::setup_type_invariants(&mut vir, &function_stubs)
         .map_err(|e| (vec![e], None))?;
 
+    crate::rust_to_vir_ctor::collect_constructor_functions(
+        &ctxt, &vir, imported, &mut infos, &mut state,
+    );
+
     let mut fun_warn_configs: HashMap<Fun, Option<WarningConfig>> = HashMap::new();
     for krate in imported {
         for function in &krate.functions {
@@ -825,7 +829,7 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
                     .insert(info.def_id, Some(info.function.x.name.clone()));
                 assert!(f.is_none());
             }
-            FunctionOrConstInfo::ForeignFunction(_) => {}
+            FunctionOrConstInfo::ForeignFunction(_) | FunctionOrConstInfo::Constructor(_) => {}
         }
     }
     for def_id in no_erasure_needed.iter() {
