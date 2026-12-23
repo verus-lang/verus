@@ -843,7 +843,7 @@ pub(crate) fn add_assoc_type_impl_to_graph(
     span_infos: &mut Vec<Span>,
     call_graph: &mut Graph<Node>,
     a: &crate::ast::AssocTypeImpl,
-) {
+) -> Node {
     let impl_path = ImplPath::TraitImplPath(a.x.impl_path.clone());
     let src_node = new_span_info_node(
         span_infos,
@@ -860,6 +860,7 @@ pub(crate) fn add_assoc_type_impl_to_graph(
             Node::TraitReqEns(imp.clone(), true),
         );
     }
+    src_node
 }
 
 // Check for cycles in traits
