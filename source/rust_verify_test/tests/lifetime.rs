@@ -1813,7 +1813,7 @@ test_verify_one_file! {
             consume(t);
             consume(t);
         }
-    } => Err(err) => assert_any_vir_error_msg(err, "never-to-any coercion is not allowed in spec mode")
+    } => Err(err) => assert_vir_error_msg(err, "never-to-any coercion is not allowed in spec mode")
 }
 
 test_verify_one_file! {
@@ -1876,7 +1876,7 @@ test_verify_one_file! {
             consume(t);
             consume(t);
         }
-    } => Err(err) => assert_vir_error_msg(err, "never-to-any coercion is not allowed in spec mode")
+    } => Err(err) => assert_rust_error_msg(err, "use of moved value: `t`")
 }
 
 test_verify_one_file! {

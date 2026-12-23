@@ -9,8 +9,8 @@ use crate::ast::{
 };
 use crate::ast::{BuiltinSpecFun, CrateId, Exprs};
 use crate::ast_util::{
-    QUANT_FORALL, bitwidth_to_signed_type_string, bool_typ, int_typ, is_unit, types_equal,
-    undecorate_typ, unit_typ,
+    QUANT_FORALL, bitwidth_to_signed_type_string, bool_typ, int_typ, is_never, is_unit,
+    types_equal, undecorate_typ, unit_typ,
 };
 use crate::context::Ctx;
 use crate::def::{self, Spanned};
@@ -115,6 +115,8 @@ pub(crate) struct State<'a> {
     pub assert_id_counter: u64,
     loop_id_counter: u64,
     loop_result_dests: HashMap<Label, VarIdent>,
+    /// Labels of the loops with a `break` that control flow can reach
+    reachable_breaks: HashSet<Label>,
 
     pub mask: Option<MaskSet>,
 
@@ -262,6 +264,7 @@ impl<'a> State<'a> {
             assert_id_counter: 0,
             loop_id_counter: 0,
             loop_result_dests: HashMap::new(),
+            reachable_breaks: HashSet::new(),
             mask: None,
             au_pred_args: Vec::new(),
             au_var_exp_to_resolve: None,
@@ -666,18 +669,6 @@ fn loop_has_breaks(loop_label: &Label, expr: &Expr) -> (usize, usize) {
     let mut num_isolated_breaks = 0;
     loop_body_find_breaks(loop_label, &mut num_breaks, &mut num_isolated_breaks, false, expr);
     (num_breaks, num_isolated_breaks)
-}
-
-/// Determine if it's possible for control flow to reach the statement after the loop exit.
-/// To be conservative, we need to answer 'yes' (true) if we can't tell.
-pub fn can_control_flow_reach_after_loop(expr: &Expr) -> bool {
-    match &expr.x {
-        ExprX::Loop { label, cond: None, body, .. } => loop_has_breaks(label, body).0 > 0,
-        ExprX::Loop { cond: Some(_), .. } => true,
-        _ => {
-            panic!("expected while loop");
-        }
-    }
 }
 
 /// The `Sequencer` struct should be used for most nodes that have multiple Exprs as input
@@ -1101,6 +1092,28 @@ fn expr_get_call(
     }
 }
 
+/// Whether expr is a call that returns a `!` in exec or proof mode.
+/// (A spec-mode `!` is an ordinary value, since spec code treats every type as inhabited.)
+fn call_never_returns(ctx: &Ctx, expr: &Expr) -> Result<bool, VirErr> {
+    let ExprX::Call { target, .. } = &expr.x else {
+        return Ok(false);
+    };
+    if !is_never(&expr.typ) {
+        return Ok(false);
+    }
+    match target {
+        CallTarget::Fun(crate::ast::CallTargetKind::ProofFn(_, ret_mode), ..) => {
+            Ok(*ret_mode != Mode::Spec)
+        }
+        CallTarget::Fun(_, x, ..) => {
+            let function = get_function(ctx, &expr.span, x)?;
+            Ok(function.x.mode != Mode::Spec && function.x.outer_ret.x.mode != Mode::Spec)
+        }
+        CallTarget::AssumeExternal => Ok(true),
+        CallTarget::FnSpec(..) | CallTarget::BuiltinSpecFun(..) => Ok(false),
+    }
+}
+
 // If the Expr is a call that must be a Stm (not an Exp), return it
 fn expr_must_be_call_stm(
     ctx: &Ctx,
@@ -1114,7 +1127,9 @@ fn expr_must_be_call_stm(
             args: _,
             post_args: _,
             body: _,
-        } if !function_can_be_exp(ctx, state, expr, x, &kind.resolved())? => {
+        } if !function_can_be_exp(ctx, state, expr, x, &kind.resolved())?
+            && !call_never_returns(ctx, expr)? =>
+        {
             expr_get_call(ctx, state, disallow_poly_ret, expr)
         }
         _ => Ok(None),
@@ -1798,6 +1813,7 @@ pub(crate) fn expr_to_stm_opt(
             ))
         }
         ExprX::Call { target: CallTarget::Fun(..), args: _, post_args: _, body: _ } => {
+            let never_returns = call_never_returns(ctx, expr)?;
             match expr_get_call(ctx, state, None, expr)?.expect("Call") {
                 (stms, Maybe::Never) => Ok((stms, Maybe::Never)),
                 (
@@ -1866,6 +1882,10 @@ pub(crate) fn expr_to_stm_opt(
                         }
                         let ti = if may_unwind { TypInv::UnwindError } else { TypInv::Call(x) };
                         typ_inv_obligations(ctx, state, &mut stms, obligations, ti)?;
+                        if never_returns {
+                            stms.push(assume_false(&expr.span));
+                            return Ok((stms, Maybe::Never));
+                        }
                         // tmp
                         Ok((stms, Maybe::Some(Value::Exp(temp_var))))
                     } else {
@@ -1884,6 +1904,10 @@ pub(crate) fn expr_to_stm_opt(
                         )?);
                         let ti = if may_unwind { TypInv::UnwindError } else { TypInv::Call(x) };
                         typ_inv_obligations(ctx, state, &mut stms, obligations, ti)?;
+                        if never_returns {
+                            stms.push(assume_false(&expr.span));
+                            return Ok((stms, Maybe::Never));
+                        }
                         Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))))
                     }
                 }
@@ -1926,6 +1950,10 @@ pub(crate) fn expr_to_stm_opt(
             stms.push(Spanned::new(expr.span.clone(), call));
             let ti = TypInv::UnwindError; // exec functions are may_unwind = true by default
             typ_inv_obligations(ctx, state, &mut stms, all_obligations, ti)?;
+            if call_never_returns(ctx, expr)? {
+                stms.push(assume_false(&expr.span));
+                return Ok((stms, Maybe::Never));
+            }
             Ok((stms, Maybe::Some(Value::Exp(temp_var))))
         }
         ExprX::Ctor(p, i, binders, update) => {
@@ -2416,6 +2444,10 @@ pub(crate) fn expr_to_stm_opt(
                     "`assert ... by` block cannot end with an expression",
                 ));
             }
+            // Under vars or a require, the proof diverging says nothing about the code after it
+            let never_returns = e.is_never()
+                && vars.is_empty()
+                && matches!(&require.x, ExprX::Const(Constant::Bool(true)));
             let (require_checks, require_exp) = expr_to_pure_exp_check(ctx, state, &require)?;
             body.extend(require_checks);
             let assume = Spanned::new(require.span.clone(), StmX::Assume(require_exp));
@@ -2458,6 +2490,10 @@ pub(crate) fn expr_to_stm_opt(
             let forall_exp = mk_exp(ExpX::Unary(UnaryOp::MustBeElaborated, forall_exp));
             let assume = Spanned::new(ensure.span.clone(), StmX::Assume(forall_exp));
             stms.push(assume);
+            if never_returns {
+                stms.push(assume_false(&expr.span));
+                return Ok((stms, Maybe::Never));
+            }
             Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))))
         }
         ExprX::AssertQuery { requires, ensures, proof, mode } => {
@@ -2936,7 +2972,7 @@ pub(crate) fn expr_to_stm_opt(
                 },
             );
 
-            if can_control_flow_reach_after_loop(expr) {
+            if cond.is_some() || state.reachable_breaks.contains(label) {
                 let ret = Maybe::Some(match loop_result {
                     Some(result) => Value::Exp(result),
                     None => Value::ImplicitUnit(expr.span.clone()),
@@ -3039,7 +3075,7 @@ pub(crate) fn expr_to_stm_opt(
             stms1.push(body_stm);
 
             // Assert the invariant at the end
-            match body_e.to_maybe_exp() {
+            let ret = match body_e.to_maybe_exp() {
                 Maybe::Some(_e) => {
                     if !ctx.checking_spec_preconditions() {
                         let error =
@@ -3050,16 +3086,18 @@ pub(crate) fn expr_to_stm_opt(
                             StmX::Assert(state.next_assert_id(), Some(error), main_inv),
                         ));
                     }
+                    Maybe::Some(Value::ImplicitUnit(expr.span.clone()))
                 }
                 Maybe::Never => {
                     // It might be impossible to reach the end of the block
                     stms1.push(assume_false(&expr.span));
+                    Maybe::Never
                 }
-            }
+            };
 
             let block_stm = stms_to_one_stm(&expr.span, stms1);
             stms0.push(Spanned::new(expr.span.clone(), StmX::OpenInvariant(block_stm)));
-            return Ok((stms0, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
+            return Ok((stms0, ret));
         }
         ExprX::TryOpenAtomicUpdate(au_expr, x_bind, body) => {
             // This is roughtly what the generated SST looks like:
@@ -3742,10 +3780,13 @@ pub(crate) fn expr_to_stm_opt(
                     stms.push(init_var(&expr.span, dest, &value));
                 }
             }
+            if *is_break {
+                state.reachable_breaks.insert(label.clone());
+            }
             let stmx = StmX::BreakOrContinue { label: label.clone(), is_break: *is_break };
             let stm = Spanned::new(expr.span.clone(), stmx);
             stms.push(stm);
-            Ok((stms, Maybe::Some(Value::ImplicitUnit(expr.span.clone()))))
+            Ok((stms, Maybe::Never))
         }
         ExprX::NeverToAny(e) => {
             let (mut stms, _e) = expr_to_stm_opt(ctx, state, e)?;
@@ -3808,6 +3849,9 @@ pub(crate) fn expr_to_stm_opt(
             }
             let exp = if never_return {
                 Maybe::Never
+            } else if body_opt.is_none() && is_never(&expr.typ) {
+                // rustc considers the block diverging, but only because of a spec-mode `!`
+                return Err(error(&expr.span, "never-to-any coercion is not allowed in spec mode"));
             } else if let Some(expr) = body_opt {
                 let (mut stms1, exp) = expr_to_stm_opt(ctx, state, expr)?;
                 if stms1.len() > 0 {
