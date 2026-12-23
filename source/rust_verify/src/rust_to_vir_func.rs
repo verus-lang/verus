@@ -2265,7 +2265,7 @@ pub(crate) fn check_item_fn<'tcx>(
         }
     }
 
-    if path == vir::def::exec_await_path() {
+    if path == vir::def::exec_await_path() || path == vir::def::pin_unsize_fun().path {
         visibility.restricted_to = None;
     }
 
