@@ -507,21 +507,27 @@ pub(crate) fn setup_verus_aware_ids(
     // We carve out exceptions for some special directives.
 
     let mut s = HashSet::<LocalDefId>::new();
+    // (the items that `run_lifetime_checks_on_verus_aware_items` borrow-checks)
+    let mut mir_checked = HashSet::<LocalDefId>::new();
     for item in crate_items.items.iter() {
         match item.verif {
             crate::external::VerifOrExternal::VerusAware {
                 module_path: _,
                 const_directive,
-                external_body: _,
-                external_fn_specification: _,
+                external_body,
+                external_fn_specification,
             } => {
                 if !const_directive {
                     s.insert(item.id.owner_id().def_id);
+                    if !external_body && !external_fn_specification {
+                        mir_checked.insert(item.id.owner_id().def_id);
+                    }
                 }
             }
             crate::external::VerifOrExternal::External { .. } => {}
         }
     }
+    crate::rustc_implied_bounds::set_mir_checked_roots(Arc::new(mir_checked));
     let verus_aware_ids = Arc::new(s);
     set_verus_aware_def_ids(verus_aware_ids.clone());
     set_callback_fn(prepare_local_def_id);
