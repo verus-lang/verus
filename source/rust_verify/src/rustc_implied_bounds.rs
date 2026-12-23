@@ -1116,6 +1116,8 @@ fn unstated_hidden_alias<'tcx>(
     def: DefId,
     ty: Ty<'tcx>,
     needs_static: bool,
+    // (the projections that the caller has dealt with, erased)
+    skip: &[Ty<'tcx>],
 ) -> Option<(Ty<'tcx>, bool)> {
     let mut v = HiddenAliases {
         tcx,
@@ -1133,7 +1135,7 @@ fn unstated_hidden_alias<'tcx>(
     let bounds = item_bounds_of(tcx, def);
     'next: for a in v.out {
         let erased = tcx.erase_and_anonymize_regions(a);
-        if alias_is_static(tcx, a) {
+        if alias_is_static(tcx, a) || skip.contains(&erased) {
             continue;
         }
         // Unknown bounds (rustc cannot compute the implied bounds): nothing is accepted.
@@ -1616,6 +1618,53 @@ fn unstated_outlives_of_alias<'tcx>(
     None
 }
 
+/// The functions whose body needs, for a projection `alias` of their type parameters, a bound that
+/// rustc proves from the components of the projection, and that no where-clause states: the
+/// function, the indices of the type parameters in the projection, and the projection (for the
+/// message). The bound holds in every instance whose type arguments at these parameters hold no
+/// closure, function item or coroutine with a hidden region (rust-lang/rust#84366), so the
+/// function leaves it as an obligation on its instantiations (`reach_generic` and `reach` check
+/// them on the instance list, with the obligations that `take_obligations` gives).
+static OBLIGATIONS: std::sync::Mutex<Vec<(rustc_span::def_id::LocalDefId, Vec<u32>, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The obligations recorded so far (see `OBLIGATIONS`)
+pub(crate) fn take_obligations() -> Vec<(rustc_span::def_id::LocalDefId, Vec<u32>, String)> {
+    std::mem::take(&mut *OBLIGATIONS.lock().unwrap())
+}
+
+/// Records the obligation for `alias` in the item `root`, if the item may have one: a free function
+/// or an inherent method (a trait item can be run by code that the crate does not see), of a
+/// crate that is not trusted (std, vstd: nothing checks their instantiations), and the alias
+/// names a type parameter
+fn record_obligation<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    root: rustc_span::def_id::LocalDefId,
+    alias: Ty<'tcx>,
+) -> bool {
+    let def = root.to_def_id();
+    use rustc_hir::def::DefKind;
+    let eligible = match tcx.def_kind(def) {
+        DefKind::Fn => true,
+        DefKind::AssocFn => tcx.inherent_impl_of_assoc(def).is_some(),
+        _ => false,
+    };
+    if !eligible || crate::reach::is_trusted_crate(tcx, rustc_span::def_id::LOCAL_CRATE) {
+        return false;
+    }
+    let mut params: Vec<u32> = params_of(alias)
+        .iter()
+        .filter_map(|t| if let TyKind::Param(p) = t.kind() { Some(p.index) } else { None })
+        .collect();
+    params.sort();
+    params.dedup();
+    if params.is_empty() {
+        return false;
+    }
+    OBLIGATIONS.lock().unwrap().push((root, params, format!("{alias}")));
+    true
+}
+
 /// The message for `unstated_hidden_alias`, if `ty` (needed to outlive a region because of `why`)
 /// hides an alias that the where-clauses of the item `root` leave out
 fn unstated_alias_message<'tcx>(
@@ -1625,7 +1674,18 @@ fn unstated_alias_message<'tcx>(
     why: &str,
     needs_static: bool,
 ) -> Option<String> {
-    let (alias, too_deep) = unstated_hidden_alias(tcx, root.to_def_id(), ty, needs_static)?;
+    let mut dealt_with = Vec::new();
+    let (alias, too_deep) = loop {
+        let (alias, too_deep) =
+            unstated_hidden_alias(tcx, root.to_def_id(), ty, needs_static, &dealt_with)?;
+        // A function that no other crate can run (see `reach_generic`) can leave the bound to its
+        // instantiations (`OBLIGATIONS`)
+        if !too_deep && record_obligation(tcx, root, alias) {
+            dealt_with.push(tcx.erase_and_anonymize_regions(alias));
+            continue;
+        }
+        break (alias, too_deep);
+    };
     if too_deep {
         return Some(format!(
             "this code (as rustc checks it, after the erasure of spec code) needs that a type \

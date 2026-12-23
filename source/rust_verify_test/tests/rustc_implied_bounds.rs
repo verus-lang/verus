@@ -748,7 +748,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
         pub trait Show { fn show(&self) -> u32; }
         impl Show for &u32 { fn show(&self) -> u32 { **self } }
-        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+        pub fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
             where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
         {
             Box::new(o)
@@ -764,7 +764,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
         #[verifier::external_body]
         fn ident<'a, T: 'a>(t: T) -> T { t }
-        fn pass<'a, F: Call<u32> + 'a>(o: <F as Call<u32>>::Out) -> <F as Call<u32>>::Out {
+        pub fn pass<'a, F: Call<u32> + 'a>(o: <F as Call<u32>>::Out) -> <F as Call<u32>>::Out {
             ident::<'a, _>(o)
         }
     } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
@@ -797,7 +797,7 @@ test_verify_one_file_with_options! {
             #[verifier::external_body]
             fn show(&self) -> u32 { match &self.h { Some(x) => x.show(), None => 0 } }
         }
-        fn boxit<'a, I: Iterator + 'a>(t: Two<I>) -> Box<dyn Show + 'a> where I::Item: Show {
+        pub fn boxit<'a, I: Iterator + 'a>(t: Two<I>) -> Box<dyn Show + 'a> where I::Item: Show {
             Box::new(t)
         }
     } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
@@ -1444,7 +1444,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
         pub trait Show { fn show(&self) -> u32; }
         impl Show for &u32 { fn show(&self) -> u32 { **self } }
-        fn opq<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> impl Show + 'a
+        pub fn opq<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> impl Show + 'a
             where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
         {
             o
@@ -1485,7 +1485,7 @@ test_verify_one_file_with_options! {
         impl<T: Show + 'static> Leak for T {
             fn leak(self) -> Box<dyn Show> { Box::new(self) }
         }
-        fn call_leak<F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show>
+        pub fn call_leak<F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show>
             where F: Call<&'static u32> + 'static, <F as Call<&'static u32>>::Out: Show
         {
             o.leak()
@@ -1526,7 +1526,7 @@ test_verify_one_file_with_options! {
         impl<T: Show + 'static> Leak for T {
             fn leak(self) -> Box<dyn Show> { Box::new(self) }
         }
-        fn call_leak<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show>
+        pub fn call_leak<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show>
             where F: Call<&'static u32> + 'static,
                   <F as Call<&'static u32>>::Out: Show + 'a,
         {
@@ -1549,7 +1549,7 @@ test_verify_one_file_with_options! {
         }
         pub trait Show { fn show(&self) -> u32; }
         impl Show for &u32 { fn show(&self) -> u32 { **self } }
-        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Run + 'a>
+        pub fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Run + 'a>
             where F: Call<&'static u32> + 'a, <F as Call<&'static u32>>::Out: Show
         {
             Box::new(move || o.show())
@@ -1803,7 +1803,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
         pub trait Show { fn show(&self) -> u32; }
         impl Show for &u32 { fn show(&self) -> u32 { **self } }
-        fn boxit<'a, 'b, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'b>
+        pub fn boxit<'a, 'b, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'b>
             where F: Call<&'static u32> + 'b, <F as Call<&'static u32>>::Out: Show + 'a
         {
             Box::new(o)
@@ -1820,7 +1820,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
         pub trait Show { fn show(&self) -> u32; }
         impl Show for &u32 { fn show(&self) -> u32 { **self } }
-        fn boxit<'a, 'c, F>(_f: &'a F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+        pub fn boxit<'a, 'c, F>(_f: &'a F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
             where F: Call<&'static u32>, <F as Call<&'static u32>>::Out: Show + 'c
         {
             Box::new(o)
@@ -3627,4 +3627,124 @@ test_verify_one_file_with_options! {
         fn need<X: C>(_x: X) {}
         pub fn go() { need(1u32) }
     } => Err(err) => assert_vir_error_msg(err, "the selection is too deep")
+}
+
+// A bound that a body needs for a projection of a type parameter, and that rustc proves from the
+// components of the parameter, is left to the instantiations of a function that no other crate
+// can run (rust-lang/rust#84366)
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_for_private_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        impl Ptr for u32 { fn put(&self) {} }
+        impl<F: FnMut() -> R, R> Make for F {
+            type P = R;
+            #[verifier::external_body]
+            fn make(&mut self) -> R { self() }
+        }
+        fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+        // a verified generic caller of a private function leaves the obligation to its callers
+        fn via<U: Make>(u: &mut U) -> impl Ptr where U::P: Ptr { gen_opaque(u) }
+        pub fn go() {
+            let mut c = || 5u32;
+            let p = gen_opaque(&mut c);
+            p.put();
+            let mut d = || 6u32;
+            let q = via(&mut d);
+            q.put();
+        }
+    } => Ok(())
+}
+
+// A function that other crates can run cannot leave the bound to its callers
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_for_public_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        pub fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+    } => Err(err) => assert_vir_error_msg(err, "can run this function")
+}
+
+// An instantiation with a closure that has a hidden region is rejected where it is made
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_instantiated_with_hidden_region_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        impl Ptr for &u32 { fn put(&self) {} }
+        impl<F: FnMut() -> R, R> Make for F {
+            type P = R;
+            #[verifier::external_body]
+            fn make(&mut self) -> R { self() }
+        }
+        fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+        pub fn go() {
+            let x = 5u32;
+            let mut c = || &x;
+            let p = gen_opaque(&mut c);
+            p.put();
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "leaves to its instantiations")
+}
+
+// The same through a generic caller that is instantiated with the closure
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_instantiated_through_generic_caller_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        impl Ptr for &u32 { fn put(&self) {} }
+        impl<F: FnMut() -> R, R> Make for F {
+            type P = R;
+            #[verifier::external_body]
+            fn make(&mut self) -> R { self() }
+        }
+        fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+        fn via<U: Make>(u: &mut U) -> impl Ptr where U::P: Ptr { gen_opaque(u) }
+        pub fn go() {
+            let x = 5u32;
+            let mut c = || &x;
+            let p = via(&mut c);
+            p.put();
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "leaves to its instantiations")
+}
+
+// A public generic caller of such a function would pass an unseen type on
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_passed_on_by_public_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+        pub fn via<U: Make>(u: &mut U) where U::P: Ptr { let p = gen_opaque(u); p.put(); }
+    } => Err(err) => assert_vir_error_msg(err, "must be private")
+}
+
+// A bound of a callee's clause on a projection (`k02_call_bound`)
+test_verify_one_file_with_options! {
+    #[test] callee_clause_on_projection_for_private_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        fn ident<'a, T: 'a>(t: T) -> T { t }
+        fn use_it<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> <F as Call<&'static u32>>::Out
+            where F: Call<&'static u32>, F: 'a
+        { ident::<'a, _>(o) }
+        pub fn go() -> u32 { let r = use_it(|v: &u32| *v, 3u32); r }
+    } => Ok(())
+}
+
+// A public generic function that Verus does not verify cannot pass its parameter on to such a function
+test_verify_one_file_with_options! {
+    #[test] opaque_result_of_projection_passed_on_by_unverified_public_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Make { type P; fn make(&mut self) -> Self::P; }
+        pub trait Ptr { fn put(&self); }
+        fn gen_opaque<T: Make>(t: &mut T) -> impl Ptr where T::P: Ptr { t.make() }
+        #[verifier::external_body]
+        pub fn via<U: Make>(u: &mut U) where U::P: Ptr { let p = gen_opaque(u); p.put(); }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not verify and which a crate")
 }

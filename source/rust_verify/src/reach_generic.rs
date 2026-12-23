@@ -29,6 +29,17 @@
 //!   on `T`): at the parameters that `hazard` gives for the trait's item.
 //!
 //! The soundness argument is in the commit message of the change that added this file.
+//!
+//! Obligations on instantiations: where rule 1 (`rustc_implied_bounds::unstated_outlives_of_alias`)
+//! finds that a body needs a bound on a projection of its type parameters that no where-clause
+//! states, and the function is one that only this crate can run (`is_open` is false), the bound is
+//! left to its instantiations (`rustc_implied_bounds::OBLIGATIONS`). Such a
+//! function's obligated parameters must not be instantiated with a type that holds a closure,
+//! function item or coroutine with a hidden region: `reach` rejects such an instance, and this
+//! check propagates the obligation to the verified generic callers in the crate that are not open
+//! (`Checker::oblig`, in the same fixpoint as `leak`), and rejects a use in an open function
+//! that passes a type that mentions its parameters. The argument is in the commit message of the
+//! change that added the obligations.
 
 use crate::reach::{Class, Cx};
 use crate::rustc_implied_bounds::{hidden_region_reason, implied_bound_types};
@@ -311,6 +322,9 @@ struct Checker<'a, 'tcx> {
     /// to code that Verus does not check (by index)
     leak: HashMap<DefId, HashSet<u32>>,
     hazards: HashMap<DefId, HashSet<u32>>,
+    /// the type parameters of each verified generic function of the crate that a type with a
+    /// hidden region must not instantiate (see `Cx::obligations`)
+    oblig: HashMap<DefId, HashSet<u32>>,
 }
 
 impl<'a, 'tcx> Checker<'a, 'tcx> {
@@ -330,23 +344,30 @@ impl<'a, 'tcx> Checker<'a, 'tcx> {
         &self.hazards[&def]
     }
 
-    fn positions(&self, args: GenericArgsRef<'tcx>, which: &HashSet<u32>, out: &mut Vec<Ty<'tcx>>) {
+    fn positions(
+        &self,
+        args: GenericArgsRef<'tcx>,
+        which: &HashSet<u32>,
+        obligation: bool,
+        out: &mut Vec<(Ty<'tcx>, bool)>,
+    ) {
         for (i, a) in args.iter().enumerate() {
             if which.contains(&(i as u32))
                 && let Some(t) = a.as_type()
             {
-                out.push(t);
+                out.push((t, obligation));
             }
         }
     }
 
-    /// The types that the use `(def, args)` passes to code that Verus does not check
+    /// The types that the use `(def, args)` passes to code that Verus does not check, or (the
+    /// second component, `true`) to a type parameter that the callee's body leaves a bound to
     fn sinks(
         &mut self,
         env: TypingEnv<'tcx>,
         def: DefId,
         args: GenericArgsRef<'tcx>,
-    ) -> Vec<Ty<'tcx>> {
+    ) -> Vec<(Ty<'tcx>, bool)> {
         let cx = self.cx;
         let tcx = cx.tcx;
         let mut out = Vec::new();
@@ -358,20 +379,29 @@ impl<'a, 'tcx> Checker<'a, 'tcx> {
                     }
                     match cx.class(d) {
                         Class::Unchecked => {
-                            out.extend(inst.args.iter().filter_map(|a| a.as_type()));
+                            out.extend(
+                                inst.args.iter().filter_map(|a| a.as_type()).map(|t| (t, false)),
+                            );
                         }
                         Class::Ghost => {}
                         Class::Trusted | Class::NoLifetimeChecks => {
                             let h = self.hazard(d).clone();
-                            self.positions(inst.args, &h, &mut out);
+                            self.positions(inst.args, &h, false, &mut out);
                         }
                         Class::Verified => {
                             let root = tcx.typeck_root_def_id(d);
+                            let o = self.oblig.get(&root).cloned().unwrap_or_default();
                             let h = match self.leak.get(&root) {
                                 Some(l) => l.clone(),
                                 None => self.hazard(d).clone(),
                             };
-                            self.positions(inst.args, &h, &mut out);
+                            self.positions(inst.args, &o, true, &mut out);
+                            self.positions(
+                                inst.args,
+                                &h.difference(&o).copied().collect(),
+                                false,
+                                &mut out,
+                            );
                         }
                     }
                 }
@@ -386,7 +416,7 @@ impl<'a, 'tcx> Checker<'a, 'tcx> {
             // (the callee depends on a type parameter)
             _ => {
                 let h = self.hazard(def).clone();
-                self.positions(args, &h, &mut out);
+                self.positions(args, &h, false, &mut out);
             }
         }
         out
@@ -486,6 +516,21 @@ pub(crate) fn hazard_params<'a, 'tcx>(cx: &Cx<'a, 'tcx>, def: DefId) -> HashSet<
     params.out
 }
 
+/// Whether code that Verus does not see can run the function `def` of the crate: it is reachable
+/// from outside the crate (a public item, or an item of a public type or trait), exported by name,
+/// or a method of a trait or of a trait impl (code of another crate can dispatch to it for a
+/// type that it makes)
+fn is_open(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let Some(local) = def.as_local() else { return true };
+    if tcx.def_kind(def) == DefKind::AssocFn
+        && (tcx.trait_of_assoc(def).is_some() || tcx.trait_impl_of_assoc(def).is_some())
+    {
+        return true;
+    }
+    tcx.effective_visibilities(()).is_reachable(local)
+        || tcx.codegen_fn_attrs(def).contains_extern_indicator()
+}
+
 /// The bodies of the verified generic function `root`: it, and the closures, coroutines and
 /// constant blocks in it (a local body always has MIR, so the filter on `is_mir_available`
 /// drops nothing that runs; a nested `const` item or `static` has no generic parameters of
@@ -551,10 +596,36 @@ pub(crate) fn check_generic_bodies<'a, 'tcx>(cx: &Cx<'a, 'tcx>) {
     if roots.is_empty() {
         return;
     }
-    let mut ck = Checker { cx, leak: HashMap::new(), hazards: HashMap::new() };
+    let mut ck =
+        Checker { cx, leak: HashMap::new(), hazards: HashMap::new(), oblig: HashMap::new() };
     let mut uses: Vec<(DefId, Vec<(Uses<'tcx>, TypingEnv<'tcx>)>)> = Vec::new();
     for &r in &roots {
         ck.leak.insert(r.to_def_id(), HashSet::new());
+        // The bounds that rule 1 left to the instantiations (`rustc_implied_bounds::OBLIGATIONS`)
+        // are obligations only where every instance of the function is one that this crate
+        // makes
+        let base = cx.base_obligation(r.to_def_id());
+        if let Some(b) = base {
+            if is_open(tcx, r.to_def_id()) {
+                tcx.dcx().span_err(
+                    tcx.def_span(r),
+                    format!(
+                        "this function needs that `{}` outlives a region, and the where-clauses of \
+                         the item do not say so. rustc proves such a bound from the components of \
+                         the arguments of the projection (`F: 'a` for `<F as Trait>::Assoc: 'a`), \
+                         which is wrong for a closure, function item or coroutine `F` whose \
+                         signature mentions a shorter region (rust-lang/rust#84366). A crate that \
+                         Verus does not build can run this function, so it cannot leave the bound \
+                         to the callers. Add a where-clause `{}: 'r` for the region `'r` (the \
+                         callers must then prove it), or make the function private",
+                        b.aliases.join("`, `"),
+                        b.aliases.first().cloned().unwrap_or_default()
+                    ),
+                );
+            } else {
+                ck.oblig.insert(r.to_def_id(), b.params.iter().copied().collect());
+            }
+        }
         uses.push((
             r.to_def_id(),
             bodies(tcx, r).into_iter().map(|d| uses_of_body(tcx, d)).collect(),
@@ -567,9 +638,17 @@ pub(crate) fn check_generic_bodies<'a, 'tcx>(cx: &Cx<'a, 'tcx>) {
         for (root, bodies) in &uses {
             for (u, env) in bodies {
                 for c in &u.callees {
-                    for t in ck.sinks(*env, c.def, c.args) {
+                    for (t, obligation) in ck.sinks(*env, c.def, c.args) {
                         let mut p = ParamsIn(HashSet::new());
                         t.visit_with(&mut p);
+                        // (an open function cannot pass its parameter on to an obligation: that
+                        // is an error below)
+                        if obligation && !is_open(tcx, *root) {
+                            let set = ck.oblig.entry(*root).or_default();
+                            for i in &p.0 {
+                                changed |= set.insert(*i);
+                            }
+                        }
                         let set = ck.leak.get_mut(root).unwrap();
                         for i in p.0 {
                             changed |= set.insert(i);
@@ -582,12 +661,73 @@ pub(crate) fn check_generic_bodies<'a, 'tcx>(cx: &Cx<'a, 'tcx>) {
             break;
         }
     }
+    *cx.obligations.borrow_mut() = ck.oblig.clone();
+    // A generic function of the crate that Verus does not verify and that code of another crate
+    // can run is not checked above, and its instances are not seen: it must not pass a type that
+    // mentions its parameters to a function with an obligation
+    if !ck.oblig.is_empty() {
+        for local in tcx.hir_body_owners() {
+            let def = local.to_def_id();
+            if tcx.is_typeck_child(def)
+                || !matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+                || !tcx.generics_of(def).requires_monomorphization(tcx)
+                || matches!(cx.class(def), Class::Verified | Class::Ghost)
+                || !is_open(tcx, def)
+            {
+                continue;
+            }
+            for b in bodies(tcx, local) {
+                let (u, _) = uses_of_body(tcx, b);
+                for c in &u.callees {
+                    let Some(o) = ck.oblig.get(&tcx.typeck_root_def_id(c.def)) else { continue };
+                    let passes_param = c.args.iter().enumerate().any(|(i, a)| {
+                        o.contains(&(i as u32)) && a.as_type().is_some_and(|t| mentions_param(&t))
+                    });
+                    if passes_param {
+                        tcx.dcx().span_err(
+                            c.span,
+                            format!(
+                                "this generic code, which Verus does not verify and which a crate \
+                                 that Verus does not build can run, passes a type that mentions \
+                                 its type parameters to `{}`, whose body leaves a bound to its \
+                                 callers: it holds when the type has no closure, function item or \
+                                 coroutine with a hidden region (rust-lang/rust#84366). Make this \
+                                 function private, or state the bound in a where-clause of `{}`",
+                                tcx.def_path_str(c.def),
+                                tcx.def_path_str(c.def)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
     // The check
     let mut reported: HashSet<(Span, String)> = HashSet::new();
-    for (_, bodies) in &uses {
+    for (root, bodies) in &uses {
         for (u, env) in bodies {
             for c in &u.callees {
-                for t in ck.sinks(*env, c.def, c.args) {
+                for (t, obligation) in ck.sinks(*env, c.def, c.args) {
+                    let mut p = ParamsIn(HashSet::new());
+                    t.visit_with(&mut p);
+                    if obligation && !p.0.is_empty() && is_open(tcx, *root) {
+                        if reported.insert((c.span, format!("{t}"))) {
+                            tcx.dcx().span_err(
+                                c.span,
+                                format!(
+                                    "this code passes the type `{t}` to `{}`, whose body leaves a \
+                                     bound to its callers: it holds when the type has no closure, \
+                                     function item or coroutine with a hidden region \
+                                     (rust-lang/rust#84366). A crate that Verus does not build \
+                                     can run this function with such a type, so the function must \
+                                     be private, or `{}` must state the bound in a where-clause",
+                                    tcx.def_path_str(c.def),
+                                    tcx.def_path_str(c.def)
+                                ),
+                            );
+                        }
+                        continue;
+                    }
                     let mut v = Candidate { tcx, found: None, seen: HashSet::new(), depth: 0 };
                     t.visit_with(&mut v);
                     let Some((ty, why)) = v.found else { continue };

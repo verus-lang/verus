@@ -115,6 +115,16 @@ pub(crate) enum Class {
     Unchecked,
 }
 
+/// A function whose body leaves a bound to its instantiations (see
+/// `rustc_implied_bounds::take_obligations`)
+pub(crate) struct Obligation {
+    /// the type parameters (by index in the generics of the function and its impl) that no
+    /// hidden-region type may instantiate
+    pub(crate) params: Vec<u32>,
+    /// the projections that the bounds are about, for the messages
+    pub(crate) aliases: Vec<String>,
+}
+
 pub(crate) struct Cx<'a, 'tcx> {
     pub(crate) tcx: TyCtxt<'tcx>,
     facts: &'a FunFactsTable,
@@ -124,6 +134,12 @@ pub(crate) struct Cx<'a, 'tcx> {
     hazards: std::cell::RefCell<HashMap<DefId, HashSet<u32>>>,
     /// The functions whose MIR the collector could not read
     missing_mir: HashSet<DefId>,
+    /// The obligations that rule 1 left to the instantiations, by function (for the messages)
+    base_obligations: HashMap<DefId, Obligation>,
+    /// The type parameters of each verified generic function of the crate that no type with a
+    /// hidden region may instantiate (the obligations that `check_generic_bodies` finds: those
+    /// that rule 1 left to the instantiations, and those that functions pass on to them)
+    pub(crate) obligations: std::cell::RefCell<HashMap<DefId, HashSet<u32>>>,
 }
 
 impl<'a, 'tcx> Cx<'a, 'tcx> {
@@ -229,6 +245,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             .any(|p| self.facts.get(&p).is_some())
     }
 
+    /// The obligation that the verification pass recorded for the function `def` (rule 1 leaves a
+    /// bound to its instantiations)
+    pub(crate) fn base_obligation(&self, def: DefId) -> Option<&Obligation> {
+        self.base_obligations.get(&def)
+    }
+
     /// The first closure, function item or coroutine with a hidden region in the type arguments
     /// of `inst`, walked in full
     fn hidden_in_args(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str)> {
@@ -240,8 +262,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     }
 
     /// The reason to reject the instance `inst`: it is an instance of an unchecked function with
-    /// such a type in its arguments
-    fn offends(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str)> {
+    /// such a type in its arguments, or (the last component, `true`) an instance of a verified
+    /// function with such a type at a type parameter that the function leaves a bound to
+    fn offends(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str, bool)> {
         // (a shim is not an item: it runs the instances that the collector lists as items too,
         // and the `inlined` scopes of the bodies that it runs are examined with them)
         let InstanceKind::Item(def) = inst.def else {
@@ -252,10 +275,23 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             return None;
         }
         match self.class(def) {
-            Class::Unchecked => self.hidden_in_args(inst),
-            Class::NoLifetimeChecks => self.hidden_in_hazard_args(inst),
-            _ => None,
+            Class::Unchecked => {
+                return self.hidden_in_args(inst).map(|(t, why)| (t, why, false));
+            }
+            Class::NoLifetimeChecks => {
+                return self.hidden_in_hazard_args(inst).map(|(t, why)| (t, why, false));
+            }
+            _ => {}
         }
+        let obligations = self.obligations.borrow();
+        let set = obligations.get(&self.tcx.typeck_root_def_id(def))?;
+        let mut v = Find { found: None };
+        for (i, a) in inst.args.iter().enumerate() {
+            if set.contains(&(i as u32)) {
+                a.visit_with(&mut v);
+            }
+        }
+        v.found.map(|(t, why)| (t, why, true))
     }
 }
 
@@ -280,10 +316,13 @@ struct Offender<'tcx> {
     inst: Instance<'tcx>,
     ty: Ty<'tcx>,
     why: &'static str,
+    /// the instance of a verified function that leaves a bound to its instantiations
+    obligation: bool,
 }
 
 /// The check on the instances of `mono` (its errors are reported through rustc's diagnostics; the
-/// caller stops the pass if there are errors). It runs after the lifetime checks.
+/// caller stops the pass if there are errors). It runs after the lifetime checks, which record
+/// the obligations that rule 1 leaves to the instantiations.
 pub(crate) fn check_reach<'tcx>(
     tcx: TyCtxt<'tcx>,
     mono: &MonoItems<'tcx>,
@@ -294,6 +333,16 @@ pub(crate) fn check_reach<'tcx>(
     if is_trusted_crate(tcx, rustc_span::def_id::LOCAL_CRATE) {
         return;
     }
+    let mut base_obligations: HashMap<DefId, Obligation> = HashMap::new();
+    for (root, params, alias) in crate::rustc_implied_bounds::take_obligations() {
+        let o = base_obligations
+            .entry(root.to_def_id())
+            .or_insert_with(|| Obligation { params: vec![], aliases: vec![] });
+        o.params.extend(params);
+        o.params.sort();
+        o.params.dedup();
+        o.aliases.push(alias);
+    }
     let cx = Cx {
         tcx,
         facts,
@@ -301,6 +350,8 @@ pub(crate) fn check_reach<'tcx>(
         classes: Default::default(),
         hazards: Default::default(),
         missing_mir: mono.missing_mir.iter().map(|i| i.def_id()).collect(),
+        base_obligations,
+        obligations: Default::default(),
     };
     crate::reach_generic::check_generic_bodies(&cx);
     if mono.instances.len() > MAX_INSTANCES {
@@ -325,8 +376,8 @@ pub(crate) fn check_reach<'tcx>(
 
     let mut offenders: Vec<Offender<'tcx>> = vec![];
     for &inst in &mono.instances {
-        if let Some((ty, why)) = cx.offends(inst) {
-            offenders.push(Offender { inst, ty, why });
+        if let Some((ty, why, obligation)) = cx.offends(inst) {
+            offenders.push(Offender { inst, ty, why, obligation });
         }
     }
 
@@ -338,7 +389,9 @@ pub(crate) fn check_reach<'tcx>(
         // as everywhere else.
         let span = match walk_users(&cx, mono, o.inst) {
             Use::Verified(span) => span,
-            Use::Unverified if !mono.users_unknown() => continue,
+            // (the body of an instance with an obligation is verified code, whoever made its
+            // arguments)
+            Use::Unverified if !mono.users_unknown() && !o.obligation => continue,
             // (the uses of some item are not known: an offender that no known user leads to may
             // be used from verified code through it, so it is reported where it is defined)
             Use::Unverified => tcx.def_span(o.inst.def_id()),
@@ -348,13 +401,29 @@ pub(crate) fn check_reach<'tcx>(
         if !reported.insert((span, format!("{}", o.ty))) {
             continue;
         }
-        let what = format!(
-            "this code runs `{}`, {}, with the type `{}`: {}. ",
-            o.inst,
-            cx.unchecked_description(o.inst.def_id()),
-            o.ty,
-            o.why
-        );
+        let what = if o.obligation {
+            let base = cx.base_obligation(tcx.typeck_root_def_id(o.inst.def_id()));
+            let relies = match base {
+                Some(b) => format!(
+                    "whose body relies on a bound that rustc proves from the components of \
+                     the type arguments (for `{}`) and that the function leaves to its \
+                     instantiations",
+                    b.aliases.join("`, `")
+                ),
+                None => "which passes the type on to a function that leaves such a bound \
+                         to its instantiations"
+                    .to_string(),
+            };
+            format!("this code runs `{}`, {relies}, with the type `{}`: {}. ", o.inst, o.ty, o.why)
+        } else {
+            format!(
+                "this code runs `{}`, {}, with the type `{}`: {}. ",
+                o.inst,
+                cx.unchecked_description(o.inst.def_id()),
+                o.ty,
+                o.why
+            )
+        };
         tcx.dcx().span_err(
             span,
             format!(
