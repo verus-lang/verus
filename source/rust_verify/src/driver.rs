@@ -16,6 +16,33 @@ pub fn run_rustc_compiler_directly(rustc_args: &Vec<String>) -> () {
     rustc_driver::run_compiler(&rustc_args, &mut DefaultCallbacks)
 }
 
+struct EncodeMirCallbacks;
+
+impl rustc_driver::Callbacks for EncodeMirCallbacks {
+    fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        encode_mir_if_no_code(config);
+    }
+}
+
+/// When a build generates no code (`cargo check`: only the metadata), rustc leaves the MIR of
+/// generic and inline functions out of it; ask for it. When it generates code, rustc keeps that
+/// MIR anyway, and the flag would only add the MIR of the other functions (+8.4 % for vstd's
+/// rlib), which the instance list does not read: an imported non-generic function is not an
+/// instance of the importing crate (see `mono_items`).
+fn encode_mir_if_no_code(config: &mut rustc_interface::interface::Config) {
+    if !config.opts.output_types.should_codegen() {
+        config.opts.unstable_opts.always_encode_mir = true;
+    }
+}
+
+/// Like `run_rustc_compiler_directly`, for a crate that Verus builds (through cargo) but does not
+/// verify: the metadata keeps the MIR of all its functions, also when only the metadata is built
+/// (`cargo check`). A crate that Verus verifies and that uses its generic functions needs their
+/// MIR to list the instances that it runs (see `mono_items`).
+pub fn run_rustc_compiler_directly_encoding_mir(rustc_args: &Vec<String>) -> () {
+    rustc_driver::run_compiler(&rustc_args, &mut EncodeMirCallbacks)
+}
+
 fn run_compiler<'a, 'b>(
     mut rustc_args: Vec<String>,
     syntax_macro: bool,
@@ -126,6 +153,9 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     // Adding `override_stability` and `stable_attr` functions is a hacky solution specifically for verifying core,
     // to fix an issue with stability attributes.
     fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        // The metadata that this pass writes keeps the MIR of generic functions, so that a crate
+        // that imports this one finds it (see `mono_items`)
+        encode_mir_if_no_code(config);
         if self.override_stability {
             config.override_queries = Some(|_session, providers| {
                 providers.queries.hir_attr_map = |tcx, owner_id| {
@@ -367,6 +397,24 @@ pub fn find_verusroot() -> Option<VerusRoot> {
 }
 
 pub fn run(
+    verifier: Verifier,
+    rustc_args: Vec<String>,
+    verus_root: Option<VerusRoot>,
+    build_test_mode: bool,
+) -> (Verifier, Stats, Result<(), ()>) {
+    let (mut verifier, stats, result) =
+        run_passes(verifier, rustc_args, verus_root, build_test_mode);
+    if result.is_err()
+        || verifier.encountered_error
+        || verifier.encountered_vir_error
+        || verifier.count_errors > 0
+    {
+        verifier.remove_export_of_failed_run();
+    }
+    (verifier, stats, result)
+}
+
+fn run_passes(
     verifier: Verifier,
     mut rustc_args: Vec<String>,
     verus_root: Option<VerusRoot>,

@@ -36,6 +36,7 @@ pub const PROFILE_FILE_SUFFIX: &str = ".profile";
 pub const SINGULAR_FILE_SUFFIX: &str = ".singular";
 pub const TRIGGERS_FILE_SUFFIX: &str = ".triggers";
 pub const IMPL_NAMES_SUFFIX: &str = ".impl_names";
+pub const MONO_ITEMS_SUFFIX: &str = ".mono_items";
 pub const CALL_GRAPH_FILE_SUFFIX_FULL_INITIAL: &str = "-call-graph-full-initial.dot";
 pub const CALL_GRAPH_FILE_SUFFIX_FULL_SIMPLIFIED: &str = "-call-graph-full-simplified.dot";
 pub const CALL_GRAPH_FILE_SUFFIX_NOSTD_INITIAL: &str = "-call-graph-nostd-initial.dot";
@@ -68,6 +69,7 @@ const LOG_SMT_TRANSCRIPT: &str = "smt-transcript";
 const LOG_TRIGGERS: &str = "triggers";
 const LOG_IMPL_NAMES: &str = "impl-names";
 const LOG_CALL_GRAPH: &str = "call-graph";
+const LOG_MONO_ITEMS: &str = "mono-items";
 const LOG_ITEMS: &[(&str, &str)] = &[
     (LOG_VIR, "Log VIR"),
     (LOG_VIR_SIMPLE, "Log simplified VIR"),
@@ -86,6 +88,10 @@ const LOG_ITEMS: &[(&str, &str)] = &[
     (LOG_TRIGGERS, "Log automatically chosen triggers"),
     (LOG_IMPL_NAMES, "Log rustc's internal trait impl names"),
     (LOG_CALL_GRAPH, "Log the call graph"),
+    (
+        LOG_MONO_ITEMS,
+        "Log the function instances that the crate runs (rustc's mono items), with the uses that formed them",
+    ),
 ];
 
 const TRIGGERS_MODE_SILENT: &str = "silent";
@@ -168,6 +174,7 @@ pub struct LogArgs {
     pub log_triggers: bool,
     pub log_impl_names: bool,
     pub log_call_graph: bool,
+    pub log_mono_items: bool,
 }
 
 /// Describes the relationship between this crate and vstd.
@@ -740,6 +747,13 @@ pub fn parse_args_with_imports(
     }
 
     let log = parse_opts_or_pairs(cli.log.clone());
+    if log.contains_key(LOG_MONO_ITEMS) && cli.no_lifetime {
+        // (the instance list is built from the MIR of the lifetime checks)
+        error(
+            "`--log mono-items` needs the lifetime checks: it cannot be used with `--no-lifetime`"
+                .to_string(),
+        );
+    }
     let extended = parse_opts_or_pairs(cli.extended.clone());
     {
         let extended_keys_set: HashSet<_> = EXTENDED_KEYS.iter().map(|(k, _)| *k).collect();
@@ -834,6 +848,7 @@ pub fn parse_args_with_imports(
             log_triggers: log.contains_key(LOG_TRIGGERS),
             log_impl_names: log.contains_key(LOG_IMPL_NAMES),
             log_call_graph: log.contains_key(LOG_CALL_GRAPH),
+            log_mono_items: log.contains_key(LOG_MONO_ITEMS),
         },
         show_triggers: if cli.triggers {
             if cli.triggers_mode.is_some() {
