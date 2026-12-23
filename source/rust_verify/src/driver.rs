@@ -16,6 +16,33 @@ pub fn run_rustc_compiler_directly(rustc_args: &Vec<String>) -> () {
     rustc_driver::run_compiler(&rustc_args, &mut DefaultCallbacks)
 }
 
+struct EncodeMirCallbacks;
+
+impl rustc_driver::Callbacks for EncodeMirCallbacks {
+    fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        encode_mir_if_no_code(config);
+    }
+}
+
+/// When a build generates no code (`cargo check`: only the metadata), rustc leaves the MIR of
+/// generic and inline functions out of it; ask for it. When it generates code, rustc keeps that
+/// MIR anyway, and the flag would only add the MIR of the other functions (+8.4 % for vstd's
+/// rlib), which the instance list does not read: an imported non-generic function is not an
+/// instance of the importing crate (see `mono_items`).
+fn encode_mir_if_no_code(config: &mut rustc_interface::interface::Config) {
+    if !config.opts.output_types.should_codegen() {
+        config.opts.unstable_opts.always_encode_mir = true;
+    }
+}
+
+/// Like `run_rustc_compiler_directly`, for a crate that Verus builds (through cargo) but does not
+/// verify: the metadata keeps the MIR of all its functions, also when only the metadata is built
+/// (`cargo check`). A crate that Verus verifies and that uses its generic functions needs their
+/// MIR to list the instances that it runs (see `mono_items`).
+pub fn run_rustc_compiler_directly_encoding_mir(rustc_args: &Vec<String>) -> () {
+    rustc_driver::run_compiler(&rustc_args, &mut EncodeMirCallbacks)
+}
+
 fn run_compiler<'a, 'b>(
     mut rustc_args: Vec<String>,
     syntax_macro: bool,
@@ -120,12 +147,18 @@ struct CompilerCallbacksEraseMacro {
     pub do_compile: bool,
     pub override_stability: bool,
     pub second_pass_dep_info: Option<std::path::PathBuf>,
+    /// the export of the verification pass, which gets the hash of the crate that this pass
+    /// compiles (`import_export::record_crate_hash`)
+    pub export_path: Option<std::path::PathBuf>,
 }
 
 impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     // Adding `override_stability` and `stable_attr` functions is a hacky solution specifically for verifying core,
     // to fix an issue with stability attributes.
     fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        // The metadata that this pass writes keeps the MIR of generic functions, so that a crate
+        // that imports this one finds it (see `mono_items`)
+        encode_mir_if_no_code(config);
         if self.override_stability {
             config.override_queries = Some(|_session, providers| {
                 providers.queries.hir_attr_map = |tcx, owner_id| {
@@ -157,8 +190,15 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     fn after_analysis<'tcx>(
         &mut self,
         _compiler: &rustc_interface::interface::Compiler,
-        _tcx: TyCtxt<'tcx>,
+        tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        if let Some(path) = &self.export_path {
+            let hash = tcx.crate_hash(rustc_span::def_id::LOCAL_CRATE).as_u128();
+            if let Err(err) = crate::import_export::record_crate_hash(path, hash) {
+                tcx.dcx().err(err);
+                return rustc_driver::Compilation::Stop;
+            }
+        }
         if self.do_compile {
             rustc_driver::Compilation::Continue
         } else {
@@ -193,7 +233,7 @@ fn vstd_to_str(vstd: Vstd) -> &'static str {
 }
 
 /// Entry point of the subprocess spawned by `run_with_erase_macro_compile`:
-/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <rustc args...>`.
+/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <export file, or ""> <rustc args...>`.
 pub fn erase_compile_driver(args: &[String]) -> ! {
     let do_compile = args[0] == "1";
     let vstd = match args[1].as_str() {
@@ -205,12 +245,14 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
         other => panic!("erase_compile_driver: unknown vstd mode {other}"),
     };
     let first_pass_dep_info = (!args[2].is_empty()).then(|| std::path::PathBuf::from(&args[2]));
-    let rustc_args = args[3..].to_vec();
+    let export_path = (!args[3].is_empty()).then(|| std::path::PathBuf::from(&args[3]));
+    let rustc_args = args[4..].to_vec();
     let r = erase_compile_and_combine_dep_info(
         rustc_args,
         do_compile,
         vstd,
         first_pass_dep_info.as_deref(),
+        export_path,
     );
     std::process::exit(if r.is_ok() { 0 } else { 1 })
 }
@@ -228,6 +270,7 @@ pub(crate) fn run_with_erase_macro_compile(
     do_compile: bool,
     vstd: Vstd,
     first_pass_dep_info: Option<&std::path::Path>,
+    export_path: Option<std::path::PathBuf>,
 ) -> Result<(), ()> {
     let in_process = std::env::var("VERUS_ERASE_IN_PROCESS").as_deref() == Ok("1");
     let Some(exe) = (if in_process { None } else { std::env::current_exe().ok() }) else {
@@ -236,6 +279,7 @@ pub(crate) fn run_with_erase_macro_compile(
             do_compile,
             vstd,
             first_pass_dep_info,
+            export_path,
         );
     };
     let status = std::process::Command::new(exe)
@@ -243,6 +287,7 @@ pub(crate) fn run_with_erase_macro_compile(
         .arg(if do_compile { "1" } else { "0" })
         .arg(vstd_to_str(vstd))
         .arg(first_pass_dep_info.map(|p| p.as_os_str()).unwrap_or_default())
+        .arg(export_path.as_ref().map(|p| p.as_os_str()).unwrap_or_default())
         .args(&rustc_args)
         .status();
     match status {
@@ -264,8 +309,9 @@ fn erase_compile_and_combine_dep_info(
     do_compile: bool,
     vstd: Vstd,
     first_pass_dep_info: Option<&std::path::Path>,
+    export_path: Option<std::path::PathBuf>,
 ) -> Result<(), ()> {
-    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
+    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd, export_path);
     // Rustc writes dep-info after after_expansion, so combine files after the pass returns.
     let second_pass_dep_info = r.as_ref().ok().and_then(|path| path.as_deref());
     if let Err(err) = combine_dep_info(first_pass_dep_info, second_pass_dep_info) {
@@ -279,11 +325,19 @@ fn run_with_erase_macro_compile_in_process(
     mut rustc_args: Vec<String>,
     do_compile: bool,
     vstd: Vstd,
+    export_path: Option<std::path::PathBuf>,
 ) -> Result<Option<std::path::PathBuf>, ()> {
+    if export_path.is_some() {
+        // rustc computes the crate hash from the encoded metadata by default, which is not known
+        // until the end of the compilation; this one is known after the analysis, and the export
+        // records it (`import_export::record_crate_hash`)
+        rustc_args.extend(["-Z", "metadata-crate-hash=no"].map(|s| s.to_string()));
+    }
     let mut callbacks = CompilerCallbacksEraseMacro {
         do_compile,
         override_stability: matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore),
         second_pass_dep_info: None,
+        export_path,
     };
     rustc_args.extend(["--cfg", "verus_only", "--cfg", "verus_keep_ghost"].map(|s| s.to_string()));
     if matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore) {
@@ -368,6 +422,24 @@ pub fn find_verusroot() -> Option<VerusRoot> {
 
 pub fn run(
     verifier: Verifier,
+    rustc_args: Vec<String>,
+    verus_root: Option<VerusRoot>,
+    build_test_mode: bool,
+) -> (Verifier, Stats, Result<(), ()>) {
+    let (mut verifier, stats, result) =
+        run_passes(verifier, rustc_args, verus_root, build_test_mode);
+    if result.is_err()
+        || verifier.encountered_error
+        || verifier.encountered_vir_error
+        || verifier.count_errors > 0
+    {
+        verifier.remove_export_of_failed_run();
+    }
+    (verifier, stats, result)
+}
+
+fn run_passes(
+    verifier: Verifier,
     mut rustc_args: Vec<String>,
     verus_root: Option<VerusRoot>,
     build_test_mode: bool,
@@ -448,6 +520,7 @@ pub fn run(
             do_compile,
             verifier.args.vstd,
             first_pass_dep_info.as_deref(),
+            verifier.export_path(),
         )
     } else if first_pass_failed {
         Err(())

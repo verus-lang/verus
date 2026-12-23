@@ -515,6 +515,13 @@ pub(crate) fn translate_trait<'tcx>(
                 unsupported_err_unless!(item_typ_bounds.len() == 0, *span, "trait generics");
                 assoc_typs.push(Arc::new(ident.to_string()));
 
+                // (also the where-clauses of the associated type)
+                if let Some(msg) = crate::rustc_implied_bounds::associated_type_loses_bound(
+                    tcx,
+                    trait_item.owner_id.def_id.to_def_id(),
+                ) {
+                    return err_span(*span, msg);
+                }
                 let bounds = tcx.item_bounds(trait_item.owner_id.def_id.to_def_id()).skip_binder();
                 let bounds = bounds.iter().map(|p| (p, *span)).collect::<Vec<_>>();
                 let vir_bounds = process_predicate_bounds(
