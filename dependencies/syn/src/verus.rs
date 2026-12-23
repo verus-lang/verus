@@ -3302,6 +3302,101 @@ pub fn rejoin_tokens(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStre
         let l2 = s2.start();
         s1.local_file() == s2.local_file() && l1.eq(&l2)
     };
+    // `!has` and `!is` are the binary operators `hasnt` and `isnt` only when something that can end
+    // an operand precedes them; otherwise (`if !has(x)`, `a && !has(x)`, `=> !is(x)`, ...) the `!`
+    // negates the call that follows.
+    // Tokens that end an operand: a literal (also the `0` of `x.0`), a group, an identifier
+    // (not one of the keywords below, so also the type of `x as int`), the postfix `?` and `@`,
+    // and the `>` that closes the generic arguments of a path or cast type (`x as Seq<int>`,
+    // `f::<int>`), but not a comparison or the `>` of `=>`, `==>` and `->`.
+    let ends_operand = |tokens: &[TokenTree], at: usize| match &tokens[at] {
+        TokenTree::Literal(_) | TokenTree::Group(_) => true,
+        TokenTree::Punct(p) if matches!(p.as_char(), '?' | '@') => true,
+        TokenTree::Punct(p) if p.as_char() == '>' => {
+            let punct = |k: usize| match &tokens[k] {
+                TokenTree::Punct(p) => Some((p.as_char(), p.spacing())),
+                _ => None,
+            };
+            let closes = |k: usize| {
+                punct(k).map(|(c, _)| c) == Some('>')
+                    && !(k > 0 && matches!(punct(k - 1), Some(('=' | '-', Joint))))
+            };
+            if !closes(at) {
+                return false;
+            }
+            // the matching `<`
+            let mut depth = 0;
+            let mut k = at;
+            let open = loop {
+                if k == 0 {
+                    return false;
+                }
+                k -= 1;
+                if closes(k) {
+                    depth += 1;
+                } else if punct(k).map(|(c, _)| c) == Some('<') {
+                    if depth == 0 {
+                        break k;
+                    }
+                    depth -= 1;
+                }
+            };
+            // generic arguments of a turbofish (`f::<int>`) or of the type of a cast (`as T<..>`)
+            let colon = |k: usize| punct(k).map(|(c, _)| c) == Some(':');
+            if open >= 2 && colon(open - 1) && colon(open - 2) {
+                return true;
+            }
+            let mut k = open;
+            loop {
+                if k == 0 || !matches!(&tokens[k - 1], TokenTree::Ident(_)) {
+                    return false;
+                }
+                k -= 1;
+                if k >= 3
+                    && colon(k - 1)
+                    && colon(k - 2)
+                    && matches!(&tokens[k - 3], TokenTree::Ident(_))
+                {
+                    k -= 2;
+                } else {
+                    return k >= 1 && matches!(&tokens[k - 1], TokenTree::Ident(id) if id == "as");
+                }
+            }
+        }
+        TokenTree::Punct(_) => false,
+        TokenTree::Ident(id) => !matches!(
+            id.to_string().as_str(),
+            "if" | "else"
+                | "while"
+                | "for"
+                | "loop"
+                | "match"
+                | "return"
+                | "break"
+                | "continue"
+                | "in"
+                | "let"
+                | "mut"
+                | "ref"
+                | "move"
+                | "as"
+                | "unsafe"
+                | "async"
+                | "yield"
+                | "requires"
+                | "ensures"
+                | "recommends"
+                | "decreases"
+                | "invariant"
+                | "invariant_ensures"
+                | "invariant_except_break"
+                | "default_ensures"
+                | "returns"
+                | "implies"
+                | "when"
+                | "via"
+        ),
+    };
     fn mk_joint_punct(t: Option<(char, proc_macro2::Spacing, Span)>) -> TokenTree {
         let (op, _, span) = t.unwrap();
         let mut punct = Punct::new(op, Joint);
@@ -3319,7 +3414,7 @@ pub fn rejoin_tokens(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStre
         let t1_ident = ident(&tokens[i + 1]);
         match (t0, t1_ident.as_ref().map(|(a, b)| (a.as_str(), *b))) {
             (Some(('!', Alone, s1)), Some(("is", s2))) => {
-                if adjacent(s1, s2) {
+                if adjacent(s1, s2) && i > 0 && ends_operand(&tokens, i - 1) {
                     tokens[i] = TokenTree::Ident(proc_macro2::Ident::new(
                         "isnt",
                         s1.join(s2).unwrap_or(s1),
@@ -3331,7 +3426,7 @@ pub fn rejoin_tokens(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStre
                 }
             }
             (Some(('!', Alone, s1)), Some(("has", s2))) => {
-                if adjacent(s1, s2) {
+                if adjacent(s1, s2) && i > 0 && ends_operand(&tokens, i - 1) {
                     tokens[i] = TokenTree::Ident(proc_macro2::Ident::new(
                         "hasnt",
                         s1.join(s2).unwrap_or(s1),
