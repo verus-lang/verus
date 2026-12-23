@@ -2809,6 +2809,19 @@ impl Verifier {
 
         let time0 = Instant::now();
 
+        // With conflicting impls (E0119), translating the crate may panic (normalizing an
+        // associated type of a conflicting impl in `normalize_erasing_regions` does), so stop with
+        // rustc's errors first. Only the overlap check runs here (`specialization_graph_of`): the
+        // rest of `coherent_trait` would report some errors, such as a missing `unsafe` on an
+        // impl of a sealed verus_builtin trait, before Verus's clearer ones. Any rustc error
+        // reported up to this point also stops here.
+        for trait_def_id in tcx.all_local_trait_impls(()).keys() {
+            let _ = tcx.ensure_result().specialization_graph_of(*trait_def_id);
+        }
+        if tcx.dcx().has_errors().is_some() {
+            return Ok(false);
+        }
+
         let pre_crate = crate::rust_to_vir::crate_to_vir(ctxtx, &other_vir_crates, &crate_items)
             .map_err(map_errors_query_diagnostics)?;
         if !self.args.no_lifetime {
