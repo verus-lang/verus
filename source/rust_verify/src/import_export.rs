@@ -11,6 +11,11 @@ use vir::ast::{Krate, Mode, VirErr};
 pub(crate) struct CrateMetadata {
     pub crate_id: u64,
     pub original_files: HashMap<Vec<u8>, FileStartEndPos>,
+    /// rustc's hash of the compiled crate (`tcx.crate_hash`), which the erased compilation adds
+    /// to the export once it knows it (`record_crate_hash`). An importer compares it with the
+    /// hash of the library that rustc loads, so that an export is only used with the `rlib` of
+    /// its own build. `None`: no compilation followed the export.
+    pub crate_hash: Option<u128>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -25,6 +30,8 @@ pub(crate) struct CrateWithMetadata {
 pub(crate) struct ImportOutput {
     pub(crate) vir_crates: Vec<Krate>,
     pub(crate) metadatas: Vec<CrateMetadata>,
+    /// the file that each of the `metadatas` was read from
+    pub(crate) paths: Vec<String>,
     pub(crate) fun_facts: Vec<ExportedFunFacts>,
 }
 
@@ -33,6 +40,7 @@ pub(crate) fn import_crates(
     import_virs_via_cargo: Vec<(String, String)>,
 ) -> Result<ImportOutput, VirErr> {
     let mut metadatas = Vec::new();
+    let mut paths = Vec::new();
     let mut vir_crates = Vec::new();
     let mut fun_facts = Vec::new();
     for (_, file_path) in args.import.iter().chain(import_virs_via_cargo.iter()) {
@@ -68,8 +76,9 @@ pub(crate) fn import_crates(
         // We can also look at other packages: https://github.com/djkoloski/rust_serialization_benchmark
         vir_crates.push(krate);
         metadatas.push(metadata);
+        paths.push(file_path.clone());
     }
-    Ok(ImportOutput { vir_crates, metadatas, fun_facts })
+    Ok(ImportOutput { vir_crates, metadatas, paths, fun_facts })
 }
 
 pub(crate) fn export_crate(
@@ -129,4 +138,24 @@ pub(crate) fn export_crate(
         //serde_json::to_writer_pretty(file, &vir_crate).expect("write crate to file");
     }
     Ok(())
+}
+
+/// Adds the hash of the compiled crate to the export at `path` (see `CrateMetadata::crate_hash`)
+pub(crate) fn record_crate_hash(path: &std::path::Path, crate_hash: u128) -> Result<(), String> {
+    let cfg = bincode_next::config::legacy();
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("could not open exported library file `{}`: {e}", path.display()))?;
+    let mut contents: CrateWithMetadata =
+        bincode_next::serde::decode_from_std_read(&mut std::io::BufReader::new(file), cfg)
+            .map_err(|e| {
+                format!("could not read exported library file `{}`: {e}", path.display())
+            })?;
+    contents.metadata.crate_hash = Some(crate_hash);
+    let file = std::fs::File::create(path)
+        .map_err(|e| format!("could not write exported library file `{}`: {e}", path.display()))?;
+    let mut file = std::io::BufWriter::new(file);
+    bincode_next::serde::encode_into_std_write(&contents, &mut file, cfg)
+        .map_err(|e| format!("could not write exported library file `{}`: {e}", path.display()))?;
+    std::io::Write::flush(&mut file)
+        .map_err(|e| format!("could not write exported library file `{}`: {e}", path.display()))
 }

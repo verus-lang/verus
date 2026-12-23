@@ -1657,6 +1657,50 @@ test_verify_crates! {
     ] => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
 }
 
+// An export is only used with the `rlib` of its own build: the importer trusts the facts in it
+// about the code in the library (here a library of the same name whose function differs).
+#[test]
+fn export_of_another_build_than_the_rlib_is_rejected() {
+    let build = |dir: &std::path::Path, body: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("a.rs");
+        let code = format!(
+            "{FEATURE_PRELUDE}{USE_PRELUDE}\nuse vstd::prelude::*; verus!{{ pub fn f() -> u32 {{ {body} }} }}\n"
+        );
+        std::fs::write(&file, code).unwrap();
+        let rlib = dir.join("liba.rlib");
+        let vir = dir.join("a.vir");
+        let args = CrateArgs { export: Some((rlib.clone(), vir.clone())), ..Default::default() };
+        let out = run_verus_with_crate_args(&["--crate-name=a"], dir, &file, true, true, &args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        (rlib, vir)
+    };
+    let user = |dir: &std::path::Path, rlib: std::path::PathBuf, vir: std::path::PathBuf| {
+        let file = dir.join("b.rs");
+        let code = format!(
+            "{}{}\n{}",
+            FEATURE_PRELUDE,
+            USE_PRELUDE,
+            "use vstd::prelude::*; verus!{ fn g() -> u32 { a::f() } } fn main() {}\n"
+        );
+        std::fs::write(&file, code).unwrap();
+        let args = CrateArgs { deps: vec![("a".to_string(), rlib, vir)], ..Default::default() };
+        run_verus_with_crate_args(&["--crate-name=b"], dir, &file, true, true, &args)
+    };
+    let current_exe = std::env::current_exe().unwrap();
+    let target_dir = current_exe.parent().unwrap().parent().unwrap();
+    let root = target_dir.join("test_inputs").join("export_of_another_build_84366");
+    let _ = std::fs::remove_dir_all(&root);
+    let (rlib1, vir1) = build(&root.join("one"), "1");
+    let (rlib2, _vir2) = build(&root.join("two"), "2");
+    let ok = user(&root.join("one"), rlib1.clone(), vir1.clone());
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let bad = user(&root.join("one"), rlib2, vir1);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not belong to the library"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 // the callee that states the bound, and a closure without a region in its signature, are accepted
 test_verify_crates! {
     #[test] callee_of_other_crate_states_projection_bound_84366 [

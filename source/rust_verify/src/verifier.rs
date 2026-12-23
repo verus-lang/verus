@@ -510,6 +510,11 @@ impl CommandBatch {
 }
 
 impl Verifier {
+    /// The export that this run wrote, if it did
+    pub(crate) fn export_path(&self) -> Option<std::path::PathBuf> {
+        self.export_written.clone()
+    }
+
     /// Whether a second invocation of `rustc_driver::run_compiler` is necessary to generate code.
     pub fn has_second_compile_pass(&self) -> bool {
         self.compile || (!self.args.no_erasure_check && !self.args.no_lifetime)
@@ -2856,6 +2861,7 @@ impl Verifier {
         let crate_metadata = crate::import_export::CrateMetadata {
             crate_id: spans.local_crate.as_u64(),
             original_files: spans.local_files.clone(),
+            crate_hash: None,
         };
         // The facts about every function of this crate (private ones too) and of the crates that
         // it imported, which go into the export, so that a crate that imports this one knows
@@ -3322,6 +3328,26 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         crate::rustc_implied_bounds::set_verified_crates(
             imported.metadatas.iter().map(|c| c.crate_id).collect(),
         );
+        // An export is only valid with the `rlib` of its own build: the importer trusts the
+        // facts in it about the code in the library
+        for (metadata, path) in imported.metadatas.iter().zip(imported.paths.iter()) {
+            let Some(cnum) = tcx
+                .crates(())
+                .iter()
+                .copied()
+                .find(|c| tcx.stable_crate_id(*c).as_u64() == metadata.crate_id)
+            else {
+                continue;
+            };
+            if metadata.crate_hash != Some(tcx.crate_hash(cnum).as_u128()) {
+                compiler.sess.dcx().err(format!(
+                    "the imported library file `{path}` does not belong to the library `{}` that rustc loaded (they come from different builds, or the file was written by a run that compiled nothing) - rebuild the library with Verus",
+                    tcx.crate_name(cnum)
+                ));
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
+        }
         let time_import1 = Instant::now();
         self.verifier.time_import = time_import1 - time_import0;
         let verus_items = Arc::new(crate::verus_items::from_diagnostic_items(tcx));
