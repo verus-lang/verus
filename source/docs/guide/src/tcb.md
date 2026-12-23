@@ -10,6 +10,9 @@ Assumptions can be introduced through the following mechanisms:
  * An axiom - any function introduced with [`#[verifier::external_body]`](./calling-unverified-from-verified.md) or declared as an `axiom fn`
  * An axiomatic specification - any exec function introduced with `#[verifier::external_body]`, `#[verifier::external_fn_specification]`, or `assume_specification`.
  * `#[verifier::external]` (See below.)
+ * With `-V derive-layout`, the `size_of` and `align_of` that rustc computes for concrete types
+   (see [the `global` directive](./reference-global.md#derived-layout)): the program is assumed to be
+   compiled by the same rustc, for the same target and with the same flags.
 
 The `--no-cheating` command-line flag can help identify and control such assumptions
 in your code base.

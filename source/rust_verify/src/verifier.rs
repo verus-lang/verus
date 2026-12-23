@@ -2699,6 +2699,12 @@ impl Verifier {
         other_vir_crates: Vec<Krate>,
         diagnostics: &impl air::messages::Diagnostics,
     ) -> Result<bool, (Vec<VirErr>, Vec<vir::ast::VirErrAs>, Option<QueryError>)> {
+        // Derived `size_of` and `align_of` facts of imported crates are used only with `-V derive-layout`
+        let other_vir_crates = if self.args.derive_layout {
+            other_vir_crates
+        } else {
+            other_vir_crates.iter().map(vir::ast_simplify::krate_without_derived_layout).collect()
+        };
         if self.args.no_lifetime {
             rustc_mir_build_verus::verus::set_verus_aware_def_ids(Arc::new(HashSet::new()));
         }
