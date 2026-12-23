@@ -1880,6 +1880,29 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] lifetime_cfg_doesnt_delete_nodes_due_to_ghost_uninhabitness8 verus_code! {
+        use vstd::invariant::*;
+        tracked struct X {
+            ghost g: !,
+        }
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            open spec fn inv(k: (), v: X) -> bool { true }
+        }
+
+        proof fn consume<T>(tracked t: T) { }
+
+        fn test2<T>(Tracked(inv): Tracked<LocalInvariant<(), X, P>>, Tracked(t): Tracked<T>) {
+            open_local_invariant!(&inv => inner => { });
+            proof {
+                consume(t);
+                consume(t);
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "use of moved value: `t`")
+}
+
+test_verify_one_file! {
     #[test] lifetime_cfg_delete_nodes_due_to_tracked_never_ok verus_code! {
         proof fn consume<T>(tracked t: T) { }
 
