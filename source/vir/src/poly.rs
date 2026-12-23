@@ -150,6 +150,8 @@ pub(crate) fn typ_as_mono(typ: &Typ) -> Option<MonoTyp> {
             Some(Arc::new(MonoTypX::Datatype(path.clone(), Arc::new(monotyps))))
         }
         TypX::Dyn(..) => None,
+        // only applied to `dyn` types, which have no monomorphic name
+        TypX::Decorate(crate::ast::TypDecoration::Binders(_), ..) => None,
         TypX::Decorate(d, None, t) => typ_as_mono(t).map(|m| Arc::new(MonoTypX::Decorate(*d, m))),
         TypX::Decorate(d, Some(TypDecorationArg { allocator_typ }), t) => {
             let m1 = typ_as_mono(allocator_typ)?;

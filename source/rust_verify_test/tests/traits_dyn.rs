@@ -1352,3 +1352,241 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file_with_options! {
+    // Higher-ranked lifetimes are part of a trait object type: `dyn for<'a> L<&'a u8>` and
+    // `dyn L<&'static u8>` are different types, which may have different impls (rustc accepts
+    // both, with the `coherence_leak_check` warning), as are `dyn for<'a, 'b> L2<&'a u8, &'b u8>`
+    // and `dyn for<'a> L2<&'a u8, &'a u8>`. Without the binders these would be one VIR type, so
+    // Verus would take the impl it sees for the one it does not see.
+    #[test] dyn_higher_ranked_unseen_impl ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        impl Tr for dyn for<'a, 'b> L2<&'a u8, &'b u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn one() {
+            let b = sz::<dyn for<'a> L<&'a u8>>();
+            assert(b == 1);
+            let a = sz::<dyn L<&'static u8>>();
+            assert(a == 1); // FAILS
+        }
+        fn two() {
+            let b = sz::<dyn for<'c, 'd> L2<&'c u8, &'d u8>>();
+            assert(b == 1);
+            let a = sz::<dyn for<'a> L2<&'a u8, &'a u8>>();
+            assert(a == 1); // FAILS
+        }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> { type X = u16; }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'a u8, &'a u8> { type X = u16; }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // alpha-equivalent binders give one type: the impl for `dyn for<'a> L<&'a u8>` is the impl
+    // for `dyn for<'b> L<&'b u8>`; calls through a higher-ranked trait object use the trait's
+    // specification
+    #[test] dyn_higher_ranked_same_type_and_calls verus_code! {
+        use vstd::prelude::*;
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        pub trait G<A> { fn g(&self, a: A) -> (r: u8) ensures r == 1; }
+        pub struct S;
+        impl<'a> G<&'a u8> for S { fn g(&self, a: &'a u8) -> u8 { 1 } }
+        fn test() {
+            let b = sz::<dyn for<'b> L<&'b u8>>();
+            assert(b == 1);
+            let s = S;
+            let d: &dyn for<'a> G<&'a u8> = &s;
+            let r = d.g(&5);
+            assert(r == 1);
+            assert(r == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // the spec methods of a trait reach the concrete impl through a higher-ranked trait object,
+    // agree with those of the trait object without binders that it is a subtype of, and are
+    // kept when a coercion drops an auto trait together with the binders
+    #[test] dyn_higher_ranked_spec_methods verus_code! {
+        use vstd::prelude::*;
+        pub trait G<A> {
+            spec fn sf(&self) -> u8;
+        }
+        pub struct S;
+        impl<'a> G<&'a u8> for S {
+            open spec fn sf(&self) -> u8 {
+                1
+            }
+        }
+        fn to_impl(s: &S) {
+            let d: &dyn for<'a> G<&'a u8> = s;
+            assert(d.sf() == 1);
+        }
+        fn subtype(x: &dyn for<'a> G<&'a u8>) {
+            let y: &dyn G<&'static u8> = x;
+            assert(x.sf() == y.sf());
+        }
+        fn drop_auto_trait(x: &(dyn for<'a> G<&'a u8> + Send)) {
+            let y: &dyn G<&'static u8> = x;
+            assert(x.sf() == y.sf());
+        }
+        fn wrong(s: &S) {
+            let d: &dyn for<'a> G<&'a u8> = s;
+            assert(d.sf() == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // impls for both `dyn for<'a> L<&'a u8>` and `dyn L<&'static u8>`, both visible to Verus,
+    // do not conflict (rustc accepts them, with the `coherence_leak_check` warning), and each
+    // type gets its own impl
+    #[test] dyn_higher_ranked_impls_both_visible verus_code! {
+        use vstd::prelude::*;
+        pub trait L<A> {}
+        pub trait Tr {
+            spec fn v() -> int;
+        }
+        impl Tr for dyn for<'a> L<&'a u8> {
+            open spec fn v() -> int {
+                1
+            }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> {
+            open spec fn v() -> int {
+                2
+            }
+        }
+        proof fn test() {
+            assert(<dyn for<'a> L<&'a u8> as Tr>::v() == 1);
+            assert(<dyn L<&'static u8> as Tr>::v() == 2);
+            assert(<dyn for<'b> L<&'b u8> as Tr>::v() == 2); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // The code of the binders is computed once, for the type as written. A type parameter
+    // substituted later changes the lifetime positions: `dyn for<'a> L2<T, &'a u8>` with
+    // T = `&'static u8` is `dyn for<'a> L2<&'static u8, &'a u8>`, not
+    // `dyn for<'a> L2<&'a u8, &'static u8>`. So a used binder with a type parameter is rejected.
+    #[test] dyn_higher_ranked_type_param_unsupported ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L2<&'a u8, &'static u8> { type X = u8; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn g<T: 'static>() -> (r: usize)
+            where dyn for<'a> L2<T, &'a u8>: Tr
+            ensures r == vstd::layout::size_of::<<dyn for<'a> L2<T, &'a u8> as Tr>::X>()
+        {
+            sz::<dyn for<'a> L2<T, &'a u8>>()
+        }
+        fn main() {
+            let r = g::<&'static u8>();
+            assert(r == 1);
+        }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'static u8, &'a u8> { type X = u16; }
+    } => Err(err) => assert_vir_error_msg(err, "higher-ranked trait object")
+}
+
+test_verify_one_file_with_options! {
+    // The code of the binders is computed on the type as written, but the VIR type is
+    // normalized: `dyn for<'a> L<<&'a u8 as Id6>::Out>` is `dyn L<&'static u8>`. So a used
+    // binder with an associated type is rejected.
+    #[test] dyn_higher_ranked_projection_unsupported ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        pub trait Id6 { type Out; }
+        impl<X: ?Sized> Id6 for X { type Out = &'static u8; }
+        verus! {
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L<A> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L<&'a u8> { type X = u8; }
+        pub open spec fn szx<T: Tr + ?Sized>() -> nat { vstd::layout::size_of::<T::X>() }
+        proof fn k()
+            where dyn for<'a> L<<&'a u8 as Id6>::Out>: Tr<X = u16>
+            ensures false
+        {
+            assert(szx::<dyn for<'a> L<&'a u8>>() == 1);
+            assert(vstd::layout::size_of::<u16>() == 2);
+            assert(szx::<dyn for<'a> L<<&'a u8 as Id6>::Out>>() == 2);
+        }
+        proof fn use_k() ensures false { k(); }
+        }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn L<&'static u8> { type X = u16; }
+    } => Err(err) => assert_vir_error_msg(err, "higher-ranked trait object")
+}
+
+test_verify_one_file! {
+    // a trait object whose binders bind no used lifetime is accepted with type parameters and
+    // associated types
+    #[test] dyn_unused_binder_with_type_param verus_code! {
+        pub trait L<A> {}
+        pub trait Id6 { type Out; }
+        impl<X: ?Sized> Id6 for X { type Out = u8; }
+        fn f<T>(x: &dyn for<'a> L<T>, y: &dyn for<'a> L<<T as Id6>::Out>) {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // lifetime parameters are accepted next to a used binder
+    #[test] dyn_used_binder_with_lifetime_param verus_code! {
+        use vstd::prelude::*;
+        pub trait L<A, B> {}
+        pub struct S<'x> { pub f: Box<dyn for<'a> L<&'a u8, &'x u8>> }
+        pub fn m<'x>(b: &dyn for<'a> L<&'a u8, &'x u8>) {}
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // substituting a lifetime parameter keeps the code: for `'x = 'static`, the type is
+    // `dyn for<'a> L2<&'static u8, &'a u8>`, whose `X` is `u16`
+    #[test] dyn_used_binder_lifetime_param_substituted verus_code! {
+        use vstd::prelude::*;
+        broadcast use vstd::layout::group_layout_axioms;
+        pub trait L2<A, B> {}
+        pub trait Tr { type X; }
+        impl Tr for dyn for<'a> L2<&'a u8, &'static u8> { type X = u8; }
+        #[allow(coherence_leak_check)]
+        impl Tr for dyn for<'a> L2<&'static u8, &'a u8> { type X = u16; }
+        fn sz<T: Tr + ?Sized>() -> (r: usize) ensures r == vstd::layout::size_of::<T::X>() {
+            core::mem::size_of::<T::X>()
+        }
+        fn g<'x>() -> (r: usize)
+            where dyn for<'a> L2<&'x u8, &'a u8>: Tr
+            ensures r == vstd::layout::size_of::<<dyn for<'a> L2<&'x u8, &'a u8> as Tr>::X>()
+        {
+            sz::<dyn for<'a> L2<&'x u8, &'a u8>>()
+        }
+        fn test() {
+            let r = g::<'static>();
+            assert(r == 2);
+            assert(r == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}

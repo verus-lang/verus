@@ -80,7 +80,8 @@ impl ResolvedTypeCollection {
                     | TypDecoration::Ghost
                     | TypDecoration::Never
                     | TypDecoration::ConstPtr
-                    | TypDecoration::AutoTrait(_) => {
+                    | TypDecoration::AutoTrait(_)
+                    | TypDecoration::Binders(_) => {
                         // trivial resolve
                     }
 

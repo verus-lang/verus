@@ -141,6 +141,7 @@ pub(crate) fn prelude_nodes(name_ctxt: &NameCtxt, config: PreludeConfig) -> Vec<
     let decorate_tracked = str_to_node(DECORATE_TRACKED);
     let decorate_never = str_to_node(DECORATE_NEVER);
     let decorate_const_ptr = str_to_node(DECORATE_CONST_PTR);
+    let decorate_binders = str_to_node(DECORATE_BINDERS);
     let decorate_auto_send = str_to_node(DECORATE_AUTO_SEND);
     let decorate_auto_sync = str_to_node(DECORATE_AUTO_SYNC);
     let decorate_auto_unpin = str_to_node(DECORATE_AUTO_UNPIN);
@@ -235,6 +236,7 @@ pub(crate) fn prelude_nodes(name_ctxt: &NameCtxt, config: PreludeConfig) -> Vec<
         (declare-fun [decorate_tracked] ([decoration]) [decoration])
         (declare-fun [decorate_never] ([decoration]) [decoration])
         (declare-fun [decorate_const_ptr] ([decoration]) [decoration])
+        (declare-fun [decorate_binders] ([decoration] Int) [decoration])
         (declare-fun [decorate_auto_send] ([decoration]) [decoration])
         (declare-fun [decorate_auto_sync] ([decoration]) [decoration])
         (declare-fun [decorate_auto_unpin] ([decoration]) [decoration])
