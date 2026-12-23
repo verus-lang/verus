@@ -3344,9 +3344,6 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                     return rustc_driver::Compilation::Stop;
                 }
             };
-        crate::rustc_implied_bounds::set_verified_crates(
-            imported.metadatas.iter().map(|c| c.crate_id).collect(),
-        );
         // An export is only valid with the `rlib` of its own build: the importer trusts the
         // facts in it about the code in the library
         for (metadata, path) in imported.metadatas.iter().zip(imported.paths.iter()) {

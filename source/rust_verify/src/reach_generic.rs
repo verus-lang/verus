@@ -23,8 +23,8 @@
 //! - a callee that resolves to a verified function: at the type parameters that the callee's
 //!   body passes on in the same way (`leak`: a fixpoint over the verified generic functions of
 //!   this crate; for a verified function of another crate and for a trusted function, the
-//!   parameters that a where-clause mentions: `hazard`, as in the caller-side rule of
-//!   `rustc_implied_bounds`);
+//!   parameters that a where-clause mentions: `hazard`, as in the caller-side rule that the
+//!   reachability check replaced);
 //! - a callee that cannot be resolved because it depends on a type parameter (a method of a trait
 //!   on `T`): at the parameters that `hazard` gives for the trait's item.
 //!
@@ -361,7 +361,7 @@ impl<'a, 'tcx> Checker<'a, 'tcx> {
                             out.extend(inst.args.iter().filter_map(|a| a.as_type()));
                         }
                         Class::Ghost => {}
-                        Class::Trusted => {
+                        Class::Trusted | Class::NoLifetimeChecks => {
                             let h = self.hazard(d).clone();
                             self.positions(inst.args, &h, &mut out);
                         }
@@ -393,7 +393,7 @@ impl<'a, 'tcx> Checker<'a, 'tcx> {
     }
 }
 
-fn hazard_params<'a, 'tcx>(cx: &Cx<'a, 'tcx>, def: DefId) -> HashSet<u32> {
+pub(crate) fn hazard_params<'a, 'tcx>(cx: &Cx<'a, 'tcx>, def: DefId) -> HashSet<u32> {
     struct Params {
         out: HashSet<u32>,
         in_projection: bool,

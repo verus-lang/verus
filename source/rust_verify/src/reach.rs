@@ -106,6 +106,11 @@ pub(crate) enum Class {
     Ghost,
     /// a function whose body Verus verifies
     Verified,
+    /// a function that was verified, but in a crate that was built without lifetime checks
+    /// (`--no-lifetime`): nothing is known about its body, so it is judged as a function of
+    /// another crate is by the caller-side rule: by its where-clauses and signature (see
+    /// `reach_generic::hazard_params`)
+    NoLifetimeChecks,
     /// any other function
     Unchecked,
 }
@@ -115,6 +120,8 @@ pub(crate) struct Cx<'a, 'tcx> {
     facts: &'a FunFactsTable,
     verus_items: &'a crate::verus_items::VerusItems,
     classes: std::cell::RefCell<HashMap<DefId, Class>>,
+    /// the parameters that count for a `NoLifetimeChecks` function, by function
+    hazards: std::cell::RefCell<HashMap<DefId, HashSet<u32>>>,
     /// The functions whose MIR the collector could not read
     missing_mir: HashSet<DefId>,
 }
@@ -141,6 +148,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 None if self.is_spec_of_trait_method(root) => Class::Ghost,
                 Some(i) if !i.exec => Class::Ghost,
                 Some(i)
+                    if !i.checks.lifetime
+                        && i.exec
+                        && !i.external_body
+                        && !i.assume_specification
+                        && !i.incomplete_check
+                        && (i.has_body || !root.is_local()) =>
+                {
+                    Class::NoLifetimeChecks
+                }
+                Some(i)
                     if i.checks.lifetime
                         && !i.external_body
                         && !i.assume_specification
@@ -154,6 +171,41 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         };
         self.classes.borrow_mut().insert(root, c);
         c
+    }
+
+    /// What to say about an unchecked function in the message: its crate was built without
+    /// lifetime checks, or (otherwise) Verus does not verify it
+    fn unchecked_description(&self, def: DefId) -> &'static str {
+        if self.class(def) == Class::NoLifetimeChecks {
+            "which was verified in a crate that was built without lifetime checks"
+        } else {
+            "which Verus does not verify"
+        }
+    }
+
+    /// The parameters of the function `def` (a `NoLifetimeChecks` one) that a type with a hidden
+    /// region must not instantiate
+    fn hazard_params_of(&self, def: DefId) -> HashSet<u32> {
+        let root = self.tcx.typeck_root_def_id(def);
+        if let Some(h) = self.hazards.borrow().get(&root) {
+            return h.clone();
+        }
+        let h = crate::reach_generic::hazard_params(self, root);
+        self.hazards.borrow_mut().insert(root, h.clone());
+        h
+    }
+
+    /// A type with a hidden region in the arguments of `inst` that the callee can use (those at
+    /// `hazard_params_of`; the whole argument is searched)
+    fn hidden_in_hazard_args(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str)> {
+        let h = self.hazard_params_of(inst.def_id());
+        let mut v = Find { found: None };
+        for (i, a) in inst.args.iter().enumerate() {
+            if h.contains(&(i as u32)) {
+                a.visit_with(&mut v);
+            }
+        }
+        v.found
     }
 
     /// Whether `def` is the `VERUS_SPEC__` copy of a trait method that Verus knows (the copy holds
@@ -201,6 +253,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         }
         match self.class(def) {
             Class::Unchecked => self.hidden_in_args(inst),
+            Class::NoLifetimeChecks => self.hidden_in_hazard_args(inst),
             _ => None,
         }
     }
@@ -246,6 +299,7 @@ pub(crate) fn check_reach<'tcx>(
         facts,
         verus_items,
         classes: Default::default(),
+        hazards: Default::default(),
         missing_mir: mono.missing_mir.iter().map(|i| i.def_id()).collect(),
     };
     crate::reach_generic::check_generic_bodies(&cx);
@@ -296,7 +350,10 @@ pub(crate) fn check_reach<'tcx>(
         }
         let what = format!(
             "this code runs `{}`, {}, with the type `{}`: {}. ",
-            o.inst, "which Verus does not verify", o.ty, o.why
+            o.inst,
+            cx.unchecked_description(o.inst.def_id()),
+            o.ty,
+            o.why
         );
         tcx.dcx().span_err(
             span,
@@ -349,8 +406,11 @@ fn walk_users<'a, 'tcx>(cx: &Cx<'a, 'tcx>, mono: &MonoItems<'tcx>, inst: Instanc
                 // (code that passes the type on)
                 Class::Trusted => queue.push_back(u.user),
                 Class::Unchecked if cx.hidden_in_args(u.user).is_some() => queue.push_back(u.user),
+                Class::NoLifetimeChecks if cx.hidden_in_hazard_args(u.user).is_some() => {
+                    queue.push_back(u.user)
+                }
                 // (unverified code made the type: not a use in verified code)
-                Class::Unchecked => {}
+                Class::Unchecked | Class::NoLifetimeChecks => {}
             }
         }
     }

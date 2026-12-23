@@ -58,7 +58,7 @@ pub(crate) enum NoUnwindFact {
 /// Which checks ran on the crate that a function belongs to, when that crate was built
 /// (`--export` writes the facts of the crate as they are then). A function of a crate where a
 /// check did not run has not passed that check, whatever else its facts say: an importing crate
-/// must treat it as unchecked.
+/// must not rely on it (the lifetime checks: `Class::NoLifetimeChecks` in `reach.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ChecksRun {
     /// the lifetime checks (`--no-lifetime` skips them)

@@ -1067,7 +1067,7 @@ test_verify_one_file_with_options! {
         {
             Box::new(o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             boxit::<'static, _>(cl, &*b)
@@ -1089,7 +1089,7 @@ test_verify_one_file_with_options! {
         {
             Box::new(o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let v: &'static u32 = &5;
             let cl = move |_u: &'static u32| -> &u32 { v };
@@ -1254,7 +1254,7 @@ test_verify_one_file_with_options! {
         {
             Box::new(o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             boxit::<'static, _>(Box::new(cl), &*b)
@@ -1278,7 +1278,7 @@ test_verify_one_file_with_options! {
         {
             Box::new(o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             boxit::<'static, _>(W(cl), &*b)
@@ -1302,7 +1302,7 @@ test_verify_one_file_with_options! {
         {
             Box::new(o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             boxit::<'static, _>(Some(cl), &*b)
@@ -1346,7 +1346,7 @@ test_verify_one_file_with_options! {
         impl<F: Fn(&'static u32) -> R, R> Tr for F { type Out = R; }
         pub struct W<F>(pub F);
         impl<F: Fn(&'static u32) -> R, R> Tr for W<F> { type Out = R; }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             Tr::go::<'static>(W(cl), &*b)
@@ -1372,7 +1372,7 @@ test_verify_one_file_with_options! {
         }
         pub struct H<F: Call<&'static u32>>(pub F);
         impl<F: Call<&'static u32>> Call<&'static u32> for H<F> { type Out = F::Out; }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             let h = H(Box::new(cl));
@@ -1400,7 +1400,7 @@ test_verify_one_file_with_options! {
         fn outer<'a, F: Fn(&'static u32) -> R + 'a, R: Show>(f: F, o: R) -> Box<dyn Show + 'a> {
             boxit::<'a, _>(Box::new(f), o)
         }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             outer::<'static, _, _>(cl, &*b)
@@ -1648,13 +1648,79 @@ test_verify_crates! {
         "b" => verus_code! {
             use vstd::prelude::*;
             use a::*;
-            fn go() -> Box<dyn Show> {
+            pub fn go() -> Box<dyn Show> {
                 let b = Box::new(7u32);
                 let cl = |v: &'static u32| -> &u32 { v };
                 boxit::<'static, _>(cl, &*b)
             }
         },
     ] => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// A library built without lifetime checking did not run the checks of rust-lang/rust#84366 on its
+// functions: a crate that imports it judges them by their where-clauses and signature (here the
+// library function relies on the unstated bound, which rule 1 rejects when the library is built
+// normally, and a where-clause mentions its parameter).
+#[test]
+fn library_without_lifetime_checking_is_unchecked_84366() {
+    let lib = verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        pub fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+    };
+    let user = verus_code! {
+        use vstd::prelude::*;
+        use a::*;
+        pub fn go() -> Box<dyn Show> {
+            let b = Box::new(7u32);
+            let cl = |v: &'static u32| -> &u32 { v };
+            boxit::<'static, _>(cl, &*b)
+        }
+    };
+    let crates = vec![("a", None, lib), ("b", None, user)];
+    let result = verify_crates_with_lib_options(
+        "library_without_lifetime_checking_is_unchecked_84366",
+        crates,
+        &[],
+        &["--no-lifetime"],
+    );
+    let err = result.err().expect("the importer must be rejected");
+    assert!(err.errors.iter().any(|e| e.message.contains("built without lifetime checks")));
+    assert_vir_error_msg(err, "rust-lang/rust#84366");
+}
+
+// ... but only for the parameters that its where-clauses mention (the caller-side rule): a library
+// function that has no where-clause on its parameter is accepted with a closure that has a
+// `'static` region in its signature.
+#[test]
+fn library_without_lifetime_checking_unconstrained_parameter_is_accepted_84366() {
+    let lib = verus_code! {
+        use vstd::prelude::*;
+        pub fn id<T>(t: T) -> T { t }
+    };
+    let user = verus_code! {
+        use vstd::prelude::*;
+        use a::*;
+        pub fn go() {
+            let cl = |v: &'static u32| -> u32 { 7 };
+            let _f = id(cl);
+        }
+    };
+    let crates = vec![("a", None, lib), ("b", None, user)];
+    let result = verify_crates_with_lib_options(
+        "library_without_lifetime_checking_unconstrained_parameter_is_accepted_84366",
+        crates,
+        &[],
+        &["--no-lifetime"],
+    );
+    assert!(result.is_ok());
 }
 
 // An export is only used with the `rlib` of its own build: the importer trusts the facts in it
@@ -2741,7 +2807,7 @@ test_verify_crates! {
         "b" => verus_code! {
             use vstd::prelude::*;
             use a::*;
-            fn go() -> Box<dyn Show> {
+            pub fn go() -> Box<dyn Show> {
                 let b = Box::new(7u32);
                 let cl = |v: &'static u32| -> &u32 { v };
                 use_maker(cl, &*b)
@@ -2813,7 +2879,7 @@ test_verify_one_file! {
         pub fn use_maker<M: Maker<X>, X>(m: M, x: X) -> Box<dyn Show> { m.make(x) }
         pub fn use_pair<M: Maker<X>, X>(p: (M, X)) -> Box<dyn Show> { p.0.make(p.1) }
         exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             let it = E.iter().map(cl);
@@ -2836,7 +2902,7 @@ test_verify_one_file! {
         pub fn use_maker<M: Maker<X>, X>(m: M, x: X) -> Box<dyn Show> { m.make(x) }
         pub fn use_pair<M: Maker<X>, X>(p: (M, X)) -> Box<dyn Show> { p.0.make(p.1) }
         exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             let it = E.iter().map(cl);
@@ -2896,7 +2962,7 @@ test_verify_one_file! {
             fn make(&self, x: I::Item) -> Box<dyn Show> { Box::new(x) }
         }
         exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-        fn go() -> Box<dyn Show> {
+        pub fn go() -> Box<dyn Show> {
             let b = Box::new(7u32);
             let cl = |v: &'static u32| -> &u32 { v };
             let it = E.iter().map(cl);
@@ -2943,7 +3009,7 @@ test_verify_crates! {
             use vstd::prelude::*;
             use a::*;
             exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-            fn go() -> Box<dyn Show> {
+            pub fn go() -> Box<dyn Show> {
                 let b = Box::new(7u32);
                 let cl = |v: &'static u32| -> &u32 { v };
                 let it = E.iter().map(cl);
@@ -2972,7 +3038,7 @@ test_verify_crates! {
             use vstd::prelude::*;
             use a::*;
             exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-            fn go() -> Box<dyn Show> {
+            pub fn go() -> Box<dyn Show> {
                 let b = Box::new(7u32);
                 let cl = |v: &'static u32| -> &u32 { v };
                 let it = E.iter().map(cl);
@@ -2999,7 +3065,7 @@ test_verify_crates! {
             use vstd::prelude::*;
             use a::*;
             exec static E: [u32; 1] ensures E@.len() == 1 { [3] }
-            fn go() -> Box<dyn Show> {
+            pub fn go() -> Box<dyn Show> {
                 let b = Box::new(7u32);
                 let cl = |v: &'static u32| -> &u32 { v };
                 let it = E.iter().map(cl);
@@ -3320,6 +3386,16 @@ test_verify_one_file_with_options! {
             let cl = |v: &'static u32| -> &u32 { v };
             boxit::<'static, _>(cl, &*b)
         }
+    } => Ok(())
+}
+
+// A closure with a hidden region that only verified code receives
+test_verify_one_file_with_options! {
+    #[test] closure_with_hidden_region_for_verified_callee_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub struct S { pub f: u32 }
+        fn first<'a, F: Fn(&'a S) -> &'a u32>(s: &'a S, f: F) -> (r: u32) requires f.requires((s,)) { *f(s) }
+        pub fn go() -> u32 { let s = S { f: 5 }; first(&s, |x| &x.f) }
     } => Ok(())
 }
 

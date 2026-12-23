@@ -888,6 +888,16 @@ pub fn verify_crates_with_deps(
     crates: Vec<(&str, Option<Vec<&str>>, String)>,
     options: &[&str],
 ) -> Result<TestErr, TestErr> {
+    verify_crates_with_lib_options(name, crates, options, &[])
+}
+
+/// Like verify_crates_with_deps, with `lib_options` added for every crate except the last
+pub fn verify_crates_with_lib_options(
+    name: &str,
+    crates: Vec<(&str, Option<Vec<&str>>, String)>,
+    options: &[&str],
+    lib_options: &[&str],
+) -> Result<TestErr, TestErr> {
     assert!(crates.len() >= 1);
     let current_exe = std::env::current_exe().unwrap();
     let target_dir = current_exe.parent().unwrap().parent().unwrap();
@@ -908,6 +918,9 @@ pub fn verify_crates_with_deps(
         let crate_name_opt = format!("--crate-name={crate_name}");
         let mut crate_options: Vec<&str> = options.to_vec();
         crate_options.push(&crate_name_opt);
+        if !is_last {
+            crate_options.extend_from_slice(lib_options);
+        }
         let export = if is_last {
             None
         } else {
