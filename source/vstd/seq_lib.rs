@@ -2553,6 +2553,7 @@ impl<A> Seq<A> {
         Seq::<_>::lemma_prefix_chain_contains,
         Seq::<_>::lemma_prefix_append_unique,
         Seq::<_>::lemma_all_push,
+        lemma_concat_associative,
     }
 }
 
@@ -3267,8 +3268,12 @@ pub proof fn lemma_append_last<A>(s1: Seq<A>, s2: Seq<A>)
 }
 
 /// The concatenation of sequences is associative
-pub proof fn lemma_concat_associative<A>(s1: Seq<A>, s2: Seq<A>, s3: Seq<A>)
+///
+/// The broadcast fires only when both `(s1 + s2) + s3` and `s2 + s3` are present, so a
+/// left-nested sum such as `a + b + c` alone does not trigger it.
+pub broadcast proof fn lemma_concat_associative<A>(s1: Seq<A>, s2: Seq<A>, s3: Seq<A>)
     ensures
+        #![trigger (s1 + s2) + s3, s2 + s3]
         s1.add(s2.add(s3)) =~= s1.add(s2).add(s3),
 {
 }
