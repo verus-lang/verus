@@ -1257,6 +1257,38 @@ fn handle_external_fn<'tcx>(
           external_preds.iter().map(|x| format!("  - {x}")).collect::<Vec<_>>().join("\n")));
         return Err(err);
     }
+    // A proxy's where clauses are not yet compared with the external method's (see above), but
+    // `Self: Sized` must not be added to a method that Rust can call through `dyn`. VIR uses a
+    // trait method's `Self: Sized` to skip its dyn checks (vir::traits::compute_dyn_compatibility),
+    // taking it as a method never called with `Self = dyn Trait`. Rust enforces the external
+    // method's bounds, not the proxy's, so unless the external method requires `Self: Sized`,
+    // Rust still calls it through `dyn` (by value, under `unsized_fn_params`), and the unchecked
+    // specification is used with `Self = dyn Trait`. If the external trait is not dyn-compatible,
+    // there is no `dyn Trait` type, and the proxy may need the bound for its specification to
+    // type-check (as for `fn new() -> Self`, whose specification is given a body).
+    if external_trait_from_to.is_some() {
+        let tcx = ctxt.tcx;
+        let external_trait = tcx.parent(external_id);
+        let self_sized = tcx.clauses_of(id).clauses.iter().find(|(clause, _)| {
+            matches!(clause.kind().skip_binder(), ClauseKind::Trait(tp)
+                if Some(tp.def_id()) == tcx.lang_items().sized_trait() && tp.self_ty().is_param(0))
+        });
+        if let Some((_, span)) = self_sized
+            && !tcx.generics_require_sized_self(external_id)
+            && tcx.is_dyn_compatible(external_trait)
+        {
+            return Err(err_span_bare(
+                *span,
+                "`external_trait_specification` method has a `Self: Sized` bound that the external trait's method lacks",
+            )
+            .help(format!(
+                "Rust can call `{}` with `Self = dyn {}`, so its specification must not assume \
+                `Self: Sized`; remove the bound",
+                tcx.def_path_str(external_id),
+                tcx.def_path_str(external_trait),
+            )));
+        }
+    }
 
     if !vir::ast_util::is_visible_to_opt(&visibility, &external_item_visibility.restricted_to) {
         return err_span(
