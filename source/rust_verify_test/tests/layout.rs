@@ -575,3 +575,36 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_vir_error_msg(err, "`global` must be a module-level item")
 }
+
+test_verify_one_file_with_options! {
+    #[test] test_global_layout_in_module ["vstd"] => verus_code! {
+        mod a {
+            #[repr(C)]
+            pub struct S { pub v: u64 }
+
+            global layout S is size == 8, align == 8;
+
+            pub mod child {
+                use vstd::prelude::*;
+
+                proof fn test() {
+                    assert(size_of::<super::S>() == 8);
+                }
+            }
+        }
+
+        // sibling and parent modules of the declaring module
+        mod sibling {
+            use vstd::prelude::*;
+
+            proof fn test() {
+                assert(size_of::<crate::a::S>() == 8);
+                assert(align_of::<crate::a::S>() == 8);
+            }
+        }
+
+        proof fn test() {
+            assert(size_of::<a::S>() == 8);
+        }
+    } => Ok(())
+}
