@@ -422,6 +422,8 @@ pub fn run_verus_with_crate_args(
             no_external_by_default = true;
         } else if *option == "--no-lifetime" {
             verus_args.push("--no-lifetime".to_string());
+        } else if *option == "--no-check-drops" {
+            verus_args.push("--no-check-drops".to_string());
         } else if *option == "--no-erasure-check" {
             verus_args.push("--no-erasure-check".to_string());
         } else if *option == "--build-sst" {
@@ -447,6 +449,9 @@ pub fn run_verus_with_crate_args(
         } else if *option == "-V allow-inline-air" {
             verus_args.push("-V".to_string());
             verus_args.push("allow-inline-air".to_string());
+        } else if *option == "-V ignore-unexpected-smt" {
+            verus_args.push("-V".to_string());
+            verus_args.push("ignore-unexpected-smt".to_string());
         } else if *option == "-V check-api-safety" {
             verus_args.push("-V".to_string());
             verus_args.push("check-api-safety".to_string());

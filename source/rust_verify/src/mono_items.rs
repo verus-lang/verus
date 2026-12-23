@@ -17,7 +17,8 @@
 //! The list also covers what this crate codegens, not all code that the program runs: a
 //! non-generic exported function of an imported crate is compiled in its own crate and is not
 //! listed. A check that relies on the list relies on every imported verified crate having been
-//! checked with its own list.
+//! checked with its own list (the export format version makes Verus-built crates carry the
+//! facts for it).
 //!
 //! MIR of a function of another crate is in that crate's metadata only if it was built to keep it
 //! (Verus does that for the crates it builds, `driver.rs`); `instance_mir` says whether it is
@@ -338,7 +339,8 @@ impl<'tcx> MonoItems<'tcx> {
 
 impl<'tcx> MonoItems<'tcx> {
     /// The text of `--log mono-items`: one block per instance, in the list's order
-    pub(crate) fn log_text(&self) -> String {
+    /// (`facts` describes the facts about an instance's function, if the table has them)
+    pub(crate) fn log_text(&self, facts: &dyn Fn(Instance<'tcx>) -> String) -> String {
         use std::fmt::Write;
         let mut out = String::new();
         if self.is_incomplete() {
@@ -369,6 +371,7 @@ impl<'tcx> MonoItems<'tcx> {
                 "  from: {}",
                 if self.is_inlined(inst) { "inlined" } else { "collector" }
             );
+            let _ = writeln!(out, "  facts: {}", facts(inst));
             let _ = writeln!(
                 out,
                 "  mir: {}",

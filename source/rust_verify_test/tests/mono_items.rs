@@ -3,8 +3,8 @@
 mod common;
 use common::*;
 
-// Tests of the list of the function instances that the crate runs (`--log mono-items`). No check
-// uses it.
+// Tests of the plumbing for checks on monomorphized instances (`--log mono-items`): the list of
+// instances, the facts about their functions, the availability of their MIR. No check uses it.
 
 /// Builds the crates in order, each importing the crates named in its dependency list (all
 /// earlier ones if `None`), and returns the `--log mono-items` file of the last crate. The
@@ -120,11 +120,74 @@ fn one_crate() {
     assert_has(
         &log,
         "id::<u8>",
-        &["from: collector", "mir: available", "used by: test"],
+        &["from: collector", "facts: lone::id [exec verified]", "mir: available", "used by: test"],
     );
-    assert_has(&log, "id::<bool>", &["used by: test"]);
-    assert_has(&log, "test", &["from: collector"]);
+    assert_has(&log, "id::<bool>", &["facts: lone::id [exec verified]", "used by: test"]);
+    assert_has(&log, "test", &["facts: lone::test [exec verified]"]);
     assert_no_instance(&log, "id::<char>");
+}
+
+#[test]
+fn facts_of_a_function() {
+    let log = mono_items_log(
+        "facts_of_a_function",
+        vec![(
+            "facts",
+            None,
+            verus_code! {
+                use vstd::prelude::*;
+                use vstd::invariant::*;
+
+                pub trait Tr { fn f(&self); }
+                impl Tr for u8 { fn f(&self) {} }
+                pub fn call<T: Tr>(x: &T) { x.f() }
+
+                #[verifier::external_body]
+                pub fn opaque<T>(x: T) {}
+
+                #[verifier::atomic]
+                #[verifier::external_body]
+                pub fn atomic_op<T>(x: T)
+                    opens_invariants none
+                    no_unwind
+                {
+                }
+
+                pub fn quiet<T>(x: T)
+                    no_unwind
+                {
+                }
+
+                pub struct P;
+                impl InvariantPredicate<(), u8> for P {
+                    closed spec fn inv(k: (), v: u8) -> bool { true }
+                }
+
+                pub fn with_block<A, B: InvariantPredicate<A, u8>>(
+                    i: Tracked<AtomicInvariant<A, u8, B>>,
+                ) {
+                    open_atomic_invariant!(i.borrow() => inner => {
+                        atomic_op(1u8);
+                    });
+                }
+
+                pub fn test(i: Tracked<AtomicInvariant<(), u8, P>>) {
+                    call(&3u8);
+                    opaque(1u8);
+                    quiet(1u8);
+                    with_block(i);
+                }
+            },
+        )],
+        &[],
+        vec![],
+    );
+    assert_has(&log, "opaque::<u8>", &["[exec external_body]"]);
+    assert_has(&log, "atomic_op::<u8>", &["external_body no_unwind atomic]"]);
+    assert_has(&log, "quiet::<u8>", &["[exec verified no_unwind]"]);
+    assert_has(&log, "with_block::<(), P>", &["[exec verified invariant_block]"]);
+    // a method of a trait impl records the trait method that it implements
+    assert!(log.contains("implements=facts::Tr::f"), "no trait method in:\n{log}");
 }
 
 #[test]
@@ -164,10 +227,38 @@ fn callee_after_a_mutable_borrow_is_listed_when_optimizing() {
             vec![],
         );
         for f in ["run", "S::new", "S::bump", "S::get", "callee"] {
-            assert_has(&log, f, &["from: collector"]);
+            assert_has(&log, f, &["facts: mutb::"]);
         }
         assert!(log.contains("incomplete: no"), "{level}:\n{log}");
     }
+}
+
+#[test]
+fn closure_has_no_unwind_contract_of_its_function() {
+    // `mk` is `no_unwind` and returns a closure that panics: Verus does not check the closure's
+    // body against `mk`'s contract, so the closure instance must not get `no_unwind`
+    let log = mono_items_log(
+        "closure_has_no_unwind_contract_of_its_function",
+        vec![(
+            "clo",
+            None,
+            verus_code! {
+                use vstd::prelude::*;
+                #[verifier::external_body]
+                fn may_panic() { panic!() }
+                fn mk() -> (r: impl Fn()) no_unwind { || may_panic() }
+                #[verifier::external_body]
+                fn run<F: Fn()>(f: F) { f() }
+                pub fn test() { run(mk()); }
+            },
+        )],
+        &[],
+        vec![],
+    );
+    assert_has(&log, "mk", &["facts: clo::mk [exec verified no_unwind]"]);
+    let b = block(&log, "mk::{closure#0}");
+    assert!(b.contains("facts: clo::mk [exec verified] (closure)"), "{b}");
+    assert!(!b.contains("no_unwind"), "{b}");
 }
 
 #[test]
@@ -207,9 +298,84 @@ fn external_function_with_a_spec_clause_that_moves() {
         &[],
         vec![],
     );
-    assert_has(&log, "ext", &["mir: available", "used by: caller"]);
-    assert_has(&log, "ext_pub", &["mir: available"]);
-    assert_has(&log, "exec_foo", &["used by: ext"]);
+    assert_has(&log, "ext", &["facts: movex::ext unknown"]);
+    assert_has(&log, "ext_pub", &["facts: movex::ext_pub unknown"]);
+    assert_has(&log, "exec_foo", &["facts: movex::exec_foo [exec verified]"]);
+}
+
+#[test]
+fn facts_say_which_checks_ran_on_the_crate() {
+    // a library built without a check is imported as it was exported: its functions are listed
+    // as unchecked, those of a library that was fully checked are not
+    let lib = || {
+        verus_code! {
+            use vstd::prelude::*;
+            pub fn id<T>(x: T) -> T { x }
+        }
+    };
+    let log = mono_items_log(
+        "facts_say_which_checks_ran_on_the_crate",
+        vec![
+            ("nolifetime", Some(vec![]), lib()),
+            ("nodrops", Some(vec![]), lib()),
+            ("checked", Some(vec![]), lib()),
+            ("notc", Some(vec![]), lib()),
+            ("smt", Some(vec![]), lib()),
+            (
+                "user",
+                Some(vec!["nolifetime", "nodrops", "checked", "notc", "smt"]),
+                verus_code! {
+                    use vstd::prelude::*;
+                    pub fn test() {
+                        let x = nolifetime::id(1u8);
+                        let y = nodrops::id(1u8);
+                        let z = checked::id(1u8);
+                        let u = notc::id(1u8);
+                        let v = smt::id(1u8);
+                    }
+                },
+            ),
+        ],
+        &[
+            "@nolifetime:--no-lifetime",
+            "@nodrops:--no-check-drops",
+            "@notc:--no-trait-conflicts",
+            "@smt:-V ignore-unexpected-smt",
+        ],
+        vec![],
+    );
+    assert_has(&log, "nolifetime::id::<u8>", &["[exec verified unchecked=lifetime,drops]"]);
+    assert_has(&log, "nodrops::id::<u8>", &["[exec verified unchecked=drops]"]);
+    assert_has(&log, "checked::id::<u8>", &["[exec verified]"]);
+    assert_has(&log, "notc::id::<u8>", &["[exec verified unchecked=trait-conflicts]"]);
+    assert_has(&log, "smt::id::<u8>", &["[exec verified unchecked=smt-answers]"]);
+    assert_has(&log, "test", &["[exec verified]"]);
+}
+
+#[test]
+fn failed_build_leaves_no_export() {
+    // the export says the crate was verified: a build that fails verification must not leave one
+    let dir = tempfile::TempDir::new().expect("temporary directory");
+    let entry = dir.path().join("bad.rs");
+    let code = verus_code! {
+        use vstd::prelude::*;
+        pub fn bad() ensures false { }
+    };
+    std::fs::write(&entry, format!("{}{}\n{}", FEATURE_PRELUDE, USE_PRELUDE, code))
+        .expect("write the crate");
+    let rlib = dir.path().join("libbad.rlib");
+    let vir = dir.path().join("bad.vir");
+    let crate_args = CrateArgs { deps: vec![], export: Some((rlib, vir.clone())), externs: vec![] };
+    let run = run_verus_with_crate_args(
+        &["--crate-name=bad"],
+        dir.path(),
+        &entry,
+        true,
+        false,
+        &crate_args,
+    );
+    assert!(!run.status.success());
+    assert!(!vir.exists(), "the failed build left {}", vir.display());
 }
 
 #[test]
@@ -250,6 +416,7 @@ fn callee_inlined_in_a_dependency_is_listed() {
         "inl::helper::<u8>",
         &[
             "from: inlined",
+            "facts: inl::helper [exec verified]",
             "used by: inl::generic::<u8> (inlined call)",
         ],
     );
@@ -286,7 +453,40 @@ fn instance_that_an_upstream_crate_exports_is_listed() {
         &["-Copt-level=0"],
         vec![],
     );
-    assert_has(&log, "shared::g::<u8>", &["used by: test"]);
+    assert_has(&log, "shared::g::<u8>", &["facts: shared::g [exec verified]", "used by: test"]);
+}
+
+#[test]
+fn impl_method_inherits_no_unwind_from_the_trait_method() {
+    let log = mono_items_log(
+        "impl_method_inherits_no_unwind_from_the_trait_method",
+        vec![(
+            "inh",
+            None,
+            verus_code! {
+                use vstd::prelude::*;
+                pub trait Tr {
+                    fn quiet(&self) no_unwind;
+                    fn loud(&self);
+                }
+                pub struct A;
+                impl Tr for A {
+                    fn quiet(&self) {}
+                    fn loud(&self) {}
+                }
+                pub fn test() {
+                    let a = A;
+                    a.quiet();
+                    a.loud();
+                }
+            },
+        )],
+        &[],
+        vec![],
+    );
+    assert_has(&log, "<A as Tr>::quiet", &["verified no_unwind implements="]);
+    let loud = block(&log, "<A as Tr>::loud");
+    assert!(!loud.contains("no_unwind") && !loud.contains("atomic"), "{loud}");
 }
 
 #[test]
@@ -320,13 +520,13 @@ fn imported_generic_function() {
     assert_has(
         &log,
         "a::generic::<u8>",
-        &["mir: available", "used by: test"],
+        &["facts: a::generic [exec verified]", "mir: available", "used by: test"],
     );
-    // a private function of the imported crate
+    // a private function of the imported crate: the export of the VIR drops it, its facts stay
     assert_has(
         &log,
         "a::helper::<u8>",
-        &["mir: available", "used by: a::generic::<u8>"],
+        &["facts: a::helper [exec verified]", "mir: available", "used by: a::generic::<u8>"],
     );
 }
 
@@ -381,11 +581,19 @@ fn only_the_middle_crate_is_imported() {
         &[],
         vec![],
     );
-    assert_has(&log, "middle::mid::<u8>", &["mir: available"]);
-    // the top crate did not import the bottom crate, and still lists its instances, private ones too
-    assert_has(&log, "bottom::deep::<u8>", &["mir: available"]);
-    assert_has(&log, "bottom::deepest::<u8>", &["mir: available"]);
-    assert_has(&log, "bottom::hidden::<u8>", &["mir: available"]);
+    assert_has(&log, "middle::mid::<u8>", &["facts: middle::mid [exec verified]"]);
+    // the top crate did not import the bottom crate, and still has its facts, private ones too
+    assert_has(
+        &log,
+        "bottom::deep::<u8>",
+        &["facts: bottom::deep [exec verified no_unwind]", "mir: available"],
+    );
+    assert_has(
+        &log,
+        "bottom::deepest::<u8>",
+        &["facts: bottom::deepest [exec verified no_unwind]"],
+    );
+    assert_has(&log, "bottom::hidden::<u8>", &["facts: bottom::hidden [exec verified no_unwind]"]);
 }
 
 /// A library that Verus does not import, built as `cargo check` builds it (metadata only), with

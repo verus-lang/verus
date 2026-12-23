@@ -348,7 +348,12 @@ pub struct Verifier {
     dep_tracker: Option<crate::cargo_verus_dep_tracker::DepTracker>,
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
+    /// the export file this run wrote (see `remove_export_of_failed_run`)
+    export_written: Option<std::path::PathBuf>,
     pub(crate) compile: bool,
+    /// What is known about every function of this crate and of the crates it imported
+    /// (see `fun_facts`), set when the VIR crate is constructed
+    pub(crate) fun_facts: Option<Arc<crate::fun_facts::FunFactsTable>>,
     /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
     pub allow_hand_written_internal_attrs: bool,
 
@@ -546,7 +551,9 @@ impl Verifier {
             via_cargo_args,
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
+            export_written: None,
             compile,
+            fun_facts: None,
             allow_hand_written_internal_attrs: false,
 
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
@@ -562,6 +569,15 @@ impl Verifier {
 
             expand_flag: false,
             error_format: None,
+        }
+    }
+
+    /// The export is written before the checks that follow it (the VIR is needed for them), and
+    /// its facts say that the crate was verified and which checks ran. A run that then fails
+    /// must not leave such a file, next to the artifacts of an earlier build.
+    pub fn remove_export_of_failed_run(&mut self) {
+        if let Some(path) = self.export_written.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -597,7 +613,9 @@ impl Verifier {
             dep_tracker: None,
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
+            export_written: None,
             compile: self.compile,
+            fun_facts: self.fun_facts.clone(),
             allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
             created_log_dir: self.created_log_dir.clone(),
@@ -2681,6 +2699,7 @@ impl Verifier {
         verus_items: Arc<VerusItems>,
         spans: &SpanContext,
         other_vir_crates: Vec<Krate>,
+        imported_fun_facts: &[crate::fun_facts::ExportedFunFacts],
         diagnostics: &impl air::messages::Diagnostics,
     ) -> Result<bool, (Vec<VirErr>, Vec<vir::ast::VirErrAs>, Option<QueryError>)> {
         if self.args.no_lifetime {
@@ -2838,13 +2857,35 @@ impl Verifier {
             crate_id: spans.local_crate.as_u64(),
             original_files: spans.local_files.clone(),
         };
+        // The facts about every function of this crate (private ones too) and of the crates that
+        // it imported, which go into the export, so that a crate that imports this one knows
+        // them as well
+        let mut fun_facts = crate::fun_facts::FunFactsTable::of_krate(
+            &local_crate,
+            crate::fun_facts::ChecksRun::of_args(&self.args),
+        );
+        for imported in imported_fun_facts {
+            fun_facts.add_imported(imported);
+        }
+        fun_facts.inherit_from_trait_methods();
+        // (every crate that imports vstd has its facts: they are not copied into each export)
+        let exported_fun_facts =
+            fun_facts.to_exported(self.args.vstd == crate::config::Vstd::IsVstd);
+        self.fun_facts = Some(Arc::new(fun_facts));
         crate::import_export::export_crate(
             &self.args,
             &self.export_vir_path_via_cargo,
             crate_metadata,
             local_crate.clone(),
+            exported_fun_facts,
         )
         .map_err(map_err_diagnostics)?;
+        self.export_written = self
+            .args
+            .export
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .or_else(|| self.export_vir_path_via_cargo.clone());
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
         self.maybe_log_impl_names(&merged_crate).map_err(map_err_diagnostics)?;
@@ -2977,8 +3018,34 @@ impl Verifier {
     fn maybe_log_mono_items<'tcx>(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), VirErr> {
         if self.args.log_args.log_mono_items {
             let items = crate::mono_items::MonoItems::collect(tcx);
+            let verus_items = self.verus_items.clone().expect("verus_items");
+            let table = self.fun_facts.clone().expect("fun_facts");
+            let describe = |inst: rustc_middle::ty::Instance<'_>| {
+                // (a closure or coroutine is verified with its enclosing function, but has no
+                // `no_unwind` or `atomic` contract: `FunFacts::of_closure`)
+                let root = tcx.typeck_root_def_id(inst.def_id());
+                let Some(path) =
+                    crate::rust_to_vir_path::def_id_to_vir_path_option(tcx, &verus_items, root)
+                else {
+                    return "no VIR path (assume it is not verified, may unwind, is not atomic)"
+                        .to_string();
+                };
+                let name = vir::ast_util::path_as_friendly_rust_name(&path);
+                match table.get(&path) {
+                    Some(f) if root != inst.def_id() => {
+                        format!("{name} {} (closure)", f.of_closure().describe())
+                    }
+                    Some(f) => format!("{name} {}", f.describe()),
+                    None => format!(
+                        "{name} unknown (outside Verus's view: assume it is not verified, may \
+                         unwind, is not atomic)"
+                    ),
+                }
+            };
             let mut file = self.create_log_file(None, crate::config::MONO_ITEMS_SUFFIX)?;
-            file.write_all(items.log_text().as_bytes())
+            writeln!(file, "facts about {} functions", table.len())
+                .map_err(|e| io_vir_err("log_mono_items".to_string(), e))?;
+            file.write_all(items.log_text(&describe).as_bytes())
                 .map_err(|e| io_vir_err("log_mono_items".to_string(), e))?;
         }
         Ok(())
@@ -3267,6 +3334,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 verus_items.clone(),
                 &spans,
                 imported.vir_crates,
+                &imported.fun_facts,
                 &reporter,
             ) {
                 assert!(errs.len() > 0 || query_err.is_some());

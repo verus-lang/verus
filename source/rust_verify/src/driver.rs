@@ -398,6 +398,24 @@ pub fn find_verusroot() -> Option<VerusRoot> {
 
 pub fn run(
     verifier: Verifier,
+    rustc_args: Vec<String>,
+    verus_root: Option<VerusRoot>,
+    build_test_mode: bool,
+) -> (Verifier, Stats, Result<(), ()>) {
+    let (mut verifier, stats, result) =
+        run_passes(verifier, rustc_args, verus_root, build_test_mode);
+    if result.is_err()
+        || verifier.encountered_error
+        || verifier.encountered_vir_error
+        || verifier.count_errors > 0
+    {
+        verifier.remove_export_of_failed_run();
+    }
+    (verifier, stats, result)
+}
+
+fn run_passes(
+    verifier: Verifier,
     mut rustc_args: Vec<String>,
     verus_root: Option<VerusRoot>,
     build_test_mode: bool,
