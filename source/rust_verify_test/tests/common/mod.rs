@@ -327,6 +327,8 @@ pub struct CrateArgs {
     pub deps: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
     /// If Some((rlib, vir)), compile this crate to rlib and export its VIR to vir
     pub export: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Crates that Verus does not import: (crate name, library path), for `--extern` only
+    pub externs: Vec<(String, std::path::PathBuf)>,
 }
 
 pub fn run_verus(
@@ -457,6 +459,12 @@ pub fn run_verus_with_crate_args(
         } else if *option == "-V cvc5-smtlib" {
             verus_args.push("-V".to_string());
             verus_args.push("cvc5-smtlib".to_string());
+        } else if *option == "--log-mono-items" {
+            verus_args.push("--log".to_string());
+            verus_args.push("mono-items".to_string());
+        } else if let Some(level) = option.strip_prefix("-Copt-level=") {
+            verus_args.push("-C".to_string());
+            verus_args.push(format!("opt-level={level}"));
         } else if *option == "--log-smt" {
             verus_args.push("--log".to_string());
             verus_args.push("smt".to_string());
@@ -592,6 +600,16 @@ pub fn run_verus_with_crate_args(
         verus_args.push(format!("{dep_name}={}", rlib.to_str().expect("valid path")));
         verus_args.push("--import".to_string());
         verus_args.push(format!("{dep_name}={}", vir.to_str().expect("valid path")));
+        // (the libraries that this one was built with are next to it)
+        verus_args.push("-L".to_string());
+        verus_args.push(format!(
+            "dependency={}",
+            rlib.parent().expect("library directory").to_str().expect("valid path")
+        ));
+    }
+    for (dep_name, lib) in crate_args.externs.iter() {
+        verus_args.push("--extern".to_string());
+        verus_args.push(format!("{dep_name}={}", lib.to_str().expect("valid path")));
     }
 
     let mut child = std::process::Command::new(bin);
@@ -905,7 +923,8 @@ pub fn verify_crates_with_deps(
                 })
                 .collect(),
         };
-        let crate_args = CrateArgs { deps: crate_deps, export: export.clone() };
+        let crate_args =
+            CrateArgs { deps: crate_deps, export: export.clone(), ..Default::default() };
         let run = run_verus_with_crate_args(
             &crate_options,
             &test_input_dir,

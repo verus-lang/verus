@@ -2967,6 +2967,23 @@ impl Verifier {
         Ok(())
     }
 
+    /// Whether the verification pass needs the list of function instances (see `mono_items`):
+    /// for `--log mono-items`, and for every check that runs on the instances. Lifetime
+    /// checking has to be on: without it the MIR is not the MIR of the lifetime checks.
+    pub(crate) fn needs_mono_items(&self) -> bool {
+        !self.args.no_lifetime && self.args.log_args.log_mono_items
+    }
+
+    fn maybe_log_mono_items<'tcx>(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), VirErr> {
+        if self.args.log_args.log_mono_items {
+            let items = crate::mono_items::MonoItems::collect(tcx);
+            let mut file = self.create_log_file(None, crate::config::MONO_ITEMS_SUFFIX)?;
+            file.write_all(items.log_text().as_bytes())
+                .map_err(|e| io_vir_err("log_mono_items".to_string(), e))?;
+        }
+        Ok(())
+    }
+
     fn maybe_log_vir_crate(&mut self, krate: &Krate) -> Result<(), VirErr> {
         if self.args.log_all || self.args.log_args.log_vir {
             let mut file = self.create_log_file(None, crate::config::VIR_FILE_SUFFIX)?;
@@ -3093,6 +3110,11 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             dep_tracker.config_install(config);
         }
 
+        crate::mono_items::set_enabled(self.verifier.needs_mono_items());
+        if crate::mono_items::enabled() {
+            crate::mono_items::configure(&mut config.opts);
+        }
+
         if self.verifier.args.no_lifetime {
             config.override_queries = Some(|_session, providers| {
                 providers.queries.lower_to_hir = lower_to_hir;
@@ -3142,6 +3164,11 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                     //pass.run_pass(tcx, &mut body);
                     tcx.alloc_steal_mir(body)
                 };
+                if crate::mono_items::enabled() {
+                    crate::mono_items::provide_roots(providers);
+                    crate::mono_items::provide_missing_mir(providers);
+                    crate::mono_items::provide_no_borrowck(providers);
+                }
             });
         }
     }
@@ -3325,7 +3352,11 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         // info and modes, exportable and merged crates) is only needed for the lifetime checks
         // above (thir_body/mir_borrowck); verify_crate uses self.vir_crate. Drop it here so that
         // these copies of the crate do not stay alive during verification and compilation.
-        crate::query::clear_global_query();
+        // (The list of function instances also needs it, since the collector asks for the MIR
+        // of every function: it is dropped after the list.)
+        if !self.verifier.needs_mono_items() {
+            crate::query::clear_global_query();
+        }
 
         if let Some(_guar) = compiler.sess.dcx().has_errors() {
             return rustc_driver::Compilation::Stop;
@@ -3359,6 +3390,17 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
+        }
+
+        if self.verifier.needs_mono_items() {
+            // (last: the collector takes the MIR of the crate)
+            if let Err(err) = self.verifier.maybe_log_mono_items(tcx) {
+                let reporter = Reporter::new(&spans, compiler);
+                reporter.report_as(&err.to_any(), MessageLevel::Error);
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
+            crate::query::clear_global_query();
         }
 
         self.spans = Some(spans);
