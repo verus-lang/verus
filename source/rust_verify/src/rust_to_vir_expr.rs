@@ -4591,7 +4591,7 @@ fn unwrap_parameter_to_vir<'tcx>(
     } else {
         None
     };
-    // match #[verifier(proof_block)]
+    // match #[verus::internal(proof_block)]
     let ghost = get_ghost_block_opt(bctx.ctxt.tcx.hir_attrs(stmt2.hir_id));
     // match { x = y.get() } or { x = y.view() }
     let xy_mode = if let StmtKind::Semi(Expr {

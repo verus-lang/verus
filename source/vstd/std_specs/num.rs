@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::super::arithmetic::div_mod::{rust_div, rust_rem};
+use super::super::arithmetic::power::pow;
 use super::super::prelude::*;
 use super::super::wrapping::*;
 
@@ -188,6 +189,42 @@ macro_rules! num_specs {
                         Some((x + y) as $uN)
                     }
                 )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_neg](x: $uN) -> Option<$uN>
+                returns (if x == 0 { Some(0 as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_shl](x: $uN, rhs: u32) -> Option<$uN>
+                returns (if rhs < <$uN>::BITS { Some((x << rhs) as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_shr](x: $uN, rhs: u32) -> Option<$uN>
+                returns (if rhs < <$uN>::BITS { Some((x >> rhs) as $uN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::checked_pow](x: $uN, exp: u32) -> Option<$uN>
+                returns (
+                    if pow(x as int, exp as nat) > <$uN>::MAX {
+                        None
+                    } else {
+                        Some(pow(x as int, exp as nat) as $uN)
+                    }
+                )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$uN>::abs_diff](x: $uN, y: $uN) -> $uN
+                returns (if x < y { (y - x) as $uN } else { (x - y) as $uN })
                 no_unwind;
 
             #[verifier::allow_in_spec]
@@ -495,6 +532,43 @@ macro_rules! num_specs {
                         Some((x + y) as $iN)
                     }
                 )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_neg](x: $iN) -> Option<$iN>
+                returns (if x == <$iN>::MIN { None } else { Some((-x) as $iN) })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_shl](x: $iN, rhs: u32) -> Option<$iN>
+                returns (if rhs < <$iN>::BITS { Some((x << rhs) as $iN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_shr](x: $iN, rhs: u32) -> Option<$iN>
+                returns (if rhs < <$iN>::BITS { Some((x >> rhs) as $iN) } else { None })
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::checked_pow](x: $iN, exp: u32) -> Option<$iN>
+                returns (
+                    if pow(x as int, exp as nat) > <$iN>::MAX || pow(x as int, exp as nat)
+                        < <$iN>::MIN {
+                        None
+                    } else {
+                        Some(pow(x as int, exp as nat) as $iN)
+                    }
+                )
+                no_unwind;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[<$iN>::abs_diff](x: $iN, y: $iN) -> $uN
+                returns (if x < y { (y - x) as $uN } else { (x - y) as $uN })
                 no_unwind;
 
             #[verifier::allow_in_spec]
