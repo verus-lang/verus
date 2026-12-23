@@ -810,7 +810,12 @@ impl<'tcx> ThirBuildCx<'tcx> {
                     .iter()
                     .zip_eq(args.upvar_tys())
                     .map(|(captured_place, ty)| {
-                        let upvars = self.capture_upvar(expr, captured_place, ty);
+                        // (Verus) a spec variable's binding is erased: capture an erased value
+                        let upvars = if crate::verus::is_erased_capture(self, &captured_place.place) {
+                            crate::verus::erased_capture(self, expr, ty)
+                        } else {
+                            self.capture_upvar(expr, captured_place, ty)
+                        };
                         self.thir.exprs.push(upvars)
                     })
                     .collect();
@@ -819,9 +824,13 @@ impl<'tcx> ThirBuildCx<'tcx> {
                 let fake_reads = match self.typeck_results.closure_fake_reads.get(&def_id) {
                     Some(fake_reads) => fake_reads
                         .iter()
-                        .map(|(place, cause, hir_id)| {
+                        .filter_map(|(place, cause, hir_id)| {
+                            // (Verus) nor read it (see `is_erased_capture`)
+                            if crate::verus::is_erased_capture(self, place) {
+                                return None;
+                            }
                             let expr = self.convert_captured_hir_place(expr, place.clone());
-                            (self.thir.exprs.push(expr), *cause, *hir_id)
+                            Some((self.thir.exprs.push(expr), *cause, *hir_id))
                         })
                         .collect(),
                     None => Vec::new(),
