@@ -643,6 +643,10 @@ test_verify_one_file! {
                 self.output
             }
 
+            #[verifier::prophetic]
+            open spec fn awaited(&self) -> bool {
+                true
+            }
         }
 
         pub struct Never;
@@ -663,6 +667,10 @@ test_verify_one_file! {
             #[verifier::prophetic]
             uninterp spec fn view(&self) -> u64;
 
+            #[verifier::prophetic]
+            open spec fn awaited(&self) -> bool {
+                true
+            }
         }
 
         async fn run(x: u64) -> (r: u64)
@@ -700,6 +708,11 @@ test_verify_one_file! {
             #[verifier::prophetic]
             open spec fn view(&self) -> u64 {
                 7
+            }
+
+            #[verifier::prophetic]
+            open spec fn awaited(&self) -> bool {
+                true
             }
         }
 
@@ -753,6 +766,11 @@ test_verify_one_file! {
             open spec fn view(&self) -> u64 {
                 self.v
             }
+
+            #[verifier::prophetic]
+            open spec fn awaited(&self) -> bool {
+                true
+            }
         }
 
         pub struct Gen;
@@ -803,6 +821,11 @@ test_verify_one_file! {
             #[verifier::prophetic]
             open spec fn view(&self) -> u64 {
                 self.v
+            }
+
+            #[verifier::prophetic]
+            open spec fn awaited(&self) -> bool {
+                true
             }
         }
 

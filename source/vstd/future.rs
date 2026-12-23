@@ -25,14 +25,21 @@ pub trait ExFuture {
     #[verifier::prophetic]
     spec fn view(&self) -> Self::Output;
 
+    /// Whether this future will be awaited, i.e., polled until it returns `Ready`.
+    #[verifier::prophetic]
+    spec fn awaited(&self) -> bool;
+
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> (r: Poll<Self::Output>)
         ensures
             ({
                 let m = self.mut_ref();
                 &&& m.future.value().obeys_future_laws() == m.current.obeys_future_laws()
                 &&& m.current.obeys_future_laws() ==> match r {
-                    Poll::Ready(v) => v == m.current.view(),
-                    Poll::Pending => m.future.value().view() == m.current.view(),
+                    Poll::Ready(v) => v == m.current.view() && m.current.awaited(),
+                    Poll::Pending => {
+                        &&& m.future.value().view() == m.current.view()
+                        &&& m.future.value().awaited() ==> m.current.awaited()
+                    },
                 }
             }),
     ;
@@ -55,25 +62,73 @@ pub assume_specification<F: Future>[ <F as IntoFuture>::into_future ](f: F) -> (
         r == f,
 ;
 
-pub trait FutureAdditionalSpecFns<T>: Future<Output = T> {
-    #[verifier::prophetic]
-    spec fn awaited(&self) -> bool;
+/// The loop invariant of the `loop` in the desugaring of `.await`.
+///
+/// Rust desugars `e.await` into a loop that polls the future until it returns `Ready`,
+/// yielding back to the caller of the enclosing async function each time `poll` returns
+/// `Pending`. Verus translates this desugaring as-is, but adds a ghost snapshot `init`
+/// of the future before the loop, and uses this invariant to relate the current state
+/// of the future, `cur`, to `init`:
+///
+/// ```rust,ignore
+/// match IntoFuture::into_future(e) {
+///     mut __awaitee => {
+///         let ghost __awaitee_init = __awaitee;
+///         loop
+///             invariant_except_break
+///                 await_loop_invariant(__awaitee_init, __awaitee),
+///         {
+///             match unsafe {
+///                 Future::poll(Pin::new_unchecked(&mut __awaitee), get_context(_task_context))
+///             } {
+///                 Poll::Ready(result) => break result,
+///                 Poll::Pending => {}
+///             }
+///             _task_context = yield ();
+///         }
+///     }
+/// }
+/// ```
+///
+/// (The loop also uses `loop_isolation(false)`, so facts known before the `.await`
+/// remain available after it.)
+///
+/// The invariant holds initially because `cur == init`, and the specification of
+/// [`Future::poll`] preserves it each time `poll` returns `Pending`. When `poll` finally
+/// returns `Ready(result)`, the invariant and the specification of `poll` together give
+/// `result == init@` and `init.awaited()`, provided that `init.obeys_future_laws()`.
+/// This is what makes the postconditions of an async function, which are guarded by
+/// `awaited()`, available to the caller after the `.await`.
+///
+/// Verus handles this internally, so users typically should not need to use this.
+#[verifier::prophetic]
+pub open spec fn await_loop_invariant<F: Future>(init: F, cur: F) -> bool {
+    &&& cur.obeys_future_laws() == init.obeys_future_laws()
+    &&& init.obeys_future_laws() ==> {
+        &&& cur@ == init@
+        &&& cur.awaited() ==> init.awaited()
+    }
 }
 
-impl<V, T: Future<Output = V>> FutureAdditionalSpecFns<V> for T {
-    #[verifier::prophetic]
-    uninterp spec fn awaited(&self) -> bool;
-}
-
-// Do not call this function. Call the regular Rust `await` keyword instead.
+// `ResumeTy` and `get_context` are unstable (`gen_future`), which is only enabled with
+// `verus_keep_ghost`.
+#[cfg(verus_keep_ghost)]
+#[verifier::external_type_specification]
 #[verifier::external_body]
-fn exec_await<F: Future>(
+pub struct ExResumeTy(core::future::ResumeTy);
+
+#[cfg(verus_keep_ghost)]
+pub assume_specification<'a, 'b>[ core::future::get_context ](
+    cx: core::future::ResumeTy,
+) -> &'a mut Context<'b>
+;
+
+// Do not call this function. This models the `yield` in the desugaring of the `await` keyword.
+#[verifier::external_body]
+fn exec_yield<Y, R>(
     #[allow(unused_variables)]
-    future: F,
-) -> (ret: F::Output)
-    ensures
-        future.awaited() == true,
-        future.obeys_future_laws() ==> ret == future@,
+    y: Y,
+) -> R
     opens_invariants any
 {
     unimplemented!()

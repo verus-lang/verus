@@ -34,6 +34,7 @@
 #![cfg_attr(verus_keep_ghost, feature(panic_internals))]
 #![cfg_attr(verus_keep_ghost, feature(maybe_uninit_array_assume_init))]
 #![cfg_attr(verus_keep_ghost, feature(trivial_clone))]
+#![cfg_attr(verus_keep_ghost, feature(gen_future))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -148,6 +149,7 @@ pub broadcast group group_vstd_default {
     std_specs::manually_drop::group_manually_drop_axioms,
     std_specs::iter::group_iter_axioms,
     std_specs::nonzero::group_nonzero_axioms,
+    std_specs::pin::axiom_pin_mut_ref_pointer,
     //
     // std_specs for alloc (with or without std)
     //
