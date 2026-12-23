@@ -113,7 +113,8 @@ pub(crate) struct MonoItems<'tcx> {
     pub(crate) missing_mir: Vec<Instance<'tcx>>,
     /// All items of the collector, shims too: the uses go through them
     collected: Vec<Instance<'tcx>>,
-    users: OnceCell<HashMap<Instance<'tcx>, Vec<Use<'tcx>>>>,
+    /// the uses of each instance, and whether the uses of some item are not known
+    users: OnceCell<(HashMap<Instance<'tcx>, Vec<Use<'tcx>>>, bool)>,
 }
 
 fn sort_key<'tcx>(
@@ -308,24 +309,7 @@ impl<'tcx> MonoItems<'tcx> {
     /// span of the use in its code), and the instances that got it inlined (the span of the
     /// inlined call). Built on first use.
     pub(crate) fn users_of(&self, inst: Instance<'tcx>) -> Vec<Use<'tcx>> {
-        let users = self.users.get_or_init(|| {
-            let mut users: HashMap<Instance<'tcx>, Vec<Use<'tcx>>> = HashMap::new();
-            for &user in &self.collected {
-                if let Ok((used, _)) = self.tcx.items_of_instance((user, CollectionMode::UsedItems))
-                {
-                    for u in used.iter() {
-                        if let MonoItem::Fn(i) = u.node {
-                            users.entry(i).or_default().push(Use {
-                                user,
-                                span: u.span,
-                                inlined: false,
-                            });
-                        }
-                    }
-                }
-            }
-            users
-        });
+        let (users, _) = self.users();
         let mut out: Vec<Use<'tcx>> = users.get(&inst).cloned().unwrap_or_default();
         out.extend(self.inlined_uses.get(&inst).into_iter().flatten().copied());
         out.sort_by_cached_key(|u| (sort_key(self.tcx, &u.user), u.span.lo(), u.inlined));
@@ -334,6 +318,36 @@ impl<'tcx> MonoItems<'tcx> {
 }
 
 impl<'tcx> MonoItems<'tcx> {
+    fn users(&self) -> &(HashMap<Instance<'tcx>, Vec<Use<'tcx>>>, bool) {
+        self.users.get_or_init(|| {
+            let mut users: HashMap<Instance<'tcx>, Vec<Use<'tcx>>> = HashMap::new();
+            let mut unknown = false;
+            for &user in &self.collected {
+                match self.tcx.items_of_instance((user, CollectionMode::UsedItems)) {
+                    Ok((used, _)) => {
+                        for u in used.iter() {
+                            if let MonoItem::Fn(i) = u.node {
+                                users.entry(i).or_default().push(Use {
+                                    user,
+                                    span: u.span,
+                                    inlined: false,
+                                });
+                            }
+                        }
+                    }
+                    Err(_) => unknown = true,
+                }
+            }
+            (users, unknown)
+        })
+    }
+
+    /// Whether the uses of some item of the collector are not known (rustc could not compute
+    /// them): an instance that no known use leads to may still be used through such an item
+    pub(crate) fn users_unknown(&self) -> bool {
+        self.users().1
+    }
+
     /// The text of `--log mono-items`: one block per instance, in the list's order
     /// (`facts` describes the facts about an instance's function, if the table has them)
     pub(crate) fn log_text(&self, facts: &dyn Fn(Instance<'tcx>) -> String) -> String {

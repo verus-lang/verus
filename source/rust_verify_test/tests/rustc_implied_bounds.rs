@@ -3270,3 +3270,285 @@ test_verify_crates! {
         },
     ] => Ok(())
 }
+
+// The reachability check: an instance of a verified generic function is verified code, also when
+// code that Verus does not verify made the closure that is its argument
+test_verify_one_file_with_options! {
+    #[test] closure_of_unverified_code_passed_on_by_verified_generic_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        fn pass<'a, F>(f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            boxit::<'a, F>(f, o)
+        }
+        #[verifier::external]
+        pub fn go() -> Box<dyn Show> {
+            let b = Box::new(7u32);
+            let cl = |v: &'static u32| -> &u32 { v };
+            pass::<'static, _>(cl, &*b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// Code that Verus does not verify and that calls code that it does not verify is outside the check
+test_verify_one_file_with_options! {
+    #[test] closure_of_unverified_code_passed_to_unchecked_callee_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external]
+        pub fn go() -> Box<dyn Show> {
+            let b = Box::new(7u32);
+            let cl = |v: &'static u32| -> &u32 { v };
+            boxit::<'static, _>(cl, &*b)
+        }
+    } => Ok(())
+}
+
+// The check of generic bodies: a verified generic function can be instantiated by a crate that
+// Verus does not build, and the reachability check does not see that instance, so the body is
+// checked without instances
+// A generic function that hands a closure with a hidden region to an unchecked callee
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_passed_to_unchecked_callee_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub fn go<T>(b: &u32) -> Box<dyn Show> {
+            let cl = |v: &'static u32| -> &u32 { v };
+            boxit::<'static, _>(cl, b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// Through a chain of verified generic helpers (their summaries say which parameter reaches the unchecked callee)
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_passed_through_verified_helpers_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        fn p1<'a, F>(f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            boxit::<'a, F>(f, o)
+        }
+        fn p2<'a, F>(f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            p1::<'a, F>(f, o)
+        }
+        pub fn go<T>(b: &u32) -> Box<dyn Show> {
+            let cl = |v: &'static u32| -> &u32 { v };
+            p2::<'static, _>(cl, b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// A callee that depends on a type parameter (a method of a trait on `T`)
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_passed_to_trait_method_of_parameter_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub trait Eat {
+            fn eat<'a, F>(&self, f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+                where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show;
+        }
+        pub fn go<T: Eat>(t: &T, b: &u32) -> Box<dyn Show> {
+            let cl = |v: &'static u32| -> &u32 { v };
+            t.eat::<'static, _>(cl, b)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// A coercion to a `dyn` type whose impl is unchecked
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_coerced_to_dyn_with_unchecked_impl_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub trait Run { fn run(&self) -> u32; }
+        pub struct W<F>(pub F);
+        impl<F> Run for W<F> { #[verifier::external_body] fn run(&self) -> u32 { 0 } }
+        pub fn go<T>() -> Box<dyn Run> {
+            let cl = |v: &'static u32| -> &u32 { v };
+            Box::new(W(cl))
+        }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// A closure whose signature mentions a type parameter has a region in its signature in an instance that instantiates the parameter with a reference
+test_verify_one_file_with_options! {
+    #[test] closure_with_parameter_in_signature_passed_to_unchecked_callee_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub fn go<T>(x: T) { sink(|v: T| v); }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// The hidden type of an opaque type is revealed
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_behind_opaque_type_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        fn mk<T>() -> impl Fn(T) -> T { |v: T| v }
+        pub fn go<T>() { sink(mk::<T>()) }
+    } => Err(err) => assert_vir_error_msg(err, "rust-lang/rust#84366")
+}
+
+// A closure that cannot have a hidden region, and a type parameter itself, passed to an unchecked callee
+test_verify_one_file_with_options! {
+    #[test] closure_without_hidden_region_in_generic_function_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub fn go<T>(x: T) { let cl = |v: u32| -> u32 { v }; sink(cl); sink(x) }
+    } => Ok(())
+}
+
+// A verified helper that does not pass the closure on
+test_verify_one_file_with_options! {
+    #[test] closure_with_parameter_in_signature_passed_to_verified_helper_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        fn apply<F: Fn(T), T>(_f: F, _x: T) {}
+        pub fn go<T>(x: T) { let cl = |_v: T| {}; apply(cl, x) }
+    } => Ok(())
+}
+
+// A coercion to a `dyn` type whose impl is verified and does not pass the closure on
+test_verify_one_file_with_options! {
+    #[test] closure_in_generic_function_coerced_to_dyn_with_verified_impl_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Call<X> { type Out; }
+        impl<F: Fn(X) -> R, X, R> Call<X> for F { type Out = R; }
+        pub trait Show { fn show(&self) -> u32; }
+        impl Show for &u32 { fn show(&self) -> u32 { **self } }
+        #[verifier::external_body]
+        fn boxit<'a, F>(_f: F, o: <F as Call<&'static u32>>::Out) -> Box<dyn Show + 'a>
+            where F: Call<&'static u32>, F: 'a, <F as Call<&'static u32>>::Out: Show
+        {
+            Box::new(o)
+        }
+        #[verifier::external_body]
+        fn sink<F>(_f: F) {}
+        pub trait Run { fn run(&self); }
+        pub struct W<F>(pub F);
+        impl<F> Run for W<F> { fn run(&self) {} }
+        pub fn go<T>() -> Box<dyn Run> { Box::new(W(|v: T| v)) }
+    } => Ok(())
+}
+
+// Impl selection that needs more steps than Verus follows fails closed
+test_verify_one_file_with_options! {
+    #[test] selection_of_impls_too_deep_84366 ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait D {}
+        impl<const N: usize> D for [u8; N] {}
+        pub trait C {}
+        impl C for u32 where [u8; 0]: D, [u8; 1]: D, [u8; 2]: D, [u8; 3]: D, [u8; 4]: D, [u8; 5]: D, [u8; 6]: D, [u8; 7]: D, [u8; 8]: D, [u8; 9]: D, [u8; 10]: D, [u8; 11]: D, [u8; 12]: D, [u8; 13]: D, [u8; 14]: D, [u8; 15]: D, [u8; 16]: D, [u8; 17]: D, [u8; 18]: D, [u8; 19]: D, [u8; 20]: D, [u8; 21]: D, [u8; 22]: D, [u8; 23]: D, [u8; 24]: D, [u8; 25]: D, [u8; 26]: D, [u8; 27]: D, [u8; 28]: D, [u8; 29]: D, [u8; 30]: D, [u8; 31]: D, [u8; 32]: D, [u8; 33]: D, [u8; 34]: D, [u8; 35]: D, [u8; 36]: D, [u8; 37]: D, [u8; 38]: D, [u8; 39]: D, [u8; 40]: D, [u8; 41]: D, [u8; 42]: D, [u8; 43]: D, [u8; 44]: D, [u8; 45]: D, [u8; 46]: D, [u8; 47]: D, [u8; 48]: D, [u8; 49]: D, [u8; 50]: D, [u8; 51]: D, [u8; 52]: D, [u8; 53]: D, [u8; 54]: D, [u8; 55]: D, [u8; 56]: D, [u8; 57]: D, [u8; 58]: D, [u8; 59]: D, [u8; 60]: D, [u8; 61]: D, [u8; 62]: D, [u8; 63]: D, [u8; 64]: D, [u8; 65]: D, [u8; 66]: D, [u8; 67]: D, [u8; 68]: D, [u8; 69]: D, [u8; 70]: D, [u8; 71]: D, [u8; 72]: D, [u8; 73]: D, [u8; 74]: D, [u8; 75]: D, [u8; 76]: D, [u8; 77]: D, [u8; 78]: D, [u8; 79]: D, [u8; 80]: D, [u8; 81]: D, [u8; 82]: D, [u8; 83]: D, [u8; 84]: D, [u8; 85]: D, [u8; 86]: D, [u8; 87]: D, [u8; 88]: D, [u8; 89]: D, [u8; 90]: D, [u8; 91]: D, [u8; 92]: D, [u8; 93]: D, [u8; 94]: D, [u8; 95]: D, [u8; 96]: D, [u8; 97]: D, [u8; 98]: D, [u8; 99]: D, [u8; 100]: D, [u8; 101]: D, [u8; 102]: D, [u8; 103]: D, [u8; 104]: D, [u8; 105]: D, [u8; 106]: D, [u8; 107]: D, [u8; 108]: D, [u8; 109]: D, [u8; 110]: D, [u8; 111]: D, [u8; 112]: D, [u8; 113]: D, [u8; 114]: D, [u8; 115]: D, [u8; 116]: D, [u8; 117]: D, [u8; 118]: D, [u8; 119]: D, [u8; 120]: D, [u8; 121]: D, [u8; 122]: D, [u8; 123]: D, [u8; 124]: D, [u8; 125]: D, [u8; 126]: D, [u8; 127]: D, [u8; 128]: D, [u8; 129]: D, [u8; 130]: D, [u8; 131]: D, [u8; 132]: D, [u8; 133]: D, [u8; 134]: D, [u8; 135]: D, [u8; 136]: D, [u8; 137]: D, [u8; 138]: D, [u8; 139]: D, [u8; 140]: D, [u8; 141]: D, [u8; 142]: D, [u8; 143]: D, [u8; 144]: D, [u8; 145]: D, [u8; 146]: D, [u8; 147]: D, [u8; 148]: D, [u8; 149]: D, [u8; 150]: D, [u8; 151]: D, [u8; 152]: D, [u8; 153]: D, [u8; 154]: D, [u8; 155]: D, [u8; 156]: D, [u8; 157]: D, [u8; 158]: D, [u8; 159]: D, [u8; 160]: D, [u8; 161]: D, [u8; 162]: D, [u8; 163]: D, [u8; 164]: D, [u8; 165]: D, [u8; 166]: D, [u8; 167]: D, [u8; 168]: D, [u8; 169]: D, [u8; 170]: D, [u8; 171]: D, [u8; 172]: D, [u8; 173]: D, [u8; 174]: D, [u8; 175]: D, [u8; 176]: D, [u8; 177]: D, [u8; 178]: D, [u8; 179]: D, [u8; 180]: D, [u8; 181]: D, [u8; 182]: D, [u8; 183]: D, [u8; 184]: D, [u8; 185]: D, [u8; 186]: D, [u8; 187]: D, [u8; 188]: D, [u8; 189]: D, [u8; 190]: D, [u8; 191]: D, [u8; 192]: D, [u8; 193]: D, [u8; 194]: D, [u8; 195]: D, [u8; 196]: D, [u8; 197]: D, [u8; 198]: D, [u8; 199]: D, [u8; 200]: D, [u8; 201]: D, [u8; 202]: D, [u8; 203]: D, [u8; 204]: D, [u8; 205]: D, [u8; 206]: D, [u8; 207]: D, [u8; 208]: D, [u8; 209]: D, [u8; 210]: D, [u8; 211]: D, [u8; 212]: D, [u8; 213]: D, [u8; 214]: D, [u8; 215]: D, [u8; 216]: D, [u8; 217]: D, [u8; 218]: D, [u8; 219]: D, [u8; 220]: D, [u8; 221]: D, [u8; 222]: D, [u8; 223]: D, [u8; 224]: D, [u8; 225]: D, [u8; 226]: D, [u8; 227]: D, [u8; 228]: D, [u8; 229]: D, [u8; 230]: D, [u8; 231]: D, [u8; 232]: D, [u8; 233]: D, [u8; 234]: D, [u8; 235]: D, [u8; 236]: D, [u8; 237]: D, [u8; 238]: D, [u8; 239]: D, [u8; 240]: D, [u8; 241]: D, [u8; 242]: D, [u8; 243]: D, [u8; 244]: D, [u8; 245]: D, [u8; 246]: D, [u8; 247]: D, [u8; 248]: D, [u8; 249]: D, [u8; 250]: D, [u8; 251]: D, [u8; 252]: D, [u8; 253]: D, [u8; 254]: D, [u8; 255]: D, [u8; 256]: D, [u8; 257]: D, [u8; 258]: D, [u8; 259]: D, [u8; 260]: D, [u8; 261]: D, [u8; 262]: D, [u8; 263]: D, [u8; 264]: D, [u8; 265]: D, [u8; 266]: D, [u8; 267]: D, [u8; 268]: D, [u8; 269]: D, [u8; 270]: D, [u8; 271]: D, [u8; 272]: D, [u8; 273]: D, [u8; 274]: D, [u8; 275]: D, [u8; 276]: D, [u8; 277]: D, [u8; 278]: D, [u8; 279]: D, [u8; 280]: D, [u8; 281]: D, [u8; 282]: D, [u8; 283]: D, [u8; 284]: D, [u8; 285]: D, [u8; 286]: D, [u8; 287]: D, [u8; 288]: D, [u8; 289]: D, [u8; 290]: D, [u8; 291]: D, [u8; 292]: D, [u8; 293]: D, [u8; 294]: D, [u8; 295]: D, [u8; 296]: D, [u8; 297]: D, [u8; 298]: D, [u8; 299]: D, [u8; 300]: D, [u8; 301]: D, [u8; 302]: D, [u8; 303]: D, [u8; 304]: D, [u8; 305]: D, [u8; 306]: D, [u8; 307]: D, [u8; 308]: D, [u8; 309]: D, [u8; 310]: D, [u8; 311]: D, [u8; 312]: D, [u8; 313]: D, [u8; 314]: D, [u8; 315]: D, [u8; 316]: D, [u8; 317]: D, [u8; 318]: D, [u8; 319]: D, [u8; 320]: D, [u8; 321]: D, [u8; 322]: D, [u8; 323]: D, [u8; 324]: D, [u8; 325]: D, [u8; 326]: D, [u8; 327]: D, [u8; 328]: D, [u8; 329]: D, [u8; 330]: D, [u8; 331]: D, [u8; 332]: D, [u8; 333]: D, [u8; 334]: D, [u8; 335]: D, [u8; 336]: D, [u8; 337]: D, [u8; 338]: D, [u8; 339]: D, [u8; 340]: D, [u8; 341]: D, [u8; 342]: D, [u8; 343]: D, [u8; 344]: D, [u8; 345]: D, [u8; 346]: D, [u8; 347]: D, [u8; 348]: D, [u8; 349]: D, [u8; 350]: D, [u8; 351]: D, [u8; 352]: D, [u8; 353]: D, [u8; 354]: D, [u8; 355]: D, [u8; 356]: D, [u8; 357]: D, [u8; 358]: D, [u8; 359]: D, [u8; 360]: D, [u8; 361]: D, [u8; 362]: D, [u8; 363]: D, [u8; 364]: D, [u8; 365]: D, [u8; 366]: D, [u8; 367]: D, [u8; 368]: D, [u8; 369]: D, [u8; 370]: D, [u8; 371]: D, [u8; 372]: D, [u8; 373]: D, [u8; 374]: D, [u8; 375]: D, [u8; 376]: D, [u8; 377]: D, [u8; 378]: D, [u8; 379]: D, [u8; 380]: D, [u8; 381]: D, [u8; 382]: D, [u8; 383]: D, [u8; 384]: D, [u8; 385]: D, [u8; 386]: D, [u8; 387]: D, [u8; 388]: D, [u8; 389]: D, [u8; 390]: D, [u8; 391]: D, [u8; 392]: D, [u8; 393]: D, [u8; 394]: D, [u8; 395]: D, [u8; 396]: D, [u8; 397]: D, [u8; 398]: D, [u8; 399]: D, [u8; 400]: D, [u8; 401]: D, [u8; 402]: D, [u8; 403]: D, [u8; 404]: D, [u8; 405]: D, [u8; 406]: D, [u8; 407]: D, [u8; 408]: D, [u8; 409]: D, [u8; 410]: D, [u8; 411]: D, [u8; 412]: D, [u8; 413]: D, [u8; 414]: D, [u8; 415]: D, [u8; 416]: D, [u8; 417]: D, [u8; 418]: D, [u8; 419]: D, [u8; 420]: D, [u8; 421]: D, [u8; 422]: D, [u8; 423]: D, [u8; 424]: D, [u8; 425]: D, [u8; 426]: D, [u8; 427]: D, [u8; 428]: D, [u8; 429]: D, [u8; 430]: D, [u8; 431]: D, [u8; 432]: D, [u8; 433]: D, [u8; 434]: D, [u8; 435]: D, [u8; 436]: D, [u8; 437]: D, [u8; 438]: D, [u8; 439]: D, [u8; 440]: D, [u8; 441]: D, [u8; 442]: D, [u8; 443]: D, [u8; 444]: D, [u8; 445]: D, [u8; 446]: D, [u8; 447]: D, [u8; 448]: D, [u8; 449]: D, [u8; 450]: D, [u8; 451]: D, [u8; 452]: D, [u8; 453]: D, [u8; 454]: D, [u8; 455]: D, [u8; 456]: D, [u8; 457]: D, [u8; 458]: D, [u8; 459]: D, [u8; 460]: D, [u8; 461]: D, [u8; 462]: D, [u8; 463]: D, [u8; 464]: D, [u8; 465]: D, [u8; 466]: D, [u8; 467]: D, [u8; 468]: D, [u8; 469]: D, [u8; 470]: D, [u8; 471]: D, [u8; 472]: D, [u8; 473]: D, [u8; 474]: D, [u8; 475]: D, [u8; 476]: D, [u8; 477]: D, [u8; 478]: D, [u8; 479]: D, [u8; 480]: D, [u8; 481]: D, [u8; 482]: D, [u8; 483]: D, [u8; 484]: D, [u8; 485]: D, [u8; 486]: D, [u8; 487]: D, [u8; 488]: D, [u8; 489]: D, [u8; 490]: D, [u8; 491]: D, [u8; 492]: D, [u8; 493]: D, [u8; 494]: D, [u8; 495]: D, [u8; 496]: D, [u8; 497]: D, [u8; 498]: D, [u8; 499]: D, [u8; 500]: D, [u8; 501]: D, [u8; 502]: D, [u8; 503]: D, [u8; 504]: D, [u8; 505]: D, [u8; 506]: D, [u8; 507]: D, [u8; 508]: D, [u8; 509]: D, [u8; 510]: D, [u8; 511]: D, [u8; 512]: D, [u8; 513]: D, [u8; 514]: D, [u8; 515]: D, [u8; 516]: D, [u8; 517]: D, [u8; 518]: D, [u8; 519]: D, [u8; 520]: D, [u8; 521]: D, [u8; 522]: D, [u8; 523]: D, [u8; 524]: D, [u8; 525]: D, [u8; 526]: D, [u8; 527]: D, [u8; 528]: D, [u8; 529]: D, [u8; 530]: D, [u8; 531]: D, [u8; 532]: D, [u8; 533]: D, [u8; 534]: D, [u8; 535]: D, [u8; 536]: D, [u8; 537]: D, [u8; 538]: D, [u8; 539]: D, [u8; 540]: D, [u8; 541]: D, [u8; 542]: D, [u8; 543]: D, [u8; 544]: D, [u8; 545]: D, [u8; 546]: D, [u8; 547]: D, [u8; 548]: D, [u8; 549]: D, [u8; 550]: D, [u8; 551]: D, [u8; 552]: D, [u8; 553]: D, [u8; 554]: D, [u8; 555]: D, [u8; 556]: D, [u8; 557]: D, [u8; 558]: D, [u8; 559]: D, [u8; 560]: D, [u8; 561]: D, [u8; 562]: D, [u8; 563]: D, [u8; 564]: D, [u8; 565]: D, [u8; 566]: D, [u8; 567]: D, [u8; 568]: D, [u8; 569]: D, [u8; 570]: D, [u8; 571]: D, [u8; 572]: D, [u8; 573]: D, [u8; 574]: D, [u8; 575]: D, [u8; 576]: D, [u8; 577]: D, [u8; 578]: D, [u8; 579]: D, [u8; 580]: D, [u8; 581]: D, [u8; 582]: D, [u8; 583]: D, [u8; 584]: D, [u8; 585]: D, [u8; 586]: D, [u8; 587]: D, [u8; 588]: D, [u8; 589]: D, [u8; 590]: D, [u8; 591]: D, [u8; 592]: D, [u8; 593]: D, [u8; 594]: D, [u8; 595]: D, [u8; 596]: D, [u8; 597]: D, [u8; 598]: D, [u8; 599]: D, [u8; 600]: D, [u8; 601]: D, [u8; 602]: D, [u8; 603]: D, [u8; 604]: D, [u8; 605]: D, [u8; 606]: D, [u8; 607]: D, [u8; 608]: D, [u8; 609]: D, [u8; 610]: D, [u8; 611]: D, [u8; 612]: D, [u8; 613]: D, [u8; 614]: D, [u8; 615]: D, [u8; 616]: D, [u8; 617]: D, [u8; 618]: D, [u8; 619]: D, [u8; 620]: D, [u8; 621]: D, [u8; 622]: D, [u8; 623]: D, [u8; 624]: D, [u8; 625]: D, [u8; 626]: D, [u8; 627]: D, [u8; 628]: D, [u8; 629]: D, [u8; 630]: D, [u8; 631]: D, [u8; 632]: D, [u8; 633]: D, [u8; 634]: D, [u8; 635]: D, [u8; 636]: D, [u8; 637]: D, [u8; 638]: D, [u8; 639]: D, [u8; 640]: D, [u8; 641]: D, [u8; 642]: D, [u8; 643]: D, [u8; 644]: D, [u8; 645]: D, [u8; 646]: D, [u8; 647]: D, [u8; 648]: D, [u8; 649]: D, [u8; 650]: D, [u8; 651]: D, [u8; 652]: D, [u8; 653]: D, [u8; 654]: D, [u8; 655]: D, [u8; 656]: D, [u8; 657]: D, [u8; 658]: D, [u8; 659]: D, [u8; 660]: D, [u8; 661]: D, [u8; 662]: D, [u8; 663]: D, [u8; 664]: D, [u8; 665]: D, [u8; 666]: D, [u8; 667]: D, [u8; 668]: D, [u8; 669]: D, [u8; 670]: D, [u8; 671]: D, [u8; 672]: D, [u8; 673]: D, [u8; 674]: D, [u8; 675]: D, [u8; 676]: D, [u8; 677]: D, [u8; 678]: D, [u8; 679]: D, [u8; 680]: D, [u8; 681]: D, [u8; 682]: D, [u8; 683]: D, [u8; 684]: D, [u8; 685]: D, [u8; 686]: D, [u8; 687]: D, [u8; 688]: D, [u8; 689]: D, [u8; 690]: D, [u8; 691]: D, [u8; 692]: D, [u8; 693]: D, [u8; 694]: D, [u8; 695]: D, [u8; 696]: D, [u8; 697]: D, [u8; 698]: D, [u8; 699]: D, [u8; 700]: D, [u8; 701]: D, [u8; 702]: D, [u8; 703]: D, [u8; 704]: D, [u8; 705]: D, [u8; 706]: D, [u8; 707]: D, [u8; 708]: D, [u8; 709]: D, [u8; 710]: D, [u8; 711]: D, [u8; 712]: D, [u8; 713]: D, [u8; 714]: D, [u8; 715]: D, [u8; 716]: D, [u8; 717]: D, [u8; 718]: D, [u8; 719]: D, [u8; 720]: D, [u8; 721]: D, [u8; 722]: D, [u8; 723]: D, [u8; 724]: D, [u8; 725]: D, [u8; 726]: D, [u8; 727]: D, [u8; 728]: D, [u8; 729]: D, [u8; 730]: D, [u8; 731]: D, [u8; 732]: D, [u8; 733]: D, [u8; 734]: D, [u8; 735]: D, [u8; 736]: D, [u8; 737]: D, [u8; 738]: D, [u8; 739]: D, [u8; 740]: D, [u8; 741]: D, [u8; 742]: D, [u8; 743]: D, [u8; 744]: D, [u8; 745]: D, [u8; 746]: D, [u8; 747]: D, [u8; 748]: D, [u8; 749]: D, [u8; 750]: D, [u8; 751]: D, [u8; 752]: D, [u8; 753]: D, [u8; 754]: D, [u8; 755]: D, [u8; 756]: D, [u8; 757]: D, [u8; 758]: D, [u8; 759]: D, [u8; 760]: D, [u8; 761]: D, [u8; 762]: D, [u8; 763]: D, [u8; 764]: D, [u8; 765]: D, [u8; 766]: D, [u8; 767]: D, [u8; 768]: D, [u8; 769]: D, [u8; 770]: D, [u8; 771]: D, [u8; 772]: D, [u8; 773]: D, [u8; 774]: D, [u8; 775]: D, [u8; 776]: D, [u8; 777]: D, [u8; 778]: D, [u8; 779]: D, [u8; 780]: D, [u8; 781]: D, [u8; 782]: D, [u8; 783]: D, [u8; 784]: D, [u8; 785]: D, [u8; 786]: D, [u8; 787]: D, [u8; 788]: D, [u8; 789]: D, [u8; 790]: D, [u8; 791]: D, [u8; 792]: D, [u8; 793]: D, [u8; 794]: D, [u8; 795]: D, [u8; 796]: D, [u8; 797]: D, [u8; 798]: D, [u8; 799]: D, [u8; 800]: D, [u8; 801]: D, [u8; 802]: D, [u8; 803]: D, [u8; 804]: D, [u8; 805]: D, [u8; 806]: D, [u8; 807]: D, [u8; 808]: D, [u8; 809]: D, [u8; 810]: D, [u8; 811]: D, [u8; 812]: D, [u8; 813]: D, [u8; 814]: D, [u8; 815]: D, [u8; 816]: D, [u8; 817]: D, [u8; 818]: D, [u8; 819]: D, [u8; 820]: D, [u8; 821]: D, [u8; 822]: D, [u8; 823]: D, [u8; 824]: D, [u8; 825]: D, [u8; 826]: D, [u8; 827]: D, [u8; 828]: D, [u8; 829]: D, [u8; 830]: D, [u8; 831]: D, [u8; 832]: D, [u8; 833]: D, [u8; 834]: D, [u8; 835]: D, [u8; 836]: D, [u8; 837]: D, [u8; 838]: D, [u8; 839]: D, [u8; 840]: D, [u8; 841]: D, [u8; 842]: D, [u8; 843]: D, [u8; 844]: D, [u8; 845]: D, [u8; 846]: D, [u8; 847]: D, [u8; 848]: D, [u8; 849]: D, [u8; 850]: D, [u8; 851]: D, [u8; 852]: D, [u8; 853]: D, [u8; 854]: D, [u8; 855]: D, [u8; 856]: D, [u8; 857]: D, [u8; 858]: D, [u8; 859]: D, [u8; 860]: D, [u8; 861]: D, [u8; 862]: D, [u8; 863]: D, [u8; 864]: D, [u8; 865]: D, [u8; 866]: D, [u8; 867]: D, [u8; 868]: D, [u8; 869]: D, [u8; 870]: D, [u8; 871]: D, [u8; 872]: D, [u8; 873]: D, [u8; 874]: D, [u8; 875]: D, [u8; 876]: D, [u8; 877]: D, [u8; 878]: D, [u8; 879]: D, [u8; 880]: D, [u8; 881]: D, [u8; 882]: D, [u8; 883]: D, [u8; 884]: D, [u8; 885]: D, [u8; 886]: D, [u8; 887]: D, [u8; 888]: D, [u8; 889]: D, [u8; 890]: D, [u8; 891]: D, [u8; 892]: D, [u8; 893]: D, [u8; 894]: D, [u8; 895]: D, [u8; 896]: D, [u8; 897]: D, [u8; 898]: D, [u8; 899]: D, [u8; 900]: D, [u8; 901]: D, [u8; 902]: D, [u8; 903]: D, [u8; 904]: D, [u8; 905]: D, [u8; 906]: D, [u8; 907]: D, [u8; 908]: D, [u8; 909]: D, [u8; 910]: D, [u8; 911]: D, [u8; 912]: D, [u8; 913]: D, [u8; 914]: D, [u8; 915]: D, [u8; 916]: D, [u8; 917]: D, [u8; 918]: D, [u8; 919]: D, [u8; 920]: D, [u8; 921]: D, [u8; 922]: D, [u8; 923]: D, [u8; 924]: D, [u8; 925]: D, [u8; 926]: D, [u8; 927]: D, [u8; 928]: D, [u8; 929]: D, [u8; 930]: D, [u8; 931]: D, [u8; 932]: D, [u8; 933]: D, [u8; 934]: D, [u8; 935]: D, [u8; 936]: D, [u8; 937]: D, [u8; 938]: D, [u8; 939]: D, [u8; 940]: D, [u8; 941]: D, [u8; 942]: D, [u8; 943]: D, [u8; 944]: D, [u8; 945]: D, [u8; 946]: D, [u8; 947]: D, [u8; 948]: D, [u8; 949]: D, [u8; 950]: D, [u8; 951]: D, [u8; 952]: D, [u8; 953]: D, [u8; 954]: D, [u8; 955]: D, [u8; 956]: D, [u8; 957]: D, [u8; 958]: D, [u8; 959]: D, [u8; 960]: D, [u8; 961]: D, [u8; 962]: D, [u8; 963]: D, [u8; 964]: D, [u8; 965]: D, [u8; 966]: D, [u8; 967]: D, [u8; 968]: D, [u8; 969]: D, [u8; 970]: D, [u8; 971]: D, [u8; 972]: D, [u8; 973]: D, [u8; 974]: D, [u8; 975]: D, [u8; 976]: D, [u8; 977]: D, [u8; 978]: D, [u8; 979]: D, [u8; 980]: D, [u8; 981]: D, [u8; 982]: D, [u8; 983]: D, [u8; 984]: D, [u8; 985]: D, [u8; 986]: D, [u8; 987]: D, [u8; 988]: D, [u8; 989]: D, [u8; 990]: D, [u8; 991]: D, [u8; 992]: D, [u8; 993]: D, [u8; 994]: D, [u8; 995]: D, [u8; 996]: D, [u8; 997]: D, [u8; 998]: D, [u8; 999]: D, [u8; 1000]: D, [u8; 1001]: D, [u8; 1002]: D, [u8; 1003]: D, [u8; 1004]: D, [u8; 1005]: D, [u8; 1006]: D, [u8; 1007]: D, [u8; 1008]: D, [u8; 1009]: D, [u8; 1010]: D, [u8; 1011]: D, [u8; 1012]: D, [u8; 1013]: D, [u8; 1014]: D, [u8; 1015]: D, [u8; 1016]: D, [u8; 1017]: D, [u8; 1018]: D, [u8; 1019]: D, [u8; 1020]: D, [u8; 1021]: D, [u8; 1022]: D, [u8; 1023]: D, [u8; 1024]: D, [u8; 1025]: D, [u8; 1026]: D, [u8; 1027]: D, [u8; 1028]: D, [u8; 1029]: D {}
+        fn need<X: C>(_x: X) {}
+        pub fn go() { need(1u32) }
+    } => Err(err) => assert_vir_error_msg(err, "the selection is too deep")
+}

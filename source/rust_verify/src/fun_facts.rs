@@ -43,7 +43,7 @@ use std::collections::HashMap;
 use vir::ast::{ExprX, FunctionKind, Krate, Mode, Path, UnwindSpec};
 
 /// The version of the exported table; a crate exported with another version is rejected
-pub(crate) const FUN_FACTS_VERSION: u32 = 3;
+pub(crate) const FUN_FACTS_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum NoUnwindFact {
@@ -137,6 +137,11 @@ pub(crate) struct FunFacts {
     pub(crate) has_invariant_block: bool,
     /// for a method of a trait impl, the trait method that it implements
     pub(crate) trait_method: Option<Path>,
+    /// The check of the body against rust-lang/rust#84366 could not examine all of it (a coercion
+    /// to a `dyn` type whose impl it did not find; see `rustc_implied_bounds`), so the function
+    /// counts as one whose body Verus does not check. Known only after the lifetime checks
+    /// (`FunFactsTable::mark_incomplete`).
+    pub(crate) incomplete_check: bool,
 }
 
 impl FunFacts {
@@ -166,6 +171,9 @@ impl FunFacts {
         }
         if let Some(m) = &self.trait_method {
             v.push(format!("implements={}", vir::ast_util::path_as_friendly_rust_name(m)));
+        }
+        if self.incomplete_check {
+            v.push("incomplete_check".to_string());
         }
         let skipped = self.checks.skipped();
         if !skipped.is_empty() {
@@ -252,6 +260,7 @@ impl FunFactsTable {
                 atomic: f.x.attrs.atomic,
                 has_invariant_block: has_invariant_block(f),
                 trait_method,
+                incomplete_check: false,
             };
             funs.insert(f.x.name.path.clone(), facts);
         }
@@ -264,6 +273,16 @@ impl FunFactsTable {
     pub(crate) fn add_imported(&mut self, imported: &ExportedFunFacts) {
         for (path, facts) in imported.funs.iter() {
             self.funs.entry(path.clone()).or_insert_with(|| facts.clone());
+        }
+    }
+
+    /// Records that the check against rust-lang/rust#84366 was incomplete for the functions at
+    /// `paths` (a path that has no facts is ignored)
+    pub(crate) fn mark_incomplete(&mut self, paths: &std::collections::HashSet<Path>) {
+        for p in paths {
+            if let Some(f) = self.funs.get_mut(p) {
+                f.incomplete_check = true;
+            }
         }
     }
 

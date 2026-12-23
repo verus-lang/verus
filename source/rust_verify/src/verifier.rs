@@ -351,6 +351,9 @@ pub struct Verifier {
     /// the export file this run wrote (see `remove_export_of_failed_run`)
     export_written: Option<std::path::PathBuf>,
     pub(crate) compile: bool,
+    /// The crate to export, written after the lifetime checks (they say which functions have an
+    /// incomplete check, which the export records)
+    pending_export: Option<(crate::import_export::CrateMetadata, Krate)>,
     /// What is known about every function of this crate and of the crates it imported
     /// (see `fun_facts`), set when the VIR crate is constructed
     pub(crate) fun_facts: Option<Arc<crate::fun_facts::FunFactsTable>>,
@@ -558,6 +561,7 @@ impl Verifier {
             export_vir_path_via_cargo: None,
             export_written: None,
             compile,
+            pending_export: None,
             fun_facts: None,
             allow_hand_written_internal_attrs: false,
 
@@ -620,6 +624,7 @@ impl Verifier {
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
             export_written: None,
             compile: self.compile,
+            pending_export: None,
             fun_facts: self.fun_facts.clone(),
             allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
@@ -2874,24 +2879,10 @@ impl Verifier {
             fun_facts.add_imported(imported);
         }
         fun_facts.inherit_from_trait_methods();
-        // (every crate that imports vstd has its facts: they are not copied into each export)
-        let exported_fun_facts =
-            fun_facts.to_exported(self.args.vstd == crate::config::Vstd::IsVstd);
         self.fun_facts = Some(Arc::new(fun_facts));
-        crate::import_export::export_crate(
-            &self.args,
-            &self.export_vir_path_via_cargo,
-            crate_metadata,
-            local_crate.clone(),
-            exported_fun_facts,
-        )
-        .map_err(map_err_diagnostics)?;
-        self.export_written = self
-            .args
-            .export
-            .as_ref()
-            .map(std::path::PathBuf::from)
-            .or_else(|| self.export_vir_path_via_cargo.clone());
+        // (written by `export_pending_crate`, after the lifetime checks: they say which
+        // functions have an incomplete check, which the facts record)
+        self.pending_export = Some((crate_metadata, local_crate.clone()));
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
         self.maybe_log_impl_names(&merged_crate).map_err(map_err_diagnostics)?;
@@ -3018,12 +3009,40 @@ impl Verifier {
     /// for `--log mono-items`, and for every check that runs on the instances. Lifetime
     /// checking has to be on: without it the MIR is not the MIR of the lifetime checks.
     pub(crate) fn needs_mono_items(&self) -> bool {
-        !self.args.no_lifetime && self.args.log_args.log_mono_items
+        !self.args.no_lifetime && (self.args.log_args.log_mono_items || self.runs_reach_check())
     }
 
-    fn maybe_log_mono_items<'tcx>(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), VirErr> {
+    /// Whether the check against rust-lang/rust#84366 on the instances runs (see `reach`): not
+    /// when the crate is vstd or a crate of the standard library, whose code is trusted
+    fn runs_reach_check(&self) -> bool {
+        !self.args.no_lifetime
+            && !matches!(
+                self.args.vstd,
+                crate::config::Vstd::IsVstd
+                    | crate::config::Vstd::IsCore
+                    | crate::config::Vstd::ImportedViaCore
+            )
+    }
+
+    /// Lists the instances that the crate runs, writes `--log mono-items`, and runs the check
+    /// against rust-lang/rust#84366 on them (its errors go to rustc's diagnostics)
+    fn check_reach_and_log_mono_items<'tcx>(&mut self, tcx: TyCtxt<'tcx>) -> Result<(), VirErr> {
+        let items = crate::mono_items::MonoItems::collect(tcx);
+        self.maybe_log_mono_items(tcx, &items)?;
+        if self.runs_reach_check() {
+            let table = self.fun_facts.clone().expect("fun_facts");
+            let verus_items = self.verus_items.clone().expect("verus_items");
+            crate::reach::check_reach(tcx, &items, &table, &verus_items);
+        }
+        Ok(())
+    }
+
+    fn maybe_log_mono_items<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        items: &crate::mono_items::MonoItems<'tcx>,
+    ) -> Result<(), VirErr> {
         if self.args.log_args.log_mono_items {
-            let items = crate::mono_items::MonoItems::collect(tcx);
             let verus_items = self.verus_items.clone().expect("verus_items");
             let table = self.fun_facts.clone().expect("fun_facts");
             let describe = |inst: rustc_middle::ty::Instance<'_>| {
@@ -3453,6 +3472,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         if !self.verifier.args.no_lifetime {
             self.run_lifetime_checks_on_verus_aware_items(tcx);
         }
+        self.export_pending_crate(tcx, compiler);
         // The global Query (pre-crate, unchecked and checked functions with their erasure
         // info and modes, exportable and merged crates) is only needed for the lifetime checks
         // above (thir_body/mir_borrowck); verify_crate uses self.vir_crate. Drop it here so that
@@ -3499,13 +3519,18 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
 
         if self.verifier.needs_mono_items() {
             // (last: the collector takes the MIR of the crate)
-            if let Err(err) = self.verifier.maybe_log_mono_items(tcx) {
+            if let Err(err) = self.verifier.check_reach_and_log_mono_items(tcx) {
                 let reporter = Reporter::new(&spans, compiler);
                 reporter.report_as(&err.to_any(), MessageLevel::Error);
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
             crate::query::clear_global_query();
+            if let Some(_guar) = compiler.sess.dcx().has_errors() {
+                // (the export of this run is removed, see `remove_export_of_failed_run`)
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
         }
 
         self.spans = Some(spans);
@@ -3524,6 +3549,50 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
 }
 
 impl VerifierCallbacksEraseMacro {
+    /// Writes the crate that `construct_vir_crate` kept for export, with the facts about the
+    /// functions whose check against rust-lang/rust#84366 was incomplete marked
+    fn export_pending_crate<'tcx>(&mut self, tcx: TyCtxt<'tcx>, compiler: &Compiler) {
+        let roots = crate::rustc_implied_bounds::take_incomplete_roots();
+        let verifier = &mut self.verifier;
+        let Some((metadata, local)) = verifier.pending_export.take() else { return };
+        let verus_items = verifier.verus_items.clone().expect("verus_items");
+        let mut table = verifier.fun_facts.take().expect("fun_facts");
+        if !roots.is_empty() {
+            let paths: HashSet<vir::ast::Path> = roots
+                .iter()
+                .filter_map(|r| {
+                    crate::rust_to_vir_path::def_id_to_vir_path_option(
+                        tcx,
+                        &verus_items,
+                        r.to_def_id(),
+                    )
+                })
+                .collect();
+            Arc::make_mut(&mut table).mark_incomplete(&paths);
+        }
+        // (every crate that imports vstd has its facts: they are not copied into each export)
+        let exported_fun_facts =
+            table.to_exported(verifier.args.vstd == crate::config::Vstd::IsVstd);
+        verifier.fun_facts = Some(table);
+        if let Err(err) = crate::import_export::export_crate(
+            &verifier.args,
+            &verifier.export_vir_path_via_cargo,
+            metadata,
+            local,
+            exported_fun_facts,
+        ) {
+            compiler.sess.dcx().err(err.note.clone());
+            verifier.encountered_vir_error = true;
+            return;
+        }
+        verifier.export_written = verifier
+            .args
+            .export
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .or_else(|| verifier.export_vir_path_via_cargo.clone());
+    }
+
     fn run_lifetime_checks_on_verus_aware_items<'tcx>(&mut self, tcx: TyCtxt<'tcx>) {
         let crate_items = self.verifier.crate_items.as_ref().unwrap().clone();
         tcx.par_hir_body_owners(|def_id| {

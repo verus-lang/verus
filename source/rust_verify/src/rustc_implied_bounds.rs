@@ -1206,12 +1206,15 @@ struct OutlivesNeeds<'a, 'tcx> {
     implied_cache: std::collections::HashMap<DefId, Vec<(Ty<'tcx>, bool)>>,
     /// the same for `implied_output_bound_types`
     implied_output_cache: std::collections::HashMap<DefId, Vec<Ty<'tcx>>>,
+    /// a coercion to a `dyn` type whose impl the walk could not find (see `unsize_principal`):
+    /// the check of the body is incomplete
+    incomplete: bool,
 }
 
 /// The types `T` of the bounds `T: 'r` that the types of the signature of `callee` imply, over
 /// the parameters of `callee` (`assumed_wf_types`, as `item_bounds_of`, for any item whose
 /// signature rustc can read, also one of another crate)
-fn implied_bound_types<'tcx>(tcx: TyCtxt<'tcx>, callee: DefId) -> Vec<(Ty<'tcx>, bool)> {
+pub(crate) fn implied_bound_types<'tcx>(tcx: TyCtxt<'tcx>, callee: DefId) -> Vec<(Ty<'tcx>, bool)> {
     let env = tcx.param_env(callee);
     let infcx = tcx.infer_ctxt().build(TypingMode::non_body_analysis());
     let mut out = Vec::new();
@@ -1298,27 +1301,32 @@ fn implied_output_bound_types<'tcx>(tcx: TyCtxt<'tcx>, callee: DefId) -> Vec<Ty<
 }
 
 /// The predicate `source: Trait` for the principal trait of the `dyn` type that a (smart or
-/// plain) pointer to `source` is coerced to
+/// plain) pointer to `source` is coerced to. `Ok(None)`: there is no principal trait (only auto
+/// traits), so no impl is selected. `Err`: the walk from the pointer to the `dyn` type did not
+/// find the source type (a shape of coercion that it does not know), so the impl is not known.
 fn unsize_principal<'tcx>(
     tcx: TyCtxt<'tcx>,
     source: Ty<'tcx>,
     target: Ty<'tcx>,
-) -> Option<ty::PolyTraitClause<'tcx>> {
+) -> Result<Option<ty::PolyTraitClause<'tcx>>, ()> {
     let (mut source, mut target) = (source, target);
     loop {
         match (source.kind(), target.kind()) {
             (TyKind::Ref(_, s, _), TyKind::Ref(_, t, _))
             | (TyKind::RawPtr(s, _), TyKind::RawPtr(t, _)) => (source, target) = (*s, *t),
             (TyKind::Adt(d1, a1), TyKind::Adt(d2, a2)) if d1 == d2 => {
-                (source, target) = (a1.types().next()?, a2.types().next()?)
+                match (a1.types().next(), a2.types().next()) {
+                    (Some(s), Some(t)) => (source, target) = (s, t),
+                    _ => return Err(()),
+                }
             }
             (_, TyKind::Dynamic(preds, _)) => {
-                let principal = preds.principal()?;
+                let Some(principal) = preds.principal() else { return Ok(None) };
                 let trait_ref = principal.with_self_ty(tcx, source);
                 let clause: ty::Clause<'tcx> = ty::Upcast::upcast(trait_ref, tcx);
-                return clause.as_trait_clause();
+                return Ok(clause.as_trait_clause());
             }
-            _ => return None,
+            _ => return Err(()),
         }
     }
 }
@@ -1346,13 +1354,15 @@ impl<'a, 'tcx> rustc_middle::mir::visit::Visitor<'tcx> for OutlivesNeeds<'a, 'tc
                     false,
                 ));
                 self.unsizings.push((span, source));
-                if let Some(pred) = unsize_principal(self.tcx, source, *target) {
-                    self.trait_preds.push((
+                match unsize_principal(self.tcx, source, *target) {
+                    Ok(Some(pred)) => self.trait_preds.push((
                         span,
                         pred,
                         "an impl for the trait of a `dyn` type, selected for the type that is \
                          coerced to it",
-                    ));
+                    )),
+                    Ok(None) => {}
+                    Err(()) => self.incomplete = true,
                 }
             }
         }
@@ -1450,11 +1460,13 @@ fn outlives_needs_of_impls<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: DefId,
     pred: ty::PolyTraitClause<'tcx>,
-) -> Vec<(Ty<'tcx>, bool)> {
-    use rustc_trait_selection::traits::{Obligation, SelectionContext};
-    // shortcut: the impls of at most this many trait predicates are looked at (one call needs
-    // few: its where-clauses and those of the impls that they select)
-    const MAX_SELECTIONS: usize = 64;
+) -> (Vec<(Ty<'tcx>, bool)>, bool) {
+    use rustc_trait_selection::traits::{Obligation, SelectionContext, SelectionError};
+    // The impls of at most this many trait predicates are looked at; beyond that the caller fails
+    // closed. A call needs its where-clauses and those of the impls that they select; an auto
+    // trait (`F: Send` for a closure) needs one predicate for each type that the value holds,
+    // which for the closures of the examples is more than a hundred.
+    const MAX_SELECTIONS: usize = 1024;
     let typing_env = ty::TypingEnv::non_body_analysis(tcx, def);
     let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
     let mut selcx = SelectionContext::new(&infcx);
@@ -1464,13 +1476,32 @@ fn outlives_needs_of_impls<'tcx>(
     let mut work = vec![to_static(pred)];
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // (whether the selection stopped before it had looked at every impl: the caller must then
+    // fail closed)
+    let mut exhausted = false;
     while let Some(p) = work.pop() {
-        if seen.len() >= MAX_SELECTIONS || !seen.insert(p) {
+        if seen.contains(&p) {
             continue;
         }
+        if seen.len() >= MAX_SELECTIONS {
+            exhausted = true;
+            continue;
+        }
+        seen.insert(p);
         let obligation: Obligation<'tcx, ty::PolyTraitClause<'tcx>> =
             Obligation::new(tcx, ObligationCause::dummy(), param_env, p);
-        let Ok(Some(source)) = selcx.poly_select(&obligation) else { continue };
+        let source = match selcx.poly_select(&obligation) {
+            Ok(Some(source)) => source,
+            // (the predicate depends on a type parameter, so no impl is selected for it here)
+            Ok(None) => continue,
+            Err(SelectionError::Overflow(_)) => {
+                exhausted = true;
+                continue;
+            }
+            // (`Unimplemented` and the rest: type checking proved the predicate, so no impl is
+            // left to look at)
+            Err(_) => continue,
+        };
         for nested in source.nested_obligations() {
             let nested = nested.predicate.fold_with(
                 &mut rustc_infer::infer::resolve::DeepResolverIgnoringRegions::new(&infcx),
@@ -1486,7 +1517,7 @@ fn outlives_needs_of_impls<'tcx>(
             }
         }
     }
-    out
+    (out, exhausted)
 }
 
 /// The impls that rustc selects for the trait predicate `pred` and for the predicates of its
@@ -1577,8 +1608,12 @@ fn unstated_outlives_of_alias<'tcx>(
         implied: Vec::new(),
         implied_cache: Default::default(),
         implied_output_cache: Default::default(),
+        incomplete: false,
     };
     v.visit_body(body);
+    if v.incomplete {
+        INCOMPLETE_ROOTS.lock().unwrap().push(root);
+    }
     for annotation in body.user_type_annotations.iter() {
         let mut w = WrittenReferences { found: Vec::new() };
         match &annotation.user_ty.value.kind {
@@ -1595,7 +1630,18 @@ fn unstated_outlives_of_alias<'tcx>(
         }
     }
     for (span, pred, why) in std::mem::take(&mut v.trait_preds) {
-        for (ty, is_static) in outlives_needs_of_impls(tcx, root.to_def_id(), pred) {
+        let (needs, exhausted) = outlives_needs_of_impls(tcx, root.to_def_id(), pred);
+        if exhausted {
+            return Some((
+                span,
+                format!(
+                    "Verus cannot look at all the impls that rustc selects for `{pred}` ({why}) \
+                     to check them against rust-lang/rust#84366: the selection is too deep. \
+                     Use fewer nested trait bounds here"
+                ),
+            ));
+        }
+        for (ty, is_static) in needs {
             v.needs.push((span, ty, why, is_static));
         }
     }
@@ -1766,7 +1812,7 @@ fn has_free_region<'tcx, T: TypeVisitable<TyCtxt<'tcx>>>(value: &T) -> bool {
 /// `'static` nor bound by the signature is such a region: the regions in the types that a body
 /// uses are erased, so no region of the signature is known to be a region of the captures (and
 /// the regions of a closure's signature are distinct from those of its captures anyway).
-fn hidden_region_reason<'tcx>(ty: Ty<'tcx>) -> Option<&'static str> {
+pub(crate) fn hidden_region_reason<'tcx>(ty: Ty<'tcx>) -> Option<&'static str> {
     match ty.kind() {
         TyKind::Closure(_, args) => has_free_region(&args.as_closure().sig()).then_some(
             "the closure type has a region in its signature that is not `'static` and not \
@@ -2340,6 +2386,18 @@ fn is_verified_crate(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && !matches!(crate::rust_to_vir_path::mk_crate_id(tcx, def.krate), vir::ast::CrateId::Vstd)
 }
 
+/// The verified functions whose check against rust-lang/rust#84366 could not examine the whole
+/// body (a coercion to a `dyn` type whose impl was not found): their facts say `incomplete_check`
+/// (`fun_facts`, also in the export), and a caller treats them as functions that Verus does not
+/// check.
+static INCOMPLETE_ROOTS: std::sync::Mutex<Vec<rustc_span::def_id::LocalDefId>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The functions recorded by the checks so far (see `INCOMPLETE_ROOTS`)
+pub(crate) fn take_incomplete_roots() -> Vec<rustc_span::def_id::LocalDefId> {
+    std::mem::take(&mut *INCOMPLETE_ROOTS.lock().unwrap())
+}
+
 /// The typeck roots whose MIR is checked by `check_borrowck_mir_types` (the verified functions,
 /// as in `run_lifetime_checks_on_verus_aware_items`)
 static MIR_CHECKED_ROOTS: std::sync::RwLock<
@@ -2435,7 +2493,7 @@ impl<'a, 'tcx> rustc_middle::mir::visit::Visitor<'tcx> for MirTypes<'a, 'tcx> {
                 let source = op.ty(&self.body.local_decls, self.tcx);
                 let span = self.body.source_info(location).span;
                 self.fn_item_uses(span, source);
-                if let Some(pred) = unsize_principal(self.tcx, source, *target) {
+                if let Ok(Some(pred)) = unsize_principal(self.tcx, source, *target) {
                     self.dyn_sources.push((span, pred));
                 }
             }

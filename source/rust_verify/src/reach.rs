@@ -1,0 +1,358 @@
+//! The reachability check for rust-lang/rust#84366, in the verification pass, on the instance
+//! list of `mono_items`.
+//!
+//! rustc's outlives components of a closure, function item or coroutine type leave out regions
+//! of its signature, so rustc accepts `<F as Tr>::A: 'a` from `F: 'a` for such an `F` that has a
+//! shorter region in its signature. A function that Verus does not check (or whose check does
+//! not see the instantiation) can use the projection with that proof, and run with a type
+//! that has such a hidden region. This check takes every function instance that the crate runs
+//! (`mono_items`: rustc's mono item collector, with the instances that MIR inlining removed from
+//! its list), and rejects an instance of an unchecked function whose generic arguments contain a
+//! closure, function item or coroutine with a hidden region (`hidden_region_reason`).
+//!
+//! A function is unchecked when Verus does not check its body:
+//! - a function of a crate that Verus verified, or of this crate, that is not an executable
+//!   function with a body that is not `external_body` and not specified by an
+//!   `assume_specification`, or that is a function of a crate built without lifetime checking, or
+//!   whose check against this rule was incomplete (`fun_facts` says which);
+//! - any function of a crate that Verus does not build and that is not std, core, alloc, Verus's
+//!   builtin crate or vstd.
+//!
+//! An instance is reported only where verified code uses it: a verified function, or an
+//! instance of a verified generic function (whoever made the closure that is its argument), or a
+//! trusted or unchecked function that passes such a type on to the instance (`walk_users`). Code
+//! that Verus does not verify and that calls other code that it does not verify is outside the
+//! guarantee, as everywhere else in Verus.
+//!
+//! A function whose MIR the collector cannot read (a crate built by `cargo check` without the MIR of
+//! generic functions: `MonoItems::missing_mir`) counts as unchecked. Its body is unknown, so what
+//! it runs is not in the list; an instance that it runs with a type that it made is outside the
+//! guarantee (unchecked code made it), and one that it runs with a type of its arguments has the
+//! type in its own arguments, which the check rejects. Where the list is incomplete for another
+//! reason (an inlined callee that cannot be resolved), the check fails closed.
+//!
+//! Trusted (as in the rest of the rules): std, core, alloc, builtin and vstd. Ghost functions
+//! (the facts say `exec` is false) do not run in the erased program.
+
+use crate::fun_facts::FunFactsTable;
+use crate::mono_items::MonoItems;
+use crate::rustc_implied_bounds::hidden_region_reason;
+use rustc_hir::def::DefKind;
+use rustc_middle::ty::{
+    Instance, InstanceKind, Ty, TyCtxt, TypeSuperVisitable, TypeVisitable, TypeVisitor,
+};
+use rustc_span::Span;
+use rustc_span::def_id::DefId;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// How many instances the check examines before it gives up (fail closed)
+const MAX_INSTANCES: usize = 500_000;
+
+/// The crate numbers of the standard library's crates (`core`, `alloc`, `std`) and of Verus's
+/// builtin crate. Each is identified by an item that only it defines, not by its name: any crate
+/// can be compiled with `--crate-name core`.
+fn std_crates<'tcx>(tcx: TyCtxt<'tcx>) -> [Option<rustc_span::def_id::CrateNum>; 4] {
+    let lang = tcx.lang_items();
+    let krate = |d: Option<DefId>| d.map(|d| d.krate);
+    [
+        krate(lang.sized_trait()),
+        krate(lang.owned_box()),
+        krate(lang.start_fn()),
+        krate(
+            tcx.get_diagnostic_item(rustc_span::Symbol::intern(
+                BUILTIN_IDENTIFYING_DIAGNOSTIC_ITEM,
+            )),
+        ),
+    ]
+}
+
+/// A diagnostic item that only Verus's builtin crate defines
+const BUILTIN_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::verus_builtin::admit";
+
+/// Is the crate `krate` std's (`core`, `alloc` or `std`, or a crate that they depend on, such as
+/// `hashbrown`), Verus's builtin crate, or vstd?
+pub(crate) fn is_trusted_crate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    krate: rustc_span::def_id::CrateNum,
+) -> bool {
+    if matches!(crate::rust_to_vir_path::mk_crate_id(tcx, krate), vir::ast::CrateId::Vstd) {
+        return true;
+    }
+    let std = std_crates(tcx);
+    let mut krate = krate;
+    // (a crate that std depends on was loaded as a dependency of a std crate)
+    for _ in 0..16 {
+        if std.contains(&Some(krate)) {
+            return true;
+        }
+        if krate == rustc_span::def_id::LOCAL_CRATE {
+            return false;
+        }
+        match tcx.extern_crate(krate) {
+            Some(e) if e.dependency_of != rustc_span::def_id::LOCAL_CRATE => {
+                krate = e.dependency_of
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Class {
+    /// std, core, alloc, builtin, vstd
+    Trusted,
+    /// a function that does not run in the erased program (spec and proof functions)
+    Ghost,
+    /// a function whose body Verus verifies
+    Verified,
+    /// any other function
+    Unchecked,
+}
+
+pub(crate) struct Cx<'a, 'tcx> {
+    pub(crate) tcx: TyCtxt<'tcx>,
+    facts: &'a FunFactsTable,
+    verus_items: &'a crate::verus_items::VerusItems,
+    classes: std::cell::RefCell<HashMap<DefId, Class>>,
+    /// The functions whose MIR the collector could not read
+    missing_mir: HashSet<DefId>,
+}
+
+impl<'a, 'tcx> Cx<'a, 'tcx> {
+    /// The class of the function `def` (a closure or coroutine has its enclosing function's class)
+    pub(crate) fn class(&self, def: DefId) -> Class {
+        let tcx = self.tcx;
+        let root = tcx.typeck_root_def_id(def);
+        if let Some(c) = self.classes.borrow().get(&root) {
+            return *c;
+        }
+        let missing = self.missing_mir.contains(&def) || self.missing_mir.contains(&root);
+        let c = if missing {
+            // (the collector could not read the function's MIR: its body is unknown, so it is
+            // not known to be checked)
+            Class::Unchecked
+        } else if is_trusted_crate(tcx, root.krate) {
+            Class::Trusted
+        } else {
+            let path =
+                crate::rust_to_vir_path::def_id_to_vir_path_option(tcx, self.verus_items, root);
+            match path.and_then(|p| self.facts.get(&p)) {
+                None if self.is_spec_of_trait_method(root) => Class::Ghost,
+                Some(i) if !i.exec => Class::Ghost,
+                Some(i)
+                    if i.checks.lifetime
+                        && !i.external_body
+                        && !i.assume_specification
+                        && !i.incomplete_check
+                        && (i.has_body || !root.is_local()) =>
+                {
+                    Class::Verified
+                }
+                _ => Class::Unchecked,
+            }
+        };
+        self.classes.borrow_mut().insert(root, c);
+        c
+    }
+
+    /// Whether `def` is the `VERUS_SPEC__` copy of a trait method that Verus knows (the copy holds
+    /// the method's specification; only the verification pass has it, the erased program does
+    /// not, and it is not a VIR function of its own)
+    fn is_spec_of_trait_method(&self, def: DefId) -> bool {
+        let tcx = self.tcx;
+        let Some(name) = tcx.opt_item_name(def) else { return false };
+        let Some(method) = name.as_str().strip_prefix(vir::def::VERUS_SPEC) else { return false };
+        let Some(tr) = tcx.trait_of_assoc(def) else { return false };
+        tcx.associated_items(tr)
+            .filter_by_name_unhygienic(rustc_span::Symbol::intern(method))
+            .filter(|item| item.is_fn())
+            .filter_map(|item| {
+                crate::rust_to_vir_path::def_id_to_vir_path_option(
+                    tcx,
+                    self.verus_items,
+                    item.def_id,
+                )
+            })
+            .any(|p| self.facts.get(&p).is_some())
+    }
+
+    /// The first closure, function item or coroutine with a hidden region in the type arguments
+    /// of `inst`, walked in full
+    fn hidden_in_args(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str)> {
+        let mut v = Find { found: None };
+        for a in inst.args.iter() {
+            a.visit_with(&mut v);
+        }
+        v.found
+    }
+
+    /// The reason to reject the instance `inst`: it is an instance of an unchecked function with
+    /// such a type in its arguments
+    fn offends(&self, inst: Instance<'tcx>) -> Option<(Ty<'tcx>, &'static str)> {
+        // (a shim is not an item: it runs the instances that the collector lists as items too,
+        // and the `inlined` scopes of the bodies that it runs are examined with them)
+        let InstanceKind::Item(def) = inst.def else {
+            return None;
+        };
+        // (a constructor runs no code)
+        if matches!(self.tcx.def_kind(def), DefKind::Ctor(..)) {
+            return None;
+        }
+        match self.class(def) {
+            Class::Unchecked => self.hidden_in_args(inst),
+            _ => None,
+        }
+    }
+}
+
+struct Find<'tcx> {
+    found: Option<(Ty<'tcx>, &'static str)>,
+}
+
+impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for Find<'tcx> {
+    fn visit_ty(&mut self, t: Ty<'tcx>) {
+        if self.found.is_some() {
+            return;
+        }
+        if let Some(why) = hidden_region_reason(t) {
+            self.found = Some((t, why));
+            return;
+        }
+        t.super_visit_with(self);
+    }
+}
+
+struct Offender<'tcx> {
+    inst: Instance<'tcx>,
+    ty: Ty<'tcx>,
+    why: &'static str,
+}
+
+/// The check on the instances of `mono` (its errors are reported through rustc's diagnostics; the
+/// caller stops the pass if there are errors). It runs after the lifetime checks.
+pub(crate) fn check_reach<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    mono: &MonoItems<'tcx>,
+    facts: &FunFactsTable,
+    verus_items: &crate::verus_items::VerusItems,
+) {
+    // (vstd's and std's own code is trusted, and there is no other crate whose instances it runs)
+    if is_trusted_crate(tcx, rustc_span::def_id::LOCAL_CRATE) {
+        return;
+    }
+    let cx = Cx {
+        tcx,
+        facts,
+        verus_items,
+        classes: Default::default(),
+        missing_mir: mono.missing_mir.iter().map(|i| i.def_id()).collect(),
+    };
+    crate::reach_generic::check_generic_bodies(&cx);
+    if mono.instances.len() > MAX_INSTANCES {
+        tcx.dcx().err(format!(
+            "Verus cannot check the {} function instances of this crate against rust-lang/rust#84366 (the limit is {MAX_INSTANCES})",
+            mono.instances.len()
+        ));
+        tcx.dcx().abort_if_errors();
+    }
+    // An inlined callee whose type arguments cannot be resolved runs code that is not in the
+    // list: fail closed
+    for u in &mono.unresolved_inlined {
+        tcx.dcx().span_err(
+            u.span,
+            format!(
+                "Verus cannot follow the code that rustc inlined from `{}` into `{}`: its type arguments could not be resolved",
+                tcx.def_path_str(u.callee),
+                u.host
+            ),
+        );
+    }
+
+    let mut offenders: Vec<Offender<'tcx>> = vec![];
+    for &inst in &mono.instances {
+        if let Some((ty, why)) = cx.offends(inst) {
+            offenders.push(Offender { inst, ty, why });
+        }
+    }
+
+    let mut reported: HashSet<(Span, String)> = HashSet::new();
+    for o in offenders {
+        // Only a use in verified code is reported (an instantiation of a verified generic
+        // function is verified code, whoever made its arguments). Code that Verus does not
+        // verify and that calls other code that it does not verify is outside the guarantee,
+        // as everywhere else.
+        let span = match walk_users(&cx, mono, o.inst) {
+            Use::Verified(span) => span,
+            Use::Unverified if !mono.users_unknown() => continue,
+            // (the uses of some item are not known: an offender that no known user leads to may
+            // be used from verified code through it, so it is reported where it is defined)
+            Use::Unverified => tcx.def_span(o.inst.def_id()),
+            // (nothing in the crate uses the instance: report it where it is defined)
+            Use::None => tcx.def_span(o.inst.def_id()),
+        };
+        if !reported.insert((span, format!("{}", o.ty))) {
+            continue;
+        }
+        let what = format!(
+            "this code runs `{}`, {}, with the type `{}`: {}. ",
+            o.inst, "which Verus does not verify", o.ty, o.why
+        );
+        tcx.dcx().span_err(
+            span,
+            format!(
+                "{what}rustc does not include the regions of the signature of a closure, \
+                 function item or coroutine in its outlives components, so a bound `F: 'a` on \
+                 such a type `F` holds even when the signature mentions a shorter region, and \
+                 rustc then proves that a projection `<F as Trait>::Assoc` outlives `'a` from \
+                 it (rust-lang/rust#84366): code that does not verify that can use the \
+                 projection after the region has ended. Verus rejects such a type as an \
+                 argument of that code (use a closure or a function whose signature has only \
+                 lifetimes that it binds)"
+            ),
+        );
+    }
+}
+
+/// Whether an instance is used from verified code
+enum Use {
+    /// by a verified function (an instance of it, also one with a hidden-region type among its
+    /// arguments), at this span
+    Verified(Span),
+    /// only by code that Verus does not verify
+    Unverified,
+    /// by nothing
+    None,
+}
+
+/// The use of `inst` that the verified code makes, or that leads to it: through the functions
+/// that pass the instance on (those whose arguments contain such a type: instances of generic
+/// functions, trusted or not) up to a verified function. A use of an instance that MIR inlining
+/// removed from the collector's list is the use of the instance that had it inlined, at the
+/// inlined call (`MonoItems::users_of`).
+fn walk_users<'a, 'tcx>(cx: &Cx<'a, 'tcx>, mono: &MonoItems<'tcx>, inst: Instance<'tcx>) -> Use {
+    if mono.users_of(inst).is_empty() {
+        return Use::None;
+    }
+    let mut queue = VecDeque::new();
+    let mut seen = HashSet::new();
+    queue.push_back(inst);
+    while let Some(item) = queue.pop_front() {
+        for u in mono.users_of(item) {
+            if !seen.insert(u.user) {
+                continue;
+            }
+            match cx.class(u.user.def_id()) {
+                Class::Verified => return Use::Verified(u.span),
+                // (does not run)
+                Class::Ghost => {}
+                // (code that passes the type on)
+                Class::Trusted => queue.push_back(u.user),
+                Class::Unchecked if cx.hidden_in_args(u.user).is_some() => queue.push_back(u.user),
+                // (unverified code made the type: not a use in verified code)
+                Class::Unchecked => {}
+            }
+        }
+    }
+    Use::Unverified
+}
