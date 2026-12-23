@@ -92,9 +92,19 @@ pub fn main() {
     if args.iter().any(|arg| arg == "-vV") {
         // Intercept invocations with `-vV`, used for e.g. Cargo fingerprinting.
         // Include Verus details in the output to ensure that fingerprints are accurate.
+        // They come after rustc's lines, in rustc's `key: value` form: a build script that
+        // runs `$RUSTC_WRAPPER $RUSTC -vV` reads rustc's first line (`rustc 1.x.y ...`).
         let verus_version = build_info.version;
         let verus_sha = build_info.sha;
-        println!("verus {verus_version} ({verus_sha})");
+        args.insert(0, program.clone());
+        rust_verify::driver::run_rustc_compiler_directly(&args);
+        println!("verus: {verus_version} ({verus_sha})");
+        return;
+    }
+
+    if via_cargo && !args.is_empty() && args.iter().all(|arg| arg == "--version" || arg == "-V") {
+        // A build script that runs `$RUSTC_WRAPPER $RUSTC --version` (libc's, rustversion's)
+        // expects rustc's answer, not Verus's
         args.insert(0, program.clone());
         rust_verify::driver::run_rustc_compiler_directly(&args);
         return;
