@@ -30,7 +30,10 @@ pub fn ast_to_sst_krate(
 
     let mut sst_infos: HashMap<Fun, FunctionSst> = HashMap::new();
     let mut functions: Vec<FunctionSst> = Vec::new();
-    for scc_rep in ctx.global.func_call_sccs.iter() {
+    let scc_reps = ctx.global.func_call_sccs_containing(
+        func_workmap.keys().map(|f| crate::recursion::Node::Fun(f.clone())),
+    );
+    for scc_rep in scc_reps.iter() {
         let mut scc_functions: Vec<FunctionSst> = Vec::new();
         for node in ctx.global.func_call_graph.get_scc_nodes(&scc_rep) {
             if let crate::recursion::Node::Fun(f) = &node {
