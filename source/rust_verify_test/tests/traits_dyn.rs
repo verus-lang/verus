@@ -736,6 +736,51 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // a trait whose supertrait Verus does not know (declared outside verus!, as for a
+    // dependency like serde) gives the #3438 bound error, not a crash
+    #[test] test_unknown_supertrait_no_dyn code! {
+        use vstd::prelude::*;
+        pub trait Ser { fn ser(&self) -> u8; }
+        verus! {
+            pub trait Request: Ser {
+                fn path(&self) -> u8;
+            }
+            fn f() {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot use external trait `test_crate::Ser` as a bound without declaring the trait")
+}
+
+test_verify_one_file! {
+    // ... and `dyn` of such a trait is rejected, since its supertrait cannot be checked
+    #[test] test_unknown_supertrait_dyn_rejected code! {
+        use vstd::prelude::*;
+        pub trait Ser { fn ser(&self) -> u8; }
+        verus! {
+            pub trait Request: Ser {
+                fn path(&self) -> u8;
+            }
+            fn g(r: &dyn Request) {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is not declared to Verus")
+}
+
+test_verify_one_file! {
+    // a trait without methods passes the bound check, so the trait-conflict check sees the
+    // undeclared supertrait
+    #[test] test_unknown_supertrait_no_methods code! {
+        use vstd::prelude::*;
+        pub trait Ser { fn ser(&self) -> u8; }
+        verus! {
+            pub struct S;
+            pub trait Request: Ser {}
+            impl Request for S {}
+            fn f() {}
+        }
+        impl Ser for S { fn ser(&self) -> u8 { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] dyn_spec_fn_method_generics verus_code! {
         trait T {
             spec fn f<C>(&self, c: C) -> int where Self: Sized;
