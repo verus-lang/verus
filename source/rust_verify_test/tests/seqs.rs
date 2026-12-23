@@ -187,3 +187,61 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] seq_extra_subrange_push verus_code! {
+        use vstd::prelude::*;
+
+        // `p` is uninterpreted, so the equality has to come from the broadcast lemma
+        // rather than from extensional equality on `==` in `ensures`.
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        proof fn test(s: Seq<int>, x: int, i: int, j: int)
+            requires
+                0 <= i <= j <= s.len(),
+                p(s.push(x)[i..j]),
+            ensures
+                p(s[i..j]),
+        {
+            broadcast use Seq::group_seq_extra;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] seq_extra_map_values_distributes_over_add verus_code! {
+        use vstd::prelude::*;
+
+        // `p` is uninterpreted, so the equality has to come from the broadcast lemma
+        // rather than from extensional equality on `==` in `ensures`.
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        proof fn test(a: Seq<int>, b: Seq<int>, f: spec_fn(int) -> int)
+            requires
+                p((a + b).map_values(f)),
+            ensures
+                p(a.map_values(f) + b.map_values(f)),
+        {
+            broadcast use Seq::group_seq_extra;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] seq_extra_add_singleton verus_code! {
+        use vstd::prelude::*;
+
+        // `p` is uninterpreted, so the equality has to come from the broadcast lemma
+        // rather than from extensional equality on `==` in `ensures`.
+        uninterp spec fn p(s: Seq<int>) -> bool;
+
+        proof fn test(s: Seq<int>, x: int)
+            requires
+                p(s + seq![x]),
+            ensures
+                p(s.push(x)),
+        {
+            broadcast use Seq::group_seq_extra;
+        }
+    } => Ok(())
+}
