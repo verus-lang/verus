@@ -387,3 +387,67 @@ fn only_the_middle_crate_is_imported() {
     assert_has(&log, "bottom::deepest::<u8>", &["mir: available"]);
     assert_has(&log, "bottom::hidden::<u8>", &["mir: available"]);
 }
+
+/// A library that Verus does not import, built as `cargo check` builds it (metadata only), with
+/// or without the MIR of its generic functions
+fn build_plain_library(dir: &std::path::Path, with_mir: bool) -> std::path::PathBuf {
+    let src = dir.join("dep.rs");
+    std::fs::write(&src, "pub fn gen<T: Clone>(x: &T) -> T { x.clone() }\n").unwrap();
+    let out = dir.join("libdep.rmeta");
+    let mut cmd = std::process::Command::new(std::env::var("RUSTC").unwrap_or("rustc".into()));
+    cmd.args(["--crate-type=lib", "--crate-name=dep", "--edition=2021", "--emit=metadata", "-o"])
+        .arg(&out)
+        .arg(&src);
+    if with_mir {
+        cmd.arg("-Zalways-encode-mir").env("RUSTC_BOOTSTRAP", "1");
+    }
+    let run = cmd.output().expect("run rustc");
+    assert!(run.status.success(), "rustc failed:\n{}", String::from_utf8_lossy(&run.stderr));
+    out
+}
+
+fn external_dependency_log(name: &str, with_mir: bool) -> String {
+    let dir = tempfile::TempDir::new().expect("temporary directory");
+    let lib = build_plain_library(dir.path(), with_mir);
+    mono_items_log(
+        name,
+        vec![(
+            "user",
+            None,
+            verus_code! {
+                use vstd::prelude::*;
+                #[verifier::external]
+                pub fn test() {
+                    let x = dep::gen(&3u8);
+                }
+            },
+        )],
+        &[],
+        vec![("dep".to_string(), lib)],
+    )
+}
+
+#[test]
+fn dependency_without_mir_is_reported_missing() {
+    // as built by `cargo check`: no MIR for the generic function; the collector goes on, and the
+    // instance says that its MIR is missing
+    let log = external_dependency_log("dependency_without_mir_is_reported_missing", false);
+    assert_has(&log, "dep::gen::<u8>", &["mir: missing", "used by: test"]);
+    // what the function itself runs is not in the list, so the list says that it is incomplete
+    assert!(log.contains("incomplete: yes"), "{log}");
+    assert!(log.contains("because the MIR of dep::gen::<u8> is missing"), "{log}");
+    assert_no_instance(&log, "std::clone::impls::<impl std::clone::Clone for u8>::clone");
+}
+
+#[test]
+fn dependency_with_mir_is_followed() {
+    let log = external_dependency_log("dependency_with_mir_is_followed", true);
+    assert_has(&log, "dep::gen::<u8>", &["mir: available", "used by: test"]);
+    assert!(log.contains("incomplete: no"), "{log}");
+    // the instance that the generic function itself runs
+    assert_has(
+        &log,
+        "std::clone::impls::<impl std::clone::Clone for u8>::clone",
+        &["used by: dep::gen::<u8>"],
+    );
+}

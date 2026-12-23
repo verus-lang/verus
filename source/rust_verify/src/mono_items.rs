@@ -19,8 +19,9 @@
 //! listed. A check that relies on the list relies on every imported verified crate having been
 //! checked with its own list.
 //!
-//! MIR of a function of another crate is in that crate's metadata only if it was built to keep it;
-//! `instance_mir` says whether it is there.
+//! MIR of a function of another crate is in that crate's metadata only if it was built to keep it
+//! (Verus does that for the crates it builds, `driver.rs`); `instance_mir` says whether it is
+//! there.
 //!
 //! This module only lists. What an instance means for a check (whether the function is verified,
 //! what the check needs of its MIR, what to do with an instance whose MIR is missing) is for the
