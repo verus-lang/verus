@@ -5437,3 +5437,22 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file_with_options! {
+    #[test] trait_duplicate_verus_spec_hygiene ["no-auto-import-verus_builtin"] => code! {
+        #![feature(decl_macro)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+        verus! {
+            macro_rules! mk_g { () => { fn g(); } }
+            macro hyg() {
+                fn VERUS_SPEC__g() { ::verus_builtin::no_method_body() }
+            }
+            trait T {
+                hyg!();
+                proof fn VERUS_SPEC__g() ensures false { ::verus_builtin::no_method_body() }
+                mk_g!();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "duplicate method specification")
+}
