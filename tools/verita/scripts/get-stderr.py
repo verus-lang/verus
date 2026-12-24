@@ -5,9 +5,8 @@ import json
 
 def go(filename):
     with open(filename, 'r') as file:
-        with open(filename, 'r') as file:
-            stderr = json.load(file)["runner"]["stderr"]
-            print(stderr)
+        stderr = json.load(file)["runner"]["stderr"]
+        print(stderr)
 
 def main():
     parser = argparse.ArgumentParser()
