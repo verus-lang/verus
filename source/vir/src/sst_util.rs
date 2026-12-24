@@ -558,6 +558,9 @@ impl ExpX {
             NullaryOpr(crate::ast::NullaryOpr::TraitBound(..)) => ("".to_string(), 99),
             NullaryOpr(crate::ast::NullaryOpr::TypEqualityBound(..)) => ("".to_string(), 99),
             NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(..)) => ("".to_string(), 99),
+            NullaryOpr(crate::ast::NullaryOpr::TypeTag(t)) => {
+                (format!("type_id({:?})", t).to_string(), 99)
+            }
             Unary(op, exp) => match op {
                 UnaryOp::Not | UnaryOp::BitNot(_) => {
                     (format!("!{}", exp.x.to_string_prec(global, 99)), 90)
@@ -619,6 +622,9 @@ impl ExpX {
                     }
                     HasType(t) => {
                         (format!("has_type({}, {:?})", exp.x.to_user_string(global), t), 99)
+                    }
+                    TypeTagOf(t) => {
+                        (format!("type_id_of({}, {:?})", exp.x.to_user_string(global), t), 99)
                     }
                     HasResolved(t) => {
                         (format!("has_resolved::<{:?}>({})", t, exp.x.to_user_string(global)), 99)

@@ -2326,6 +2326,7 @@ fn check_expr(
             Ok((Mode::Spec, Proph::No))
         }
         ExprX::NullaryOpr(crate::ast::NullaryOpr::ConstTypBound(..)) => Ok((Mode::Spec, Proph::No)),
+        ExprX::NullaryOpr(crate::ast::NullaryOpr::TypeTag(..)) => Ok((Mode::Spec, Proph::No)),
         ExprX::Unary(UnaryOp::CoerceMode { op_mode, from_mode, to_mode, kind }, e1) => {
             // same as a call to an op_mode function with parameter from_mode and return to_mode
             if (*op_mode == Mode::Exec) != (typing.block_ghostness == Ghost::Exec) {
@@ -2394,6 +2395,22 @@ fn check_expr(
         }
         ExprX::UnaryOpr(UnaryOpr::LoopIsolationBoundary(_), e1) => {
             check_expr(ctxt, record, typing, outer_mode, expect, e1, outer_proph)
+        }
+        ExprX::UnaryOpr(UnaryOpr::TypeTagOf(_), e1) => {
+            if typing.block_ghostness == Ghost::Exec {
+                return Err(error(&expr.span, "cannot use `type_id_of` in exec mode"));
+            }
+            let mut typing = typing.push_in_pure(true);
+            check_expr_has_mode(
+                ctxt,
+                record,
+                &mut typing,
+                Mode::Spec,
+                e1,
+                Mode::Spec,
+                outer_proph,
+            )?;
+            Ok((Mode::Spec, Proph::No))
         }
         ExprX::UnaryOpr(UnaryOpr::ToDyn(..), e1) => {
             let (mode, proph) =
