@@ -2033,6 +2033,13 @@ pub struct TraitX {
     // (There may be more than one if there are multiple external_trait_specifications
     // for this trait, each with its own external_trait_extension.)
     pub external_trait_extension: Vec<(Path, Path)>,
+    // For an external_trait_specification, the traits named by
+    // verifier::external_trait_private_bound(...).
+    // These are private traits of the external trait's crate that Verus ignores,
+    // so implied supertrait bounds for these traits are omitted wherever this trait is used.
+    // (There may be more than one if there are multiple external_trait_specifications
+    // for this trait.)
+    pub external_trait_private_bounds: Vec<Path>,
 }
 
 /// impl<typ_params> trait_name<trait_typ_args[1..]> for trait_typ_args[0] { type name = typ; }
