@@ -2204,3 +2204,16 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 3)
 }
+
+test_verify_one_file_with_options! {
+    #[test] loop_with_reborrow_of_param [] => verus_code! {
+        fn cond() -> bool { true }
+        #[verifier::exec_allows_no_decreases_clause]
+        fn b(l: &mut u64) ensures *final(l) == 5 {
+            let r = &mut *l;
+            loop
+                invariant *final(l) == *final(r)
+            { *r = 5; if cond() { return; } }
+        }
+    } => Ok(())
+}
