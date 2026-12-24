@@ -1,6 +1,7 @@
 #[cfg(feature = "alloc")]
 pub mod alloc;
 
+pub mod any;
 pub mod array;
 pub mod ascii;
 pub mod atomic;
