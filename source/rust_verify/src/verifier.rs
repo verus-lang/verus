@@ -2863,6 +2863,31 @@ impl Verifier {
         .map_err(map_err_diagnostics)?;
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
+        if self.args.no_cheating
+            && !matches!(self.args.vstd, crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore)
+        {
+            // The merged crate is pruned, so the imported crates are passed too
+            let other_vir_crates = query.get_other_vir_crates().map_err(map_query_err)?;
+            let mut all_crates: Vec<&vir::ast::Krate> = other_vir_crates.iter().collect();
+            all_crates.push(&local_crate);
+            let unknown_impls =
+                crate::rust_to_vir_impl::trait_impls_unknown_to_vir(&ctxt, &all_crates)
+                    .map_err(map_err_diagnostics)?;
+            let trusted_crates: Vec<CrateId> = tcx
+                .crates(())
+                .iter()
+                .filter(|c| crate::rust_to_vir_path::is_no_cheating_trusted_crate(tcx, **c))
+                .map(|c| mk_crate_id(tcx, *c))
+                .collect();
+            vir::traits::check_no_cheating_unverified_impls(
+                &merged_crate,
+                &other_vir_crates,
+                &unknown_impls,
+                self.crate_id.as_ref().expect("crate_id"),
+                &trusted_crates,
+            )
+            .map_err(map_err_diagnostics)?;
+        }
         self.maybe_log_impl_names(&merged_crate).map_err(map_err_diagnostics)?;
         self.maybe_log_vir_crate(&merged_crate).map_err(map_err_diagnostics)?;
 
