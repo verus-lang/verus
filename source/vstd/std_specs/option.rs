@@ -378,6 +378,12 @@ impl<T: super::cmp::OrdSpec> super::cmp::OrdSpecImpl for Option<T> {
             (Some(x), Some(y)) => x.cmp_spec(y),
         }
     }
+
+    // core's `cmp` matches on the two options and calls `T::cmp` only on two `Some`s,
+    // so it unwinds only if `T::cmp` does.
+    open spec fn cmp_no_unwind() -> bool {
+        T::cmp_no_unwind()
+    }
 }
 
 pub assume_specification<T: Ord>[ <Option<T> as Ord>::cmp ](

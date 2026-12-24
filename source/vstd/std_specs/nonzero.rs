@@ -158,6 +158,11 @@ impl<T: ZeroablePrimitive> FromSpecImpl<NonZero<T>> for T {
     open spec fn from_spec(nz: NonZero<T>) -> Self {
         nz.get()
     }
+
+    // core's `from` calls `NonZero::get`, which calls the no_unwind intrinsic `transmute_unchecked`
+    open spec fn from_no_unwind() -> bool {
+        true
+    }
 }
 
 pub assume_specification<T: ZeroablePrimitive>[ <NonZero<T> as Clone>::clone ](

@@ -639,6 +639,10 @@ test_verify_one_file! {
             open spec fn from_spec(value: u8) -> Self {
                 ConvertedError { code: value as u16, converted: true }
             }
+
+            open spec fn from_no_unwind() -> bool {
+                false
+            }
         }
 
         fn test(value: u8) -> (res: Result<(), ConvertedError>)
