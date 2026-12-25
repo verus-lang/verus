@@ -350,6 +350,11 @@ pub struct Verifier {
     dep_tracker: Option<crate::cargo_verus_dep_tracker::DepTracker>,
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
+    /// What the erased pass needs to know about the functions (see `mir_handover`)
+    pub(crate) handover_facts: Option<Arc<crate::mir_handover::HandoverFacts>>,
+    /// the local crate and the imported crates before pruning (the functions that the hand-over
+    /// check knows)
+    pub(crate) handover_crates: Vec<Krate>,
     pub(crate) compile: bool,
     /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
     pub allow_hand_written_internal_attrs: bool,
@@ -548,6 +553,8 @@ impl Verifier {
             via_cargo_args,
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
+            handover_facts: None,
+            handover_crates: vec![],
             compile,
             allow_hand_written_internal_attrs: false,
 
@@ -599,6 +606,8 @@ impl Verifier {
             dep_tracker: None,
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
+            handover_facts: None,
+            handover_crates: vec![],
             compile: self.compile,
             allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
@@ -2875,6 +2884,13 @@ impl Verifier {
         }
 
         self.vir_crate = Some(merged_crate.clone());
+        self.handover_crates = query
+            .get_other_vir_crates()
+            .map_err(map_query_err)?
+            .iter()
+            .cloned()
+            .chain(std::iter::once(local_crate.clone()))
+            .collect();
         if self.args.output_json {
             let map = ctxt.name_def_id_map.borrow();
             for function in merged_crate.functions.iter() {
@@ -3377,6 +3393,44 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             }
         }
 
+        if !self.verifier.args.no_lifetime {
+            // after borrowck, as for the drop check: raw pointers that verified code hands to
+            // code that Verus does not verify
+            let verus_items = self.verifier.verus_items.clone().expect("verus_items");
+            let findings = crate::mir_handover::check_handover(
+                tcx,
+                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &self.verifier.handover_crates,
+                self.verifier.has_second_compile_pass(),
+                &verus_items,
+                matches!(self.verifier.args.vstd, crate::config::Vstd::IsCore),
+                |d| {
+                    crate::rust_to_vir_path::def_id_to_vir_path(
+                        tcx,
+                        &verus_items,
+                        d,
+                        None::<&mut HashMap<vir::ast::Path, rustc_span::def_id::DefId>>,
+                    )
+                },
+            );
+            if !findings.is_empty() {
+                let reporter = Reporter::new(&spans, compiler);
+                for f in findings {
+                    let help = crate::mir_handover::help_applies(&f.msg);
+                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                    let msg = if help { msg.help(f.help) } else { msg };
+                    reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                }
+                self.verifier.encountered_vir_error = true;
+                return rustc_driver::Compilation::Stop;
+            }
+            self.verifier.handover_facts = Some(Arc::new(crate::mir_handover::handover_facts(
+                tcx,
+                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                &self.verifier.handover_crates,
+                matches!(self.verifier.args.vstd, crate::config::Vstd::IsCore),
+            )));
+        }
         self.spans = Some(spans);
         self.finish_verus(compiler);
 
