@@ -1,3 +1,10 @@
+// rust_verify/tests/example.rs expect-errors
+// This example is expected to be rejected. A `static` whose type holds a vstd cell or atomic
+// (here the `PCell` inside `Lazy`) is rejected by the hand-over check: verified code could store a
+// raw pointer in such a static, or hand out a reference to it, and code that Verus does not
+// verify, which reads the static later, could then write through that pointer into memory that a
+// permission tracks (see "Assumptions and trusted components" in the guide). The example is kept
+// to show the pattern.
 #![cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
 #![allow(unused_imports)]
 

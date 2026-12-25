@@ -1698,6 +1698,25 @@ pub struct FunctionAttrsX {
     /// Is this the specification for `Pin::new_unchecked`? Calls to this function
     /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
     pub is_pin_new_unchecked: bool,
+    /// Trusted: through the raw pointers that verified code hands it (in its arguments, or in
+    /// values that it gets from them), now or later, the function writes no memory whose
+    /// contents verified code tracks through a permission (a `PointsTo`, a cell's permission),
+    /// except through a permission that it takes; `#[verifier::writes_no_tracked_memory]`.
+    /// Only for a function whose body Verus does not verify (see `mir_handover`).
+    pub writes_no_tracked_memory: bool,
+    /// Trusted: the reference that the function's result is points into memory that a
+    /// permission argument of the function tracks, so that verified code reaches what it stores
+    /// there only through that permission; `#[verifier::returns_permission_place]`. Only for a
+    /// function that takes a permission and whose body Verus does not verify (see
+    /// `mir_handover`).
+    pub returns_permission_place: bool,
+    /// Trusted: the function moves the closure that it is given (or, for a handle, that the
+    /// handle's thread runs) to a new thread, runs it and returns its result, keeps nothing that
+    /// it was given, and does not read or write the closure's captures itself;
+    /// `#[verifier::only_runs_its_closure]`. Under the claim the hand-over check treats the
+    /// closure as a callable argument, not as a value that the function owns. Only for vstd's
+    /// `thread::spawn` and `JoinHandle::join` (see `mir_handover`).
+    pub only_runs_its_closure: bool,
 }
 
 /// Function specification of its invariant mask

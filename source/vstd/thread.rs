@@ -23,6 +23,8 @@ impl<Ret> JoinHandle<Ret> {
     pub uninterp spec fn predicate(&self, ret: Ret) -> bool;
 
     /// Wait for a thread to complete.
+    #[verifier::writes_no_tracked_memory]
+    #[verifier::only_runs_its_closure]
     #[verifier::external_body]
     pub fn join(self) -> (r_result: Result<Ret, ()>)
         ensures
@@ -103,6 +105,8 @@ impl<Ret> JoinHandle<Ret> {
 ///     }
 /// }
 /// ```
+#[verifier::writes_no_tracked_memory]
+#[verifier::only_runs_its_closure]
 #[verifier::external_body]
 pub fn spawn<F, Ret>(f: F) -> (handle: JoinHandle<Ret>) where
     F: FnOnce() -> Ret,

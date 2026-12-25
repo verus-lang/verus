@@ -444,6 +444,19 @@ pub(crate) enum Attr {
     OpenVisibilityQualifier,
     // Allow the function to not have decreases clauses
     ExecAllowNoDecreasesClause,
+    // trusted: through the raw pointers that verified code hands the function, it writes no
+    // memory that verified code tracks through a permission (`mir_handover`)
+    WritesNoTrackedMemory,
+    // trusted: the reference that the function's result is points into memory that a permission
+    // argument of the function tracks (`mir_handover`)
+    ReturnsPermissionPlace,
+    // trusted: the function only moves its closure to a new thread, runs it and returns its
+    // result (`mir_handover`)
+    OnlyRunsItsClosure,
+    // not trusted (it only makes the hand-over check reject more): a value of this type holds an
+    // address that code that Verus does not verify could turn into a raw pointer
+    // (`mir_handover`)
+    HoldsRawPtr,
     // Assume that external items can be used without a Verus declaration (unsound)
     ExternalsAvailableWithoutDeclaration(bool),
     // Prohibit impls from adding ensures clauses (to enable exec nontermination)
@@ -808,6 +821,18 @@ pub(crate) fn parse_attrs(
                 }
                 AttrTree::Fun(_, arg, None) if arg == "assume_compatibility_with_trait_spec" => {
                     v.push(Attr::AssumeCompatibilityWithTraitSpec);
+                }
+                AttrTree::Fun(_, arg, None) if arg == "writes_no_tracked_memory" => {
+                    v.push(Attr::WritesNoTrackedMemory);
+                }
+                AttrTree::Fun(_, arg, None) if arg == "returns_permission_place" => {
+                    v.push(Attr::ReturnsPermissionPlace);
+                }
+                AttrTree::Fun(_, arg, None) if arg == "only_runs_its_closure" => {
+                    v.push(Attr::OnlyRunsItsClosure);
+                }
+                AttrTree::Fun(_, arg, None) if arg == "holds_raw_ptr" => {
+                    v.push(Attr::HoldsRawPtr);
                 }
                 AttrTree::Fun(_, arg, None) if arg == "exec_allows_no_decreases_clause" => {
                     v.push(Attr::ExecAllowNoDecreasesClause);
@@ -1435,6 +1460,10 @@ pub(crate) struct VerifierAttrs {
     pub(crate) assume_termination: bool,
     pub(crate) assume_compatibility_with_trait_spec: bool,
     pub(crate) exec_allows_no_decreases_clause: bool,
+    pub(crate) writes_no_tracked_memory: bool,
+    pub(crate) returns_permission_place: bool,
+    pub(crate) only_runs_its_closure: bool,
+    pub(crate) holds_raw_ptr: bool,
     pub(crate) externals_available_without_declaration: Option<bool>,
     pub(crate) structural_const_wrapper: bool,
     pub(crate) tracked_swap: bool,
@@ -1647,6 +1676,10 @@ pub(crate) fn get_verifier_attrs_maybe_check(
         assume_termination: false,
         assume_compatibility_with_trait_spec: false,
         exec_allows_no_decreases_clause: false,
+        writes_no_tracked_memory: false,
+        returns_permission_place: false,
+        only_runs_its_closure: false,
+        holds_raw_ptr: false,
         externals_available_without_declaration: None,
         structural_const_wrapper: false,
         tracked_swap: false,
@@ -1737,6 +1770,10 @@ pub(crate) fn get_verifier_attrs_maybe_check(
                 vs.assume_compatibility_with_trait_spec = true
             }
             Attr::ExecAllowNoDecreasesClause => vs.exec_allows_no_decreases_clause = true,
+            Attr::WritesNoTrackedMemory => vs.writes_no_tracked_memory = true,
+            Attr::ReturnsPermissionPlace => vs.returns_permission_place = true,
+            Attr::OnlyRunsItsClosure => vs.only_runs_its_closure = true,
+            Attr::HoldsRawPtr => vs.holds_raw_ptr = true,
             Attr::ExternalsAvailableWithoutDeclaration(flag) => {
                 vs.externals_available_without_declaration = Some(flag)
             }

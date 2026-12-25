@@ -402,6 +402,7 @@ test_verify_one_file! {
     #[test] lifetime_bounds_exec verus_code! {
         use vstd::prelude::*;
 
+        #[verifier::writes_no_tracked_memory]
         #[verifier(external_body)]
         pub fn exec_to_ref<'a, T: 'a>(t: T) -> (t2: &'a T)
             ensures t == *t2

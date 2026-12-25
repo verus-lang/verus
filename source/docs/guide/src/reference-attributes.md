@@ -30,6 +30,10 @@
  - [`assume_external_impl`](#verifierassume_external_impl)
  - [`assume_compatibility_with_trait_spec`](#verifierassume_compatibility_with_trait_spec)
  - [`assume_unsupported_attributes`](#verifierassume_unsupported_attributes)
+ - [`writes_no_tracked_memory`](#verifierwrites_no_tracked_memory)
+ - [`returns_permission_place`](#verifierreturns_permission_place)
+ - [`only_runs_its_closure`](#verifieronly_runs_its_closure)
+ - [`holds_raw_ptr`](#verifierholds_raw_ptr)
 
 ## `#![all_triggers]`
 
@@ -369,3 +373,89 @@ Verus normally rejects these attributes, since it cannot check that they are use
 with this attribute, it assumes that they are.
 Because it introduces an unverified assumption, it is rejected under
 [no-cheating mode](./tcb.md#no-cheating-mode) unless the item is (directly or indirectly) [annotated as trusted](./tcb.md).
+
+## `#[verifier::writes_no_tracked_memory]`
+
+Applies to an `exec` function whose body Verus does not verify: an `external_body` function or
+impl method, or an `assume_specification`. It claims that through the raw pointers that verified
+code hands the function (in its arguments, or in values it gets from them, now or later), the
+function writes no memory whose contents verified code tracks through a permission (such as a
+`vstd::raw_ptr::PointsTo`), except through a permission that it takes, and that it hands such
+pointers reachable to no other code that Verus does not verify (it keeps them in no static or
+global, builds no value whose type has verified code (unless it got it from verified code), and calls no verified
+function by name with a value that holds one; see the first assumption
+[here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify)). Without the claim (or a permission
+argument), Verus rejects handing a raw pointer to the function; see
+[here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify). The claim says nothing about
+the function's result: a reference to a place that it returns (`-> &'static mut *mut u8`) is
+rejected as for any function that Verus does not verify, unless the function takes a permission
+and claims [`#[verifier::returns_permission_place]`](#verifierreturns_permission_place). Nor
+does it say anything about the places that the function gives to a callback that verified code
+passes to it: they are checked too.
+
+For example, a function that takes an opaque handle from a C library and writes only memory that
+the library allocated:
+
+```rust
+#[verifier::writes_no_tracked_memory]
+#[verifier::external_body]
+fn ffi_close(handle: *mut Handle) {
+    unsafe { lib_close(handle) }
+}
+```
+
+Because the claim is an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly)
+[annotated as trusted](./tcb.md).
+
+## `#[verifier::returns_permission_place]`
+
+Applies to the same functions as `writes_no_tracked_memory`, and only to a function that takes a
+permission (a parameter of type `Tracked<P>`, `Tracked<&P>` or `Tracked<&mut P>` for one of vstd's
+permission types `P`, such as `Tracked<&mut PointsTo<T>>`). It claims that the reference that the function returns (or that
+the struct that it returns wraps, such as `SharedReference`) points into memory that such a
+permission argument tracks. Verified code then reaches what it stores there
+only through that permission. The places that the referent lends are still checked: for
+`-> &mut T`, the result is accepted if `T` lends no place that holds a raw pointer.
+Without the claim, Verus rejects a call whose result lends a place that holds a raw pointer, also
+when the function takes a permission: the permission does not say where the result points. vstd
+claims it for `raw_ptr::ptr_mut_ref`, `ptr_ref`, `ptr_ref2` and `borrow` and `borrow_mut` of
+`cell::PCell` and `cell::pcell::PCell`; see
+[here](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify).
+
+Because the claim is an unverified assumption, it is rejected under
+[no-cheating mode](./tcb.md#no-cheating-mode) unless the function is (directly or indirectly)
+[annotated as trusted](./tcb.md).
+
+## `#[verifier::only_runs_its_closure]`
+
+Applies only to functions of vstd (`thread::spawn` and `JoinHandle::join`), whose bodies Verus
+does not verify and which take a closure (a type parameter with a `Fn` bound, a function
+pointer, a `dyn Fn`) or a handle (an opaque `external_body` datatype by value, with a type
+argument); it is rejected on any other function, also in trusted code. It claims that the function
+moves the closure to a new thread, runs it and returns its result (a handle gives the result of
+the closure that its thread ran), keeps nothing that it was given (no pointer, no reference, no
+value of the closure's captures) after that, and does not read or write the closure's captures
+itself. The [hand-over check](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify) then
+treats the closure as a callable that the function runs, not as a value that the function owns:
+the closure's parameters and result are checked as for any callback (a closure that gets a place
+that holds a raw pointer, or returns a value that lends one, is rejected), and a handle that the
+function returns, or consumes, stands for that result (`join`'s result is checked as the
+closure's result). The captures of the closure do not count as values that the function owns, so
+a closure that captures a vstd atomic may be passed to it. The claim does not replace
+`writes_no_tracked_memory`, which says what the function does with the raw pointers it is
+handed. Both claims can be checked by reading vstd's `thread::spawn` and `JoinHandle::join` and
+std's `thread::spawn` and `JoinHandle::join`, which they call (`join` also maps a panic of the
+thread to `Err(())`, dropping the panic's payload, which the closure did not capture).
+
+## `#[verifier::holds_raw_ptr]`
+
+Applies to a struct or enum. It makes the [hand-over check](./tcb.md#raw-pointers-and-code-that-verus-does-not-verify)
+treat a value of the type as holding a raw pointer: verified code hands it, or a value that holds
+it, to code that Verus does not verify only if that code takes a permission or claims
+`writes_no_tracked_memory`, and a result that lends a place that holds one is rejected.
+The attribute is not trusted. It only makes the check reject more, so it is allowed under
+[no-cheating mode](./tcb.md#no-cheating-mode). vstd marks `simple_pptr::PPtr`, which holds
+the address of memory that a `PointsTo` tracks, and its cells (`PCell`) and atomics
+(`PAtomic*`), whose contents a permission tracks and which code can write through a shared
+reference.

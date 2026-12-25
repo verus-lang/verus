@@ -671,6 +671,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_default_ensures_fallback_override_requires_spec code! {
         use vstd::prelude::*;
+        use core::marker::PhantomData;
 
         verus! {
         #[verifier::external]
@@ -687,15 +688,16 @@ test_verify_one_file! {
         }
         }
 
-        // Box<dyn D> prevents auto-import; inherited f calls the unspecified override of g.
-        impl T for Box<dyn D> {
+        // PhantomData<dyn D> prevents auto-import; inherited f calls the unspecified override of g.
+        // (it holds no value, so the hand-over check does not apply, as it would to a `Box<dyn D>`)
+        impl T for PhantomData<dyn D> {
             fn required(&self) {}
             fn g(&self) {}
         }
 
         verus! {
-        pub assume_specification[ <Box<dyn D> as T>::required ](x: &Box<dyn D>);
-        fn caller(x: &Box<dyn D>) {
+        pub assume_specification[ <PhantomData<dyn D> as T>::required ](x: &PhantomData<dyn D>);
+        fn caller(x: &PhantomData<dyn D>) {
             x.f();
         }
         }
@@ -708,6 +710,7 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_default_ensures_fallback_inherits_default code! {
         use vstd::prelude::*;
+        use core::marker::PhantomData;
 
         verus! {
         #[verifier::external]
@@ -725,13 +728,13 @@ test_verify_one_file! {
 
         // The impl inherits `f`, so only `required` needs a spec; `f` gets the
         // verified default's contract.
-        impl T for Box<dyn D> {
+        impl T for PhantomData<dyn D> {
             fn required(&self) -> u64 { 7 }
         }
 
         verus! {
-        pub assume_specification[ <Box<dyn D> as T>::required ](x: &Box<dyn D>) -> (r: u64);
-        fn caller(x: &Box<dyn D>) {
+        pub assume_specification[ <PhantomData<dyn D> as T>::required ](x: &PhantomData<dyn D>) -> (r: u64);
+        fn caller(x: &PhantomData<dyn D>) {
             let r = x.f();
             assert(r <= 7);
         }

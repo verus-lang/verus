@@ -37,21 +37,22 @@ struct Ctxt<'a> {
 
 impl<'a> Ctxt<'a> {
     fn assumptions_allowed(&self, function: &Function) -> bool {
-        if function.x.attrs.no_cheating_trusted {
-            return true;
-        }
-        let Some(path) = &function.x.owning_module else {
-            return false;
-        };
-        // vstd is trusted, whether it is its own crate or embedded in core
-        // (along with verus_builtin) via `Vstd::IsCore`
-        path.is_vstd_path()
-            || (path.krate == crate::ast::CrateId::Core
-                && path
-                    .segments
-                    .first()
-                    .is_some_and(|s| s.is_name("vstd") || s.is_name("verus_builtin")))
+        function.x.attrs.no_cheating_trusted || in_vstd(function)
     }
+}
+
+/// Is `function` vstd's (or verus_builtin's), whether vstd is its own crate or embedded in core
+/// (along with verus_builtin) via `Vstd::IsCore`?
+fn in_vstd(function: &Function) -> bool {
+    let Some(path) = &function.x.owning_module else {
+        return false;
+    };
+    path.is_vstd_path()
+        || (path.krate == crate::ast::CrateId::Core
+            && path
+                .segments
+                .first()
+                .is_some_and(|s| s.is_name("vstd") || s.is_name("verus_builtin")))
 }
 
 pub type DynCompatabilityChecks = Arc<IndexMap<Path, Span>>;
@@ -1840,6 +1841,52 @@ fn check_function_inner(
                 &function.span,
                 "`#[verifier::type_invariant]` function cannot have a `recommends` clause (consider adding it as a conjunct in the body)",
             ));
+        }
+    }
+
+    for (claimed, name) in [
+        (function.x.attrs.writes_no_tracked_memory, "writes_no_tracked_memory"),
+        (function.x.attrs.returns_permission_place, "returns_permission_place"),
+        (function.x.attrs.only_runs_its_closure, "only_runs_its_closure"),
+    ] {
+        if !claimed {
+            continue;
+        }
+        // A trusted claim about a body that Verus does not verify, like the rest of such a
+        // function's specification (an impl's method claims it for that impl; a trait's method
+        // declaration cannot claim it for all impls)
+        let unverified_body = function.x.attrs.is_external_body
+            || (function.x.proxy.is_some() && function.x.body.is_none());
+        if function.x.mode != Mode::Exec
+            || !unverified_body
+            || !matches!(
+                function.x.kind,
+                FunctionKind::Static
+                    | FunctionKind::TraitMethodImpl { .. }
+                    | FunctionKind::ForeignTraitMethodImpl { .. }
+            )
+        {
+            return Err(error(
+                &function.span,
+                format!(
+                    "`#[verifier::{name}]` is only allowed on an `exec` function that is not a trait method declaration and whose body Verus does not verify (an `assume_specification`, or an `external_body` function or impl method)"
+                ),
+            ));
+        }
+        // (a claim about vstd's `thread::spawn` and `JoinHandle::join`, which tcb.md describes and
+        // which a reader can check against those functions: not for other crates' functions)
+        if name == "only_runs_its_closure" && !in_vstd(function) {
+            return Err(error(
+                &function.span,
+                "`#[verifier::only_runs_its_closure]` is only allowed on functions of vstd (`thread::spawn` and `JoinHandle::join`)",
+            ));
+        }
+        if ctxt.no_cheating && !ctxt.assumptions_allowed(function) {
+            let msg = error(
+                &function.span,
+                format!("`#[verifier::{name}]` not allowed with `--no-cheating`"),
+            );
+            emit.emit_deferred_err(msg);
         }
     }
 
