@@ -30,6 +30,10 @@ pub fn main() {
     // For now, verus_builtin, vstd, etc. must be rebuilt for each via_cargo crate:
     let via_cargo_rebuild_verus_libs = via_cargo;
 
+    // Before the internal drivers below, whose diagnostics can include this URL
+    vir::util::set_verus_github_bug_report_url(
+        ::rust_verify::consts::VERUS_GITHUB_BUG_REPORT_URL.to_owned(),
+    );
     let mut internal_args = std::env::args();
     let internal_program = internal_args.next().unwrap();
     let (build_test_mode, has_rustc) = if let Some(first_arg) = internal_args.next() {
@@ -63,9 +67,6 @@ pub fn main() {
     let total_time_0 = std::time::Instant::now();
 
     let _ = os_setup();
-    vir::util::set_verus_github_bug_report_url(
-        ::rust_verify::consts::VERUS_GITHUB_BUG_REPORT_URL.to_owned(),
-    );
     let logger_handler =
         rustc_session::EarlyDiagCtxt::new(rustc_session::config::ErrorOutputType::default());
     rustc_driver::init_logger(&logger_handler, rustc_log::LoggerConfig::from_env("RUSTVERIFY_LOG"));

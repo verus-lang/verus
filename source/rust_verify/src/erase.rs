@@ -220,7 +220,7 @@ fn resolved_call_to_call_erase(
     Ok((call_erasure, force_treat_as_inhabited))
 }
 
-fn get_binder_hir_id<'tcx>(
+pub(crate) fn get_binder_hir_id<'tcx>(
     tcx: TyCtxt<'tcx>,
     hir_id: HirId,
 ) -> Option<(Span, rustc_span::Ident, HirId)> {
