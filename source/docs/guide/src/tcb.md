@@ -64,6 +64,19 @@ explicitly allowed:
  * calls enabled by `externals_available_without_declaration`
  * [`#[verifier::assume_compatibility_with_trait_spec]`](./reference-attributes.md#verifierassume_compatibility_with_trait_spec)
  * [`#[verifier::assume_unsupported_attributes]`](./reference-attributes.md#verifierassume_unsupported_attributes)
+ * the cfg `verus_keep_ghost_body` in the crate's source files: Verus sets it when it verifies a
+   crate and not when it compiles it, so code under `cfg(verus_keep_ghost_body)` is verified and
+   not compiled, and code under its negation is compiled and not verified. (Verus's own macros
+   use it for ghost code; their output is not in the crate's files. Without `--no-cheating`,
+   Verus warns about it. Uses that come from other crates' macros are not covered. With
+   `--no-cheating`, the unstable feature `macro_metavar_expr_concat`, which can build the name
+   in a `macro_rules!` macro, is rejected too.) One form is
+   allowed, the attribute syntax's ghost fields: `#[cfg(verus_keep_ghost_body)]` on a named
+   struct field, written outside macros, whose type is `Ghost<_>` or `Tracked<_>` and
+   implements every auto trait (`Send`, `Sync`, `Unpin`, ...). Such a field holds no data, so
+   the compiled struct behaves as the verified one; the auto traits matter because the struct
+   would otherwise implement different ones in the compiled program, and a trait method call
+   can resolve to a different impl there.
 
 (`#[verifier::external]` is not affected, since on its own it does not introduce an assumption.)
 
