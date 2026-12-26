@@ -1099,7 +1099,10 @@ struct Cx<'a, 'tcx> {
     /// runs no code and is inert, which is the most favourable type for every question that
     /// this pass asks about a type (more of any of these only gives more findings). A call
     /// whose callee cannot be selected without the parameter is not seen. So what is found
-    /// here is found in every instance (see `check_drops`).
+    /// here is found in every instance (see `check_drops`). A type, a call or a followed
+    /// instance that does not mention a parameter is read as in any instance, in the fully
+    /// monomorphized environment (`follow`, `glue_problems`, `resolve`), so its verdict is the
+    /// one that every instance has.
     env: Option<TypingEnv<'tcx>>,
     /// the verdicts of `follow` for instances whose arguments mention a parameter (they hold for
     /// the function whose parameters they are, `env`; second: in the mode for std `Drop` code)
@@ -1171,6 +1174,17 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// Problems with running the drop glue of `ty` where no unwinding (and, if `atomic`, one atomic
     /// step) is needed
     fn glue_problems(&mut self, ty: Ty<'tcx>, atomic: bool) -> Vec<GlueProblem<'tcx>> {
+        // (a type that does not mention a parameter is walked as in any instance: see `env`)
+        let saved = self.env;
+        if !rustc_middle::ty::TypeVisitableExt::has_param(&ty) {
+            self.env = None;
+        }
+        let r = self.glue_problems_in_env(ty, atomic);
+        self.env = saved;
+        r
+    }
+
+    fn glue_problems_in_env(&mut self, ty: Ty<'tcx>, atomic: bool) -> Vec<GlueProblem<'tcx>> {
         let tcx = self.tcx;
         let mut glue = vec![];
         drop_glue_of(tcx, self.tenv(), ty, self.lenient(), &mut HashSet::new(), &mut glue);
@@ -1422,7 +1436,13 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return Ok(Some(Instance::new_raw(*d, tcx.mk_args(&[]))));
                 }
                 let args = tcx.erase_and_anonymize_regions(args.skip_binder());
-                match Instance::try_resolve(tcx, self.tenv(), *d, args) {
+                // (arguments that do not mention a parameter are resolved as in any instance)
+                let env = if rustc_middle::ty::TypeVisitableExt::has_param(&args) {
+                    self.tenv()
+                } else {
+                    TypingEnv::fully_monomorphized()
+                };
+                match Instance::try_resolve(tcx, env, *d, args) {
                     Ok(Some(i)) => Ok(Some(i)),
                     _ if self.lenient() && rustc_middle::ty::TypeVisitableExt::has_param(&args) => {
                         Ok(None)
@@ -1764,6 +1784,22 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// verified functions that the code calls (`root` itself, if it is verified): their own code
     /// is checked in their instances, which the call relies on.
     fn follow(
+        &mut self,
+        root: Instance<'tcx>,
+        atomic: bool,
+    ) -> Result<Vec<Instance<'tcx>>, (String, Vec<String>)> {
+        // (an instance that does not mention a parameter, and everything that it reaches, is
+        // read as in any instance, not in the environment of a generic function: see `env`)
+        let saved = self.env;
+        if !self.is_param_inst(root) {
+            self.env = None;
+        }
+        let r = self.follow_in_env(root, atomic);
+        self.env = saved;
+        r
+    }
+
+    fn follow_in_env(
         &mut self,
         root: Instance<'tcx>,
         atomic: bool,
