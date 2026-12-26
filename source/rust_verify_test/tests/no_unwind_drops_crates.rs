@@ -6774,3 +6774,102 @@ fn main() {
         Ok(_) => panic!("expected an error"),
     }
 }
+
+// A verified generic function that nothing in the library instantiates, whose invariant block passes a
+// value of a type that does not depend on the type parameter to a callee that drops it: the check of the
+// function with its own parameters finds it, in the library built normally and as a recorded finding.
+
+/// A callee that Verus does not verify, and that drops what it is given
+const RECORDED_CALLEE_ITEMS: &str =
+    "#[verifier::external_body] pub fn eat_ext<T>(t: T) opens_invariants none no_unwind { }\n";
+
+const RECORDED_GO_CALLEE: &str = r#"    pub fn go<T>(&self) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext(mkp());
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+"#;
+
+/// The control: the callee drops a value of the type parameter
+const RECORDED_GO_CALLEE_PARAM: &str = r#"    pub fn go<T>(&self, d: T) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext(d);
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+"#;
+
+#[test]
+fn callee_finding_of_generic_function_is_an_error_of_the_library() {
+    let lib = recorded_lib(RECORDED_GO_CALLEE, RECORDED_CALLEE_ITEMS, "");
+    match verify_crates_with_options(
+        "callee_finding_of_generic_function_is_an_error_of_the_library",
+        vec![("xb_lib", None, &lib, &[])],
+    ) {
+        Err(err) => assert_vir_error_msg(
+            err,
+            "this calls `eat_ext`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified",
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn callee_finding_of_generic_function_is_recorded_and_reported_by_importer() {
+    let lib = recorded_lib(RECORDED_GO_CALLEE, RECORDED_CALLEE_ITEMS, "");
+    let importer = recorded_importer("", "");
+    let mut warnings = vec![];
+    let result = verify_crates_logging_warnings(
+        "callee_finding_of_generic_function_is_recorded_and_reported_by_importer",
+        vec![("xb_lib", None, &lib, &["--no-check-drops"][..]), ("main", None, &importer, &[][..])],
+        &mut warnings,
+    );
+    let (_, lib_warnings) = warnings.iter().find(|(c, _)| c == "xb_lib").expect("library built");
+    assert!(lib_warnings.iter().any(|w| w.contains("found 1 problem in it")), "{lib_warnings:?}");
+    match result {
+        Err(err) => assert!(
+            err.errors.len() == 1
+                && err.errors[0].message.contains(RECORDED_MSG)
+                && err.errors[0].message.contains("found a problem in `Holder::go`")
+                && err.errors[0]
+                    .message
+                    .contains("this calls `eat_ext`, which may drop a `PanickingDrop`"),
+            "{:?}",
+            err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn callee_finding_of_generic_function_is_accepted_by_importer_without_the_check() {
+    let lib = recorded_lib(RECORDED_GO_CALLEE, RECORDED_CALLEE_ITEMS, "");
+    let importer = recorded_importer("", "");
+    let result = recorded_two_crates(
+        "callee_finding_of_generic_function_is_accepted_by_importer_without_the_check",
+        &lib,
+        &["--no-check-drops"],
+        &importer,
+        &["--no-check-drops"],
+    );
+    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
+}
+
+#[test]
+fn callee_finding_control_value_of_the_parameter_type_is_accepted() {
+    let lib = recorded_lib(RECORDED_GO_CALLEE_PARAM, RECORDED_CALLEE_ITEMS, "");
+    let importer = recorded_importer("", "");
+    let result = recorded_two_crates(
+        "callee_finding_control_value_of_the_parameter_type_is_accepted",
+        &lib,
+        &["--no-check-drops"],
+        &importer,
+        &[],
+    );
+    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
+}

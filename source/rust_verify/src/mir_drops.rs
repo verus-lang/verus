@@ -72,6 +72,19 @@
 //! instances that it uses (as `-C link-dead-code` would list them): a verified function is
 //! checked also where nothing in the crate reaches it.
 //!
+//! A verified generic function of this crate is checked too, as an instance with its own type
+//! parameters as the arguments (`identity` in `check_drops`), even if nothing in the crate
+//! instantiates it: its callees with arguments that do not mention a parameter, the drops of
+//! values whose type does not depend on a parameter, and what they run are the same in every
+//! instance, so what the check finds there is a finding of every instance. What depends on a
+//! parameter cannot be resolved there and is not seen (as the body check, `mir_drops_body`, does not
+//! see the drop of a type parameter's value); the crates that instantiate the function check it
+//! with the arguments that they use. The callees of such a function that do not depend on a
+//! parameter are roots of the check as the callees of a function that is not generic are. A
+//! finding of an identity instance is a finding of the function, not conditional on a reliance
+//! point that reaches it (as for the body check), and is reported once with that of a real instance
+//! of the same function that shows the same drop.
+//!
 //! # What fails closed
 //!
 //! An instance or a followed callee whose MIR is not available (`mono_items::instance_mir`
@@ -295,6 +308,15 @@ fn without_crate_prefix(s: &str, krate: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `msg` without the note " (in the instance `...`)" of a finding in an instance
+pub(crate) fn without_instance_note(msg: &str) -> String {
+    const NOTE: &str = " (in the instance `";
+    match msg.find(NOTE).and_then(|i| msg[i..].find("`)").map(|j| (i, i + j + 2))) {
+        Some((i, j)) => format!("{}{}", &msg[..i], &msg[j..]),
+        None => msg.to_string(),
+    }
 }
 
 /// The findings of the check of the bodies as facts for the export
@@ -1811,6 +1833,10 @@ pub(crate) fn check_drops<'tcx>(
     // crate that is not generic is a root here as well, with the instances that it uses, to any
     // depth (as `-C link-dead-code` would list them)
     let mut extra_users: HashMap<Instance<'tcx>, Vec<(Instance<'tcx>, Span)>> = HashMap::new();
+    // The generic functions of this crate with reliance points, with their own parameters as
+    // arguments (what the instances of a generic function that the crate does not make have in
+    // common: see the module documentation)
+    let mut identity: Vec<Instance<'tcx>> = vec![];
     {
         let mut listed: HashSet<Instance<'tcx>> = instances.iter().copied().collect();
         let mut work: Vec<Instance<'tcx>> = vec![];
@@ -1821,24 +1847,96 @@ pub(crate) fn check_drops<'tcx>(
             if reliance_of(tcx, verus_items, table, def).is_none() {
                 continue;
             }
-            if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
-                && !tcx.generics_of(def).requires_monomorphization(tcx)
-                && tcx.constness(def) != (rustc_hir::Constness::Const { always: true })
-            {
+            let fn_like = matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+                && tcx.constness(def) != (rustc_hir::Constness::Const { always: true });
+            if fn_like && !tcx.generics_of(def).requires_monomorphization(tcx) {
                 let inst = Instance::mono(tcx, def);
                 if listed.insert(inst) {
                     work.push(inst);
                 }
+            } else if fn_like {
+                // (a generic function: checked with its own parameters as the arguments, see
+                // `identity`)
+                let args = rustc_middle::ty::GenericArgs::identity_for_item(tcx, def);
+                identity.push(Instance::new_raw(def, tcx.erase_and_anonymize_regions(args)));
             } else if matches!(tcx.def_kind(def), DefKind::Closure) {
                 // (a closure that is made but not called: its invariant blocks are checked too)
                 use rustc_middle::ty::TypeVisitableExt;
                 if let TyKind::Closure(d, args) =
                     tcx.type_of(def).instantiate_identity().skip_norm_wip().kind()
                 {
+                    let inst = Instance::new_raw(*d, tcx.erase_and_anonymize_regions(*args));
                     if !args.has_param() {
-                        let inst = Instance::new_raw(*d, tcx.erase_and_anonymize_regions(*args));
                         if listed.insert(inst) {
                             work.push(inst);
+                        }
+                    } else {
+                        identity.push(inst);
+                    }
+                }
+            }
+        }
+        // What an identity instance (below) calls with arguments that do not mention its
+        // parameters is the same in every instance: those callees, and the drop glue of the types
+        // that it drops (a `Drop` impl that Verus verifies is checked in its own instance), are
+        // roots too, with what they use
+        for &inst in identity.iter() {
+            let InstanceKind::Item(def) = inst.def else { continue };
+            let Ok(body) = crate::mono_items::instance_mir(tcx, inst) else { continue };
+            let env = TypingEnv::post_analysis(tcx, def);
+            let norm = |t: Unnormalized<'tcx, Ty<'tcx>>| tcx.try_normalize_erasing_regions(env, t);
+            use rustc_middle::ty::TypeVisitableExt;
+            for data in body.source_scopes.iter() {
+                let Some((callee, call_span)) = data.inlined else { continue };
+                let Ok(c) = inst.try_instantiate_mir_and_normalize_erasing_regions(
+                    tcx,
+                    env,
+                    EarlyBinder::bind(tcx, callee),
+                ) else {
+                    continue;
+                };
+                if !c.args.has_param() {
+                    extra_users.entry(c).or_default().push((inst, call_span));
+                    if listed.insert(c) {
+                        work.push(c);
+                    }
+                }
+            }
+            let mut names = FnNames { tcx, body, found: vec![] };
+            names.visit_body(body);
+            for (d, args, span) in names.found {
+                if !matches!(tcx.def_kind(d), DefKind::Fn | DefKind::AssocFn) {
+                    continue;
+                }
+                let args = tcx.erase_and_anonymize_regions(args);
+                let Ok(args) = tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(args))
+                else {
+                    continue;
+                };
+                if args.has_param() {
+                    continue;
+                }
+                if let Ok(Some(c)) =
+                    Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), d, args)
+                {
+                    extra_users.entry(c).or_default().push((inst, span));
+                    if listed.insert(c) {
+                        work.push(c);
+                    }
+                }
+            }
+            for data in body.basic_blocks.iter() {
+                if data.is_cleanup {
+                    continue;
+                }
+                if let TerminatorKind::Drop { place, .. } = &data.terminator().kind {
+                    let Ok(ty) = norm(Unnormalized::new_wip(place.ty(body, tcx).ty)) else {
+                        continue;
+                    };
+                    if !ty.has_param() {
+                        let g = Instance::resolve_drop_glue(tcx, ty);
+                        if listed.insert(g) {
+                            work.push(g);
                         }
                     }
                 }
@@ -1999,8 +2097,12 @@ pub(crate) fn check_drops<'tcx>(
     // (the instance whose specification the reliance comes from, if conditional; the
     // verified instance relied on; where)
     let mut marks: Vec<(Option<Instance<'tcx>>, Instance<'tcx>, Span)> = vec![];
+    // The findings of the identity instances, merged with the others at the end
+    let mut identity_findings: Vec<DropFinding> = vec![];
     let mut nchecked = 0usize;
-    for &inst in instances.iter() {
+    let all: Vec<(Instance<'tcx>, bool)> =
+        instances.iter().map(|i| (*i, false)).chain(identity.iter().map(|i| (*i, true))).collect();
+    for (inst, ident) in all {
         let InstanceKind::Item(def) = inst.def else { continue };
         if !is_fn_like(tcx, def) {
             continue;
@@ -2074,11 +2176,27 @@ pub(crate) fn check_drops<'tcx>(
                 }
             }
         };
-        let body = inst.instantiate_mir_and_normalize_erasing_regions(
-            tcx,
-            TypingEnv::fully_monomorphized(),
-            EarlyBinder::bind(tcx, body),
-        );
+        // (an identity instance is not monomorphic: its body is normalized in its own environment,
+        // and what depends on its parameters is left as it is, below)
+        let body = if ident {
+            match inst.try_instantiate_mir_and_normalize_erasing_regions(
+                tcx,
+                TypingEnv::post_analysis(tcx, def),
+                EarlyBinder::bind(tcx, body.clone()),
+            ) {
+                Ok(b) => b,
+                Err(_) => body,
+            }
+        } else {
+            inst.instantiate_mir_and_normalize_erasing_regions(
+                tcx,
+                TypingEnv::fully_monomorphized(),
+                EarlyBinder::bind(tcx, body),
+            )
+        };
+        // (whether a type, or a callee, depends on the parameters of an identity instance: what
+        // the instances make of it differs, and it is not seen here)
+        let depends = |t: &Ty<'tcx>| ident && rustc_middle::ty::TypeVisitableExt::has_param(t);
         nchecked += 1;
         let open = if whole_body { None } else { open_invariants(tcx, &body, verus_items) };
         let (no_unwind, atomic) = (rel.no_unwind, rel.atomic);
@@ -2127,6 +2245,7 @@ pub(crate) fn check_drops<'tcx>(
             )> {
                 let (in_block, in_atomic_block) = place(info)?;
                 let cond = if (generic || !def.is_local())
+                    && !ident
                     && !in_block
                     && !in_atomic_block
                     && !invariant_call
@@ -2154,8 +2273,11 @@ pub(crate) fn check_drops<'tcx>(
                 Some((cond, need_atomic, need_no_unwind, context, in_block))
             };
             let term = data.terminator();
-            let inst_note =
-                if !generic { String::new() } else { format!(" (in the instance `{inst}`)") };
+            let inst_note = if !generic || ident {
+                String::new()
+            } else {
+                format!(" (in the instance `{inst}`)")
+            };
             let mut report = |cx: &Cx<'_, 'tcx>,
                               cond: Option<Instance<'tcx>>,
                               context: &str,
@@ -2165,10 +2287,16 @@ pub(crate) fn check_drops<'tcx>(
                     span,
                     msg,
                     notes: note_of(cx),
-                    function: format!("{inst}"),
+                    // (the function that the body check names, for an identity instance)
+                    function: if ident {
+                        tcx.def_path_str(tcx.typeck_root_def_id(def))
+                    } else {
+                        format!("{inst}")
+                    },
                     context: context.to_string(),
                 };
                 match cond {
+                    None if ident => identity_findings.push(f),
                     None => findings.push(f),
                     Some(i) => conditional.entry(i).or_default().push(f),
                 }
@@ -2192,6 +2320,9 @@ pub(crate) fn check_drops<'tcx>(
                 for op in ops.iter() {
                     if let Operand::Move(_) = op {
                         let ty = op.ty(&body, tcx);
+                        if depends(&ty) {
+                            continue;
+                        }
                         let sp = stmt.source_info.span;
                         for m in cx.glue_problems_deep(ty, need_atomic) {
                             report(
@@ -2220,6 +2351,9 @@ pub(crate) fn check_drops<'tcx>(
             match &term.kind {
                 TerminatorKind::Drop { place, .. } if in_block || no_unwind || atomic => {
                     let ty = place.ty(&body, tcx).ty;
+                    if depends(&ty) {
+                        continue;
+                    }
                     for m in cx.glue_problems_deep(ty, need_atomic) {
                         report(
                             &cx,
@@ -2234,6 +2368,9 @@ pub(crate) fn check_drops<'tcx>(
                     }
                 }
                 TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => {
+                    if depends(&func.ty(&body, tcx)) {
+                        continue;
+                    }
                     let diverges = matches!(&term.kind, TerminatorKind::Call { target: None, .. });
                     match cx.resolve(&body, func) {
                         // (a call that does not return, to the code that panics, is not a drop)
@@ -2542,6 +2679,18 @@ pub(crate) fn check_drops<'tcx>(
             function: format!("{host}"),
             context: String::new(),
         });
+    }
+    // The findings of the identity instances stand for every instance of their function: one that
+    // an instance of the crate shows too (the same place and message, up to the note that names
+    // the instance) is reported once, as the instance's
+    {
+        let key = |f: &DropFinding| (f.span, without_instance_note(&f.msg));
+        let seen: HashSet<_> = findings.iter().map(key).collect();
+        let mut added = HashSet::new();
+        findings.extend(identity_findings.into_iter().filter(|f| {
+            let k = key(f);
+            !seen.contains(&k) && added.insert(k)
+        }));
     }
     // A problem that a crate recorded is reported once: where this crate's own check reaches the
     // same one (the same place, instance, context and message, up to the crate's name in paths),
