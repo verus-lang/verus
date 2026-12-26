@@ -1941,8 +1941,10 @@ pub(crate) fn check_drops<'tcx>(
                 if args.has_param() {
                     continue;
                 }
+                // (a call through a `dyn` value, or of an intrinsic, has no function item here)
                 if let Ok(Some(c)) =
                     Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), d, args)
+                    && matches!(c.def, InstanceKind::Item(_))
                 {
                     extra_users.entry(c).or_default().push((inst, span));
                     if listed.insert(c) {
