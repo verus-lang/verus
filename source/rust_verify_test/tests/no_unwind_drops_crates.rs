@@ -6874,13 +6874,18 @@ fn callee_finding_control_value_of_the_parameter_type_is_accepted() {
     assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }
 
+/// The importing crate instantiates `Holder::go` in verified code (the instances that code which Verus does not
+/// verify makes are not checked, and in a library crate `main` is not an entry point, so a call there would
+/// leave the crate without an instance of `go`, and the recorded finding would be the only one)
+const RECORDED_INSTANTIATES_GO: &str = "verus! { pub fn run(h: &Holder) { h.go::<u8>(); } }\n";
+
 // A recorded finding and the importing crate's own finding of the same drop, in a generic function
 // that the importer instantiates, are one error
 
 #[test]
 fn recorded_callee_finding_and_own_finding_of_instance_are_one_error() {
     let lib = recorded_lib(RECORDED_GO_CALLEE, RECORDED_CALLEE_ITEMS, "");
-    let importer = recorded_importer("", "h.go::<u8>();");
+    let importer = recorded_importer(RECORDED_INSTANTIATES_GO, "");
     match recorded_two_crates(
         "recorded_callee_finding_and_own_finding_of_instance_are_one_error",
         &lib,
@@ -6900,7 +6905,7 @@ fn recorded_callee_finding_and_own_finding_of_instance_are_one_error() {
 #[test]
 fn recorded_body_finding_and_own_finding_of_instance_are_one_error() {
     let lib = recorded_lib(RECORDED_GO, "", "");
-    let importer = recorded_importer("", "h.go::<u8>();");
+    let importer = recorded_importer(RECORDED_INSTANTIATES_GO, "");
     match recorded_two_crates(
         "recorded_body_finding_and_own_finding_of_instance_are_one_error",
         &lib,
@@ -6915,4 +6920,89 @@ fn recorded_body_finding_and_own_finding_of_instance_are_one_error() {
         ),
         Ok(_) => panic!("expected an error"),
     }
+}
+
+// A verified generic function that nothing in the library instantiates, whose invariant block passes a tuple of a
+// value of the type parameter and a value of a type that does not depend on it to a callee that drops it: the
+// check of the function with its own parameters finds the part that does not depend on the parameter.
+
+/// A callee that Verus does not verify, and that drops what it is given
+const RECORDED_MIXED_ITEMS: &str =
+    "#[verifier::external_body] pub fn eat_ext<T>(t: T) opens_invariants none no_unwind { }\n";
+
+const RECORDED_GO_MIXED: &str = r#"    pub fn go<T>(&self, d: T) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext((d, mkp()));
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+"#;
+
+/// The control: the tuple holds a `u8`
+const RECORDED_GO_MIXED_HARMLESS: &str = r#"    pub fn go<T>(&self, d: T) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext((d, 1u8));
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+"#;
+
+#[test]
+fn mixed_value_finding_of_generic_function_is_recorded_and_reported_by_importer() {
+    let lib = recorded_lib(RECORDED_GO_MIXED, RECORDED_MIXED_ITEMS, "");
+    let importer = recorded_importer("", "");
+    let mut warnings = vec![];
+    let result = verify_crates_logging_warnings(
+        "mixed_value_finding_of_generic_function_is_recorded_and_reported_by_importer",
+        vec![("xb_lib", None, &lib, &["--no-check-drops"][..]), ("main", None, &importer, &[][..])],
+        &mut warnings,
+    );
+    let (_, lib_warnings) = warnings.iter().find(|(c, _)| c == "xb_lib").expect("library built");
+    assert!(lib_warnings.iter().any(|w| w.contains("found 1 problem in it")), "{lib_warnings:?}");
+    match result {
+        Err(err) => assert!(
+            err.errors.len() == 1
+                && err.errors[0].message.contains(RECORDED_MSG)
+                && err.errors[0].message.contains("found a problem in `Holder::go`")
+                && err.errors[0]
+                    .message
+                    .contains("this calls `eat_ext`, which may drop a `PanickingDrop`"),
+            "{:?}",
+            err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn mixed_value_finding_of_generic_function_is_an_error_of_the_library() {
+    let lib = recorded_lib(RECORDED_GO_MIXED, RECORDED_MIXED_ITEMS, "");
+    match verify_crates_with_options(
+        "mixed_value_finding_of_generic_function_is_an_error_of_the_library",
+        vec![("xb_lib", None, &lib, &[])],
+    ) {
+        Err(err) => assert_vir_error_msg(
+            err,
+            "this calls `eat_ext`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified",
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn mixed_value_control_tuple_with_a_u8_is_accepted() {
+    let lib = recorded_lib(RECORDED_GO_MIXED_HARMLESS, RECORDED_MIXED_ITEMS, "");
+    let importer = recorded_importer("", "");
+    let result = recorded_two_crates(
+        "mixed_value_control_tuple_with_a_u8_is_accepted",
+        &lib,
+        &["--no-check-drops"],
+        &importer,
+        &[],
+    );
+    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }

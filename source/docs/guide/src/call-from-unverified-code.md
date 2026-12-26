@@ -104,13 +104,20 @@ trait whose implementations may come from an imported crate that was built witho
 A generic `no_unwind` function is checked for the type arguments that verified code uses where it
 relies on the function not unwinding. What the generic body shows is checked in the library whether
 or not anything instantiates the function: the drops of its own values (the first check above) and
-what a callee does with a value whose type does not depend on the function's type parameters. For
-the second, the second check reads each verified generic function with its own type parameters as
-the type arguments, and follows the calls whose type arguments do not mention a parameter: such a
-call runs the same code in every instance. What only a type argument shows, such as a type
-parameter that stands for a type with an unverified `Drop` implementation, or a call that is made
-with a type parameter, is checked by the crate that instantiates the function, if Verus verifies
-that crate.
+what a callee does with a value, or a part of a value, whose type does not depend on the function's
+type parameters. For the second, the second check reads each verified generic function with its own
+type parameters as the type arguments, and follows the calls and drops as far as they resolve
+without a parameter: a callee that is selected without knowing the parameter (a free or inherent
+function, or a trait method whose impl the types that are not parameters decide) is read with the
+arguments as they are, to any depth, and the drop glue of a value whose type mentions a parameter
+is checked for the parts that do not depend on it (the fields, tuple components, elements and
+variants of other types, and the `Drop` implementation of the datatype, also a generic one such as
+`impl<T> Drop for S<T>`, which is the same in every instance). So `f((d, mkp()))`, with `d: T` and
+`mkp()` giving a type with an unverified `Drop` implementation, is rejected in a generic function that
+nothing instantiates, as it is in the function for any `T`. What only a type argument shows, such
+as a type parameter that stands for a type with an unverified `Drop` implementation, or a call
+whose callee only the parameter selects, is checked by the crate that instantiates the function, if
+Verus verifies that crate.
 
 Verus trusts, without checking:
 
@@ -121,6 +128,13 @@ Verus trusts, without checking:
   where they reach one of the places above, as far as the compiler lists them: for a binary, every
   instance that `main` reaches; for a library, those that its exported and its verified functions
   reach;
+- in a generic function that nothing in the crate instantiates, what only the type parameter
+  decides: the drop of a value of the type parameter itself (or a projection of it), a call of a
+  trait method whose impl cannot be selected without the parameter (`T::m()`, a method of a
+  blanket impl that needs a bound on `T` that the function does not state), and the code that
+  such a call runs. The part of a mixed value that does not depend on the parameter is checked
+  (above). A verified generic callee that is given only parameters (`eat::<T>(d)`) is checked
+  as a function of its own, not with the caller's arguments;
 - the `Drop` implementations of the standard library and of crates that Verus did not build,
   unless a type argument is the user's (see above);
 - a function with `external_body` or an `assume_specification` that is `no_unwind` and gets

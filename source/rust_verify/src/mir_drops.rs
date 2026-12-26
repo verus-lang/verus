@@ -74,16 +74,32 @@
 //!
 //! A verified generic function of this crate is checked too, as an instance with its own type
 //! parameters as the arguments (`identity` in `check_drops`), even if nothing in the crate
-//! instantiates it: its callees with arguments that do not mention a parameter, the drops of
-//! values whose type does not depend on a parameter, and what they run are the same in every
-//! instance, so what the check finds there is a finding of every instance. What depends on a
-//! parameter cannot be resolved there and is not seen (as the body check, `mir_drops_body`, does not
-//! see the drop of a type parameter's value); the crates that instantiate the function check it
-//! with the arguments that they use. The callees of such a function that do not depend on a
-//! parameter are roots of the check as the callees of a function that is not generic are. A
-//! finding of an identity instance is a finding of the function, not conditional on a reliance
-//! point that reaches it (as for the body check), and is reported once with that of a real instance
-//! of the same function that shows the same drop.
+//! instantiates it. The code is read as far as the types resolve without the parameters
+//! (`Cx::env`): a callee that `Instance::try_resolve` selects (a free or inherent function, a
+//! trait method whose impl the other types decide) is read with its arguments as they are, to any
+//! depth, and the drop glue of a type that mentions a parameter is walked for the parts that do
+//! not depend on it. A call that only a parameter selects, and the drop of a parameter's value,
+//! are not seen (as the body check, `mir_drops_body`, does not see the drop of a type
+//! parameter's value); the crates that instantiate the function check them with the arguments
+//! that they use.
+//!
+//! Why a finding there is a finding of every instance: the callee that the instance selects
+//! without the parameter is the one that every instance selects (the answer depends on the
+//! arguments that do not mention the parameter, and on the impls of the crates, not on the
+//! parameter), with the same code, the same drop glue and the same callees. In everything that
+//! is asked about a type, the parameter is taken as the most favourable type (no drop glue, no
+//! type of the user inside, no code to run, inert) and a question about the other types of a
+//! mixed value has the same answer in every instance; a parameter that stands for some other type
+//! can only add findings (a callee is trusted only if the arguments are inert, and so on). A
+//! callee that is trusted in some instance because its arguments are inert is not read for the
+//! parameter either. The place that is relied on is a property of the function. A verified
+//! callee that the reading reaches with arguments that mention a parameter, together with a
+//! part that does not, is checked as an instance of its own, in the environment of the function
+//! (`all` in `check_drops`). The callees that do not depend on a parameter are roots of the check
+//! as the callees of a function that is not generic are. A finding of an identity instance is a
+//! finding of the function, not conditional on a reliance point that reaches it (as for the body
+//! check), and is reported once with that of a real instance of the same function that shows the
+//! same drop.
 //!
 //! # What fails closed
 //!
@@ -184,19 +200,29 @@ enum DropGlue<'tcx> {
     Unknown(Ty<'tcx>),
 }
 
-/// The drop glue of `ty`
+/// Whether `ty` is a projection (an associated type) that mentions a type parameter
+fn is_param_projection(ty: Ty<'_>) -> bool {
+    use rustc_middle::ty::TypeVisitableExt;
+    matches!(ty.kind(), TyKind::Alias(_, a) if matches!(a.kind, rustc_middle::ty::AliasTyKind::Projection { .. }))
+        && ty.has_param()
+}
+
+/// The drop glue of `ty` (`lenient`: a type parameter, and a projection of one, has no drop glue,
+/// see `Cx::env`)
 fn drop_glue_of<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     ty: Ty<'tcx>,
+    lenient: bool,
     seen: &mut HashSet<Ty<'tcx>>,
     out: &mut Vec<DropGlue<'tcx>>,
 ) {
     if !seen.insert(ty) || !ty.needs_drop(tcx, typing_env) {
         return;
     }
-    let mut walk =
-        |t: Ty<'tcx>, out: &mut Vec<DropGlue<'tcx>>| drop_glue_of(tcx, typing_env, t, seen, out);
+    let mut walk = |t: Ty<'tcx>, out: &mut Vec<DropGlue<'tcx>>| {
+        drop_glue_of(tcx, typing_env, t, lenient, seen, out)
+    };
     match ty.kind() {
         // no drop glue (`needs_drop` is false for these; listed for exhaustiveness)
         TyKind::Bool
@@ -248,9 +274,13 @@ fn drop_glue_of<'tcx>(
         TyKind::Alias(..) => {
             match tcx.try_normalize_erasing_regions(typing_env, Unnormalized::new_wip(ty)) {
                 Ok(t) if t != ty && !matches!(t.kind(), TyKind::Alias(..)) => walk(t, out),
+                // (a projection of a type parameter: the part that depends on the parameter)
+                _ if lenient && is_param_projection(ty) => {}
                 _ => out.push(DropGlue::Unknown(ty)),
             }
         }
+        // (the part that depends on the parameter: see `Cx::env`)
+        TyKind::Param(_) if lenient => {}
         // the drop glue depends on a type this pass does not know (a type parameter, the type
         // behind a `dyn`), or on state it does not model (a coroutine's saved locals)
         TyKind::Param(_)
@@ -820,11 +850,19 @@ fn std_signature_is_closed<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> bool {
 
 /// Why an intrinsic may run code of the user: its signature has a function or `dyn` type, or a
 /// type parameter that is one
-fn intrinsic_problem<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>) -> Option<String> {
+fn intrinsic_problem<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    inst: Instance<'tcx>,
+    lenient: bool,
+) -> Option<String> {
     let def = inst.def_id();
     let sig = tcx.fn_sig(def).instantiate(tcx, inst.args).skip_binder();
     let runs_code = |t: Ty<'tcx>| {
         t.walk().filter_map(|a| a.as_type()).any(|t| {
+            // (see `Cx::env`)
+            if lenient && (matches!(t.kind(), TyKind::Param(_)) || is_param_projection(t)) {
+                return false;
+            }
             matches!(
                 t.kind(),
                 TyKind::FnDef(..)
@@ -854,9 +892,12 @@ fn via(chain: &[String]) -> String {
 /// Whether a type holds a type that the user wrote, or that can run code of the user: a datatype
 /// that is not std's, a closure, a function, a type parameter, an opaque type. (A `dyn` type is not
 /// listed: the walk of the drop glue reports it already.)
-fn holds_user_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+fn holds_user_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, lenient: bool) -> bool {
     ty.walk().filter_map(|a| a.as_type()).any(|t| match t.kind() {
         TyKind::Adt(adt, _) => !in_std(tcx, adt.did()),
+        // (see `Cx::env`)
+        TyKind::Param(_) => !lenient,
+        TyKind::Alias(..) if lenient && is_param_projection(t) => false,
         TyKind::Bool
         | TyKind::Char
         | TyKind::Int(_)
@@ -949,8 +990,8 @@ fn params_with_code<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> HashSet<u32> {
 }
 
 /// `holds_user_type`, or a `dyn` type somewhere in it (which can hide a user's type)
-fn may_run_user_code<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
-    holds_user_type(tcx, ty)
+fn may_run_user_code<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, lenient: bool) -> bool {
+    holds_user_type(tcx, ty, lenient)
         || ty.walk().filter_map(|a| a.as_type()).any(|t| matches!(t.kind(), TyKind::Dynamic(..)))
 }
 
@@ -1051,6 +1092,19 @@ struct Cx<'a, 'tcx> {
     /// the trait methods that code which relies on no unwinding calls through a `dyn` value
     /// (second: in an atomic context), where this crate looks at them
     virtual_relied: HashSet<(DefId, bool)>,
+    /// Set while the code of a generic function is read with its own type parameters as the
+    /// arguments (the identity instance of `check_drops`): the environment of that function.
+    /// What depends on a parameter is the part that the instances differ in, and is left out:
+    /// a type parameter (and a projection of one) has no drop glue, holds no type of the user,
+    /// runs no code and is inert, which is the most favourable type for every question that
+    /// this pass asks about a type (more of any of these only gives more findings). A call
+    /// whose callee cannot be selected without the parameter is not seen. So what is found
+    /// here is found in every instance (see `check_drops`).
+    env: Option<TypingEnv<'tcx>>,
+    /// the verdicts of `follow` for instances whose arguments mention a parameter (they hold for
+    /// the function whose parameters they are, `env`; second: in the mode for std `Drop` code)
+    param_clean: HashMap<(Instance<'tcx>, bool, bool), Vec<Instance<'tcx>>>,
+    param_bad: HashMap<(Instance<'tcx>, bool, bool), (String, Vec<String>)>,
 }
 
 /// What a followed function does: the problem in its own code, and the instances it calls
@@ -1068,12 +1122,58 @@ struct Scan<'tcx> {
 }
 
 impl<'a, 'tcx> Cx<'a, 'tcx> {
+    /// The environment in which types are normalized and instances are resolved
+    fn tenv(&self) -> TypingEnv<'tcx> {
+        self.env.unwrap_or_else(TypingEnv::fully_monomorphized)
+    }
+
+    fn lenient(&self) -> bool {
+        self.env.is_some()
+    }
+
+    /// Whether the verdict about `inst` depends on the parameters that `env` is the environment of
+    fn is_param_inst(&self, inst: Instance<'tcx>) -> bool {
+        self.lenient() && rustc_middle::ty::TypeVisitableExt::has_param(&inst.args)
+    }
+
+    fn known_bad(&self, inst: Instance<'tcx>, atomic: bool) -> Option<(String, Vec<String>)> {
+        if self.is_param_inst(inst) {
+            self.param_bad.get(&(inst, atomic, self.in_drop)).cloned()
+        } else {
+            self.bad.get(&(inst, atomic)).cloned()
+        }
+    }
+
+    fn known_clean(&self, inst: Instance<'tcx>, atomic: bool) -> Option<Vec<Instance<'tcx>>> {
+        if self.is_param_inst(inst) {
+            self.param_clean.get(&(inst, atomic, self.in_drop)).cloned()
+        } else {
+            self.clean.get(&(inst, atomic)).cloned()
+        }
+    }
+
+    fn keep_bad(&mut self, inst: Instance<'tcx>, atomic: bool, p: (String, Vec<String>)) {
+        if self.is_param_inst(inst) {
+            self.param_bad.insert((inst, atomic, self.in_drop), p);
+        } else {
+            self.bad.insert((inst, atomic), p);
+        }
+    }
+
+    fn keep_clean(&mut self, inst: Instance<'tcx>, atomic: bool, r: Vec<Instance<'tcx>>) {
+        if self.is_param_inst(inst) {
+            self.param_clean.insert((inst, atomic, self.in_drop), r);
+        } else {
+            self.clean.insert((inst, atomic), r);
+        }
+    }
+
     /// Problems with running the drop glue of `ty` where no unwinding (and, if `atomic`, one atomic
     /// step) is needed
     fn glue_problems(&mut self, ty: Ty<'tcx>, atomic: bool) -> Vec<GlueProblem<'tcx>> {
         let tcx = self.tcx;
         let mut glue = vec![];
-        drop_glue_of(tcx, TypingEnv::fully_monomorphized(), ty, &mut HashSet::new(), &mut glue);
+        drop_glue_of(tcx, self.tenv(), ty, self.lenient(), &mut HashSet::new(), &mut glue);
         let mut out = vec![];
         for g in glue {
             match g {
@@ -1093,15 +1193,10 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             out.push(GlueProblem::Unverified(dty));
                         } else if in_std(tcx, drop_fn)
                             && matches!(dty.kind(), TyKind::Adt(_, args)
-                                if args.types().any(|t| holds_user_type(tcx, t)))
+                                if args.types().any(|t| holds_user_type(tcx, t, self.lenient())))
                         {
                             let TyKind::Adt(_, args) = dty.kind() else { unreachable!() };
-                            match Instance::try_resolve(
-                                tcx,
-                                TypingEnv::fully_monomorphized(),
-                                drop_fn,
-                                args,
-                            ) {
+                            match Instance::try_resolve(tcx, self.tenv(), drop_fn, args) {
                                 Ok(Some(i)) => self.glue_followed.push(i),
                                 _ => out.push(GlueProblem::Unknown(dty, atomic)),
                             }
@@ -1118,12 +1213,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                                 out.push(GlueProblem::Unknown(dty, atomic));
                                 continue;
                             };
-                            match Instance::try_resolve(
-                                tcx,
-                                TypingEnv::fully_monomorphized(),
-                                drop_fn,
-                                args,
-                            ) {
+                            match Instance::try_resolve(tcx, self.tenv(), drop_fn, args) {
                                 Ok(Some(i)) if verified => self.glue_reached.push(i),
                                 Ok(Some(i)) => self.glue_followed.push(i),
                                 _ => out.push(GlueProblem::Unknown(dty, atomic)),
@@ -1136,12 +1226,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     } else if let TyKind::Adt(_, args) = dty.kind() {
                         // a verified `Drop` impl: its code is checked in its instance, which
                         // this drop relies on
-                        match Instance::try_resolve(
-                            tcx,
-                            TypingEnv::fully_monomorphized(),
-                            drop_fn,
-                            args,
-                        ) {
+                        match Instance::try_resolve(tcx, self.tenv(), drop_fn, args) {
                             Ok(Some(i)) => self.glue_reached.push(i),
                             _ => out.push(GlueProblem::Unknown(dty, atomic)),
                         }
@@ -1199,6 +1284,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             | TyKind::Float(_)
             | TyKind::Str
             | TyKind::Never => true,
+            TyKind::Param(_) => self.lenient(),
+            TyKind::Alias(..) if self.lenient() && is_param_projection(ty) => true,
             TyKind::Ref(_, t, _)
             | TyKind::RawPtr(t, _)
             | TyKind::Slice(t)
@@ -1214,10 +1301,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 clean
                     && args.types().all(|t| self.inert(t, seen))
                     && adt.all_fields().all(|f| {
-                        match tcx.try_normalize_erasing_regions(
-                            TypingEnv::fully_monomorphized(),
-                            f.ty(tcx, args),
-                        ) {
+                        match tcx.try_normalize_erasing_regions(self.tenv(), f.ty(tcx, args)) {
                             Ok(t) => self.inert(t, seen),
                             Err(_) => false,
                         }
@@ -1244,17 +1328,16 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     /// not std's (`holds_user_type`)
     fn holds_user_type_in(&self, inst: Instance<'tcx>) -> bool {
         let tcx = self.tcx;
-        if inst.args.types().any(|t| holds_user_type(tcx, t)) {
+        if inst.args.types().any(|t| holds_user_type(tcx, t, self.lenient())) {
             return true;
         }
         let sig = tcx.instantiate_bound_regions_with_erased(
             tcx.fn_sig(inst.def_id()).instantiate(tcx, inst.args).skip_norm_wip(),
         );
-        match tcx.try_normalize_erasing_regions(
-            TypingEnv::fully_monomorphized(),
-            Unnormalized::new_wip(sig),
-        ) {
-            Ok(sig) => sig.inputs_and_output.iter().any(|t| holds_user_type(tcx, t)),
+        match tcx.try_normalize_erasing_regions(self.tenv(), Unnormalized::new_wip(sig)) {
+            Ok(sig) => {
+                sig.inputs_and_output.iter().any(|t| holds_user_type(tcx, t, self.lenient()))
+            }
             Err(_) => true,
         }
     }
@@ -1282,7 +1365,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let tcx = self.tcx;
         let with_code = params_with_code(tcx, inst.def_id());
         inst.args.iter().enumerate().any(|(i, a)| {
-            a.as_type().is_some_and(|t| may_run_user_code(tcx, t))
+            a.as_type().is_some_and(|t| may_run_user_code(tcx, t, self.lenient()))
                 && with_code.contains(&(i as u32))
         })
     }
@@ -1297,27 +1380,53 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let sig = tcx.instantiate_bound_regions_with_erased(
             tcx.fn_sig(def).instantiate(tcx, inst.args).skip_norm_wip(),
         );
-        match tcx.try_normalize_erasing_regions(
-            TypingEnv::fully_monomorphized(),
-            Unnormalized::new_wip(sig),
-        ) {
+        match tcx.try_normalize_erasing_regions(self.tenv(), Unnormalized::new_wip(sig)) {
             Ok(sig) => sig.inputs_and_output.iter().all(|t| self.inert(t, &mut seen)),
             Err(_) => false,
         }
     }
 
-    /// The instance that the call terminator's function operand runs
-    fn resolve(&self, body: &Body<'tcx>, func: &Operand<'tcx>) -> Result<Instance<'tcx>, String> {
+    /// The body of `generic` (the MIR of `inst`) with the arguments of `inst`. `None`: it cannot
+    /// be normalized, which is possible only where the arguments mention a type parameter (see
+    /// `env`): the code is not seen.
+    fn instantiate(&self, inst: Instance<'tcx>, generic: &Body<'tcx>) -> Option<Body<'tcx>> {
+        let tcx = self.tcx;
+        if self.is_param_inst(inst) {
+            inst.try_instantiate_mir_and_normalize_erasing_regions(
+                tcx,
+                self.tenv(),
+                EarlyBinder::bind(tcx, generic.clone()),
+            )
+            .ok()
+        } else {
+            Some(inst.instantiate_mir_and_normalize_erasing_regions(
+                tcx,
+                self.tenv(),
+                EarlyBinder::bind(tcx, generic.clone()),
+            ))
+        }
+    }
+
+    /// The instance that the call terminator's function operand runs. `Ok(None)`: the callee
+    /// cannot be selected without a type parameter (see `env`): the call is not seen.
+    fn resolve(
+        &self,
+        body: &Body<'tcx>,
+        func: &Operand<'tcx>,
+    ) -> Result<Option<Instance<'tcx>>, String> {
         let tcx = self.tcx;
         match func.ty(body, tcx).kind() {
             TyKind::FnDef(d, args) => {
                 if !matches!(tcx.def_kind(*d), DefKind::Fn | DefKind::AssocFn) {
                     // (a constructor: no code)
-                    return Ok(Instance::new_raw(*d, tcx.mk_args(&[])));
+                    return Ok(Some(Instance::new_raw(*d, tcx.mk_args(&[]))));
                 }
                 let args = tcx.erase_and_anonymize_regions(args.skip_binder());
-                match Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), *d, args) {
-                    Ok(Some(i)) => Ok(i),
+                match Instance::try_resolve(tcx, self.tenv(), *d, args) {
+                    Ok(Some(i)) => Ok(Some(i)),
+                    _ if self.lenient() && rustc_middle::ty::TypeVisitableExt::has_param(&args) => {
+                        Ok(None)
+                    }
                     _ => {
                         Err(format!("`{}` cannot be resolved to a function", tcx.def_path_str(*d)))
                     }
@@ -1356,7 +1465,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     return none;
                 }
                 if tcx.intrinsic(def).is_some() {
-                    return match intrinsic_problem(tcx, inst) {
+                    return match intrinsic_problem(tcx, inst, self.lenient()) {
                         Some(p) => problem(p),
                         None => none,
                     };
@@ -1438,11 +1547,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 }
                 match mir_of(inst) {
                     Ok(generic) => {
-                        let body = inst.instantiate_mir_and_normalize_erasing_regions(
-                            tcx,
-                            TypingEnv::fully_monomorphized(),
-                            EarlyBinder::bind(tcx, generic.clone()),
-                        );
+                        let Some(body) = self.instantiate(inst, generic) else { return none };
                         let mut sc = self.scan_body(&body, Some(generic), atomic);
                         sc.covered = covered;
                         sc
@@ -1459,7 +1564,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     )),
                 }
             }
-            InstanceKind::Intrinsic(_) => match intrinsic_problem(tcx, inst) {
+            InstanceKind::Intrinsic(_) => match intrinsic_problem(tcx, inst, self.lenient()) {
                 Some(p) => problem(p),
                 None => none,
             },
@@ -1516,11 +1621,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             }
             InstanceKind::Shim(_) => match mir_of(inst) {
                 Ok(body) => {
-                    let body = inst.instantiate_mir_and_normalize_erasing_regions(
-                        tcx,
-                        TypingEnv::fully_monomorphized(),
-                        EarlyBinder::bind(tcx, body.clone()),
-                    );
+                    let Some(body) = self.instantiate(inst, body) else { return none };
                     self.scan_body(&body, None, atomic)
                 }
                 Err(r) => problem(format!(
@@ -1574,7 +1675,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     }
                 }
                 TerminatorKind::Call { func, target, .. } => match self.resolve(body, func) {
-                    Ok(i) => {
+                    Ok(None) => {}
+                    Ok(Some(i)) => {
                         // (a call that does not return, to the code that panics, is not a drop;
                         // what a callee that Verus calls `no_unwind` does when it panics is
                         // what its specification says)
@@ -1591,7 +1693,8 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     Err(e) => return Scan { problem: Some(e), calls, ..Scan::default() },
                 },
                 TerminatorKind::TailCall { func, .. } => match self.resolve(body, func) {
-                    Ok(i) => {
+                    Ok(None) => {}
+                    Ok(Some(i)) => {
                         calls.push(i);
                         if named(bb, func) {
                             direct.insert(i);
@@ -1675,11 +1778,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         let virtual_when = when_claim && matches!(root.def, InstanceKind::Virtual(..));
         let cache = !when_claim;
         if cache {
-            if let Some(p) = self.bad.get(&(root, atomic)) {
-                return Err(p.clone());
+            if let Some(p) = self.known_bad(root, atomic) {
+                return Err(p);
             }
-            if let Some(r) = self.clean.get(&(root, atomic)) {
-                return Ok(r.clone());
+            if let Some(r) = self.known_clean(root, atomic) {
+                return Ok(r);
             }
         }
         let tcx = self.tcx;
@@ -1707,7 +1810,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if nodes.len() > MAX_FOLLOWED {
                 let p = ("is in a chain of calls that is too long to follow".to_string(), vec![]);
                 if cache {
-                    self.bad.insert((root, atomic), p.clone());
+                    self.keep_bad(root, atomic, p.clone());
                 }
                 return Err(p);
             }
@@ -1724,7 +1827,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if let Some(what) = scan.problem {
                 let p = (what, chain(&nodes, i));
                 if cache {
-                    self.bad.insert((root, atomic), p.clone());
+                    self.keep_bad(root, atomic, p.clone());
                 }
                 return Err(p);
             }
@@ -1743,7 +1846,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         };
                         let p = (what, chain(&nodes, i));
                         if cache {
-                            self.bad.insert((root, atomic), p.clone());
+                            self.keep_bad(root, atomic, p.clone());
                         }
                         return Err(p);
                     }
@@ -1758,12 +1861,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 // (a verdict that was stored for `c` does not count the condition of its claim)
                 let c_when = i == 0 && virtual_when && self.has_when_claim(c);
                 if !c_covered && !c_when {
-                    if let Some((what, rest)) = self.bad.get(&(c, atomic)) {
+                    if let Some((what, rest)) = self.known_bad(c, atomic) {
                         let mut names = chain(&nodes, i);
                         names.extend(rest.iter().cloned());
-                        let p = (what.clone(), names);
+                        let p = (what, names);
                         if cache {
-                            self.bad.insert((root, atomic), p.clone());
+                            self.keep_bad(root, atomic, p.clone());
                         }
                         return Err(p);
                     }
@@ -1771,7 +1874,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 if index.contains(&(c, c_covered)) {
                     continue;
                 }
-                if let Some(r) = self.clean.get(&(c, atomic)) {
+                if let Some(r) = self.known_clean(c, atomic) {
                     // (a verified callee reached through it must be `no_unwind`: checked when
                     // it was followed as a root, where it was not the root itself)
                     if !r.contains(&c) {
@@ -1789,7 +1892,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         reached.sort_by_cached_key(|i| format!("{i}"));
         reached.dedup();
         if cache {
-            self.clean.insert((root, atomic), reached.clone());
+            self.keep_clean(root, atomic, reached.clone());
         }
         Ok(reached)
     }
@@ -1847,6 +1950,9 @@ pub(crate) fn check_drops<'tcx>(
         followed: 0,
         when_checked: None,
         virtual_relied: HashSet::new(),
+        env: None,
+        param_clean: HashMap::new(),
+        param_bad: HashMap::new(),
     };
     let mut instances: Vec<Instance<'tcx>> = mono.instances.clone();
     // (inlined callees of the extra roots whose instance cannot be formed: verified ones fail)
@@ -2127,9 +2233,29 @@ pub(crate) fn check_drops<'tcx>(
     // The findings of the identity instances, merged with the others at the end
     let mut identity_findings: Vec<DropFinding> = vec![];
     let mut nchecked = 0usize;
-    let all: Vec<(Instance<'tcx>, bool)> =
-        instances.iter().map(|i| (*i, false)).chain(identity.iter().map(|i| (*i, true))).collect();
-    for (inst, ident) in all {
+    // The functions to check: (the instance, the generic function whose own parameters its
+    // arguments mention, if it is read leniently (see `Cx::env`); whether that function is the
+    // instance itself). What the reading of an identity instance reaches and Verus verifies is
+    // added to the list: an instance that does not mention a parameter, and one that does (a
+    // verified function called with `(T, PanickingDrop)`), which is read in the environment of
+    // the function whose parameters they are.
+    let mut all: Vec<(Instance<'tcx>, Option<DefId>, bool)> = instances
+        .iter()
+        .map(|i| (*i, None, false))
+        .chain(identity.iter().map(|i| (*i, Some(i.def_id()), true)))
+        .collect();
+    let mut queued: HashSet<Instance<'tcx>> = all.iter().map(|a| a.0).collect();
+    let mut next = 0;
+    while next < all.len() {
+        let (inst, owner, identity_proper) = all[next];
+        next += 1;
+        let ident = owner.is_some();
+        cx.env = owner.map(|o| TypingEnv::post_analysis(tcx, o));
+        if ident {
+            cx.param_clean.clear();
+            cx.param_bad.clear();
+        }
+        let marks_before = marks.len();
         let InstanceKind::Item(def) = inst.def else { continue };
         if !is_fn_like(tcx, def) {
             continue;
@@ -2208,7 +2334,7 @@ pub(crate) fn check_drops<'tcx>(
         let body = if ident {
             match inst.try_instantiate_mir_and_normalize_erasing_regions(
                 tcx,
-                TypingEnv::post_analysis(tcx, def),
+                cx.tenv(),
                 EarlyBinder::bind(tcx, body.clone()),
             ) {
                 Ok(b) => b,
@@ -2221,9 +2347,6 @@ pub(crate) fn check_drops<'tcx>(
                 EarlyBinder::bind(tcx, body),
             )
         };
-        // (whether a type, or a callee, depends on the parameters of an identity instance: what
-        // the instances make of it differs, and it is not seen here)
-        let depends = |t: &Ty<'tcx>| ident && rustc_middle::ty::TypeVisitableExt::has_param(t);
         nchecked += 1;
         let open = if whole_body { None } else { open_invariants(tcx, &body, verus_items) };
         let (no_unwind, atomic) = (rel.no_unwind, rel.atomic);
@@ -2272,7 +2395,7 @@ pub(crate) fn check_drops<'tcx>(
             )> {
                 let (in_block, in_atomic_block) = place(info)?;
                 let cond = if (generic || !def.is_local())
-                    && !ident
+                    && !identity_proper
                     && !in_block
                     && !in_atomic_block
                     && !invariant_call
@@ -2347,9 +2470,6 @@ pub(crate) fn check_drops<'tcx>(
                 for op in ops.iter() {
                     if let Operand::Move(_) = op {
                         let ty = op.ty(&body, tcx);
-                        if depends(&ty) {
-                            continue;
-                        }
                         let sp = stmt.source_info.span;
                         for m in cx.glue_problems_deep(ty, need_atomic) {
                             report(
@@ -2378,9 +2498,6 @@ pub(crate) fn check_drops<'tcx>(
             match &term.kind {
                 TerminatorKind::Drop { place, .. } if in_block || no_unwind || atomic => {
                     let ty = place.ty(&body, tcx).ty;
-                    if depends(&ty) {
-                        continue;
-                    }
                     for m in cx.glue_problems_deep(ty, need_atomic) {
                         report(
                             &cx,
@@ -2395,14 +2512,13 @@ pub(crate) fn check_drops<'tcx>(
                     }
                 }
                 TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => {
-                    if depends(&func.ty(&body, tcx)) {
-                        continue;
-                    }
                     let diverges = matches!(&term.kind, TerminatorKind::Call { target: None, .. });
                     match cx.resolve(&body, func) {
+                        // (the callee cannot be selected without a type parameter)
+                        Ok(None) => {}
                         // (a call that does not return, to the code that panics, is not a drop)
-                        Ok(callee) if diverges && in_std(tcx, callee.def_id()) => {}
-                        Ok(callee) => match cx.follow_checked(callee, need_atomic) {
+                        Ok(Some(callee)) if diverges && in_std(tcx, callee.def_id()) => {}
+                        Ok(Some(callee)) => match cx.follow_checked(callee, need_atomic) {
                             Ok(reached) => {
                                 for r in reached {
                                     marks.push((cond, r, span));
@@ -2445,7 +2561,35 @@ pub(crate) fn check_drops<'tcx>(
                 _ => {}
             }
         }
+        // What the reading of an identity instance reached and Verus verifies is a function that
+        // the instance relies on in every instance: it is checked too, if nothing lists it
+        if ident {
+            for m in marks[marks_before..].iter().copied() {
+                let r = m.1;
+                let InstanceKind::Item(d) = r.def else { continue };
+                if !is_fn_like(tcx, d) || !queued.insert(r) {
+                    continue;
+                }
+                if !facts_of(tcx, verus_items, table, d).is_some_and(|f| is_verified(d, f)) {
+                    continue;
+                }
+                if rustc_middle::ty::TypeVisitableExt::has_param(&r.args) {
+                    // (the part of an argument that does not mention a parameter is what the
+                    // instance sees that the function's own check does not: with arguments
+                    // that are all parameters, that is nothing)
+                    if r.args.types().any(|t| {
+                        rustc_middle::ty::TypeVisitableExt::has_param(&t)
+                            && holds_user_type(tcx, t, true)
+                    }) {
+                        all.push((r, owner, false));
+                    }
+                } else {
+                    all.push((r, None, false));
+                }
+            }
+        }
     }
+    cx.env = None;
     // Code of an imported crate calls trait methods through `dyn` values where Verus relies on no
     // unwinding (or on atomicity): the `dyn` values may have been made here, so every impl method
     // of such a trait method that this crate lists is relied on there. (The crates that this
@@ -2651,9 +2795,16 @@ pub(crate) fn check_drops<'tcx>(
         keys.sort_by_cached_key(|i| format!("{i}"));
         for k in keys {
             let Some(sp) = relied.get(&k) else { continue };
+            let of_param = rustc_middle::ty::TypeVisitableExt::has_param(&k.args);
             for mut f in conditional.remove(&k).unwrap() {
                 f.notes.push((*sp, format!("this relies on `{k}` not unwinding")));
-                findings.push(f);
+                // (an instance with a type parameter among its arguments stands for the
+                // instances of its function: merged with theirs like an identity finding)
+                if of_param {
+                    identity_findings.push(f);
+                } else {
+                    findings.push(f);
+                }
             }
         }
     }
