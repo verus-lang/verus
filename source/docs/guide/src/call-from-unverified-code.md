@@ -103,9 +103,14 @@ trait whose implementations may come from an imported crate that was built witho
 
 A generic `no_unwind` function is checked for the type arguments that verified code uses where it
 relies on the function not unwinding. What the generic body shows is checked in the library whether
-or not anything instantiates the function (the first check above). What only a type argument
-shows, such as a type parameter that stands for a type with an unverified `Drop` implementation, is
-checked by the crate that instantiates the function, if Verus verifies that crate.
+or not anything instantiates the function: the drops of its own values (the first check above) and
+what a callee does with a value whose type does not depend on the function's type parameters. For
+the second, the second check reads each verified generic function with its own type parameters as
+the type arguments, and follows the calls whose type arguments do not mention a parameter: such a
+call runs the same code in every instance. What only a type argument shows, such as a type
+parameter that stands for a type with an unverified `Drop` implementation, or a call that is made
+with a type parameter, is checked by the crate that instantiates the function, if Verus verifies
+that crate.
 
 Verus trusts, without checking:
 
@@ -192,10 +197,13 @@ on the instances, over every function it has that is not generic, including the 
 calls (public functions, trait impl methods, `Drop` impls, and methods that are reached only
 through a `dyn` vtable, a function pointer in a `static` or `const`, or drop glue), and the check
 of the body of each verified function, which also sees the drops of a generic function that
-nothing in the library instantiates. What they find is not an error in the library.
+nothing in the library instantiates (the check on the instances reads such a function too, with its
+own type parameters). What they find is not an error in the library.
 The library records each problem in its export (the crate, the function, the reason and the
 source location) and the build prints one warning that says how many problems it found (counted
-by source location: a generic function that is used with several types is one problem) and that
+by source location: a generic function that is used with several types is one problem, and so are
+two problems at the same place, which the export keeps as one: where both checks find something at
+one place, the export has the finding of the check on the instances) and that
 crates importing the library will report them. The library also exports which trait methods it
 calls through a `dyn` value where Verus relies on no unwinding or on atomicity, and which of its
 vtable methods break that, as a library built with the check does. For the importing crates:
@@ -215,9 +223,9 @@ vtable methods break that, as a library built with the check does. For the impor
   exported, it passes on the problems of the libraries that it imported, so a crate that imports
   it and runs the check reports them too.
 - Generic functions of the library that only an importing crate instantiates are checked on the
-  instances of the importing crate, as for any other library. What the library's check of the
-  bodies rejects in a generic function (a drop of a projection of a type parameter, or of a value
-  whose type does not depend on the parameters) is recorded and reported by the importing crate
+  instances of the importing crate, as for any other library. What the library's checks reject in
+  a generic function (a drop of a projection of a type parameter, a drop of a value whose type does
+  not depend on the parameters, or a call that drops such a value) is recorded and reported by the importing crate
   whatever the importing crate makes of the function, as the library would be rejected if it were
   built with the check.
 - A crate that imports a library built with `--no-check-drops` also follows its code as

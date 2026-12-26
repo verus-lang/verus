@@ -1,15 +1,16 @@
 //! The check of the drops in the body of each function, with the types of the generic code.
 //!
-//! It runs besides the check on the monomorphized instances (`mir_drops`), and each covers what
-//! the other cannot show. This one reads the body of a generic function once, whether or not
-//! anything in the crate instantiates it: a verified generic function that drops, at a place
-//! that Verus relies on, a value of a type that does not depend on its type parameters is
-//! rejected here, where no instance shows the drop. The check on the instances sees the
-//! concrete types, which the generic body does not show: what a type parameter or a projection
-//! stands for, and what a callee that Verus does not verify drops.
-//!
-//! Check the implicit `drop` calls of verified exec functions against what
-//! Verus assumes about them, using rustc's drop-elaborated MIR.
+//! It checks the implicit `drop` calls of verified exec functions against what Verus assumes about
+//! them, using rustc's drop-elaborated MIR, and runs besides the check on the monomorphized
+//! instances (`mir_drops`); each covers what the other cannot show. This one reads the body of a
+//! generic function once, whether or not anything in the crate instantiates it: a verified generic
+//! function that drops, at a place that Verus relies on, a value of a type that does not depend on
+//! its type parameters is rejected here, where no instance shows the drop. It sees only the drops
+//! of the function's own values (a `Drop` terminator in its MIR); what a callee drops is seen by
+//! the check on the instances, which also reads each verified generic function with its own type
+//! parameters as the arguments. The check on the instances sees the concrete types, which the
+//! generic body does not show: what a type parameter or a projection stands for, and what a
+//! callee that Verus does not verify drops.
 //!
 //! Verus's encoding does not see implicit drops: a value that goes out of scope runs its
 //! `Drop` impl (and the impls in its drop glue) at a point rustc decides. Verus assumes about
@@ -25,7 +26,7 @@
 //! For (a) and (b), we currently require drops of unverified types to not unwind:
 //! [https://verus-lang.github.io/verus/guide/call-from-unverified-code.html#requirements-on-the-drop-trait]
 //!
-//! This file addresses issue (c).
+//! This file checks (a) to (c) for the drops in the function's own MIR.
 //!
 //! rustc's MIR after drop elaboration has one `Drop` terminator for each drop that can run,
 //! and this pass checks those on non-cleanup paths.
