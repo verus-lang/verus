@@ -1145,6 +1145,16 @@ fn handle_external_fn<'tcx>(
                 "generics are not allowed in an external specification for a constant item",
             );
         }
+        // A constant declared in a generic impl (`impl<T> S<T> { const C: .. }`, also with
+        // only lifetime parameters) is lowered at its uses to a call with the impl's
+        // arguments, which a parameterless specification cannot accept. The specification
+        // would also be about `S::<T>::C` for every `T`, not only the instance it names.
+        if ctxt.tcx.generics_of(external_id).count() > 0 {
+            return err_span(
+                sig.span,
+                "external specification for a constant declared in a generic impl is not supported",
+            );
+        }
         let sig1 = poly_sig1x.skip_binder();
         use rustc_middle::ty::FnSig;
         let FnSig { inputs_and_output: io1, fn_sig_kind: _ } = &sig1;
