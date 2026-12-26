@@ -843,3 +843,407 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f32 or f64 operands (got `T`)")
 }
+
+test_verify_one_file_with_options! {
+    #[test] f32_constants ["vstd", "--compile"] => verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f32_constants() {
+            // Spec-mode checks on exact deterministic constants
+            assert(f32::INFINITY.to_bits_spec() == 0x7f80_0000u32);
+            assert(f32::NEG_INFINITY.to_bits_spec() == 0xff80_0000u32);
+            assert(f32::MAX.to_bits_spec() == 0x7f7f_ffffu32);
+            assert(f32::MIN.to_bits_spec() == 0xff7f_ffffu32);
+            assert(f32::MIN_POSITIVE.to_bits_spec() == 0x0080_0000u32);
+            assert(f32::EPSILON.to_bits_spec() == 0x3400_0000u32);
+
+            assert(f32::INFINITY.is_infinite_spec() && !f32::INFINITY.is_finite_spec() && f32::INFINITY.is_sign_positive_spec());
+            assert(f32::NEG_INFINITY.is_infinite_spec() && !f32::NEG_INFINITY.is_finite_spec() && f32::NEG_INFINITY.is_sign_negative_spec());
+            assert(f32::MAX.is_finite_spec() && f32::MAX.is_sign_positive_spec());
+            assert(f32::MIN.is_finite_spec() && f32::MIN.is_sign_negative_spec());
+            assert(f32::MIN_POSITIVE.is_finite_spec() && f32::MIN_POSITIVE.is_sign_positive_spec());
+            assert(f32::EPSILON.is_finite_spec() && f32::EPSILON.is_sign_positive_spec());
+
+            // Exec-mode checks
+            let inf = f32::INFINITY;
+            let ninf = f32::NEG_INFINITY;
+            let max = f32::MAX;
+            let min = f32::MIN;
+            let min_pos = f32::MIN_POSITIVE;
+            let eps = f32::EPSILON;
+            let nan = f32::NAN;
+
+            assert(inf.to_bits() == 0x7f80_0000u32);
+            assert(ninf.to_bits() == 0xff80_0000u32);
+            assert(max.to_bits() == 0x7f7f_ffffu32);
+            assert(min.to_bits() == 0xff7f_ffffu32);
+            assert(min_pos.to_bits() == 0x0080_0000u32);
+            assert(eps.to_bits() == 0x3400_0000u32);
+            assert(nan.is_nan_spec());
+            assert(!nan.is_finite_spec());
+            assert(!nan.is_infinite_spec());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] f64_constants ["vstd", "--compile"] => verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f64_constants() {
+            // Spec-mode checks on exact deterministic constants
+            assert(f64::INFINITY.to_bits_spec() == 0x7ff0_0000_0000_0000u64);
+            assert(f64::NEG_INFINITY.to_bits_spec() == 0xfff0_0000_0000_0000u64);
+            assert(f64::MAX.to_bits_spec() == 0x7fef_ffff_ffff_ffffu64);
+            assert(f64::MIN.to_bits_spec() == 0xffef_ffff_ffff_ffffu64);
+            assert(f64::MIN_POSITIVE.to_bits_spec() == 0x0010_0000_0000_0000u64);
+            assert(f64::EPSILON.to_bits_spec() == 0x3cb0_0000_0000_0000u64);
+
+            assert(f64::INFINITY.is_infinite_spec() && !f64::INFINITY.is_finite_spec() && f64::INFINITY.is_sign_positive_spec());
+            assert(f64::NEG_INFINITY.is_infinite_spec() && !f64::NEG_INFINITY.is_finite_spec() && f64::NEG_INFINITY.is_sign_negative_spec());
+            assert(f64::MAX.is_finite_spec() && f64::MAX.is_sign_positive_spec());
+            assert(f64::MIN.is_finite_spec() && f64::MIN.is_sign_negative_spec());
+            assert(f64::MIN_POSITIVE.is_finite_spec() && f64::MIN_POSITIVE.is_sign_positive_spec());
+            assert(f64::EPSILON.is_finite_spec() && f64::EPSILON.is_sign_positive_spec());
+
+            // Exec-mode checks
+            let inf = f64::INFINITY;
+            let ninf = f64::NEG_INFINITY;
+            let max = f64::MAX;
+            let min = f64::MIN;
+            let min_pos = f64::MIN_POSITIVE;
+            let eps = f64::EPSILON;
+            let nan = f64::NAN;
+
+            assert(inf.to_bits() == 0x7ff0_0000_0000_0000u64);
+            assert(ninf.to_bits() == 0xfff0_0000_0000_0000u64);
+            assert(max.to_bits() == 0x7fef_ffff_ffff_ffffu64);
+            assert(min.to_bits() == 0xffef_ffff_ffff_ffffu64);
+            assert(min_pos.to_bits() == 0x0010_0000_0000_0000u64);
+            assert(eps.to_bits() == 0x3cb0_0000_0000_0000u64);
+            assert(nan.is_nan_spec());
+            assert(!nan.is_finite_spec());
+            assert(!nan.is_infinite_spec());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] float_nan_payload_unpinned_fail verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f32_nan_bits() {
+            let nan = f32::NAN;
+            assert(nan.to_bits_spec() == 0x7fc0_0000u32); // FAILS
+        }
+
+        fn test_f32_nan_sign() {
+            let nan = f32::NAN;
+            assert(nan.is_sign_positive_spec()); // FAILS
+        }
+
+        fn test_f64_nan_bits() {
+            let nan = f64::NAN;
+            assert(nan.to_bits_spec() == 0x7ff8_0000_0000_0000u64); // FAILS
+        }
+
+        fn test_f64_nan_sign() {
+            let nan = f64::NAN;
+            assert(nan.is_sign_positive_spec()); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 4)
+}
+
+test_verify_one_file! {
+    #[test] f32_nan_exec_only verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test() {
+            assert(f32::NAN.is_nan_spec());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode exec")
+}
+
+test_verify_one_file! {
+    #[test] f64_nan_exec_only verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test() {
+            assert(f64::NAN.is_nan_spec());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode exec")
+}
+
+test_verify_one_file_with_options! {
+    #[test] float_bit_methods ["vstd", "--compile"] => verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f32_methods(x: f32)
+            opens_invariants none
+            no_unwind
+        {
+            let fin = x.is_finite();
+            let inf = x.is_infinite();
+            let nan = x.is_nan();
+            let neg = x.is_sign_negative();
+            let pos = x.is_sign_positive();
+            let bits = x.to_bits();
+            let rt = f32::from_bits(bits);
+
+            assert(fin == x.is_finite_spec());
+            assert(inf == x.is_infinite_spec());
+            assert(nan == x.is_nan_spec());
+            assert(neg == x.is_sign_negative_spec());
+            assert(pos == x.is_sign_positive_spec());
+            assert(pos == !neg);
+            assert(bits == x.to_bits_spec());
+            assert(rt.to_bits_spec() == bits);
+            assert(rt == x);
+
+            // Methods with allow_in_spec work directly in spec mode
+            assert(x.is_finite() == x.is_finite_spec());
+            assert(x.is_infinite() == x.is_infinite_spec());
+            assert(x.is_nan() == x.is_nan_spec());
+            assert(x.is_sign_negative() == x.is_sign_negative_spec());
+            assert(x.is_sign_positive() == x.is_sign_positive_spec());
+            assert(x.to_bits() == x.to_bits_spec());
+
+            // Edge cases: +0.0, -0.0, +NaN, -NaN
+            let pz: f32 = 0.0;
+            let nz: f32 = -0.0;
+            assert(pz.is_finite() && pz.is_sign_positive() && !pz.is_sign_negative());
+            assert(nz.is_finite() && nz.is_sign_negative() && !nz.is_sign_positive());
+
+            let pnan = f32::from_bits(0x7fc0_0000u32);
+            let nnan = f32::from_bits(0xffc0_0000u32);
+            assert(pnan.is_nan() && pnan.is_sign_positive() && !pnan.is_sign_negative());
+            assert(nnan.is_nan() && nnan.is_sign_negative() && !nnan.is_sign_positive());
+        }
+
+        fn test_f64_methods(x: f64)
+            opens_invariants none
+            no_unwind
+        {
+            let fin = x.is_finite();
+            let inf = x.is_infinite();
+            let nan = x.is_nan();
+            let neg = x.is_sign_negative();
+            let pos = x.is_sign_positive();
+            let bits = x.to_bits();
+            let rt = f64::from_bits(bits);
+
+            assert(fin == x.is_finite_spec());
+            assert(inf == x.is_infinite_spec());
+            assert(nan == x.is_nan_spec());
+            assert(neg == x.is_sign_negative_spec());
+            assert(pos == x.is_sign_positive_spec());
+            assert(pos == !neg);
+            assert(bits == x.to_bits_spec());
+            assert(rt.to_bits_spec() == bits);
+            assert(rt == x);
+
+            // Methods with allow_in_spec work directly in spec mode
+            assert(x.is_finite() == x.is_finite_spec());
+            assert(x.is_infinite() == x.is_infinite_spec());
+            assert(x.is_nan() == x.is_nan_spec());
+            assert(x.is_sign_negative() == x.is_sign_negative_spec());
+            assert(x.is_sign_positive() == x.is_sign_positive_spec());
+            assert(x.to_bits() == x.to_bits_spec());
+
+            // Edge cases: +0.0, -0.0, +NaN, -NaN
+            let pz: f64 = 0.0;
+            let nz: f64 = -0.0;
+            assert(pz.is_finite() && pz.is_sign_positive() && !pz.is_sign_negative());
+            assert(nz.is_finite() && nz.is_sign_negative() && !nz.is_sign_positive());
+
+            let pnan = f64::from_bits(0x7ff8_0000_0000_0000u64);
+            let nnan = f64::from_bits(0xfff8_0000_0000_0000u64);
+            assert(pnan.is_nan() && pnan.is_sign_positive() && !pnan.is_sign_negative());
+            assert(nnan.is_nan() && nnan.is_sign_negative() && !nnan.is_sign_positive());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] float_bits_cmp_edge_cases verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f32_edge_cases() {
+            let ninf = f32::NEG_INFINITY;
+            let min = f32::MIN;
+            let n1: f32 = -1.0;
+            let nmin_pos = f32::from_bits(0x8080_0000u32);
+            let nsub = f32::from_bits(0x8000_0001u32);
+            let nz: f32 = -0.0;
+            let pz: f32 = 0.0;
+            let psub = f32::from_bits(0x0000_0001u32);
+            let pmin_pos = f32::MIN_POSITIVE;
+            let p1: f32 = 1.0;
+            let max = f32::MAX;
+            let pinf = f32::INFINITY;
+
+            // Signed zeros: +0.0 == -0.0 and neither is strictly less than the other
+            assert(pz.eq_bits_spec(nz) && nz.eq_bits_spec(pz));
+            assert(!pz.ne_bits_spec(nz) && !nz.ne_bits_spec(pz));
+            assert(!pz.lt_bits_spec(nz) && !nz.lt_bits_spec(pz));
+            assert(pz.le_bits_spec(nz) && nz.le_bits_spec(pz));
+            assert(!pz.gt_bits_spec(nz) && !nz.gt_bits_spec(pz));
+            assert(pz.ge_bits_spec(nz) && nz.ge_bits_spec(pz));
+
+            // Full strict ordering chain
+            assert(ninf.lt_bits_spec(min));
+            assert(min.lt_bits_spec(n1));
+            assert(n1.lt_bits_spec(nmin_pos));
+            assert(nmin_pos.lt_bits_spec(nsub));
+            assert(nsub.lt_bits_spec(nz));
+            assert(nsub.lt_bits_spec(pz));
+            assert(nz.lt_bits_spec(psub));
+            assert(pz.lt_bits_spec(psub));
+            assert(psub.lt_bits_spec(pmin_pos));
+            assert(pmin_pos.lt_bits_spec(p1));
+            assert(p1.lt_bits_spec(max));
+            assert(max.lt_bits_spec(pinf));
+
+            // Infinity self-comparisons
+            assert(!pinf.lt_bits_spec(pinf) && pinf.le_bits_spec(pinf) && pinf.eq_bits_spec(pinf));
+            assert(!ninf.lt_bits_spec(ninf) && ninf.le_bits_spec(ninf) && ninf.eq_bits_spec(ninf));
+            assert(ninf.lt_bits_spec(pinf) && pinf.gt_bits_spec(ninf) && pinf.ne_bits_spec(ninf));
+
+            // NaN comparisons (positive/negative, quiet/signaling)
+            let pnan = f32::from_bits(0x7fc0_0000u32);
+            let nnan = f32::from_bits(0xffc0_0000u32);
+            let snan = f32::from_bits(0x7f80_0001u32);
+            assert(!pnan.eq_bits_spec(pnan) && pnan.ne_bits_spec(pnan));
+            assert(!pnan.lt_bits_spec(pnan) && !pnan.le_bits_spec(pnan) && !pnan.gt_bits_spec(pnan) && !pnan.ge_bits_spec(pnan));
+            assert(!nnan.eq_bits_spec(pnan) && nnan.ne_bits_spec(pnan));
+            assert(!snan.lt_bits_spec(pinf) && !pinf.lt_bits_spec(snan) && snan.ne_bits_spec(pinf));
+            assert(!pnan.lt_bits_spec(pz) && !pz.lt_bits_spec(pnan) && pnan.ne_bits_spec(pz));
+        }
+
+        fn test_f64_edge_cases() {
+            let ninf = f64::NEG_INFINITY;
+            let min = f64::MIN;
+            let n1: f64 = -1.0;
+            let nmin_pos = f64::from_bits(0x8010_0000_0000_0000u64);
+            let nsub = f64::from_bits(0x8000_0000_0000_0001u64);
+            let nz: f64 = -0.0;
+            let pz: f64 = 0.0;
+            let psub = f64::from_bits(0x0000_0000_0000_0001u64);
+            let pmin_pos = f64::MIN_POSITIVE;
+            let p1: f64 = 1.0;
+            let max = f64::MAX;
+            let pinf = f64::INFINITY;
+
+            // Signed zeros
+            assert(pz.eq_bits_spec(nz) && nz.eq_bits_spec(pz));
+            assert(!pz.ne_bits_spec(nz) && !nz.ne_bits_spec(pz));
+            assert(!pz.lt_bits_spec(nz) && !nz.lt_bits_spec(pz));
+            assert(pz.le_bits_spec(nz) && nz.le_bits_spec(pz));
+            assert(!pz.gt_bits_spec(nz) && !nz.gt_bits_spec(pz));
+            assert(pz.ge_bits_spec(nz) && nz.ge_bits_spec(pz));
+
+            // Full strict ordering chain
+            assert(ninf.lt_bits_spec(min));
+            assert(min.lt_bits_spec(n1));
+            assert(n1.lt_bits_spec(nmin_pos));
+            assert(nmin_pos.lt_bits_spec(nsub));
+            assert(nsub.lt_bits_spec(nz));
+            assert(nsub.lt_bits_spec(pz));
+            assert(nz.lt_bits_spec(psub));
+            assert(pz.lt_bits_spec(psub));
+            assert(psub.lt_bits_spec(pmin_pos));
+            assert(pmin_pos.lt_bits_spec(p1));
+            assert(p1.lt_bits_spec(max));
+            assert(max.lt_bits_spec(pinf));
+
+            // Infinity self-comparisons
+            assert(!pinf.lt_bits_spec(pinf) && pinf.le_bits_spec(pinf) && pinf.eq_bits_spec(pinf));
+            assert(!ninf.lt_bits_spec(ninf) && ninf.le_bits_spec(ninf) && ninf.eq_bits_spec(ninf));
+            assert(ninf.lt_bits_spec(pinf) && pinf.gt_bits_spec(ninf) && pinf.ne_bits_spec(ninf));
+
+            // NaN comparisons
+            let pnan = f64::from_bits(0x7ff8_0000_0000_0000u64);
+            let nnan = f64::from_bits(0xfff8_0000_0000_0000u64);
+            let snan = f64::from_bits(0x7ff0_0000_0000_0001u64);
+            assert(!pnan.eq_bits_spec(pnan) && pnan.ne_bits_spec(pnan));
+            assert(!pnan.lt_bits_spec(pnan) && !pnan.le_bits_spec(pnan) && !pnan.gt_bits_spec(pnan) && !pnan.ge_bits_spec(pnan));
+            assert(!nnan.eq_bits_spec(pnan) && nnan.ne_bits_spec(pnan));
+            assert(!snan.lt_bits_spec(pinf) && !pinf.lt_bits_spec(snan) && snan.ne_bits_spec(pinf));
+            assert(!pnan.lt_bits_spec(pz) && !pz.lt_bits_spec(pnan) && pnan.ne_bits_spec(pz));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] float_bits_cmp_properties verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        proof fn test_f32_order_laws(x: f32, y: f32, z: f32) {
+            // Irreflexivity
+            assert(!x.lt_bits_spec(x));
+            assert(!x.gt_bits_spec(x));
+            // Asymmetry
+            assert(x.lt_bits_spec(y) ==> !y.lt_bits_spec(x));
+            // Transitivity
+            assert(x.lt_bits_spec(y) && y.lt_bits_spec(z) ==> x.lt_bits_spec(z));
+            assert(x.le_bits_spec(y) && y.le_bits_spec(z) ==> x.le_bits_spec(z));
+            // Antisymmetry (up to IEEE equality, i.e., +0.0 == -0.0)
+            assert(x.le_bits_spec(y) && y.le_bits_spec(x) ==> x.eq_bits_spec(y));
+            // Trichotomy on non-NaN values
+            assert(!x.is_nan_spec() && !y.is_nan_spec() ==>
+                x.lt_bits_spec(y) || x.eq_bits_spec(y) || x.gt_bits_spec(y));
+            // Bounds characterizations
+            assert(x.lt_bits_spec(f32::INFINITY) <==> (!x.is_nan_spec() && x != f32::INFINITY));
+            assert(x.gt_bits_spec(0.0f32) <==> (!x.is_nan_spec() && !x.is_sign_negative_spec() && x.to_bits_abs_spec() != 0));
+            assert(x.is_finite_spec() <==> (f32::MIN.le_bits_spec(x) && x.le_bits_spec(f32::MAX)));
+        }
+
+        proof fn test_f64_order_laws(x: f64, y: f64, z: f64) {
+            // Irreflexivity
+            assert(!x.lt_bits_spec(x));
+            assert(!x.gt_bits_spec(x));
+            // Asymmetry
+            assert(x.lt_bits_spec(y) ==> !y.lt_bits_spec(x));
+            // Transitivity
+            assert(x.lt_bits_spec(y) && y.lt_bits_spec(z) ==> x.lt_bits_spec(z));
+            assert(x.le_bits_spec(y) && y.le_bits_spec(z) ==> x.le_bits_spec(z));
+            // Antisymmetry (up to IEEE equality, i.e., +0.0 == -0.0)
+            assert(x.le_bits_spec(y) && y.le_bits_spec(x) ==> x.eq_bits_spec(y));
+            // Trichotomy on non-NaN values
+            assert(!x.is_nan_spec() && !y.is_nan_spec() ==>
+                x.lt_bits_spec(y) || x.eq_bits_spec(y) || x.gt_bits_spec(y));
+            // Bounds characterizations
+            assert(x.lt_bits_spec(f64::INFINITY) <==> (!x.is_nan_spec() && x != f64::INFINITY));
+            assert(x.gt_bits_spec(0.0f64) <==> (!x.is_nan_spec() && !x.is_sign_negative_spec() && x.to_bits_abs_spec() != 0));
+            assert(x.is_finite_spec() <==> (f64::MIN.le_bits_spec(x) && x.le_bits_spec(f64::MAX)));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] float_bits_cmp_fail verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        proof fn test_neg_zero_lt_pos_zero() {
+            assert((-0.0f64).lt_bits_spec(0.0f64)); // FAILS
+        }
+
+        proof fn test_nan_eq_self(x: f64)
+            requires
+                x.is_nan_spec(),
+        {
+            assert(x.eq_bits_spec(x)); // FAILS
+        }
+
+        proof fn test_inf_lt_inf() {
+            assert(f64::INFINITY.lt_bits_spec(f64::INFINITY)); // FAILS
+        }
+
+        proof fn test_eq_bits_not_bit_eq(x: f64, y: f64)
+            requires
+                x.eq_bits_spec(y),
+        {
+            assert(x == y); // FAILS: +0.0 and -0.0 are eq_bits_spec but not bit-equal
+        }
+    } => Err(err) => assert_fails(err, 4)
+}
