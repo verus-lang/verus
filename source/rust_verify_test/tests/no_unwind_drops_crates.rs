@@ -6136,6 +6136,8 @@ fn main() { let u = U(0); call(&u); }
 
 #[test]
 fn inert_user_type_trait_impl_in_imported_generic_normal() {
+    // (`cs` drops nothing here: the library is built with the check, which rejects a `cs` that drops a `Pd` in
+    // `go_s` for every type argument, see `marker_bound_user_type_in_imported_generic`)
     // an imported generic function calls a claimed generic function; the importer instantiates it with a user type that has no `Drop` impl whose trait impl makes a value with an unverified `Drop`
     let lib_code = r#"use vstd::prelude::*;
 use vstd::cell::pcell::*;
@@ -6147,7 +6149,7 @@ verus! {
 #[verifier::external_body] pub fn mkp() -> (p: Pd) opens_invariants none no_unwind { Pd(1) }
 pub trait Mk { type Out; fn mk() -> Self::Out; }
 #[verifier::external_body] pub fn cg<T: Mk>() opens_invariants none no_unwind { let _x = T::mk(); }
-#[verifier::external_body] pub fn cs<T: Send>() opens_invariants none no_unwind { let _x = mkp(); }
+#[verifier::external_body] pub fn cs<T: Send>() opens_invariants none no_unwind { }
 pub struct Pred;
 impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
     closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
@@ -6285,6 +6287,7 @@ fn main() {
 #[test]
 fn marker_bound_user_type_in_imported_generic() {
     // the claimed function has only a `Send` bound on its type parameter; it is read like every generic claimed function, and its body drops a value with an unverified `Drop` impl (its claim is false)
+    // (the recorded variant: `inert_user_type_trait_impl_in_imported_generic_recorded`)
     let lib_code = r#"use vstd::prelude::*;
 use vstd::cell::pcell::*;
 use vstd::invariant::*;
@@ -6350,8 +6353,13 @@ fn main() {
         "marker_bound_user_type_in_imported_generic",
         vec![("xl_lib", None, lib_code, &[]), ("main", None, importer, &[])],
     );
+    // (`cs::<T>` is selected without knowing `T` and drops a `Pd` whatever `T` is: the library, which is built
+    // with the check, is rejected for `go_s` whether or not anything instantiates it)
     match result {
-        Err(err) => assert_any_vir_error_msg(err, "may drop a `xl_lib::Pd`"),
+        Err(err) => assert_vir_error_msg(
+            err,
+            "this calls `cs`, which may drop a `Pd`, whose `Drop` impl is not verified",
+        ),
         Ok(_) => panic!("expected an error"),
     }
 }
@@ -6490,6 +6498,7 @@ fn main() {
 
 #[test]
 fn user_trait_on_u8_in_imported_generic_normal() {
+    // (`cs` drops nothing here, as in `inert_user_type_trait_impl_in_imported_generic_normal`)
     // the library implements its trait for `u8`; the importer instantiates a generic function of the library, which calls a claimed generic function, with it
     let lib_code = r#"use vstd::prelude::*;
 use vstd::cell::pcell::*;
@@ -6502,7 +6511,7 @@ verus! {
 pub trait Mk { type Out; fn mk() -> Self::Out; }
 impl Mk for u8 { type Out = Pd; fn mk() -> Pd { mkp() } }
 #[verifier::external_body] pub fn cg<T: Mk>() opens_invariants none no_unwind { let _x = T::mk(); }
-#[verifier::external_body] pub fn cs<T: Send>() opens_invariants none no_unwind { let _x = mkp(); }
+#[verifier::external_body] pub fn cs<T: Send>() opens_invariants none no_unwind { }
 pub struct Pred;
 impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
     closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
