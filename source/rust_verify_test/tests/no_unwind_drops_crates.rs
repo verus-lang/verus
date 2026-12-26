@@ -6873,3 +6873,46 @@ fn callee_finding_control_value_of_the_parameter_type_is_accepted() {
     );
     assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }
+
+// A recorded finding and the importing crate's own finding of the same drop, in a generic function
+// that the importer instantiates, are one error
+
+#[test]
+fn recorded_callee_finding_and_own_finding_of_instance_are_one_error() {
+    let lib = recorded_lib(RECORDED_GO_CALLEE, RECORDED_CALLEE_ITEMS, "");
+    let importer = recorded_importer("", "h.go::<u8>();");
+    match recorded_two_crates(
+        "recorded_callee_finding_and_own_finding_of_instance_are_one_error",
+        &lib,
+        &["--no-check-drops"],
+        &importer,
+        &[],
+    ) {
+        Err(err) => assert!(
+            err.errors.len() == 1 && err.errors[0].message.contains(RECORDED_MSG),
+            "{:?}",
+            err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn recorded_body_finding_and_own_finding_of_instance_are_one_error() {
+    let lib = recorded_lib(RECORDED_GO, "", "");
+    let importer = recorded_importer("", "h.go::<u8>();");
+    match recorded_two_crates(
+        "recorded_body_finding_and_own_finding_of_instance_are_one_error",
+        &lib,
+        &["--no-check-drops"],
+        &importer,
+        &[],
+    ) {
+        Err(err) => assert!(
+            err.errors.len() == 1 && err.errors[0].message.contains(RECORDED_MSG),
+            "{:?}",
+            err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}

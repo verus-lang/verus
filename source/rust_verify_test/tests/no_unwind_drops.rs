@@ -15155,3 +15155,57 @@ impl Holder {
 fn main() {}
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
 }
+
+test_verify_one_file! {
+    // a normal build reports the findings of the check of the body (here the drop of a projection) also when the check
+    // of the instances has findings (the drop of an independent type): two errors
+    #[test] own_instance_body_and_instance_findings_both_reported r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+pub struct W;
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub trait Tr { type A; fn mk() -> Self::A opens_invariants none no_unwind; }
+impl Tr for W { type A = PanickingDrop; #[verifier::external_body] fn mk() -> PanickingDrop { PanickingDrop(1) } }
+impl Tr for u8 { type A = u8; fn mk() -> u8 { 1 } }
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+    pub fn go<T: Tr>(&self) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            { let _p = mkp(); let _a = T::mk(); }
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+pub fn inst(h: &Holder) { h.go::<W>(); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => {
+        assert!(err.errors.len() == 2, "{:?}", err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>());
+        assert!(err.errors.iter().any(|e| e.message.contains("this may drop a `<T as Tr>::A` in an invariant block, whose drop glue is not known here")));
+        assert!(err.errors.iter().any(|e| e.message.contains("this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in an invariant block")));
+    }
+}

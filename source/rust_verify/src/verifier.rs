@@ -3546,28 +3546,39 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                         ));
                         reporter.report_as(&msg.to_any(), MessageLevel::Warning);
                     }
-                } else if !result.findings.is_empty() {
-                    let reporter = Reporter::new(&spans, compiler);
-                    for f in result.findings {
-                        let mut msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
-                        for (span, note) in f.notes {
-                            msg = msg.secondary_label(&spans.to_air_span(span), note);
+                } else {
+                    // both checks report what they found (the body check sees the drops that
+                    // no instance shows; one that both see is reported once, as the instance's)
+                    let seen: HashSet<(rustc_span::Span, String)> = result
+                        .findings
+                        .iter()
+                        .map(|f| (f.span, crate::mir_drops::without_instance_note(&f.msg)))
+                        .collect();
+                    let body_findings: Vec<_> = body_findings
+                        .into_iter()
+                        .filter(|f| {
+                            !seen.contains(&(
+                                f.span,
+                                crate::mir_drops::without_instance_note(&f.msg),
+                            ))
+                        })
+                        .collect();
+                    if !result.findings.is_empty() || !body_findings.is_empty() {
+                        let reporter = Reporter::new(&spans, compiler);
+                        for f in result.findings {
+                            let mut msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                            for (span, note) in f.notes {
+                                msg = msg.secondary_label(&spans.to_air_span(span), note);
+                            }
+                            reporter.report_as(&msg.to_any(), MessageLevel::Error);
                         }
-                        reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                        for f in body_findings {
+                            let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                            reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                        }
+                        self.verifier.encountered_vir_error = true;
+                        return rustc_driver::Compilation::Stop;
                     }
-                    self.verifier.encountered_vir_error = true;
-                    return rustc_driver::Compilation::Stop;
-                }
-                if mode == Some(crate::mir_drops::DropCheckMode::Enforce)
-                    && !body_findings.is_empty()
-                {
-                    let reporter = Reporter::new(&spans, compiler);
-                    for f in body_findings {
-                        let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
-                        reporter.report_as(&msg.to_any(), MessageLevel::Error);
-                    }
-                    self.verifier.encountered_vir_error = true;
-                    return rustc_driver::Compilation::Stop;
                 }
                 // the export was written before the check, which adds to it what the importing
                 // crates need to know about calls through `dyn` values and the recorded findings

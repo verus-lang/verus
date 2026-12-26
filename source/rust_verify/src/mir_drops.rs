@@ -310,6 +310,31 @@ fn without_crate_prefix(s: &str, krate: &str) -> String {
     out
 }
 
+/// `s` without its generic arguments (`Holder::<u8>::go::<T>` is `Holder::go`)
+fn without_generic_args(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            ':' if depth == 0 => {
+                // (the `::` before a list of arguments goes with it)
+                let mut rest = chars.clone();
+                if rest.next() == Some(':') && rest.next() == Some('<') {
+                    chars.next();
+                } else {
+                    out.push(c);
+                }
+            }
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// `msg` without the note " (in the instance `...`)" of a finding in an instance
 pub(crate) fn without_instance_note(msg: &str) -> String {
     const NOTE: &str = " (in the instance `";
@@ -2704,11 +2729,17 @@ pub(crate) fn check_drops<'tcx>(
                     return true;
                 }
                 let loc = sm.span_to_diagnostic_string(f.span);
+                // (a function that this crate instantiates is `f::<u8>` here, and `f` or `f::<T>`
+                // in the crate that recorded the problem: its generic arguments are left out, and
+                // so is the note that names the instance)
                 !recorded.iter().any(|r| {
                     r.location == loc
                         && r.context == f.context
-                        && r.function == without_crate_prefix(&f.function, &r.krate)
-                        && r.reason.starts_with(&without_crate_prefix(&f.msg, &r.krate))
+                        && without_generic_args(&r.function)
+                            == without_generic_args(&without_crate_prefix(&f.function, &r.krate))
+                        && r.reason.starts_with(&without_instance_note(&without_crate_prefix(
+                            &f.msg, &r.krate,
+                        )))
                 })
             });
         }
