@@ -133,13 +133,19 @@ Verus trusts, without checking:
   trait method whose impl cannot be selected without the parameter (`T::m()`, and a method that
   a bound of the function stands for: with `impl<U: Copy> Run for U`, the call `d.run()` in a
   function with `T: Run` is not seen, while the same call in a function with `T: Copy` selects
-  the impl, which is read), and the code that such a call runs; a `dyn` value that is made from a
-  type that mentions the parameter (`let s = Sd(d); let r: &dyn Tr = &s;`), whose vtable methods
-  are then not listed (a `dyn` value made from types that do not mention a parameter is listed,
-  and its methods are checked as in a function that is not generic); and a vtable method that a
-  call through such a `dyn` value reaches, which is checked against the methods that the crate
-  lists. The part of a mixed value that does not depend on the parameter is checked (above). A
-  verified generic callee that is given only parameters (`eat::<T>(d)`) is checked as a function
+  the impl, which is read), and the code that such a call runs; the vtable
+  methods of a `dyn` value that is made from a type that mentions the parameter
+  (`let s = Sd(d); let r: &dyn Tr = &s;`) when the impl cannot be selected without the parameter
+  (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and the methods
+  of a `dyn Tr<T>` value, whose trait arguments mention the parameter (it is not seen either).
+  Where the impl is
+  selected in every instance (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a
+  function with that bound), its methods are read with the parameter kept, as a callee is, and
+  are checked at every call through a `dyn` value of that trait method, as are the methods of a
+  `dyn` value made from types that do not mention a parameter, which are listed and checked as in
+  a function that is not generic. Dropping such a `dyn` value is rejected in the places that rely
+  on no unwinding, as for any `dyn` value. The part of a mixed value that does not depend on the
+  parameter is checked (above). A verified generic callee that is given only parameters (`eat::<T>(d)`) is checked as a function
   of its own, not with the caller's arguments; one that is given a parameter and a type that does
   not depend on it, in one argument (`eat::<(T, P)>`) or in separate type arguments
   (`vg::<T, P>`), is checked with the arguments as they are, in the environment of the generic

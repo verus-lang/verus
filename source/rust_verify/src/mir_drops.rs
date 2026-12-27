@@ -98,10 +98,15 @@
 //! callee that the reading reaches with arguments that mention a parameter, together with a
 //! part that does not, is checked as an instance of its own, in the environment of the function
 //! (`all` in `check_drops`). The callees that do not depend on a parameter are roots of the check
-//! as the callees of a function that is not generic are. A finding of an identity instance is a
-//! finding of the function, not conditional on a reliance point that reaches it (as for the body
-//! check), and is reported once with that of a real instance of the same function that shows the
-//! same drop.
+//! as the callees of a function that is not generic are. The methods of the vtable of a `dyn` value
+//! that the function makes from a type that mentions a parameter (`&Sd<T>` as `&dyn Tr`) are read
+//! in its environment too, where the impl is selected without the parameter (`param_vtable`,
+//! `vtable_roots`): such an impl method is in the vtable of every instance that makes the
+//! coercion, and a call through a `dyn` value of the trait method may reach it, so it is a callee
+//! of every such call, read with the parameter kept (`Scan::env_calls`). A finding of an identity
+//! instance is a finding of the function, not conditional on a reliance point that reaches it (as
+//! for the body check), and is reported once with that of a real instance of the same function
+//! that shows the same drop.
 //!
 //! # What fails closed
 //!
