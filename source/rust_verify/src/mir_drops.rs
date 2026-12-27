@@ -74,39 +74,52 @@
 //!
 //! A verified generic function of this crate is checked too, as an instance with its own type
 //! parameters as the arguments (`identity` in `check_drops`), even if nothing in the crate
-//! instantiates it. The code is read as far as the types resolve without the parameters
-//! (`Cx::env`): a callee that `Instance::try_resolve` selects (a free or inherent function, a
-//! trait method whose impl the other types decide) is read with its arguments as they are, to any
-//! depth, and the drop glue of a type that mentions a parameter is walked for the parts that do
-//! not depend on it. A call that only a parameter selects, and the drop of a parameter's value,
-//! are not seen (as the body check, `mir_drops_body`, does not see the drop of a type
-//! parameter's value); the crates that instantiate the function check them with the arguments
-//! that they use.
+//! instantiates it. It is read by the code that reads the instances that rustc's collector lists:
+//! what its body, and the body of every function that it reaches (verified or not), makes the
+//! program use is listed as the collector lists it (`used_in_env`: the callees, the methods and
+//! the drop glue of the vtables of coercions to `dyn`, the drop glue of the values that are
+//! dropped), and the places that rely on no unwinding are read with the same code as in any
+//! instance (`follow`, `glue_problems`, `resolve`, the recorded findings and the facts that
+//! importing crates get). The one difference is that whatever does not resolve without the
+//! parameters is skipped (`Cx::env`): a callee or an impl that only a parameter selects, the
+//! drop glue of the value of a parameter, a vtable whose impl only a parameter selects.
 //!
-//! Why a finding there is a finding of every instance: the callee that the instance selects
-//! without the parameter is the one that every instance selects (the answer depends on the
-//! arguments that do not mention the parameter, and on the impls of the crates, not on the
-//! parameter), with the same code, the same drop glue and the same callees. In everything that
-//! is asked about a type, the parameter is taken as the most favourable type (no drop glue, no
-//! type of the user inside, no code to run, inert) and a question about the other types of a
-//! mixed value has the same answer in every instance; a parameter that stands for some other type
-//! can only add findings (a callee is trusted only if the arguments are inert, and so on). The one
-//! exception is an array whose length is a const parameter (`[P; N]`): its values are taken as
-//! there, though the instance with `N = 0` has none, as the length is not known. A
-//! callee that is trusted in some instance because its arguments are inert is not read for the
-//! parameter either. The place that is relied on is a property of the function. A verified
-//! callee that the reading reaches with arguments that mention a parameter, together with a
-//! part that does not, is checked as an instance of its own, in the environment of the function
-//! (`all` in `check_drops`). The callees that do not depend on a parameter are roots of the check
-//! as the callees of a function that is not generic are. The methods of the vtable of a `dyn` value
-//! that the function makes from a type that mentions a parameter (`&Sd<T>` as `&dyn Tr`) are read
-//! in its environment too, where the impl is selected without the parameter (`param_vtable`,
-//! `vtable_roots`): such an impl method is in the vtable of every instance that makes the
+//! Why a finding there is a finding of every instance: what resolves without a parameter is the
+//! same in every instance (the answer depends on the arguments that do not mention the parameter,
+//! and on the impls of the crates, not on the parameter), with the same code, the same drop glue
+//! and the same callees. In everything that is asked about a type, the parameter is taken as the
+//! most favourable type (no drop glue, no type of the user inside, no code to run, inert) and a
+//! question about the other types of a mixed value has the same answer in every instance; a
+//! parameter that stands for some other type can only add findings (a callee is trusted only if
+//! the arguments are inert, and so on). The one exception is an array whose length is a const
+//! parameter (`[P; N]`): its values are taken as there, though the instance with `N = 0` has
+//! none, as the length is not known. A callee that is trusted in some instance because its
+//! arguments are inert is not read for the parameter either. The place that is relied on is a
+//! property of the function. A callee that does not mention a parameter, and a vtable that does
+//! not, are roots of the check as the callees of a function that is not generic are, with what
+//! they use. A verified callee that the reading reaches with arguments that mention a parameter,
+//! together with a type of the user or a `dyn` type (alone or in the same argument), is checked
+//! as an instance of its own, in the environment of the function (`all` in `check_drops`); one
+//! that gets only parameters is the function's own check. The methods of the vtable of a `dyn`
+//! value that the function makes from a type that mentions a parameter (`&Sd<T>` as `&dyn Tr`)
+//! are read in its environment, where the impl is selected without the parameter
+//! (`param_vtable`): such an impl method is in the vtable of every instance that makes the
 //! coercion, and a call through a `dyn` value of the trait method may reach it, so it is a callee
-//! of every such call, read with the parameter kept (`Scan::env_calls`). A finding of an identity
-//! instance is a finding of the function, not conditional on a reliance point that reaches it (as
-//! for the body check), and is reported once with that of a real instance of the same function
-//! that shows the same drop.
+//! of every such call, read with the parameter kept (`Scan::env_calls`; the environment is that
+//! of the function that makes the coercion, which another function's reading does not have). A
+//! call through a `dyn` value whose trait arguments mention a parameter is such a call too
+//! (`virtual_call`). A finding of an identity instance is a finding of the function, not
+//! conditional on a reliance point that reaches it (as for the body check), and is reported once
+//! with that of a real instance of the same function that shows the same drop.
+//!
+//! A chain of calls that reaches a generic function again with arguments that each hold the
+//! earlier ones, and more (`grows`: `rec::<T>` calling `rec::<(T, P)>`), has endless instances,
+//! and rustc cannot build an instance of such a function. The chain is cut there. Where the code
+//! that stays unread is relied on (a verified function with a place that relies on no unwinding,
+//! or the code of a function that a place that relies on it calls) the check fails and says that
+//! it cannot follow the recursion; elsewhere nothing is left that could be relied on. A chain
+//! that repeats the same instances (`sw<A, B>` calling `sw<B, A>`, or a call of a base instance)
+//! is read once for each instance.
 //!
 //! # What fails closed
 //!
@@ -1083,6 +1096,25 @@ impl<'tcx> GlueProblem<'tcx> {
     }
 }
 
+/// The call through a vtable that a call of the trait method `m` is, if its `Self` type is a `dyn`
+/// type of that trait (or of a trait that has it as a supertrait): `Instance::try_resolve` gives
+/// `None` for such a call where the trait's arguments mention a type parameter, as it resolves
+/// only vtable calls that have none. `None` here: the call is not such a call. (The index in the
+/// vtable is not used by this pass.)
+fn virtual_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    m: DefId,
+    args: rustc_middle::ty::GenericArgsRef<'tcx>,
+) -> Option<Instance<'tcx>> {
+    let tr = tcx.trait_of_assoc(m)?;
+    let TyKind::Dynamic(preds, ..) = args.types().next()?.kind() else { return None };
+    let principal = preds.principal()?.def_id();
+    if !rustc_type_ir::Interner::supertrait_def_ids(tcx, principal).any(|s| s == tr) {
+        return None;
+    }
+    Some(Instance { def: InstanceKind::Virtual(m, 0), args })
+}
+
 struct Cx<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     verus_items: &'a VerusItems,
@@ -1506,7 +1538,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 match Instance::try_resolve(tcx, env, *d, args) {
                     Ok(Some(i)) => Ok(Some(i)),
                     _ if self.lenient() && rustc_middle::ty::TypeVisitableExt::has_param(&args) => {
-                        Ok(None)
+                        // (`try_resolve` leaves a call through `dyn` whose trait arguments mention a
+                        // parameter unresolved, but the call is a call through the vtable)
+                        Ok(virtual_call(tcx, *d, args))
                     }
                     _ => {
                         Err(format!("`{}` cannot be resolved to a function", tcx.def_path_str(*d)))
@@ -2061,8 +2095,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 }
 
 /// Whether `inst`, an instance whose arguments mention a type parameter, is a function that Verus
-/// verifies and that is given a type of the user (a type that does not depend on the parameters,
-/// alone or next to one in an argument): the part that the function's own check does not see
+/// verifies and that is given a type of the user or a `dyn` type (a type that does not depend on
+/// the parameters, alone or next to one in an argument): the part that the function's own check
+/// does not see
 fn mixed_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
     verus_items: &VerusItems,
@@ -2071,7 +2106,7 @@ fn mixed_callee<'tcx>(
 ) -> bool {
     let InstanceKind::Item(d) = inst.def else { return false };
     is_fn_like(tcx, d)
-        && inst.args.types().any(|t| holds_user_type(tcx, t, true))
+        && inst.args.types().any(|t| may_run_user_code(tcx, t, true))
         && facts_of(tcx, verus_items, table, d).is_some_and(|f| is_verified(d, f))
 }
 
@@ -2225,6 +2260,124 @@ fn vtable_roots<'tcx>(
     (out, param_out)
 }
 
+/// What the code of `inst` makes the program use, as rustc's mono item collector lists it for an
+/// instance, read in the environment `env` of a generic function (`Cx::env`): `inst` is that
+/// function's own instance, or something that its code reaches. `fixed`: the instances that
+/// do not mention a parameter (the same in every instance of the function: the callees that the
+/// code names or that MIR inlining put into it, the methods and the drop glue of the vtables of
+/// coercions to `dyn` whose types do not mention one, the drop glue of the values that it
+/// drops). `callees`: the functions that mention a parameter and that the code names or that
+/// the drop of a value runs, where `Instance::try_resolve` selects the function without the
+/// parameter (a callee that only the parameter selects is left out). `vtables`: the methods of
+/// the vtables of coercions to `dyn` whose types mention a parameter, where the impl is selected
+/// without it (see `vtable_roots`).
+#[derive(Default)]
+struct Used<'tcx> {
+    fixed: Vec<(Instance<'tcx>, Span)>,
+    callees: Vec<(Instance<'tcx>, Span)>,
+    vtables: Vec<(DefId, Instance<'tcx>, Span)>,
+}
+
+fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tcx>) -> Used<'tcx> {
+    use rustc_middle::ty::TypeVisitableExt;
+    let mut used = Used::default();
+    let InstanceKind::Item(def) = inst.def else { return used };
+    if !is_fn_like(tcx, def) || tcx.intrinsic(def).is_some() {
+        return used;
+    }
+    let Ok(generic) = crate::mono_items::instance_mir(tcx, inst) else { return used };
+    let add = |used: &mut Used<'tcx>, c: Instance<'tcx>, span: Span| {
+        if c.args.has_param() {
+            if matches!(c.def, InstanceKind::Item(_)) {
+                used.callees.push((c, span));
+            }
+        } else {
+            used.fixed.push((c, span));
+        }
+    };
+    // (the callees that MIR inlining put into the function's code)
+    for data in generic.source_scopes.iter() {
+        let Some((callee, call_span)) = data.inlined else { continue };
+        if let Ok(c) = inst.try_instantiate_mir_and_normalize_erasing_regions(
+            tcx,
+            env,
+            EarlyBinder::bind(tcx, callee),
+        ) {
+            add(&mut used, c, call_span);
+        }
+    }
+    let Ok(body) = inst.try_instantiate_mir_and_normalize_erasing_regions(
+        tcx,
+        env,
+        EarlyBinder::bind(tcx, generic.clone()),
+    ) else {
+        return used;
+    };
+    // (the functions that the code names, as a callee, an argument or a function pointer)
+    let mut names = FnNames { tcx, body: &body, found: vec![] };
+    names.visit_body(&body);
+    for (d, args, span) in names.found {
+        if !matches!(tcx.def_kind(d), DefKind::Fn | DefKind::AssocFn) {
+            continue;
+        }
+        let args = tcx.erase_and_anonymize_regions(args);
+        let Ok(args) = tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(args)) else {
+            continue;
+        };
+        // (arguments that do not mention a parameter are resolved as in any instance; a call
+        // through a `dyn` value, or of an intrinsic, has no function item here)
+        let e = if args.has_param() { env } else { TypingEnv::fully_monomorphized() };
+        if let Ok(Some(c)) = Instance::try_resolve(tcx, e, d, args)
+            && matches!(c.def, InstanceKind::Item(_))
+        {
+            add(&mut used, c, span);
+        }
+    }
+    let (roots, param_entries) = vtable_roots(tcx, &body, env);
+    for (c, span) in roots {
+        used.fixed.push((c, span));
+    }
+    for (m, c, span) in param_entries {
+        if c.args.has_param() {
+            used.vtables.push((m, c, span));
+        } else {
+            // (the impl does not depend on the parameter: the same in every instance)
+            used.fixed.push((c, span));
+        }
+    }
+    // (the drop glue of the values that the code drops: the `Drop` impls that run for a type
+    // that mentions a parameter are read in the same way)
+    for data in body.basic_blocks.iter() {
+        if data.is_cleanup {
+            continue;
+        }
+        let TerminatorKind::Drop { place, .. } = &data.terminator().kind else { continue };
+        let Ok(ty) =
+            tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(place.ty(&body, tcx).ty))
+        else {
+            continue;
+        };
+        let span = data.terminator().source_info.span;
+        if !ty.has_param() {
+            used.fixed.push((Instance::resolve_drop_glue(tcx, ty), span));
+            continue;
+        }
+        let mut glue = vec![];
+        drop_glue_of(tcx, env, ty, true, &mut HashSet::new(), &mut glue);
+        for g in glue {
+            let DropGlue::Impl(dty, drop_fn) = g else { continue };
+            let TyKind::Adt(_, args) = dty.kind() else { continue };
+            let e = if args.has_param() { env } else { TypingEnv::fully_monomorphized() };
+            if let Ok(Some(c)) = Instance::try_resolve(tcx, e, drop_fn, args)
+                && matches!(c.def, InstanceKind::Item(_))
+            {
+                add(&mut used, c, span);
+            }
+        }
+    }
+    used
+}
+
 /// The functions that a body names: the `FnDef` types of its operands
 struct FnNames<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -2296,9 +2449,9 @@ pub(crate) fn check_drops<'tcx>(
     // arguments (what the instances of a generic function that the crate does not make have in
     // common: see the module documentation)
     let mut identity: Vec<Instance<'tcx>> = vec![];
-    // (the verified callees that an identity instance names with arguments that mention its
-    // parameters and that hold a type of the user too: the callee, the identity instance that
-    // names it, where)
+    // (the verified callees that an identity instance reaches with arguments that mention its
+    // parameters and that hold a type of the user or a `dyn` type too: the callee, the identity
+    // instance that reaches it, where)
     let mut param_roots: Vec<(Instance<'tcx>, Instance<'tcx>, Span)> = vec![];
     {
         let mut listed: HashSet<Instance<'tcx>> = instances.iter().copied().collect();
@@ -2339,106 +2492,63 @@ pub(crate) fn check_drops<'tcx>(
                 }
             }
         }
-        // What an identity instance (below) calls with arguments that do not mention its
-        // parameters is the same in every instance: those callees, and the drop glue of the types
-        // that it drops (a `Drop` impl that Verus verifies is checked in its own instance), are
-        // roots too, with what they use
-        for &inst in identity.iter() {
-            let InstanceKind::Item(def) = inst.def else { continue };
-            let Ok(body) = crate::mono_items::instance_mir(tcx, inst) else { continue };
+        // What an identity instance (below) uses is what rustc's collector would list for any
+        // instance of the function: the same walk (`used_in_env`) reads its code, and the code of
+        // every function that it reaches, to any depth. What does not mention a parameter is the
+        // same in every instance: it is a root of the check, with what it uses, as for a function
+        // that is not generic. What mentions one is read in the environment of the function that
+        // the walk started from (and a verified function among it that is given a type of the
+        // user or a `dyn` type next to a parameter is checked as an instance of its own, as
+        // `all` below).
+        for &owner in identity.iter() {
+            let InstanceKind::Item(def) = owner.def else { continue };
             let env = TypingEnv::post_analysis(tcx, def);
-            let norm = |t: Unnormalized<'tcx, Ty<'tcx>>| tcx.try_normalize_erasing_regions(env, t);
-            use rustc_middle::ty::TypeVisitableExt;
-            for data in body.source_scopes.iter() {
-                let Some((callee, call_span)) = data.inlined else { continue };
-                let Ok(c) = inst.try_instantiate_mir_and_normalize_erasing_regions(
-                    tcx,
-                    env,
-                    EarlyBinder::bind(tcx, callee),
-                ) else {
-                    continue;
-                };
-                if !c.args.has_param() {
-                    extra_users.entry(c).or_default().push((inst, call_span));
-                    if listed.insert(c) {
-                        work.push(c);
-                    }
-                } else if mixed_callee(tcx, verus_items, table, c) {
-                    param_roots.push((c, inst, call_span));
-                }
-            }
-            let mut names = FnNames { tcx, body, found: vec![] };
-            names.visit_body(body);
-            for (d, args, span) in names.found {
-                if !matches!(tcx.def_kind(d), DefKind::Fn | DefKind::AssocFn) {
-                    continue;
-                }
-                let args = tcx.erase_and_anonymize_regions(args);
-                let Ok(args) = tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(args))
-                else {
-                    continue;
-                };
-                if args.has_param() {
-                    // (a verified callee that is given a parameter and, in another argument or
-                    // in the same one, a type of the user is read in the environment of this
-                    // function: see `Cx::env`)
-                    if let Ok(Some(c)) = Instance::try_resolve(tcx, env, d, args)
-                        && matches!(c.def, InstanceKind::Item(_))
-                        && mixed_callee(tcx, verus_items, table, c)
-                    {
-                        param_roots.push((c, inst, span));
-                    }
-                    continue;
-                }
-                // (a call through a `dyn` value, or of an intrinsic, has no function item here)
-                if let Ok(Some(c)) =
-                    Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), d, args)
-                    && matches!(c.def, InstanceKind::Item(_))
-                {
-                    extra_users.entry(c).or_default().push((inst, span));
+            // (the instance, the node that reached it, the place in the owner's code that it
+            // was reached from)
+            let mut nodes: Vec<(Instance<'tcx>, Option<usize>, Span)> =
+                vec![(owner, None, tcx.def_span(def))];
+            let mut seen: HashSet<Instance<'tcx>> = HashSet::from([owner]);
+            let mut i = 0;
+            while i < nodes.len() && nodes.len() <= MAX_FOLLOWED {
+                let (inst, _, site) = nodes[i];
+                let this = i;
+                let at = |span: Span| if this == 0 { span } else { site };
+                i += 1;
+                let used = used_in_env(tcx, inst, env);
+                for (c, span) in used.fixed {
+                    // (the same in every instance: the roots of a function that is not generic)
+                    extra_users.entry(c).or_default().push((owner, at(span)));
                     if listed.insert(c) {
                         work.push(c);
                     }
                 }
-            }
-            let (roots, param_entries) = vtable_roots(tcx, body, env);
-            for (c, span) in roots {
-                extra_users.entry(c).or_default().push((inst, span));
-                if listed.insert(c) {
-                    work.push(c);
-                }
-            }
-            for (m, c, span) in param_entries {
-                if !c.args.has_param() {
-                    // (the impl does not depend on the parameter: the same in every instance)
-                    extra_users.entry(c).or_default().push((inst, span));
-                    if listed.insert(c) {
-                        work.push(c);
+                let mut reached = used.callees;
+                for (m, c, span) in used.vtables {
+                    // (the impl method is in the vtable of every instance that makes the
+                    // coercion: a call through a `dyn` value of the trait method may reach it,
+                    // read with the parameters as they are, in the environment of the function
+                    // that makes it, `Scan::env_calls`)
+                    let v = cx.param_vtable.entry(m).or_default();
+                    if !v.contains(&(c, env)) {
+                        v.push((c, env));
                     }
-                    continue;
+                    reached.push((c, span));
                 }
-                let e = TypingEnv::post_analysis(tcx, def);
-                let v = cx.param_vtable.entry(m).or_default();
-                if !v.contains(&(c, e)) {
-                    v.push((c, e));
-                }
-                if mixed_callee(tcx, verus_items, table, c) {
-                    param_roots.push((c, inst, span));
-                }
-            }
-            for data in body.basic_blocks.iter() {
-                if data.is_cleanup {
-                    continue;
-                }
-                if let TerminatorKind::Drop { place, .. } = &data.terminator().kind {
-                    let Ok(ty) = norm(Unnormalized::new_wip(place.ty(body, tcx).ty)) else {
-                        continue;
-                    };
-                    if !ty.has_param() {
-                        let g = Instance::resolve_drop_glue(tcx, ty);
-                        if listed.insert(g) {
-                            work.push(g);
-                        }
+                for (c, span) in reached {
+                    if mixed_callee(tcx, verus_items, table, c) {
+                        param_roots.push((c, owner, at(span)));
+                    }
+                    // (a chain that grows has no end: it is cut here, and where a verified
+                    // function that has a place that relies on no unwinding is read as an
+                    // instance of its own, which `all` below reports)
+                    let mut grew = false;
+                    let mut p = Some(this);
+                    while let Some(k) = p {
+                        grew |= grows(c, nodes[k].0);
+                        p = nodes[k].1;
+                    }
+                    if !grew && seen.insert(c) {
+                        nodes.push((c, Some(this), at(span)));
                     }
                 }
             }
