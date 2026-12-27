@@ -1983,6 +1983,105 @@ fn mixed_callee<'tcx>(
         && facts_of(tcx, verus_items, table, d).is_some_and(|f| is_verified(d, f))
 }
 
+/// The types that an unsizing coercion from `source` to `target` makes a vtable for: the type
+/// that is coerced, and the `dyn` type (as rustc's collector finds them, `find_tails_for_unsizing`)
+fn unsize_tails<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    source: Ty<'tcx>,
+    target: Ty<'tcx>,
+    depth: u32,
+) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
+    let env = TypingEnv::fully_monomorphized();
+    if depth > 8 {
+        return None;
+    }
+    match (source.kind(), target.kind()) {
+        (TyKind::Pat(s, _), TyKind::Pat(t, _)) => unsize_tails(tcx, *s, *t, depth + 1),
+        (TyKind::Ref(_, s, _), TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _))
+        | (TyKind::RawPtr(s, _), TyKind::RawPtr(t, _)) => {
+            Some(tcx.struct_lockstep_tails_for_codegen(*s, *t, env))
+        }
+        _ if source.boxed_ty().is_some() && target.boxed_ty().is_some() => {
+            Some(tcx.struct_lockstep_tails_for_codegen(
+                source.boxed_ty().unwrap(),
+                target.boxed_ty().unwrap(),
+                env,
+            ))
+        }
+        (TyKind::Adt(sd, sa), TyKind::Adt(td, ta)) if sd == td && sd.is_struct() => {
+            // (the field that the coercion changes is the one whose types differ)
+            for f in sd.non_enum_variant().fields.iter() {
+                let norm =
+                    |t: Unnormalized<'tcx, Ty<'tcx>>| tcx.try_normalize_erasing_regions(env, t);
+                let (Ok(sf), Ok(tf)) = (norm(f.ty(tcx, sa)), norm(f.ty(tcx, ta))) else {
+                    continue;
+                };
+                if sf != tf {
+                    return unsize_tails(tcx, sf, tf, depth + 1);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The functions and drop glue that the vtables made in `body` list, for the coercions to `dyn`
+/// whose types do not mention a type parameter (the vtable of such a coercion is the same in every
+/// instance of the function; rustc's collector lists it for an instance, and nothing lists it for
+/// a function that nothing instantiates)
+fn vtable_roots<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    env: TypingEnv<'tcx>,
+) -> Vec<(Instance<'tcx>, Span)> {
+    use rustc_middle::ty::TypeVisitableExt;
+    let mut out = vec![];
+    for data in body.basic_blocks.iter() {
+        for stmt in data.statements.iter() {
+            let StatementKind::Assign(assign) = &stmt.kind else { continue };
+            let Rvalue::Cast(
+                rustc_middle::mir::CastKind::PointerCoercion(
+                    rustc_middle::ty::adjustment::PointerCoercion::Unsize,
+                    _,
+                ),
+                op,
+                target,
+            ) = &assign.1
+            else {
+                continue;
+            };
+            let norm =
+                |t: Ty<'tcx>| tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(t));
+            let (Ok(source), Ok(target)) = (norm(op.ty(body, tcx)), norm(*target)) else {
+                continue;
+            };
+            if source.has_param() || target.has_param() {
+                continue;
+            }
+            let Some((s, d)) = unsize_tails(tcx, source, target, 0) else { continue };
+            let TyKind::Dynamic(preds, ..) = d.kind() else { continue };
+            if matches!(s.kind(), TyKind::Dynamic(..)) {
+                continue;
+            }
+            let span = stmt.source_info.span;
+            if let Some(principal) = preds.principal() {
+                let trait_ref =
+                    tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
+                for e in tcx.vtable_entries(trait_ref).iter() {
+                    if let rustc_middle::ty::VtblEntry::Method(i) = e {
+                        out.push((*i, span));
+                    }
+                }
+            }
+            if s.needs_drop(tcx, TypingEnv::fully_monomorphized()) {
+                out.push((Instance::resolve_drop_glue(tcx, s), span));
+            }
+        }
+    }
+    out
+}
+
 /// The functions that a body names: the `FnDef` types of its operands
 struct FnNames<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -2156,6 +2255,12 @@ pub(crate) fn check_drops<'tcx>(
                     if listed.insert(c) {
                         work.push(c);
                     }
+                }
+            }
+            for (c, span) in vtable_roots(tcx, body, env) {
+                extra_users.entry(c).or_default().push((inst, span));
+                if listed.insert(c) {
+                    work.push(c);
                 }
             }
             for data in body.basic_blocks.iter() {
