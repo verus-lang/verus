@@ -106,18 +106,23 @@ relies on the function not unwinding. What the generic body shows is checked in 
 or not anything instantiates the function: the drops of its own values (the first check above) and
 what a callee does with a value, or a part of a value, whose type does not depend on the function's
 type parameters. For the second, the second check reads each verified generic function with its own
-type parameters as the type arguments, and follows the calls and drops as far as they resolve
-without a parameter: a callee that is selected without knowing the parameter (a free or inherent
-function, or a trait method whose impl the types that are not parameters decide) is read with the
-arguments as they are, to any depth, and the drop glue of a value whose type mentions a parameter
-is checked for the parts that do not depend on it (the fields, tuple components, elements and
-variants of other types, and the `Drop` implementation of the datatype, also a generic one such as
-`impl<T> Drop for S<T>`, which is the same in every instance). So `f((d, mkp()))`, with `d: T` and
-`mkp()` giving a type with an unverified `Drop` implementation, is rejected in a generic function that
-nothing instantiates, as it is in the function for any `T`. What only a type argument shows, such
-as a type parameter that stands for a type with an unverified `Drop` implementation, or a call
-whose callee only the parameter selects, is checked by the crate that instantiates the function, if
-Verus verifies that crate.
+type parameters as the type arguments, with the same code that reads an instance that the
+compiler lists: the code of the function and of every function that it reaches, verified or not, to
+any depth, for the callees, the vtables of the `dyn` values that it makes (also in a callee), the
+drop glue of the values that it drops, and the calls through `dyn` values. The one difference is
+that what does not resolve without a type parameter is skipped. A callee that is selected without
+knowing the parameter (a free or inherent function, or a trait method whose impl the types that
+are not parameters decide) is read with the arguments as they are, and the drop glue of a value whose
+type mentions a parameter is checked for the parts that do not depend on it (the fields, tuple
+components, elements and variants of other types, and the `Drop` implementation of the datatype,
+also a generic one such as `impl<T> Drop for S<T>`, which is the same in every instance). So
+`f((d, mkp()))`, with `d: T` and `mkp()` giving a type with an unverified `Drop` implementation, is
+rejected in a generic function that nothing instantiates, as it is in the function for any `T`;
+so is `f((d, b))` with a `Box<dyn Tr>` `b` (the drop glue of a `dyn` type is not known), and a call
+of a method through a `dyn` value that a callee makes from the parameter. What only a type
+argument shows, such as a type parameter that stands for a type with an unverified `Drop`
+implementation, or a call whose callee only the parameter selects, is checked by the crate that
+instantiates the function, if Verus verifies that crate.
 
 Verus trusts, without checking:
 
@@ -136,25 +141,30 @@ Verus trusts, without checking:
   the impl, which is read), and the code that such a call runs; the vtable
   methods of a `dyn` value that is made from a type that mentions the parameter
   (`let s = Sd(d); let r: &dyn Tr = &s;`) when the impl cannot be selected without the parameter
-  (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and the methods
-  of a `dyn Tr<T>` value, whose trait arguments mention the parameter (it is not seen either).
-  Where the impl is
-  selected in every instance (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a
-  function with that bound), its methods are read with the parameter kept, as a callee is, and
-  are checked at every call through a `dyn` value of that trait method, as are the methods of a
-  `dyn` value made from types that do not mention a parameter, which are listed and checked as in
-  a function that is not generic. Dropping such a `dyn` value is rejected in the places that rely
-  on no unwinding, as for any `dyn` value. The part of a mixed value that does not depend on the
-  parameter is checked (above). A verified generic callee that is given only parameters (`eat::<T>(d)`) is checked as a function
-  of its own, not with the caller's arguments; one that is given a parameter and a type that does
-  not depend on it, in one argument (`eat::<(T, P)>`) or in separate type arguments
-  (`vg::<T, P>`), is checked with the arguments as they are, in the environment of the generic
-  function. A function that calls itself, or through other functions, with a type that holds a
-  type of the user and grows with a type parameter (`rec::<(T, P)>` called from `rec::<T>`) has
-  endless instances, and rustc cannot compile a program that makes one: the check does not look at
-  them, and rejects the function with an error that names it (the check stops where the
-  function repeats on a chain of calls), so that nothing in the function is left unchecked
-  without a message;
+  (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and an impl that
+  forwards to the parameter (`impl<T: Tr> Tr for Sd<T> { fn m(&self) { self.0.m() } }`), whose
+  call is then one that only the parameter selects. Where the impl is selected in every instance
+  (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a function with that bound), its
+  methods are read with the parameter kept, as a callee is, and are checked at every call through
+  a `dyn` value of that trait method (also of `dyn Tr<T>`, whose trait arguments mention the
+  parameter). This holds for a `dyn` value that the function makes, that a callee makes
+  (verified or not), and that is made from types that do not mention a parameter, whose vtable
+  methods are listed and checked as in a function that is not generic. Dropping such a `dyn` value
+  is rejected in the places that rely on no unwinding, as for any `dyn` value. The part of a mixed
+  value that does not depend on the parameter is checked (above). A verified generic callee that
+  is given only parameters (`eat::<T>(d)`) is checked as a function of its own, not with the
+  caller's arguments; one that is given a parameter and a type that does not depend on it, or a
+  `dyn` type, in one argument (`eat::<(T, P)>`, `eat::<(T, Box<dyn Tr>)>`) or in separate type
+  arguments (`vg::<T, P>`), is checked with the arguments as they are, in the environment of the
+  generic function. A function that calls itself, or through other functions, with types that
+  each hold the types of an earlier call and more (`rec::<(T, P)>` called from `rec::<T>`) has
+  endless instances, and the compiler cannot build an instance of such a function. The check
+  stops reading where the function repeats on a chain of calls; where code that is relied on
+  would stay unchecked (the function has a place that relies on no unwinding, or code that such
+  a place calls), it rejects the function with an error that says that the check cannot follow the
+  recursion. A function that repeats the same instances (`sw::<A, B>` calling `sw::<B, A>`, or a
+  call of a base instance `sw::<A, Q>`) is read once for each instance, and accepted when its
+  code is clean;
 - the `Drop` implementations of the standard library and of crates that Verus did not build,
   unless a type argument is the user's (see above);
 - a function with `external_body` or an `assume_specification` that is `no_unwind` and gets
