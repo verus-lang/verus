@@ -1968,6 +1968,21 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
     }
 }
 
+/// Whether `inst`, an instance whose arguments mention a type parameter, is a function that Verus
+/// verifies and that is given a type of the user (a type that does not depend on the parameters,
+/// alone or next to one in an argument): the part that the function's own check does not see
+fn mixed_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &VerusItems,
+    table: &FunFactsTable,
+    inst: Instance<'tcx>,
+) -> bool {
+    let InstanceKind::Item(d) = inst.def else { return false };
+    is_fn_like(tcx, d)
+        && inst.args.types().any(|t| holds_user_type(tcx, t, true))
+        && facts_of(tcx, verus_items, table, d).is_some_and(|f| is_verified(d, f))
+}
+
 /// The functions that a body names: the `FnDef` types of its operands
 struct FnNames<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -2038,6 +2053,10 @@ pub(crate) fn check_drops<'tcx>(
     // arguments (what the instances of a generic function that the crate does not make have in
     // common: see the module documentation)
     let mut identity: Vec<Instance<'tcx>> = vec![];
+    // (the verified callees that an identity instance names with arguments that mention its
+    // parameters and that hold a type of the user too: the callee, the identity instance that
+    // names it, where)
+    let mut param_roots: Vec<(Instance<'tcx>, Instance<'tcx>, Span)> = vec![];
     {
         let mut listed: HashSet<Instance<'tcx>> = instances.iter().copied().collect();
         let mut work: Vec<Instance<'tcx>> = vec![];
@@ -2101,6 +2120,8 @@ pub(crate) fn check_drops<'tcx>(
                     if listed.insert(c) {
                         work.push(c);
                     }
+                } else if mixed_callee(tcx, verus_items, table, c) {
+                    param_roots.push((c, inst, call_span));
                 }
             }
             let mut names = FnNames { tcx, body, found: vec![] };
@@ -2115,6 +2136,15 @@ pub(crate) fn check_drops<'tcx>(
                     continue;
                 };
                 if args.has_param() {
+                    // (a verified callee that is given a parameter and, in another argument or
+                    // in the same one, a type of the user is read in the environment of this
+                    // function: see `Cx::env`)
+                    if let Ok(Some(c)) = Instance::try_resolve(tcx, env, d, args)
+                        && matches!(c.def, InstanceKind::Item(_))
+                        && mixed_callee(tcx, verus_items, table, c)
+                    {
+                        param_roots.push((c, inst, span));
+                    }
                     continue;
                 }
                 // (a call through a `dyn` value, or of an intrinsic, has no function item here)
@@ -2316,7 +2346,16 @@ pub(crate) fn check_drops<'tcx>(
         .map(|i| (*i, None, false, None))
         .chain(identity.iter().map(|i| (*i, Some(i.def_id()), true, None)))
         .collect();
-    let mut queued: HashSet<Instance<'tcx>> = all.iter().map(|a| a.0).collect();
+    // (an instance that mentions a parameter is read in the environment of one function: it is
+    // queued once for each)
+    let mut queued: HashSet<(Instance<'tcx>, Option<DefId>)> =
+        all.iter().map(|a| (a.0, a.1)).collect();
+    for (r, owner, span) in param_roots {
+        if queued.insert((r, Some(owner.def_id()))) {
+            extra_users.entry(r).or_default().push((owner, span));
+            all.push((r, Some(owner.def_id()), false, None));
+        }
+    }
     let mut next = 0;
     while next < all.len() {
         let (inst, owner, identity_proper, _) = all[next];
@@ -2640,20 +2679,18 @@ pub(crate) fn check_drops<'tcx>(
             for m in marks[marks_before..].iter().copied() {
                 let r = m.1;
                 let InstanceKind::Item(d) = r.def else { continue };
-                if !is_fn_like(tcx, d) || !queued.insert(r) {
+                let of_param = rustc_middle::ty::TypeVisitableExt::has_param(&r.args);
+                if !is_fn_like(tcx, d) || !queued.insert((r, if of_param { owner } else { None })) {
                     continue;
                 }
                 if !facts_of(tcx, verus_items, table, d).is_some_and(|f| is_verified(d, f)) {
                     continue;
                 }
-                if rustc_middle::ty::TypeVisitableExt::has_param(&r.args) {
-                    // (the part of an argument that does not mention a parameter is what the
+                if of_param {
+                    // (the part of the arguments that does not mention a parameter is what the
                     // instance sees that the function's own check does not: with arguments
                     // that are all parameters, that is nothing)
-                    if !r.args.types().any(|t| {
-                        rustc_middle::ty::TypeVisitableExt::has_param(&t)
-                            && holds_user_type(tcx, t, true)
-                    }) {
+                    if !mixed_callee(tcx, verus_items, table, r) {
                         continue;
                     }
                     // (a function that calls itself with a larger type has endless instances:
