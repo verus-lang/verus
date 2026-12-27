@@ -7063,3 +7063,50 @@ fn recorded_finding_of_generic_function_is_accepted_through_a_reexporting_crate_
     );
     assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }
+
+// A verified generic function that nothing in the library instantiates makes a `dyn` value from a type that mentions its
+// type parameter (`Sd<T>`) and calls a method of it in an invariant block: the impl `impl<T> Dy for Sd<T>` is selected
+// without knowing `T`, and its method drops an unverified type, in every instance.
+
+const RECORDED_DYN_ITEMS: &str = "pub trait Dy { fn m(&self) opens_invariants none no_unwind; }\npub struct Sd<T>(pub T);\nimpl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }\n";
+
+const RECORDED_GO_DYN: &str = r#"    pub fn go<T>(&self, d: T) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            let s = Sd(d); let r: &dyn Dy = &s; r.m();
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+"#;
+
+#[test]
+fn dyn_from_type_that_mentions_parameter_is_recorded_and_reported_by_importer() {
+    let lib = recorded_lib(RECORDED_GO_DYN, RECORDED_DYN_ITEMS, "");
+    let importer = recorded_importer("", "");
+    expect_recorded(
+        recorded_two_crates(
+            "dyn_from_type_that_mentions_parameter_is_recorded_and_reported_by_importer",
+            &lib,
+            &["--no-check-drops"],
+            &importer,
+            &[],
+        ),
+        "Holder::go",
+    );
+}
+
+#[test]
+fn dyn_from_type_that_mentions_parameter_is_an_error_of_the_library() {
+    let lib = recorded_lib(RECORDED_GO_DYN, RECORDED_DYN_ITEMS, "");
+    match verify_crates_with_options(
+        "dyn_from_type_that_mentions_parameter_is_an_error_of_the_library",
+        vec![("xb_lib", None, &lib, &[])],
+    ) {
+        Err(err) => assert_vir_error_msg(
+            err,
+            "this calls `Dy::m`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified",
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}

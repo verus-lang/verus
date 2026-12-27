@@ -1116,8 +1116,15 @@ struct Cx<'a, 'tcx> {
     env: Option<TypingEnv<'tcx>>,
     /// the verdicts of `follow` for instances whose arguments mention a parameter (they hold for
     /// the function whose parameters they are, `env`; second: in the mode for std `Drop` code)
-    param_clean: HashMap<(Instance<'tcx>, bool, bool), Vec<Instance<'tcx>>>,
-    param_bad: HashMap<(Instance<'tcx>, bool, bool), (String, Vec<String>)>,
+    param_clean:
+        HashMap<(Instance<'tcx>, bool, bool, Option<TypingEnv<'tcx>>), Vec<Instance<'tcx>>>,
+    param_bad:
+        HashMap<(Instance<'tcx>, bool, bool, Option<TypingEnv<'tcx>>), (String, Vec<String>)>,
+    /// The vtable methods that a verified generic function's own instance makes from a type that
+    /// mentions a parameter (`param_vtable_entries`), by the trait method that a call through
+    /// the `dyn` value names: the method of the impl with the parameters as they are, and the
+    /// environment of the function that makes it (the only one in which it is read)
+    param_vtable: HashMap<DefId, Vec<(Instance<'tcx>, TypingEnv<'tcx>)>>,
 }
 
 /// What a followed function does: the problem in its own code, and the instances it calls
@@ -1132,6 +1139,9 @@ struct Scan<'tcx> {
     /// the callees in `calls` that the code names itself (every call of them, not through a
     /// `dyn` value or a trait method that the caller's type decides)
     direct: HashSet<Instance<'tcx>>,
+    /// callees that are read in another function's environment (the vtable methods that a
+    /// generic function makes from a type that mentions its parameter, `Cx::param_vtable`)
+    env_calls: Vec<(Instance<'tcx>, TypingEnv<'tcx>)>,
 }
 
 impl<'a, 'tcx> Cx<'a, 'tcx> {
@@ -1151,7 +1161,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     fn known_bad(&self, inst: Instance<'tcx>, atomic: bool) -> Option<(String, Vec<String>)> {
         if self.is_param_inst(inst) {
-            self.param_bad.get(&(inst, atomic, self.in_drop)).cloned()
+            self.param_bad.get(&(inst, atomic, self.in_drop, self.env)).cloned()
         } else {
             self.bad.get(&(inst, atomic)).cloned()
         }
@@ -1159,15 +1169,41 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     fn known_clean(&self, inst: Instance<'tcx>, atomic: bool) -> Option<Vec<Instance<'tcx>>> {
         if self.is_param_inst(inst) {
-            self.param_clean.get(&(inst, atomic, self.in_drop)).cloned()
+            self.param_clean.get(&(inst, atomic, self.in_drop, self.env)).cloned()
         } else {
             self.clean.get(&(inst, atomic)).cloned()
         }
     }
 
+    /// `keep_bad` in the environment `env`
+    fn keep_bad_at(
+        &mut self,
+        env: Option<TypingEnv<'tcx>>,
+        inst: Instance<'tcx>,
+        atomic: bool,
+        p: (String, Vec<String>),
+    ) {
+        let saved = std::mem::replace(&mut self.env, env);
+        self.keep_bad(inst, atomic, p);
+        self.env = saved;
+    }
+
+    /// `keep_clean` in the environment `env`
+    fn keep_clean_at(
+        &mut self,
+        env: Option<TypingEnv<'tcx>>,
+        inst: Instance<'tcx>,
+        atomic: bool,
+        r: Vec<Instance<'tcx>>,
+    ) {
+        let saved = std::mem::replace(&mut self.env, env);
+        self.keep_clean(inst, atomic, r);
+        self.env = saved;
+    }
+
     fn keep_bad(&mut self, inst: Instance<'tcx>, atomic: bool, p: (String, Vec<String>)) {
         if self.is_param_inst(inst) {
-            self.param_bad.insert((inst, atomic, self.in_drop), p);
+            self.param_bad.insert((inst, atomic, self.in_drop, self.env), p);
         } else {
             self.bad.insert((inst, atomic), p);
         }
@@ -1175,7 +1211,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
 
     fn keep_clean(&mut self, inst: Instance<'tcx>, atomic: bool, r: Vec<Instance<'tcx>>) {
         if self.is_param_inst(inst) {
-            self.param_clean.insert((inst, atomic, self.in_drop), r);
+            self.param_clean.insert((inst, atomic, self.in_drop, self.env), r);
         } else {
             self.clean.insert((inst, atomic), r);
         }
@@ -1646,6 +1682,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 }
                 Scan {
                     calls: self.impls_of.get(&m).cloned().unwrap_or_default(),
+                    env_calls: self.param_vtable.get(&m).cloned().unwrap_or_default(),
                     ..Scan::default()
                 }
             }
@@ -1771,6 +1808,29 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         self.follow(root, atomic)
     }
 
+    /// `follow_impl` for an impl method that the identity instance of a generic function lists
+    /// in a vtable (`param_vtable`), read in the environment of that function
+    fn follow_impl_in(
+        &mut self,
+        env: Option<TypingEnv<'tcx>>,
+        root: Instance<'tcx>,
+        atomic: bool,
+    ) -> Result<Vec<Instance<'tcx>>, (String, Vec<String>)> {
+        let saved = std::mem::replace(&mut self.env, env);
+        let r = self.follow_impl(root, atomic);
+        self.env = saved;
+        r
+    }
+
+    /// The impl methods of a trait method that the crate lists: those of the instances, and the
+    /// ones that generic functions list with their parameters as they are (with their environment)
+    fn impls_with_env(&self, m: DefId) -> Vec<(Instance<'tcx>, Option<TypingEnv<'tcx>>)> {
+        let mut v: Vec<_> =
+            self.impls_of.get(&m).into_iter().flatten().map(|i| (*i, None)).collect();
+        v.extend(self.param_vtable.get(&m).into_iter().flatten().map(|(i, e)| (*i, Some(*e))));
+        v
+    }
+
     /// Whether the claim of `inst` is `no_unwind when e`
     fn has_when_claim(&self, inst: Instance<'tcx>) -> bool {
         facts_of(self.tcx, self.verus_items, self.table, inst.def_id())
@@ -1817,6 +1877,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         // (a verdict that rests on the condition of a `when` claim is kept for this call only;
         // the condition changes what `scan` does only for a callee whose claim is `when`, so a
         // verdict about any other root is the same as without the condition and is kept)
+        let root_env = self.env;
         let when_root = self.when_checked.take() == Some(root);
         let when_claim = when_root && self.has_when_claim(root);
         // (a call of a trait method through `dyn`: Verus checks the condition of the trait
@@ -1837,7 +1898,11 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
         // (whether the body that names the node covers it: see `scan`; a root is named by
         // verified code or through a `dyn` value, so it is covered only by its own claim)
         let mut node_covered: Vec<bool> = vec![false];
-        let mut index: HashSet<(Instance<'tcx>, bool)> = HashSet::from([(root, false)]);
+        // (the environment of each node: that of the root, except for the vtable methods that a
+        // generic function makes from a type that mentions its parameter, and what they call)
+        let mut node_env: Vec<Option<TypingEnv<'tcx>>> = vec![root_env];
+        let mut index: HashSet<(Instance<'tcx>, bool, Option<TypingEnv<'tcx>>)> =
+            HashSet::from([(root, false, root_env)]);
         let mut reached: Vec<Instance<'tcx>> = vec![];
         let chain = |nodes: &Vec<(Instance<'tcx>, Option<usize>)>, mut i: usize| {
             let mut names = vec![];
@@ -1856,11 +1921,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if nodes.len() > MAX_FOLLOWED {
                 let p = ("is in a chain of calls that is too long to follow".to_string(), vec![]);
                 if cache {
-                    self.keep_bad(root, atomic, p.clone());
+                    self.keep_bad_at(root_env, root, atomic, p.clone());
                 }
                 return Err(p);
             }
             let inst = nodes[i].0;
+            self.env = node_env[i];
             self.followed += 1;
             let entry_of_when = virtual_when && nodes[i].1 == Some(0);
             let mut scan =
@@ -1873,7 +1939,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
             if let Some(what) = scan.problem {
                 let p = (what, chain(&nodes, i));
                 if cache {
-                    self.keep_bad(root, atomic, p.clone());
+                    self.keep_bad_at(root_env, root, atomic, p.clone());
                 }
                 return Err(p);
             }
@@ -1892,7 +1958,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         };
                         let p = (what, chain(&nodes, i));
                         if cache {
-                            self.keep_bad(root, atomic, p.clone());
+                            self.keep_bad_at(root_env, root, atomic, p.clone());
                         }
                         return Err(p);
                     }
@@ -1900,7 +1966,15 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 reached.push(inst);
             }
             let body_covered = scan.covered;
-            for c in scan.calls {
+            let here = node_env[i];
+            let calls: Vec<(Instance<'tcx>, Option<TypingEnv<'tcx>>)> = scan
+                .calls
+                .into_iter()
+                .map(|c| (c, here))
+                .chain(scan.env_calls.into_iter().map(|(c, e)| (c, Some(e))))
+                .collect();
+            for (c, c_env) in calls {
+                self.env = c_env;
                 // (a callee that the code names in a covered body is covered; a verdict of a
                 // root, which no claim covers, does not hold for it)
                 let c_covered = body_covered && scan.direct.contains(&c);
@@ -1912,12 +1986,12 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         names.extend(rest.iter().cloned());
                         let p = (what, names);
                         if cache {
-                            self.keep_bad(root, atomic, p.clone());
+                            self.keep_bad_at(root_env, root, atomic, p.clone());
                         }
                         return Err(p);
                     }
                 }
-                if index.contains(&(c, c_covered)) {
+                if index.contains(&(c, c_covered, c_env)) {
                     continue;
                 }
                 if let Some(r) = self.known_clean(c, atomic) {
@@ -1925,7 +1999,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                     // it was followed as a root, where it was not the root itself)
                     if !r.contains(&c) {
                         reached.extend(r.iter().copied());
-                        index.insert((c, c_covered));
+                        index.insert((c, c_covered, c_env));
                         continue;
                     }
                 }
@@ -1951,21 +2025,23 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                             names,
                         );
                         if cache {
-                            self.keep_bad(root, atomic, p.clone());
+                            self.keep_bad_at(root_env, root, atomic, p.clone());
                         }
                         return Err(p);
                     }
                 }
-                index.insert((c, c_covered));
+                index.insert((c, c_covered, c_env));
                 nodes.push((c, Some(i)));
                 node_covered.push(c_covered);
+                node_env.push(c_env);
             }
             i += 1;
         }
+        self.env = root_env;
         reached.sort_by_cached_key(|i| format!("{i}"));
         reached.dedup();
         if cache {
-            self.keep_clean(root, atomic, reached.clone());
+            self.keep_clean_at(root_env, root, atomic, reached.clone());
         }
         Ok(reached)
     }
@@ -1990,16 +2066,16 @@ fn mixed_callee<'tcx>(
 /// that is coerced, and the `dyn` type (as rustc's collector finds them, `find_tails_for_unsizing`)
 fn unsize_tails<'tcx>(
     tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
     source: Ty<'tcx>,
     target: Ty<'tcx>,
     depth: u32,
 ) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
-    let env = TypingEnv::fully_monomorphized();
     if depth > 8 {
         return None;
     }
     match (source.kind(), target.kind()) {
-        (TyKind::Pat(s, _), TyKind::Pat(t, _)) => unsize_tails(tcx, *s, *t, depth + 1),
+        (TyKind::Pat(s, _), TyKind::Pat(t, _)) => unsize_tails(tcx, env, *s, *t, depth + 1),
         (TyKind::Ref(_, s, _), TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _))
         | (TyKind::RawPtr(s, _), TyKind::RawPtr(t, _)) => {
             Some(tcx.struct_lockstep_tails_for_codegen(*s, *t, env))
@@ -2020,7 +2096,7 @@ fn unsize_tails<'tcx>(
                     continue;
                 };
                 if sf != tf {
-                    return unsize_tails(tcx, sf, tf, depth + 1);
+                    return unsize_tails(tcx, env, sf, tf, depth + 1);
                 }
             }
             None
@@ -2032,14 +2108,23 @@ fn unsize_tails<'tcx>(
 /// The functions and drop glue that the vtables made in `body` list, for the coercions to `dyn`
 /// whose types do not mention a type parameter (the vtable of such a coercion is the same in every
 /// instance of the function; rustc's collector lists it for an instance, and nothing lists it for
-/// a function that nothing instantiates)
+/// a function that nothing instantiates). Second: for the coercions whose types mention a
+/// parameter, the methods of the vtable that resolve without knowing the parameter: the trait
+/// method that a call through the `dyn` value names, and the impl method (or default method)
+/// with the arguments as they are. The impl is the one that is selected in every instance (the
+/// answer depends on what the types do not leave open and on the impls that exist, not on the
+/// parameter: `Instance::try_resolve` in the environment of the function gives `None` where it
+/// depends on the parameter, as for a call), so its method is in the vtable of every instance that
+/// makes the coercion. The drop glue of such a type is not listed: dropping the `dyn` value is
+/// reported where it is relied on (the glue of a `dyn` type is unknown).
 fn vtable_roots<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     env: TypingEnv<'tcx>,
-) -> Vec<(Instance<'tcx>, Span)> {
+) -> (Vec<(Instance<'tcx>, Span)>, Vec<(DefId, Instance<'tcx>, Span)>) {
     use rustc_middle::ty::TypeVisitableExt;
     let mut out = vec![];
+    let mut param_out = vec![];
     for data in body.basic_blocks.iter() {
         for stmt in data.statements.iter() {
             let StatementKind::Assign(assign) = &stmt.kind else { continue };
@@ -2059,15 +2144,57 @@ fn vtable_roots<'tcx>(
             let (Ok(source), Ok(target)) = (norm(op.ty(body, tcx)), norm(*target)) else {
                 continue;
             };
-            if source.has_param() || target.has_param() {
-                continue;
-            }
-            let Some((s, d)) = unsize_tails(tcx, source, target, 0) else { continue };
+            let Some((s, d)) = unsize_tails(tcx, env, source, target, 0) else { continue };
             let TyKind::Dynamic(preds, ..) = d.kind() else { continue };
             if matches!(s.kind(), TyKind::Dynamic(..)) {
                 continue;
             }
             let span = stmt.source_info.span;
+            if source.has_param() || target.has_param() {
+                if matches!(s.kind(), TyKind::Param(..) | TyKind::Alias(..)) {
+                    continue;
+                }
+                let Some(principal) = preds.principal() else { continue };
+                let trait_ref =
+                    tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
+                let _ = rustc_trait_selection::traits::vtable::prepare_vtable_segments(
+                    tcx,
+                    trait_ref,
+                    |segment| {
+                        if let rustc_trait_selection::traits::vtable::VtblSegment::TraitOwnEntries {
+                            trait_ref,
+                            ..
+                        } = segment
+                        {
+                            for &m in tcx.own_existential_vtable_entries(trait_ref.def_id).iter() {
+                                let args = rustc_middle::ty::GenericArgs::for_item(
+                                    tcx,
+                                    m,
+                                    |param, _| match param.kind {
+                                        rustc_middle::ty::GenericParamDefKind::Lifetime => {
+                                            tcx.lifetimes.re_erased.into()
+                                        }
+                                        _ => trait_ref.args[param.index as usize],
+                                    },
+                                );
+                                let Ok(args) = tcx.try_normalize_erasing_regions(
+                                    env,
+                                    Unnormalized::new_wip(args),
+                                ) else {
+                                    continue;
+                                };
+                                if let Ok(Some(i)) = Instance::try_resolve(tcx, env, m, args)
+                                    && matches!(i.def, InstanceKind::Item(_))
+                                {
+                                    param_out.push((m, i, span));
+                                }
+                            }
+                        }
+                        std::ops::ControlFlow::<()>::Continue(())
+                    },
+                );
+                continue;
+            }
             if let Some(principal) = preds.principal() {
                 let trait_ref =
                     tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
@@ -2082,7 +2209,7 @@ fn vtable_roots<'tcx>(
             }
         }
     }
-    out
+    (out, param_out)
 }
 
 /// The functions that a body names: the `FnDef` types of its operands
@@ -2140,6 +2267,7 @@ pub(crate) fn check_drops<'tcx>(
         env: None,
         param_clean: HashMap::new(),
         param_bad: HashMap::new(),
+        param_vtable: HashMap::new(),
     };
     let mut instances: Vec<Instance<'tcx>> = mono.instances.clone();
     // (inlined callees of the extra roots whose instance cannot be formed: verified ones fail)
@@ -2260,10 +2388,29 @@ pub(crate) fn check_drops<'tcx>(
                     }
                 }
             }
-            for (c, span) in vtable_roots(tcx, body, env) {
+            let (roots, param_entries) = vtable_roots(tcx, body, env);
+            for (c, span) in roots {
                 extra_users.entry(c).or_default().push((inst, span));
                 if listed.insert(c) {
                     work.push(c);
+                }
+            }
+            for (m, c, span) in param_entries {
+                if !c.args.has_param() {
+                    // (the impl does not depend on the parameter: the same in every instance)
+                    extra_users.entry(c).or_default().push((inst, span));
+                    if listed.insert(c) {
+                        work.push(c);
+                    }
+                    continue;
+                }
+                let e = TypingEnv::post_analysis(tcx, def);
+                let v = cx.param_vtable.entry(m).or_default();
+                if !v.contains(&(c, e)) {
+                    v.push((c, e));
+                }
+                if mixed_callee(tcx, verus_items, table, c) {
+                    param_roots.push((c, inst, span));
                 }
             }
             for data in body.basic_blocks.iter() {
@@ -2843,7 +2990,7 @@ pub(crate) fn check_drops<'tcx>(
         let imported = table.dyn_facts().relied.clone();
         if !imported.is_empty() {
             let mut by_path: HashMap<Path, Vec<DefId>> = HashMap::new();
-            for m in cx.impls_of.keys() {
+            for m in cx.impls_of.keys().chain(cx.param_vtable.keys()) {
                 if tcx.trait_of_assoc(*m).is_some() {
                     if let Some(k) = path_of(tcx, verus_items, *m) {
                         by_path.entry(k).or_default().push(*m);
@@ -2853,8 +3000,9 @@ pub(crate) fn check_drops<'tcx>(
             for (k, atomic) in imported {
                 let mut ms = by_path.get(&k).cloned().unwrap_or_default();
                 ms.sort_by_cached_key(|m| tcx.def_path_hash(*m));
+                ms.dedup();
                 for m in ms {
-                    for i in cx.impls_of[&m].clone() {
+                    for (i, ienv) in cx.impls_with_env(m) {
                         let span = cx
                             .mono
                             .users_of(i)
@@ -2862,7 +3010,7 @@ pub(crate) fn check_drops<'tcx>(
                             .map(|u| u.span)
                             .or_else(|| extra_users.get(&i).and_then(|u| u.first()).map(|u| u.1))
                             .unwrap_or(tcx.def_span(i.def_id()));
-                        match cx.follow_impl(i, atomic) {
+                        match cx.follow_impl_in(ienv, i, atomic) {
                             Ok(reached) => {
                                 for r in reached {
                                     marks.push((None, r, span));
@@ -2969,17 +3117,23 @@ pub(crate) fn check_drops<'tcx>(
     // calls through `dyn` where Verus relies on no unwinding.
     let mut dyn_facts = DynFacts { complete: true, problems: vec![], relied: vec![] };
     {
-        let mut keys: Vec<DefId> =
-            cx.impls_of.keys().copied().filter(|m| tcx.trait_of_assoc(*m).is_some()).collect();
+        let mut keys: Vec<DefId> = cx
+            .impls_of
+            .keys()
+            .chain(cx.param_vtable.keys())
+            .copied()
+            .filter(|m| tcx.trait_of_assoc(*m).is_some())
+            .collect();
         keys.sort_by_cached_key(|m| tcx.def_path_hash(*m));
+        keys.dedup();
         for m in keys {
             let Some(k) = path_of(tcx, verus_items, m) else {
                 dyn_facts.complete = false;
                 continue;
             };
-            for i in cx.impls_of[&m].clone() {
+            for (i, ienv) in cx.impls_with_env(m) {
                 for atomic in [false, true] {
-                    let problem = match cx.follow_impl(i, atomic) {
+                    let problem = match cx.follow_impl_in(ienv, i, atomic) {
                         Ok(reached) => {
                             // the findings that relying on the instances would give
                             let mut seen = HashSet::new();
