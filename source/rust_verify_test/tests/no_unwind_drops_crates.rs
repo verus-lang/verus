@@ -7015,3 +7015,51 @@ fn mixed_value_control_tuple_with_a_u8_is_accepted() {
     );
     assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }
+
+// A library built with `--no-check-drops` records a finding in a generic function; a crate in the middle re-exports the
+// library, and the importer at the end instantiates the function with the check on. The importer's own finding of
+// the same drop names the paths through the middle crate, and the recorded one the library's: one error.
+
+#[test]
+fn recorded_finding_of_generic_function_is_one_error_through_a_reexporting_crate() {
+    let lib = recorded_lib(RECORDED_GO_MIXED, RECORDED_MIXED_ITEMS, "");
+    let mid =
+        "use vstd::prelude::*;\npub use xb_lib::*;\nverus! { pub fn mid_fn() -> (r: u8) { 1 } }\n";
+    let importer = "use vstd::prelude::*;\nuse mid::*;\nfn main() {\n    let h = Holder::new();\n    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { h.go::<u8>(1u8); }));\n    println!(\"caught panic: {} get() = {}\", r.is_err(), h.get());\n}\n";
+    let result = verify_crates_with_options(
+        "recorded_finding_of_generic_function_is_one_error_through_a_reexporting_crate",
+        vec![
+            ("xb_lib", None, &lib, &["--no-check-drops"][..]),
+            ("mid", Some(vec!["xb_lib"]), mid, &["--no-check-drops"][..]),
+            ("main", Some(vec!["mid"]), importer, &[][..]),
+        ],
+    );
+    match result {
+        Err(err) => assert!(
+            err.errors.len() == 1
+                && err.errors[0].message.contains(RECORDED_MSG)
+                && err.errors[0].message.contains("found a problem in `Holder::go`"),
+            "{:?}",
+            err.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>()
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn recorded_finding_of_generic_function_is_accepted_through_a_reexporting_crate_by_unchecked_importer()
+ {
+    let lib = recorded_lib(RECORDED_GO_MIXED, RECORDED_MIXED_ITEMS, "");
+    let mid =
+        "use vstd::prelude::*;\npub use xb_lib::*;\nverus! { pub fn mid_fn() -> (r: u8) { 1 } }\n";
+    let importer = "use vstd::prelude::*;\nuse mid::*;\nfn main() {\n    let h = Holder::new();\n    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { h.go::<u8>(1u8); }));\n    println!(\"caught panic: {} get() = {}\", r.is_err(), h.get());\n}\n";
+    let result = verify_crates_with_options(
+        "recorded_finding_of_generic_function_is_accepted_through_a_reexporting_crate_by_unchecked_importer",
+        vec![
+            ("xb_lib", None, &lib, &["--no-check-drops"][..]),
+            ("mid", Some(vec!["xb_lib"]), mid, &["--no-check-drops"][..]),
+            ("main", Some(vec!["mid"]), importer, &["--no-check-drops"][..]),
+        ],
+    );
+    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
+}

@@ -2913,6 +2913,12 @@ pub(crate) fn check_drops<'tcx>(
         let sm = tcx.sess.source_map();
         let recorded = table.recorded();
         if !recorded.is_empty() {
+            // (a function that the crate re-exports through another crate has that crate's name in
+            // the importer's paths: the names of all crates are left out of both sides)
+            let names: Vec<String> =
+                tcx.crates(()).iter().map(|c| tcx.crate_name(*c).to_string()).collect();
+            let strip =
+                |s: &str| names.iter().fold(s.to_string(), |s, n| without_crate_prefix(&s, n));
             findings.retain(|f| {
                 if f.function.is_empty() {
                     return true;
@@ -2924,11 +2930,9 @@ pub(crate) fn check_drops<'tcx>(
                 !recorded.iter().any(|r| {
                     r.location == loc
                         && r.context == f.context
-                        && without_generic_args(&r.function)
-                            == without_generic_args(&without_crate_prefix(&f.function, &r.krate))
-                        && r.reason.starts_with(&without_instance_note(&without_crate_prefix(
-                            &f.msg, &r.krate,
-                        )))
+                        && without_generic_args(&strip(&r.function))
+                            == without_generic_args(&strip(&f.function))
+                        && strip(&r.reason).starts_with(&without_instance_note(&strip(&f.msg)))
                 })
             });
         }
