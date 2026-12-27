@@ -351,6 +351,13 @@ pub assume_specification[ f32::from_bits ](v: u32) -> (res: f32)
     no_unwind
 ;
 
+pub assume_specification[ f32::abs ](f: f32) -> (res: f32)
+    ensures
+        res.to_bits_spec() == f.to_bits_abs_spec(),
+    opens_invariants none
+    no_unwind
+;
+
 // f64 bit-inspection and conversion methods
 #[verifier::allow_in_spec]
 pub assume_specification[ f64::is_finite ](f: f64) -> bool
@@ -403,6 +410,13 @@ pub assume_specification[ f64::to_bits ](f: f64) -> u64
 pub assume_specification[ f64::from_bits ](v: u64) -> (res: f64)
     ensures
         res.to_bits_spec() == v,
+    opens_invariants none
+    no_unwind
+;
+
+pub assume_specification[ f64::abs ](f: f64) -> (res: f64)
+    ensures
+        res.to_bits_spec() == f.to_bits_abs_spec(),
     opens_invariants none
     no_unwind
 ;

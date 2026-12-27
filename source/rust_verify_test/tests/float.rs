@@ -1247,3 +1247,85 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_fails(err, 4)
 }
+
+test_verify_one_file_with_options! {
+    #[test] float_abs ["vstd", "--compile"] => verus_code! {
+        use vstd::float::FloatBitsProperties;
+
+        fn test_f32_abs(x: f32)
+            opens_invariants none
+            no_unwind
+        {
+            let a = x.abs();
+            assert(a.to_bits_spec() == x.to_bits_abs_spec());
+            assert(a.is_sign_positive_spec());
+            assert(a.is_finite_spec() == x.is_finite_spec());
+            assert(a.is_infinite_spec() == x.is_infinite_spec());
+            assert(a.is_nan_spec() == x.is_nan_spec());
+            let aa = a.abs();
+            assert(aa == a);
+            if x.is_sign_positive() {
+                assert(a == x);
+            }
+
+            let nz: f32 = -0.0;
+            let pz: f32 = 0.0;
+            let abs_nz = nz.abs();
+            assert(abs_nz == pz);
+            assert(abs_nz.to_bits_spec() == 0u32);
+
+            let abs_ninf = f32::NEG_INFINITY.abs();
+            assert(abs_ninf == f32::INFINITY);
+
+            let abs_neg = (-3.5f32).abs();
+            assert(abs_neg == 3.5f32);
+
+            // RFC 3514: abs clears only the sign bit, preserving NaN payload
+            let pnan = f32::from_bits(0x7fc0_1234u32);
+            let nnan = f32::from_bits(0xffc0_1234u32);
+            let abs_nnan = nnan.abs();
+            let abs_pnan = pnan.abs();
+            assert(abs_nnan == pnan);
+            assert(abs_pnan == pnan);
+            assert(abs_nnan.is_nan_spec() && abs_nnan.is_sign_positive_spec());
+        }
+
+        fn test_f64_abs(x: f64)
+            opens_invariants none
+            no_unwind
+        {
+            let a = x.abs();
+            assert(a.to_bits_spec() == x.to_bits_abs_spec());
+            assert(a.is_sign_positive_spec());
+            assert(a.is_finite_spec() == x.is_finite_spec());
+            assert(a.is_infinite_spec() == x.is_infinite_spec());
+            assert(a.is_nan_spec() == x.is_nan_spec());
+            let aa = a.abs();
+            assert(aa == a);
+            if x.is_sign_positive() {
+                assert(a == x);
+            }
+
+            let nz: f64 = -0.0;
+            let pz: f64 = 0.0;
+            let abs_nz = nz.abs();
+            assert(abs_nz == pz);
+            assert(abs_nz.to_bits_spec() == 0u64);
+
+            let abs_ninf = f64::NEG_INFINITY.abs();
+            assert(abs_ninf == f64::INFINITY);
+
+            let abs_neg = (-3.5f64).abs();
+            assert(abs_neg == 3.5f64);
+
+            // RFC 3514: abs clears only the sign bit, preserving NaN payload
+            let pnan = f64::from_bits(0x7ff8_0000_0000_1234u64);
+            let nnan = f64::from_bits(0xfff8_0000_0000_1234u64);
+            let abs_nnan = nnan.abs();
+            let abs_pnan = pnan.abs();
+            assert(abs_nnan == pnan);
+            assert(abs_pnan == pnan);
+            assert(abs_nnan.is_nan_spec() && abs_nnan.is_sign_positive_spec());
+        }
+    } => Ok(())
+}
