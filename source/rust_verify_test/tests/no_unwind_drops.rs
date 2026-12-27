@@ -17395,3 +17395,111 @@ impl Holder {
 fn main() {}
 "#.to_string() => Ok(())
 }
+test_verify_one_file! {
+    // a generic function with bounds on its parameter calls a function with arguments that do not mention the parameter: the callee is read as in a function that is not generic, whatever the bounds say
+    #[test] where_clause_of_generic_function_callee_without_parameter_is_read_as_in_any_instance r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub trait Tr { type A; fn make() -> Self::A; }
+pub struct W;
+impl Tr for W { type A = PanickingDrop; #[verifier::external_body] fn make() -> PanickingDrop { PanickingDrop(1) } }
+pub struct Wq;
+impl Tr for Wq { type A = Quiet; #[verifier::external_body] fn make() -> Quiet { Quiet(0) } }
+pub trait Mark { }
+impl Mark for u8 { }
+#[verifier::external_body] pub fn mk<U: Tr>() -> (a: U::A) opens_invariants none no_unwind { U::make() }
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+    pub fn go<T>(&self, d: T) where T: Mark + Copy {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext_nu(mk::<W>());
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "this calls `eat_ext_nu`, which may drop a")
+}
+test_verify_one_file! {
+    // control: the associated type of the callee has a `Drop` impl that cannot unwind
+    #[test] where_clause_of_generic_function_callee_without_parameter_control_quiet_type_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub trait Tr { type A; fn make() -> Self::A; }
+pub struct W;
+impl Tr for W { type A = PanickingDrop; #[verifier::external_body] fn make() -> PanickingDrop { PanickingDrop(1) } }
+pub struct Wq;
+impl Tr for Wq { type A = Quiet; #[verifier::external_body] fn make() -> Quiet { Quiet(0) } }
+pub trait Mark { }
+impl Mark for u8 { }
+#[verifier::external_body] pub fn mk<U: Tr>() -> (a: U::A) opens_invariants none no_unwind { U::make() }
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+    pub fn go<T>(&self, d: T) where T: Mark + Copy {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            eat_ext_nu(mk::<Wq>());
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
