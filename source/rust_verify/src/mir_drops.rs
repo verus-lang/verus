@@ -90,7 +90,9 @@
 //! is asked about a type, the parameter is taken as the most favourable type (no drop glue, no
 //! type of the user inside, no code to run, inert) and a question about the other types of a
 //! mixed value has the same answer in every instance; a parameter that stands for some other type
-//! can only add findings (a callee is trusted only if the arguments are inert, and so on). A
+//! can only add findings (a callee is trusted only if the arguments are inert, and so on). The one
+//! exception is an array whose length is a const parameter (`[P; N]`): its values are taken as
+//! there, though the instance with `N = 0` has none, as the length is not known. A
 //! callee that is trusted in some instance because its arguments are inert is not read for the
 //! parameter either. The place that is relied on is a property of the function. A verified
 //! callee that the reading reaches with arguments that mention a parameter, together with a
@@ -1106,7 +1108,8 @@ struct Cx<'a, 'tcx> {
     /// runs no code and is inert, which is the most favourable type for every question that
     /// this pass asks about a type (more of any of these only gives more findings). A call
     /// whose callee cannot be selected without the parameter is not seen. So what is found
-    /// here is found in every instance (see `check_drops`). A type, a call or a followed
+    /// here is found in every instance (see `check_drops`; an array with a const parameter as its
+    /// length counts as holding its elements, also for the length 0). A type, a call or a followed
     /// instance that does not mention a parameter is read as in any instance, in the fully
     /// monomorphized environment (`follow`, `glue_problems`, `resolve`), so its verdict is the
     /// one that every instance has.

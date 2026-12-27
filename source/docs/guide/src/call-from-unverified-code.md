@@ -130,11 +130,25 @@ Verus trusts, without checking:
   reach;
 - in a generic function that nothing in the crate instantiates, what only the type parameter
   decides: the drop of a value of the type parameter itself (or a projection of it), a call of a
-  trait method whose impl cannot be selected without the parameter (`T::m()`, a method of a
-  blanket impl that needs a bound on `T` that the function does not state), and the code that
-  such a call runs. The part of a mixed value that does not depend on the parameter is checked
-  (above). A verified generic callee that is given only parameters (`eat::<T>(d)`) is checked
-  as a function of its own, not with the caller's arguments;
+  trait method whose impl cannot be selected without the parameter (`T::m()`, and a method that
+  a bound of the function stands for: with `impl<U: Copy> Run for U`, the call `d.run()` in a
+  function with `T: Run` is not seen, while the same call in a function with `T: Copy` selects
+  the impl, which is read), and the code that such a call runs; a `dyn` value that is made from a
+  type that mentions the parameter (`let s = Sd(d); let r: &dyn Tr = &s;`), whose vtable methods
+  are then not listed (a `dyn` value made from types that do not mention a parameter is listed,
+  and its methods are checked as in a function that is not generic); and a vtable method that a
+  call through such a `dyn` value reaches, which is checked against the methods that the crate
+  lists. The part of a mixed value that does not depend on the parameter is checked (above). A
+  verified generic callee that is given only parameters (`eat::<T>(d)`) is checked as a function
+  of its own, not with the caller's arguments; one that is given a parameter and a type that does
+  not depend on it, in one argument (`eat::<(T, P)>`) or in separate type arguments
+  (`vg::<T, P>`), is checked with the arguments as they are, in the environment of the generic
+  function. A function that calls itself, or through other functions, with a type that holds a
+  type of the user and grows with a type parameter (`rec::<(T, P)>` called from `rec::<T>`) has
+  endless instances, and rustc cannot compile a program that makes one: the check does not look at
+  them, and rejects the function with an error that names it (the check stops where the
+  function repeats on a chain of calls), so that nothing in the function is left unchecked
+  without a message;
 - the `Drop` implementations of the standard library and of crates that Verus did not build,
   unless a type argument is the user's (see above);
 - a function with `external_body` or an `assume_specification` that is `no_unwind` and gets
