@@ -891,12 +891,22 @@ fn intrinsic_problem<'tcx>(
 
 const MAX_FOLLOWED: usize = 4000;
 
-/// How often a function may repeat on a chain of calls that is read in the environment of a
-/// generic function (`Cx::env`), each time with a larger type, before the chain is cut: a function
-/// that calls itself with a type that grows has endless instances (`rustc` cannot compile a
-/// program that makes one). A chain that repeats a function with smaller types (the code of
-/// `Vec<Vec<T>>` that calls that of `Vec<T>`) is not cut.
-const ENDLESS_REPEATS: usize = 4;
+/// The longest chain of calls that is read in the environment of a generic function
+/// (`Cx::env`) before the check gives up on it, where `grows` has not found a repeat that grows
+const MAX_DEPTH: usize = 128;
+
+/// Whether `later` is the same generic definition as `earlier`, reached again with arguments that
+/// each hold the argument of `earlier` at that place, and not the same ones: a type that grows
+/// with each round (`rec::<T>` calls `rec::<(T, P)>`). A chain of calls that does this has no
+/// end. One that repeats the same instances (`sw<A, B>` and `sw<B, A>`, or a call of a base
+/// instance), or reaches the same function with a type that holds less in one place (the code of
+/// `Vec<Vec<T>>` that calls that of `Vec<T>`), does not grow, and is read once for each instance.
+fn grows<'tcx>(later: Instance<'tcx>, earlier: Instance<'tcx>) -> bool {
+    later.def_id() == earlier.def_id()
+        && later.args != earlier.args
+        && later.args.len() == earlier.args.len()
+        && later.args.iter().zip(earlier.args.iter()).all(|(l, e)| l.walk().any(|w| w == e))
+}
 
 /// ` (`a` calls `b`)`, or nothing for a chain of one
 fn via(chain: &[String]) -> String {
@@ -2008,23 +2018,21 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         continue;
                     }
                 }
-                // (a function that calls itself, or through others, with a larger type each time
-                // that mentions a parameter has endless instances: see `ENDLESS_REPEATS`)
+                // (a chain that reaches a function again with a type that grows, or that is too
+                // long, has endless instances, which this check cannot follow: see `grows`)
                 if self.is_param_inst(c) {
-                    let size =
-                        |x: Instance<'tcx>| x.args.iter().map(|a| a.walk().count()).sum::<usize>();
-                    let (sc, mut repeats, mut p) = (size(c), 0, Some(i));
+                    let (mut depth, mut grew, mut p) = (1, false, Some(i));
                     while let Some(k) = p {
-                        repeats +=
-                            (nodes[k].0.def_id() == c.def_id() && size(nodes[k].0) < sc) as usize;
+                        depth += 1;
+                        grew |= grows(c, nodes[k].0);
                         p = nodes[k].1;
                     }
-                    if repeats >= ENDLESS_REPEATS {
+                    if grew || depth > MAX_DEPTH {
                         let mut names = chain(&nodes, i);
                         names.push(format!("{c}"));
                         let p = (
                             format!(
-                                "calls itself, directly or through other functions, with a type that grows each time and mentions a type parameter (`{}` has endless instances, which the drop check does not look at)",
+                                "calls itself, directly or through other functions, with types that hold those of an earlier call and more (`{}` has endless instances): the drop check cannot follow the recursion",
                                 tcx.def_path_str(c.def_id())
                             ),
                             names,
@@ -2600,7 +2608,7 @@ pub(crate) fn check_drops<'tcx>(
     // verified function called with `(T, PanickingDrop)`), which is read in the environment of
     // the function whose parameters they are.
     // (the last: the entry whose reading queued it; `rec::<T>` that calls `rec::<(T, P)>` has no
-    // end, and the chain is cut where a function repeats)
+    // end, and the chain is cut where a function repeats with types that grow, see `grows`)
     let mut all: Vec<(Instance<'tcx>, Option<DefId>, bool, Option<usize>)> = instances
         .iter()
         .map(|i| (*i, None, false, None))
@@ -2953,21 +2961,23 @@ pub(crate) fn check_drops<'tcx>(
                     if !mixed_callee(tcx, verus_items, table, r) {
                         continue;
                     }
-                    // (a function that calls itself with a larger type has endless instances:
-                    // the chain is cut where a function repeats)
-                    let mut path = Some(this);
-                    let mut repeats = false;
+                    // (a chain that reaches a function again with a type that grows, or that
+                    // is too long, has endless instances, which this check cannot read: see
+                    // `grows`. Only a function with a place that relies on no unwinding has
+                    // something that stays unchecked)
+                    let (mut depth, mut grew, mut path) = (1, false, Some(this));
                     while let Some(i) = path {
-                        repeats |= all[i].0.def_id() == r.def_id();
+                        depth += 1;
+                        grew |= grows(r, all[i].0);
                         path = all[i].3;
                     }
-                    if repeats {
+                    if grew || depth > MAX_DEPTH {
                         if reliance_of(tcx, verus_items, table, d).is_some_and(|x| x.any()) {
                             let root = owner.map(|o| tcx.typeck_root_def_id(o)).unwrap_or(def);
                             identity_findings.push(DropFinding {
                                 span: tcx.def_span(root),
                                 msg: format!(
-                                    "the drop check of the verified function `{}` does not end: it reaches `{}` again with a type that holds a type of the user and grows with a type parameter, so `{}` has endless instances, which the check does not look at (rustc cannot compile a program that makes one)",
+                                    "the drop check of the verified function `{}` cannot follow the recursion: it reaches `{}` again with types that hold those of an earlier call and more, so `{}` has endless instances, which the check cannot read",
                                     tcx.def_path_str(root),
                                     tcx.def_path_str(d),
                                     tcx.def_path_str(d)

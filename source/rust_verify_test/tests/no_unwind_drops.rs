@@ -16868,7 +16868,7 @@ pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
 pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, (t, mkp())); } }
 } // verus!
 fn main() {}
-"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` cannot follow the recursion")
 }
 test_verify_one_file! {
     // the same with the parameter and the type of the user in separate type arguments
@@ -16888,7 +16888,7 @@ pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
 pub fn rec<A, B>(n: u64, a: A, b: B) decreases n no_unwind { if n > 0 { rec(n - 1, a, (b, mkp())); } }
 } // verus!
 fn main() {}
-"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` cannot follow the recursion")
 }
 test_verify_one_file! {
     // the same with a wrapper type of the user that grows with every call
@@ -16909,7 +16909,7 @@ pub struct Wr<T>(pub T);
 pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, Wr(t)); } }
 } // verus!
 fn main() {}
-"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` cannot follow the recursion")
 }
 test_verify_one_file! {
     // the same through two functions that call each other
@@ -16931,7 +16931,7 @@ pub fn rec<T>(n: u64, t: T) decreases n, 1int no_unwind { if n > 0 { other(n - 1
 pub fn other<T>(n: u64, t: T) decreases n, 0int no_unwind { rec(n, t); }
 } // verus!
 fn main() {}
-"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "does not end")
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "cannot follow the recursion")
 }
 test_verify_one_file! {
     // a function that Verus does not verify, which calls itself with a larger type, is followed from verified code: the walk ends with an error that names the function
@@ -16953,7 +16953,7 @@ pub struct Wr<T>(pub T);
 pub fn user<T>(t: T) no_unwind { rec(3, t); }
 } // verus!
 fn main() {}
-"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which calls itself, directly or through other functions, with a type that grows each time")
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "calls itself, directly or through other functions, with types that hold those of an earlier call and more")
 }
 test_verify_one_file! {
     // control: the type grows, but holds no type of the user: nothing is read for it
@@ -17953,4 +17953,253 @@ impl Holder {
 } // verus!
 fn main() {}
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "this calls `atdy`, which may drop a `PanickingDrop`, but running its `Drop` impl is not one atomic step")
+}
+test_verify_one_file! {
+    // a function that calls itself with its two type arguments swapped has two instances, not endless ones
+    #[test] finite_recursion_swapping_type_arguments_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn sw<A, B>(n: u64, a: PhantomData<A>, b: PhantomData<B>) decreases n opens_invariants none no_unwind { if n > 0 { sw(n - 1, b, a); } }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ sw(3, PhantomData::<T>, PhantomData::<PanickingDrop>);
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // a function that calls itself with a fixed type for one argument has two instances
+    #[test] finite_recursion_calling_a_base_instance_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn sw<A, B>(n: u64, a: PhantomData<A>, b: PhantomData<B>) decreases n opens_invariants none no_unwind { if n > 0 { sw::<A, Quiet>(n - 1, PhantomData, PhantomData); } }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ sw(3, PhantomData::<T>, PhantomData::<PanickingDrop>);
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // the same with values
+    #[test] finite_recursion_swapping_values_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn sv<A, B>(n: u64, a: A, b: B) -> (r: (A, B)) decreases n opens_invariants none no_unwind { if n > 0 { let (y, x) = sv(n - 1, b, a); (x, y) } else { (a, b) } }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let _r = sv(3, d, mkq());
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // the swap where the caller is a `no_unwind` function
+    #[test] finite_recursion_swapping_type_arguments_in_no_unwind_body_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub fn sw<A, B>(n: u64, a: PhantomData<A>, b: PhantomData<B>) decreases n opens_invariants none no_unwind { if n > 0 { sw(n - 1, b, a); } }
+pub fn go4<T>(h: &Holder, d: T) opens_invariants none no_unwind { sw(3, PhantomData::<T>, PhantomData::<PanickingDrop>); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // control: the instances are finite, and one of them drops a value whose `Drop` impl is not verified: the finding is that of the drop
+    #[test] finite_recursion_swap_that_reaches_a_drop_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+pub fn sw<A, B>(n: u64, a: A, b: B) decreases n opens_invariants none no_unwind { if n > 0 { sw(n - 1, b, a); } }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ sw(3, d, mkp());
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "may drop a `PanickingDrop`")
+}
+test_verify_one_file! {
+    // the arguments swap and one of them also grows: the instances do not end, and the check says so
+    #[test] endless_instances_swap_that_also_grows_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn sg<A, B>(n: u64, a: A, b: B) decreases n opens_invariants none no_unwind { if n > 0 { sg(n - 1, b, (a,)); } }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ sg(3, d, mkq());
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "cannot follow the recursion")
 }
