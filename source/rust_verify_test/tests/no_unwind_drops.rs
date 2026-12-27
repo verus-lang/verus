@@ -16850,3 +16850,169 @@ fn main() {}
         assert_any_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function");
     }
 }
+test_verify_one_file! {
+    // a verified generic function that calls itself with a tuple of its parameter and a value of a type of the user has endless instances: the check ends with an error that names the function
+    #[test] endless_instances_tuple_with_user_type_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, (t, mkp())); } }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+}
+test_verify_one_file! {
+    // the same with the parameter and the type of the user in separate type arguments
+    #[test] endless_instances_separate_arguments_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn rec<A, B>(n: u64, a: A, b: B) decreases n no_unwind { if n > 0 { rec(n - 1, a, (b, mkp())); } }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+}
+test_verify_one_file! {
+    // the same with a wrapper type of the user that grows with every call
+    #[test] endless_instances_wrapper_of_user_type_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub struct Wr<T>(pub T);
+pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, Wr(t)); } }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "the drop check of the verified function `rec` does not end")
+}
+test_verify_one_file! {
+    // the same through two functions that call each other
+    #[test] endless_instances_through_a_second_function_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub struct Wr<T>(pub T);
+pub fn rec<T>(n: u64, t: T) decreases n, 1int no_unwind { if n > 0 { other(n - 1, Wr(t)); } }
+pub fn other<T>(n: u64, t: T) decreases n, 0int no_unwind { rec(n, t); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "does not end")
+}
+test_verify_one_file! {
+    // a function that Verus does not verify, which calls itself with a larger type, is followed from verified code: the walk ends with an error that names the function
+    #[test] endless_instances_unverified_callee_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub struct Wr<T>(pub T);
+#[verifier::external_body] pub fn rec<T>(n: u64, t: T) opens_invariants none no_unwind { if n > 0 { rec(n - 1, Wr(t)); } }
+pub fn user<T>(t: T) no_unwind { rec(3, t); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which calls itself, directly or through other functions, with a type that grows each time")
+}
+test_verify_one_file! {
+    // control: the type grows, but holds no type of the user: nothing is read for it
+    #[test] endless_instances_control_growth_without_user_type_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, (t,)); } }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // control: the function calls itself with the same type
+    #[test] endless_instances_control_same_type_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn rec<T>(n: u64, t: T) decreases n no_unwind { if n > 0 { rec(n - 1, t); } }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // control: a verified recursive function that is given a deeply nested value, with the same type at every call, ends
+    #[test] endless_instances_control_smaller_types_are_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub fn rec<T>(n: u64, t: Option<T>) decreases n no_unwind { if n > 0 { rec(n - 1, None::<T>); } }
+pub fn go(n: u64) no_unwind { rec(n, Some(Some(Some(Some(Some(Some(1u8))))))); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}

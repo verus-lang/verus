@@ -884,6 +884,13 @@ fn intrinsic_problem<'tcx>(
 
 const MAX_FOLLOWED: usize = 4000;
 
+/// How often a function may repeat on a chain of calls that is read in the environment of a
+/// generic function (`Cx::env`), each time with a larger type, before the chain is cut: a function
+/// that calls itself with a type that grows has endless instances (`rustc` cannot compile a
+/// program that makes one). A chain that repeats a function with smaller types (the code of
+/// `Vec<Vec<T>>` that calls that of `Vec<T>`) is not cut.
+const ENDLESS_REPEATS: usize = 4;
+
 /// ` (`a` calls `b`)`, or nothing for a chain of one
 fn via(chain: &[String]) -> String {
     if chain.len() > 1 { format!(" (`{}`)", chain.join("` calls `")) } else { String::new() }
@@ -1919,6 +1926,33 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                         continue;
                     }
                 }
+                // (a function that calls itself, or through others, with a larger type each time
+                // that mentions a parameter has endless instances: see `ENDLESS_REPEATS`)
+                if self.is_param_inst(c) {
+                    let size =
+                        |x: Instance<'tcx>| x.args.iter().map(|a| a.walk().count()).sum::<usize>();
+                    let (sc, mut repeats, mut p) = (size(c), 0, Some(i));
+                    while let Some(k) = p {
+                        repeats +=
+                            (nodes[k].0.def_id() == c.def_id() && size(nodes[k].0) < sc) as usize;
+                        p = nodes[k].1;
+                    }
+                    if repeats >= ENDLESS_REPEATS {
+                        let mut names = chain(&nodes, i);
+                        names.push(format!("{c}"));
+                        let p = (
+                            format!(
+                                "calls itself, directly or through other functions, with a type that grows each time and mentions a type parameter (`{}` has endless instances, which the drop check does not look at)",
+                                tcx.def_path_str(c.def_id())
+                            ),
+                            names,
+                        );
+                        if cache {
+                            self.keep_bad(root, atomic, p.clone());
+                        }
+                        return Err(p);
+                    }
+                }
                 index.insert((c, c_covered));
                 nodes.push((c, Some(i)));
                 node_covered.push(c_covered);
@@ -2275,15 +2309,18 @@ pub(crate) fn check_drops<'tcx>(
     // added to the list: an instance that does not mention a parameter, and one that does (a
     // verified function called with `(T, PanickingDrop)`), which is read in the environment of
     // the function whose parameters they are.
-    let mut all: Vec<(Instance<'tcx>, Option<DefId>, bool)> = instances
+    // (the last: the entry whose reading queued it; `rec::<T>` that calls `rec::<(T, P)>` has no
+    // end, and the chain is cut where a function repeats)
+    let mut all: Vec<(Instance<'tcx>, Option<DefId>, bool, Option<usize>)> = instances
         .iter()
-        .map(|i| (*i, None, false))
-        .chain(identity.iter().map(|i| (*i, Some(i.def_id()), true)))
+        .map(|i| (*i, None, false, None))
+        .chain(identity.iter().map(|i| (*i, Some(i.def_id()), true, None)))
         .collect();
     let mut queued: HashSet<Instance<'tcx>> = all.iter().map(|a| a.0).collect();
     let mut next = 0;
     while next < all.len() {
-        let (inst, owner, identity_proper) = all[next];
+        let (inst, owner, identity_proper, _) = all[next];
+        let this = next;
         next += 1;
         let ident = owner.is_some();
         cx.env = owner.map(|o| TypingEnv::post_analysis(tcx, o));
@@ -2613,14 +2650,41 @@ pub(crate) fn check_drops<'tcx>(
                     // (the part of an argument that does not mention a parameter is what the
                     // instance sees that the function's own check does not: with arguments
                     // that are all parameters, that is nothing)
-                    if r.args.types().any(|t| {
+                    if !r.args.types().any(|t| {
                         rustc_middle::ty::TypeVisitableExt::has_param(&t)
                             && holds_user_type(tcx, t, true)
                     }) {
-                        all.push((r, owner, false));
+                        continue;
                     }
+                    // (a function that calls itself with a larger type has endless instances:
+                    // the chain is cut where a function repeats)
+                    let mut path = Some(this);
+                    let mut repeats = false;
+                    while let Some(i) = path {
+                        repeats |= all[i].0.def_id() == r.def_id();
+                        path = all[i].3;
+                    }
+                    if repeats {
+                        if reliance_of(tcx, verus_items, table, d).is_some_and(|x| x.any()) {
+                            let root = owner.map(|o| tcx.typeck_root_def_id(o)).unwrap_or(def);
+                            identity_findings.push(DropFinding {
+                                span: tcx.def_span(root),
+                                msg: format!(
+                                    "the drop check of the verified function `{}` does not end: it reaches `{}` again with a type that holds a type of the user and grows with a type parameter, so `{}` has endless instances, which the check does not look at (rustc cannot compile a program that makes one)",
+                                    tcx.def_path_str(root),
+                                    tcx.def_path_str(d),
+                                    tcx.def_path_str(d)
+                                ),
+                                notes: vec![(m.2, "the call that repeats is here".to_string())],
+                                function: tcx.def_path_str(root),
+                                context: String::new(),
+                            });
+                        }
+                        continue;
+                    }
+                    all.push((r, owner, false, Some(this)));
                 } else {
-                    all.push((r, None, false));
+                    all.push((r, None, false, None));
                 }
             }
         }
