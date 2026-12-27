@@ -7110,3 +7110,58 @@ fn dyn_from_type_that_mentions_parameter_is_an_error_of_the_library() {
         Ok(_) => panic!("expected an error"),
     }
 }
+
+/// An export that the build before the vtable facts of generic functions wrote has facts of
+/// the older version: the importer refuses it and says to rebuild the library.
+#[test]
+fn export_with_older_facts_version_is_refused() {
+    let dir = tempfile::TempDir::new().expect("temporary directory");
+    let (rlib, vir) = (dir.path().join("libold_lib.rlib"), dir.path().join("old_lib.vir"));
+    let write = |name: &str, code: &str| {
+        let entry = dir.path().join(format!("{name}.rs"));
+        std::fs::write(&entry, format!("{}{}\n{}", FEATURE_PRELUDE, USE_PRELUDE, code))
+            .expect("write the crate");
+        entry
+    };
+    let lib = write("old_lib", "verus! { pub struct S { pub x: u8 } } // verus!\n");
+    let run = run_verus_with_crate_args(
+        &["--crate-name=old_lib"],
+        dir.path(),
+        &lib,
+        true,
+        true,
+        &CrateArgs { export: Some((rlib.clone(), vir.clone())), ..Default::default() },
+    );
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    // The facts start with their version (a number of 4 bytes) and the number of functions that
+    // they list (8 bytes): that is the one place in the file where the new version is followed by
+    // a small number of 8 bytes.
+    let mut bytes = std::fs::read(&vir).expect("read the export");
+    let at: Vec<usize> = (0..bytes.len() - 12)
+        .filter(|&i| {
+            bytes[i..i + 4] == 6u32.to_le_bytes()
+                && u64::from_le_bytes(
+                    std::convert::TryInto::try_into(&bytes[i + 4..i + 12]).unwrap(),
+                ) < 100_000
+        })
+        .collect();
+    assert_eq!(at.len(), 1, "the version is where the test expects it: {at:?}");
+    bytes[at[0]..at[0] + 4].copy_from_slice(&5u32.to_le_bytes());
+    std::fs::write(&vir, bytes).expect("write the export");
+    let main = write("main", "fn main() {}\n");
+    let run = run_verus_with_crate_args(
+        &["--crate-name=main"],
+        dir.path(),
+        &main,
+        true,
+        true,
+        &CrateArgs { deps: vec![("old_lib".to_string(), rlib, vir)], ..Default::default() },
+    );
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("has facts of version 5, expected 6")
+            && stderr.contains("it may need to be rebuilt by Verus"),
+        "{stderr}"
+    );
+}

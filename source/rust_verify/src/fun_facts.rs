@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use vir::ast::{ExprX, FunctionKind, Krate, Mode, Path, UnwindSpec};
 
 /// The version of the exported table; a crate exported with another version is rejected
-pub(crate) const FUN_FACTS_VERSION: u32 = 5;
+pub(crate) const FUN_FACTS_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum NoUnwindFact {
