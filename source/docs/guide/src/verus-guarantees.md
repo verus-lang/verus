@@ -62,6 +62,13 @@ The guarantees Verus does provide are contingent on the following:
 5. Rust proc-macros can make arbitrary changes to Rust source code before Verus sees the code,
    or they can change what code Verus sees during verification compared to what a normal Rust compile
    sees.  Verus does not prevent such shenanigans.
+   The guarantees are about the program that Verus verifies and, with `--compile` (as in
+   `cargo verus build`), the binary that Verus builds from it. A plain `cargo build` builds
+   without Verus, where the cfgs that Verus sets (`verus_keep_ghost`, `verus_only`) are not set,
+   so code under them differs and is outside the guarantees. Within Verus's runs, the cfg
+   `verus_keep_ghost_body` is set when verifying and not when compiling; Verus warns about it in
+   the crate's source and [no-cheating mode](tcb.md#no-cheating-mode) rejects it there, except
+   on ghost fields of the attribute syntax.
 6. Verus does not typically support unstable Rust features.  It attempts to reject uses of such
    features, but we cannot guarantee that we will catch them all.
 7. The correctness of Verus, the solvers it depends on, and on Rust itself (including `rustc`,

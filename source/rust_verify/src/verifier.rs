@@ -3251,6 +3251,50 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             if self.verifier.args.trace {
                 reporter.report_now(&note_bare("preparing crate for verification").to_any());
             }
+            // (vstd's own source uses the cfg for its macros)
+            if !matches!(
+                self.verifier.args.vstd,
+                crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore
+            ) {
+                use crate::ghost_body_cfg::Finding;
+                let tokens = crate::ghost_body_cfg::findings(tcx, &verus_items);
+                for (span, finding) in tokens.iter() {
+                    let span = spans.to_air_span(*span);
+                    let (what, why) = match finding {
+                        Finding::Cfg => (
+                            "`verus_keep_ghost_body`",
+                            "code under `cfg(verus_keep_ghost_body)` is in the program that Verus verifies and not in the one that it compiles, and code under `cfg(not(verus_keep_ghost_body))` is compiled and not verified (Verus's own macros use this cfg for ghost code; the one form allowed is `#[cfg(verus_keep_ghost_body)]` on a named struct field, written outside macros, whose type is `Ghost<_>` or `Tracked<_>` and implements every auto trait)",
+                        ),
+                        Finding::UnreadableFile => (
+                            "an unreadable source file",
+                            "Verus cannot check it for the cfg `verus_keep_ghost_body`",
+                        ),
+                        Finding::ConcatFeature => (
+                            "feature `macro_metavar_expr_concat`",
+                            "`${concat(..)}` in a `macro_rules!` body can build the cfg name `verus_keep_ghost_body`, which Verus does not see in the source",
+                        ),
+                    };
+                    if self.verifier.args.no_cheating {
+                        let msg = vir::messages::error(
+                            &span,
+                            format!("{what} not allowed with `--no-cheating`: {why}"),
+                        );
+                        reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                    } else if *finding == Finding::Cfg {
+                        let msg = vir::messages::warning(
+                            &span,
+                            format!(
+                                "{what} in the crate's source: {why}, so the verification result may not hold for the compiled code"
+                            ),
+                        );
+                        reporter.report_as(&msg.to_any(), MessageLevel::Warning);
+                    }
+                }
+                if self.verifier.args.no_cheating && !tokens.is_empty() {
+                    self.verifier.encountered_vir_error = true;
+                    return rustc_driver::Compilation::Stop;
+                }
+            }
             if let Err((errs, mut diagnostics, query_err)) = self.verifier.construct_vir_crate(
                 tcx,
                 verus_items.clone(),
