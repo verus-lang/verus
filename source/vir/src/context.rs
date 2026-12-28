@@ -424,12 +424,14 @@ impl GlobalCtx {
                 t,
             );
         }
+        let mut assoc_type_nodes: HashMap<Path, Vec<Node>> = HashMap::new();
         for a in &krate.assoc_type_impls {
-            crate::recursive_types::add_assoc_type_impl_to_graph(
+            let node = crate::recursive_types::add_assoc_type_impl_to_graph(
                 &mut span_infos,
                 &mut func_call_graph,
                 a,
             );
+            assoc_type_nodes.entry(a.x.impl_path.clone()).or_default().push(node);
         }
 
         // map (method, impl) to impl Fun
@@ -452,6 +454,16 @@ impl GlobalCtx {
             let fndef_impl_node = Node::TraitImpl(ImplPath::FnDefImplPath(f.x.name.clone()));
             func_call_graph.add_node(fun_node.clone());
             func_call_graph.add_node(fndef_impl_node.clone());
+            if let crate::ast::FunctionKind::TraitMethodImpl {
+                impl_path,
+                inherit_body_from: Some(_),
+                ..
+            } = &f.x.kind
+            {
+                for node in assoc_type_nodes.get(impl_path).into_iter().flatten() {
+                    func_call_graph.add_edge(fun_node.clone(), node.clone());
+                }
+            }
             func_call_graph.add_edge(fndef_impl_node, fun_node);
 
             fun_attrs.insert(f.x.name.clone(), f.x.attrs.clone());
