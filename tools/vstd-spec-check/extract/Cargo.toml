@@ -1,0 +1,14 @@
+[package]
+name = "vstd_spec_extract"
+version = "0.0.0"
+edition = "2021"
+description = "Turns the captured verus! blocks of a vstd module into a verus-spec-check module. See ../README.md."
+publish = false
+
+[dependencies]
+# the verus_syn of this checkout, so that the extractor parses the syntax vstd uses
+verus_syn = { path = "../../../dependencies/syn", features = ["full", "parsing", "printing", "clone-impls"] }
+proc-macro2 = "1"
+quote = "1"
+
+[workspace]

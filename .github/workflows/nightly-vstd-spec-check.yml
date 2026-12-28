@@ -1,0 +1,67 @@
+# Nightly check of vstd's specifications of std with Verus SpecCheck, in proptest and in Kani
+# mode. See tools/vstd-spec-check/README.md. The specifications SpecCheck cannot check with Kani
+# yet have hand-written harnesses in tools/vstd-kani (nightly-vstd-kani).
+name: nightly-vstd-spec-check
+
+on:
+  schedule:
+    # 05:00 UTC, an hour before nightly-vstd-kani
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec-check:
+    if: github.repository == 'verus-lang/verus' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: checkout verus
+        uses: actions/checkout@v6
+
+      - name: checkout verus-spec-check
+        shell: bash
+        run: |
+          # The revision of verus-spec-check to use: no release has the `unwind` and
+          # `collection_max` options of Kani harnesses and the 256-bit model of `int` under
+          # Kani yet, so this is the head of the branch kani-bounds-and-wide-int of
+          # https://github.com/tautschnig/verus-spec-check. Once a release has them, use the
+          # release whose verus_builtin_macros is that of source/vstd (tag verus-YYYY-MM-DD).
+          # vstd_spec_check.py checks that the macro versions agree.
+          rev=a41cffedffe39e38eca95a972d65371db28d9736
+          git init -q "$RUNNER_TEMP/verus-spec-check"
+          cd "$RUNNER_TEMP/verus-spec-check"
+          git fetch -q --depth 1 https://github.com/tautschnig/verus-spec-check.git "$rev"
+          git checkout -q FETCH_HEAD
+
+      - name: setup nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: install kani
+        run: |
+          # bump deliberately: a new Kani brings a new std
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          cargo kani --version
+
+      - name: run
+        working-directory: ./tools/vstd-spec-check
+        # three Kani processes of at most 4 GiB each (--kani-mem) on a 16 GiB runner
+        run: python3 vstd_spec_check.py --spec-check "$RUNNER_TEMP/verus-spec-check" --kani --jobs 3
+
+      - name: summarise
+        if: always()
+        shell: bash
+        run: sed -n '1,/^## Why/p' tools/vstd-spec-check/work/COVERAGE.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vstd-spec-check-results
+          path: |
+            ${{ github.workspace }}/tools/vstd-spec-check/work/COVERAGE.md
+            ${{ github.workspace }}/tools/vstd-spec-check/work/crate/report
+          retention-days: 90
