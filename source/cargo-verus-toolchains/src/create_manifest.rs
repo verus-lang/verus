@@ -45,7 +45,10 @@ struct Cli {
 }
 
 fn create_toolchain(is_rolling: bool) -> anyhow::Result<Toolchain> {
-    let (verus, _) = get_verus_version(false)?;
+    let verus = match std::env::var("VARGO_BUILD_VERSION") {
+        Ok(version) if !version.is_empty() => version,
+        _ => get_verus_version(false)?.0,
+    };
     let vstd = get_vstd_version(is_rolling)?;
     let z3 = external_deps::Z3_VERSION.to_string();
     let cvc5 = external_deps::CVC5_VERSION.to_string();
