@@ -68,6 +68,7 @@ pub mod rust_to_vir_global;
 mod rust_to_vir_impl;
 pub mod rust_to_vir_path;
 pub mod rust_to_vir_trait;
+mod rustc_implied_bounds;
 #[cfg(feature = "singular")]
 pub mod singular;
 mod spans;

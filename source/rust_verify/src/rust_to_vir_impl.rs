@@ -302,6 +302,14 @@ fn translate_assoc_type<'tcx>(
     let assoc_def_id = ai.trait_item_def_id().unwrap();
     let bounds = ctxt.tcx.item_bounds(assoc_def_id);
     let assoc_generics = ctxt.tcx.generics_of(assoc_def_id);
+    // (only lifetime parameters are given arguments below)
+    if assoc_generics
+        .own_params
+        .iter()
+        .any(|p| !matches!(p.kind, rustc_middle::ty::GenericParamDefKind::Lifetime))
+    {
+        unsupported_err!(impl_item_span, "generic associated types with type or const parameters");
+    }
     let mut assoc_args: Vec<rustc_middle::ty::GenericArg> = ctxt
         .tcx
         .normalize_erasing_regions(
@@ -497,6 +505,13 @@ pub(crate) fn translate_impl<'tcx>(
 ) -> Result<(), Vec<VirErr>> {
     let impl_def_id = item.owner_id.to_def_id();
     let impl_path = ctxt.def_id_to_vir_path(impl_def_id);
+    if let Some(msg) = crate::rustc_implied_bounds::unnormalized_implied_bound(
+        ctxt.tcx,
+        impl_def_id,
+        "this impl header",
+    ) {
+        return err_span_vec(item.span, msg);
+    }
 
     if let Some(TraitImplHeader { trait_ref: TraitRef { path, hir_ref_id: _ }, safety, .. }) =
         impll.of_trait
