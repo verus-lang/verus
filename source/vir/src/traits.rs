@@ -1,8 +1,8 @@
 use crate::ast::{
-    CallTarget, CallTargetKind, CrateId, Expr, ExprX, Fun, Function, FunctionKind, FunctionX,
-    GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths, Krate, Mode,
-    Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl, TraitImplX, TraitX, Typ, TypX,
-    Typs, VirErr,
+    CallTarget, CallTargetKind, CrateId, Datatype, Dt, Expr, ExprX, Fun, Function, FunctionKind,
+    FunctionX, GenericBound, GenericBoundX, GenericBounds, Ident, Idents, ImplPath, ImplPaths,
+    ItemKind, Krate, Mode, Path, Place, Sizedness, SpannedTyped, Trait, TraitId, TraitImpl,
+    TraitImplX, TraitX, Typ, TypX, Typs, VirErr,
 };
 use crate::ast_util::{path_as_friendly_rust_name, typ_to_diagnostic_str};
 use crate::ast_visitor::VisitorScopeMap;
@@ -1033,6 +1033,10 @@ fn synthesize_extension_impls(
             assume_external_impl: false,
             is_unsafe: false,
             auto_derived: ti.x.auto_derived,
+            no_cheating_trusted: ti.x.no_cheating_trusted,
+            std_derive: ti.x.std_derive,
+            // the original impl is in `trait_typ_arg_impls` and has them
+            derive_field_impls: Arc::new(vec![]),
         };
         synthesized.push(ti.new_x(trait_implx));
     }
@@ -2100,6 +2104,283 @@ fn check_assume_external_impl(
         .secondary_span(&origin.span)),
         _ => Ok(()),
     }
+}
+
+/// Can a value of type `typ` hold a value whose datatype has a `#[verifier::type_invariant]`
+/// (also inside the fields of its datatype, or in its type arguments)? Verified code may assume
+/// the invariant of such a value, since `use_type_invariant` is available for it. Type
+/// parameters count as no (the caller of the impl chooses them, and the impls that bound them
+/// are uses). A datatype that Verus does not know cannot have an invariant itself, and its
+/// fields are not visible here.
+fn typ_may_hold_invariant(
+    datatypes: &HashMap<&Dt, &Datatype>,
+    visiting: &mut HashSet<Dt>,
+    typ: &Typ,
+) -> bool {
+    let rec = |visiting: &mut HashSet<Dt>, t: &Typ| typ_may_hold_invariant(datatypes, visiting, t);
+    match &**typ {
+        TypX::Bool
+        | TypX::Int(_)
+        | TypX::Real
+        | TypX::Float(_)
+        | TypX::TypeId
+        | TypX::ConstInt(_)
+        | TypX::ConstBool(_)
+        | TypX::Air(_)
+        | TypX::TypParam(_) => false,
+        TypX::SpecFn(ts, t) | TypX::AnonymousClosure(ts, t, _, _) => {
+            ts.iter().any(|t| rec(visiting, t)) || rec(visiting, t)
+        }
+        TypX::FnDef(_, ts, _) | TypX::Primitive(_, ts) => ts.iter().any(|t| rec(visiting, t)),
+        TypX::Decorate(_, _, t) | TypX::Boxed(t) | TypX::MutRef(t) => rec(visiting, t),
+        TypX::Datatype(dt, ts, _) => {
+            if ts.iter().any(|t| rec(visiting, t)) {
+                return true;
+            }
+            let Some(d) = datatypes.get(dt) else { return false };
+            if d.x.user_defined_invariant_fn.is_some() {
+                return true;
+            }
+            if !visiting.insert(dt.clone()) {
+                return false;
+            }
+            let holds = d.x.variants.iter().any(|v| {
+                v.fields.iter().any(|f| typ_may_hold_invariant(datatypes, visiting, &f.a.0))
+            });
+            visiting.remove(dt);
+            holds
+        }
+        TypX::Projection { .. }
+        | TypX::Dyn(..)
+        | TypX::Opaque { .. }
+        | TypX::PointeeMetadata(_) => true,
+    }
+}
+
+/// An impl of a trait known to Verus that rustc has but that no crate's VIR has: the filters
+/// for external impls dropped it (where clauses or associated types that Verus does not
+/// support), or it is in a crate that Verus did not process
+pub struct UnknownTraitImpl {
+    pub impl_path: Path,
+    pub trait_path: Path,
+    pub span: Span,
+}
+
+/// With `--no-cheating`: Verus takes an impl that it does not verify (written outside
+/// `verus!`, or `#[verifier::external]`) to meet its trait's specification. A generic
+/// function `f<T: Tr>` is verified under the specification of `Tr`'s methods, so a call
+/// `f::<X>()` (or a coercion of an `X` to `dyn Tr`) assumes it of `X`'s impl; for a proof method,
+/// no call is even needed, since a broadcast lemma over `T: Tr` is instantiated for `X` by the
+/// solver. These are assumptions, and not only through `ensures`: verified code also relies on
+/// type invariants, and on the impl meeting the `requires` of what it calls. So
+/// `--no-cheating` rejects
+/// - uses of such an impl of a trait with an exec or proof method or an associated const (that
+///   the impl does not inherit from the trait's verified default): calls and `dyn` coercions in
+///   this crate's untrusted functions, and the opaque return types of the untrusted functions
+///   that this crate has, also through the impls that satisfy the bounds of a used impl's
+///   associated types and trait arguments, and
+/// - such impls of traits with proof methods.
+/// Impls that rustc has but the VIR does not (`unknown_impls`) count as such impls for their
+/// uses. Not rejected: impls the user trusts (`#[verus::trusted]`), impls in `trusted_crates`,
+/// and the output of the standard library's derive macros for a type that cannot hold a type
+/// invariant (the field impls that the derived code calls are uses of the derived impl).
+pub fn check_no_cheating_unverified_impls(
+    krate: &Krate,
+    imported: &[Krate],
+    unknown_impls: &[UnknownTraitImpl],
+    current_crate: &CrateId,
+    trusted_crates: &[CrateId],
+) -> Result<(), VirErr> {
+    // `krate` is pruned, so it may lack the traits and trait methods of imported crates
+    let funs: HashMap<&Fun, &Function> = imported
+        .iter()
+        .flat_map(|k| k.functions.iter())
+        .chain(krate.functions.iter())
+        .map(|f| (&f.x.name, f))
+        .collect();
+    let traits: HashMap<&Path, &Trait> = imported
+        .iter()
+        .flat_map(|k| k.traits.iter())
+        .chain(krate.traits.iter())
+        .map(|t| (&t.x.name, t))
+        .collect();
+    let trusted_crate = |k: &CrateId| matches!(k, CrateId::Internal) || trusted_crates.contains(k);
+    let datatypes: HashMap<&Dt, &Datatype> = imported
+        .iter()
+        .flat_map(|k| k.datatypes.iter())
+        .chain(krate.datatypes.iter())
+        .map(|d| (&d.x.name, d))
+        .collect();
+    // The exec and proof methods of the trait and its associated consts, except those in
+    // `inherited`: callers assume that the impl meets their specification (`ensures`, `returns`,
+    // `no_unwind`, `opens_invariants`, type invariants of results, and what the impl does with
+    // the arguments it is given), and that a const has a value that the trait's type admits
+    // (a const has spec mode in VIR, but also an exec value). A method that cannot be found
+    // counts as assumed. Not counted: spec functions, which have no exec value and no body
+    // outside `verus!` (the impl's definition of one is not assumed, and a spec function may
+    // not be called from exec code); and associated types, whose impls are followed through
+    // `assoc_type_impls`.
+    let assumed_methods = |tr: &Trait, inherited: &[Fun]| -> Vec<(Fun, Option<Mode>)> {
+        let mut assumed = Vec::new();
+        for m in tr.x.methods.iter() {
+            if inherited.contains(m) {
+                continue;
+            }
+            match funs.get(m) {
+                Some(f) if matches!(f.x.item_kind, ItemKind::Const) => {
+                    assumed.push((m.clone(), Some(Mode::Exec)))
+                }
+                Some(f) if f.x.mode == Mode::Spec => {}
+                Some(f) => assumed.push((m.clone(), Some(f.x.mode))),
+                None => assumed.push((m.clone(), None)),
+            }
+        }
+        assumed
+    };
+    let impl_help = |impl_path: &Path| {
+        if &impl_path.krate == current_crate {
+            "write the impl inside `verus!`, or mark it `#[verus::trusted]`"
+        } else {
+            "the impl is in a dependency: write it inside `verus!` there, or mark it \
+            `#[verus::trusted]` there"
+        }
+    };
+    // impl path -> (span of the impl, trait path, method whose specification is assumed)
+    let mut unverified: HashMap<Path, (Span, Path, Fun)> = HashMap::new();
+    for ti in krate.trait_impls.iter() {
+        if !ti.x.is_external
+            || ti.x.no_cheating_trusted
+            || ti.x.external_trait_blanket
+            || trusted_crate(&ti.x.impl_path.krate)
+        {
+            continue;
+        }
+        // the derived code does not maintain a type invariant (see `TraitImplX::std_derive`)
+        if ti.x.std_derive
+            && !typ_may_hold_invariant(&datatypes, &mut HashSet::new(), &ti.x.trait_typ_args[0])
+        {
+            continue;
+        }
+        let Some(tr) = traits.get(&ti.x.trait_path) else { continue };
+        let assumed = assumed_methods(tr, &ti.x.inherited_default_methods);
+        for (m, mode) in assumed.iter() {
+            if *mode != Some(Mode::Exec) {
+                let in_crate = if &ti.x.impl_path.krate == current_crate {
+                    "".to_string()
+                } else {
+                    format!(" (in a dependency, `{}`)", path_as_friendly_rust_name(&ti.x.impl_path))
+                };
+                let kind = if *mode == Some(Mode::Proof) { "proof function" } else { "method" };
+                return Err(error(
+                    &ti.span,
+                    format!(
+                        "this impl of `{}` is not verified, but Verus assumes that its {} `{}` meets the trait's specification{}: not allowed with `--no-cheating`",
+                        path_as_friendly_rust_name(&ti.x.trait_path),
+                        kind,
+                        crate::ast_util::fun_as_friendly_rust_name(m),
+                        in_crate,
+                    ),
+                )
+                .help(impl_help(&ti.x.impl_path)));
+            }
+        }
+        if let Some((m, _)) = assumed.first() {
+            unverified.insert(
+                ti.x.impl_path.clone(),
+                (ti.span.clone(), ti.x.trait_path.clone(), m.clone()),
+            );
+        }
+    }
+    for u in unknown_impls.iter() {
+        if trusted_crate(&u.impl_path.krate) {
+            continue;
+        }
+        let Some(tr) = traits.get(&u.trait_path) else { continue };
+        // which default methods the impl inherits is not known here
+        if let Some((m, _)) = assumed_methods(tr, &[]).first() {
+            unverified
+                .entry(u.impl_path.clone())
+                .or_insert_with(|| (u.span.clone(), u.trait_path.clone(), m.clone()));
+        }
+    }
+    if unverified.is_empty() {
+        return Ok(());
+    }
+    // A used impl also uses the impls that satisfy the bounds of its associated types
+    // (`impl Tr for X { type O = O; }` with `trait Tr { type O: Oracle; }` uses `O`'s `Oracle`
+    // impl) and of its trait's type arguments.
+    let mut impl_deps: HashMap<&Path, Vec<&ImplPath>> = HashMap::new();
+    for k in imported.iter().chain(std::iter::once(krate)) {
+        for ati in k.assoc_type_impls.iter() {
+            impl_deps.entry(&ati.x.impl_path).or_default().extend(ati.x.impl_paths.iter());
+        }
+        for ti in k.trait_impls.iter() {
+            let deps = impl_deps.entry(&ti.x.impl_path).or_default();
+            deps.extend(ti.x.trait_typ_arg_impls.x.iter());
+            deps.extend(ti.x.derive_field_impls.iter());
+        }
+    }
+    let check_uses = |span: &Span, impl_paths: &ImplPaths| -> Result<(), VirErr> {
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let mut todo: Vec<&ImplPath> = impl_paths.iter().collect();
+        while let Some(impl_path) = todo.pop() {
+            let ImplPath::TraitImplPath(p) = impl_path else { continue };
+            if !seen.insert(p) {
+                continue;
+            }
+            if let Some((impl_span, trait_path, m)) = unverified.get(p) {
+                return Err(error(
+                    span,
+                    format!(
+                        "this uses an impl of `{}` that Verus does not verify, and assumes that its `{}` meets the trait's specification: not allowed with `--no-cheating`",
+                        path_as_friendly_rust_name(trait_path),
+                        crate::ast_util::fun_as_friendly_rust_name(m),
+                    ),
+                )
+                .secondary_label(impl_span, "unverified impl")
+                .help(impl_help(p)));
+            }
+            if let Some(deps) = impl_deps.get(p) {
+                todo.extend(deps.iter().copied());
+            }
+        }
+        Ok(())
+    };
+    for function in krate.functions.iter() {
+        if function.x.attrs.no_cheating_trusted
+            || crate::def::trait_inherit_default_method_name(&function.x.name).is_some()
+        {
+            continue;
+        }
+        // A caller sees an opaque return type only through its bounds, which the impls of
+        // the hidden type satisfy; this holds for the functions of dependencies too, which
+        // `krate` has if this crate uses them.
+        for eq in function.x.return_opaque_type_eqs.iter() {
+            check_uses(&function.span, &eq.impl_paths)?;
+        }
+        if &function.x.name.path.krate != current_crate {
+            continue;
+        }
+        crate::ast_visitor::function_visitor_check(function, &mut |expr| -> Result<(), VirErr> {
+            match &expr.x {
+                ExprX::Call { target: CallTarget::Fun(kind, _, _, impl_paths, _), .. } => {
+                    check_uses(&expr.span, impl_paths)?;
+                    if let CallTargetKind::DynamicResolved { impl_paths, .. } = kind {
+                        check_uses(&expr.span, impl_paths)?;
+                    }
+                }
+                ExprX::Call { target: CallTarget::BuiltinSpecFun(_, _, impl_paths), .. } => {
+                    check_uses(&expr.span, impl_paths)?;
+                }
+                ExprX::UnaryOpr(crate::ast::UnaryOpr::ToDyn(_, impl_paths), _) => {
+                    check_uses(&expr.span, impl_paths)?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 // Is an impl of the form impl<A: ?Sized + ...> T<...> for A

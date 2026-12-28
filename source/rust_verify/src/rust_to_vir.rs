@@ -610,6 +610,7 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
 
     if ctxt.cmd_line_args.no_cheating {
         errors.extend(crate::no_cheating::check_trust(&ctxt));
+        errors.extend(crate::no_cheating::check_local_drop_impls(&ctxt, crate_items));
     }
 
     // Find all modules that contain at least 1 item of interest

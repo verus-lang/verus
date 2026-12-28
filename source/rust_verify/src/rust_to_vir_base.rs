@@ -325,8 +325,31 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
     verus_items: &crate::verus_items::VerusItems,
     param_env_src: DefId,
     clauses: Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)>,
+    remove_self_trait_bound: Option<(DefId, &mut Option<vir::ast::ImplPath>)>,
+    span: Span,
+) -> Result<vir::ast::ImplPaths, VirErr> {
+    let mut all_resolved = true;
+    get_impl_paths_for_clauses_checked(
+        tcx,
+        verus_items,
+        param_env_src,
+        clauses,
+        remove_self_trait_bound,
+        span,
+        &mut all_resolved,
+    )
+}
+
+/// Like `get_impl_paths_for_clauses`, and sets `all_resolved` to false if rustc could not select
+/// an impl for one of the trait bounds (which are then missing from the result)
+pub(crate) fn get_impl_paths_for_clauses_checked<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
+    param_env_src: DefId,
+    clauses: Vec<(Option<ClauseFrom<'tcx>>, Clause<'tcx>)>,
     mut remove_self_trait_bound: Option<(DefId, &mut Option<vir::ast::ImplPath>)>,
     span: Span,
+    all_resolved: &mut bool,
 ) -> Result<vir::ast::ImplPaths, VirErr> {
     let mut impl_paths = Vec::new();
     let typing_env = TypingEnv::non_body_analysis(tcx, param_env_src);
@@ -525,6 +548,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                 }
                 Err(_) => {
                     // TODO this happens sometimes - why?
+                    *all_resolved = false;
                 }
             }
         }
