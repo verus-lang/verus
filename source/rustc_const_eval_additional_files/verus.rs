@@ -87,6 +87,20 @@ pub(crate) fn mir_for_ctfe<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx Body
     }
 }
 
+/// Builds the MIR for const evaluation of `def` (and its promoted constants) if that is not done.
+///
+/// Evaluating a promoted constant of a `const fn` builds this MIR first, and the lint on the MIR
+/// that it builds evaluates the promoted constants again. If `mir_drops_elaborated_and_const_checked`
+/// of the same function (the query's own lint evaluates the promoted constants, too) runs before
+/// anything has built this MIR, the evaluation of a promoted constant ends up waiting for itself
+/// (error E0391, a cycle). A caller that asks for the optimized MIR of `const fn`s while
+/// verifying (the instance list, a check of the MIR) builds it here first.
+pub fn ensure_mir_for_ctfe<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) {
+    if full_erasure_def_id(tcx, def.to_def_id()).is_some() {
+        mir_for_ctfe(tcx, def.to_def_id());
+    }
+}
+
 /// Replacement for `tcx.promoted_mir(def_id)`
 pub(crate) fn promoted_mir<'tcx>(
     tcx: TyCtxt<'tcx>,

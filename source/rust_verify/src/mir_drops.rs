@@ -767,6 +767,31 @@ pub(crate) fn datatypes_with_invariant(krate: &Krate, others: &[Krate]) -> HashS
     out
 }
 
+/// Builds the MIR for the evaluation of constants of each `const fn` that has a promoted
+/// constant (`const fn f() -> &'static [u8] { &[1] }`), before anything asks for the drop-elaborated
+/// MIR of such a function (`copy_bodies`, the mono item collector). Elaborating the drops of a
+/// `const fn` evaluates its promoted constants, and the evaluator builds its own MIR of the
+/// function, whose lint evaluates them again: without this MIR in place, the evaluation of a
+/// promoted constant waits for itself (rustc's error E0391, a cycle). (rustc's own evaluator
+/// reads the MIR of a promoted constant from a query that does not elaborate the drops of the
+/// function, so plain rustc has no such cycle.)
+pub(crate) fn prepare_const_fns(tcx: TyCtxt<'_>) {
+    for local in tcx.hir_body_owners() {
+        let def = local.to_def_id();
+        if !is_fn_like(tcx, def) || tcx.is_constructor(def) {
+            continue;
+        }
+        if tcx.hir_body_const_context(local).is_none() {
+            continue;
+        }
+        let (_, promoted) = tcx.mir_promoted(local);
+        if promoted.is_stolen() || promoted.borrow().is_empty() {
+            continue;
+        }
+        rustc_const_eval_verus::verus::ensure_mir_for_ctfe(tcx, local);
+    }
+}
+
 /// Takes copies of the pre-optimization MIR of the verified functions of this crate that have
 /// reliance points. This has to come before the mono item collector runs, which takes the MIR.
 pub(crate) fn copy_bodies<'tcx>(

@@ -3471,6 +3471,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             let table = self.verifier.fun_facts.clone().expect("fun_facts");
             let mode = self.verifier.drop_check_mode();
             let check = mode.is_some();
+            crate::mir_drops::prepare_const_fns(tcx);
             // after borrowck, which drop elaboration needs, and before the collector, which takes
             // the MIR of the crate
             let copies = if check {
