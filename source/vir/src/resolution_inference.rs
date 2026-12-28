@@ -2155,6 +2155,7 @@ pub fn pattern_all_bound_vars_with_ownership(
                 typ,
                 copy: _,
                 move_exec_to_proof_okay: _,
+                shadow_havoc: _,
             })
             | PatternX::Binding {
                 binding:
@@ -2165,6 +2166,7 @@ pub fn pattern_all_bound_vars_with_ownership(
                         typ,
                         copy: _,
                         move_exec_to_proof_okay: _,
+                        shadow_havoc: _,
                     },
                 sub_pat: _,
             } => {
@@ -2227,6 +2229,7 @@ pub(crate) fn moves_and_muts_for_pattern(
                 typ: _,
                 copy,
                 move_exec_to_proof_okay: _,
+                shadow_havoc: _,
             })
             | PatternX::Binding {
                 binding:
@@ -2237,6 +2240,7 @@ pub(crate) fn moves_and_muts_for_pattern(
                         typ: _,
                         copy,
                         move_exec_to_proof_okay: _,
+                        shadow_havoc: _,
                     },
                 sub_pat: _,
             } => {

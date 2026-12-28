@@ -388,7 +388,7 @@ pub struct PostConditionSst {
     pub kind: PostConditionKind,
 }
 
-#[derive(Debug, ToDebugSNode)]
+#[derive(Debug, Clone, ToDebugSNode)]
 pub struct FuncDeclSst {
     pub req_inv_pars: Pars,
     pub ens_pars: Pars,

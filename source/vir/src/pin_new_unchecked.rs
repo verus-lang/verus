@@ -99,12 +99,13 @@ impl<'a> Visitor<'a> {
         match rk.preliminary_kind {
             ReadKind::Move(_) | ReadKind::Unused => match self.info.read_kind_finals.get(&rk.id) {
                 Some(ReadKind::Move(_) | ReadKind::Unused) | None => true,
-                Some(ReadKind::Copy | ReadKind::ImmutBor)
+                Some(ReadKind::Copy | ReadKind::ImmutBor { .. })
                 | Some(ReadKind::Spec | ReadKind::SpecAfterBorrow) => false,
             },
-            ReadKind::Copy | ReadKind::ImmutBor | ReadKind::Spec | ReadKind::SpecAfterBorrow => {
-                false
-            }
+            ReadKind::Copy
+            | ReadKind::ImmutBor { .. }
+            | ReadKind::Spec
+            | ReadKind::SpecAfterBorrow => false,
         }
     }
 

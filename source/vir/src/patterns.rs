@@ -19,6 +19,21 @@ pub fn pattern_to_exprs(
     let mut pattern_bound_decls = vec![];
     let e = pattern_to_exprs_rec(ctx, pattern, place, &mut pattern_bound_decls, false)?;
 
+    // Conservatively havoc shadow data for anything that isn't a trivial variable pattern
+    // (e.g. "ref x" havocs shadow data)
+    let shadow_havoc = match &pattern.x {
+        PatternX::Var(PatternBinding {
+            name: _,
+            by_ref: ByRef::No,
+            typ: _,
+            user_mut: None,
+            copy: _,
+            move_exec_to_proof_okay: _,
+            shadow_havoc: _,
+        }) => false,
+        _ => true,
+    };
+
     for pbd in pattern_bound_decls {
         if has_guard && pbd.mut_ref {
             return Err(error(
@@ -39,7 +54,20 @@ pub fn pattern_to_exprs(
             place
         };
 
-        let pattern = PatternX::simple_var(name, &place.span, &place.typ);
+        let pattern = SpannedTyped::new(
+            &place.span,
+            &place.typ,
+            PatternX::Var(PatternBinding {
+                name,
+                user_mut: None,
+                by_ref: ByRef::No,
+                typ: place.typ.clone(),
+                copy: false,
+                move_exec_to_proof_okay: MoveExecToProofOkay::Yes,
+                shadow_havoc,
+            }),
+        );
+
         // Mode doesn't matter at this stage; arbitrarily set it to None
         let decl = StmtX::Decl {
             pattern,
@@ -74,7 +102,10 @@ fn read_place(place: &Place) -> Expr {
         &place.typ,
         ExprX::ReadPlace(
             place.clone(),
-            UnfinalizedReadKind { preliminary_kind: ReadKind::ImmutBor, id: 0 },
+            UnfinalizedReadKind {
+                preliminary_kind: ReadKind::ImmutBor { shadow_havoc: false },
+                id: 0,
+            },
         ),
     )
 }

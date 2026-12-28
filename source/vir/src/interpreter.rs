@@ -1401,10 +1401,14 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         | NewStrLit
                         | StrLen
                         | Length(..)
+                        | ShadowData
                         | CastToInteger
                         | MutRefCurrent
                         | MutRefFuture(_)
                         | MutRefFinal(_) => ok,
+                        ShadowHavoc => {
+                            panic!("ShadowHavoc should have been removed")
+                        }
                         MustBeFinalized | UnaryOp::MustBeElaborated => {
                             panic!("Found MustBeFinalized op {:?} after calling finalize_exp", exp)
                         }
@@ -1522,6 +1526,9 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                             panic!("Found MustBeFinalized op {:?} after calling finalize_exp", exp)
                         }
                         CastToInteger => Ok(e.clone()),
+                        ShadowHavoc => {
+                            panic!("ShadowHavoc should have been removed")
+                        }
                         Not
                         | HeightTrigger
                         | Trigger(_)
@@ -1533,6 +1540,7 @@ fn eval_expr_internal(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<Exp, Vi
                         | NewStrLit
                         | StrLen
                         | Length(..)
+                        | ShadowData
                         | MutRefCurrent
                         | MutRefFuture(_)
                         | MutRefFinal(_) => ok,
