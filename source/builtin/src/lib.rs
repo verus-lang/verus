@@ -720,6 +720,66 @@ impl<A: Copy> Clone for Tracked<A> {
 
 impl<A: Copy> Copy for Tracked<A> {}
 
+// `Ghost` and `Tracked` values hold no data at run time, so these impls behave as an absent
+// field would in a derived impl: all values equal, nothing hashed or printed (so std's derives
+// compile for a struct with a ghost or tracked field). They give verified code no
+// information: Verus does not lower an executable comparison of such values to their spec
+// equality or order (`rust_to_vir_base::ty_pair_has_smt_equality`, `is_smt_arith`), no
+// specification states their results, and `Tracked` has no `Default` (its value would be a
+// tracked resource made from nothing).
+macro_rules! no_data_impls {
+    ($t:ident, [$($bound:tt)*]) => {
+        impl<A: $($bound)*> PartialEq for $t<A> {
+            #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[inline(always)]
+            fn eq(&self, _other: &Self) -> bool {
+                true
+            }
+        }
+
+        impl<A: $($bound)*> Eq for $t<A> {}
+
+        impl<A: $($bound)*> PartialOrd for $t<A> {
+            #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[inline(always)]
+            fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl<A: $($bound)*> Ord for $t<A> {
+            #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[inline(always)]
+            fn cmp(&self, _other: &Self) -> core::cmp::Ordering {
+                core::cmp::Ordering::Equal
+            }
+        }
+
+        impl<A: $($bound)*> core::hash::Hash for $t<A> {
+            #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+            #[inline(always)]
+            fn hash<H: core::hash::Hasher>(&self, _state: &mut H) {}
+        }
+    };
+}
+
+no_data_impls!(Ghost, [Sized]);
+no_data_impls!(Tracked, [?Sized]);
+
+impl<A> core::fmt::Debug for Ghost<A> {
+    fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        Ok(())
+    }
+}
+
+impl<A> Default for Ghost<A> {
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[inline(always)]
+    fn default() -> Self {
+        Ghost { phantom: PhantomData }
+    }
+}
+
 /// `Ghost` structs are always `Send`, since they are spec mode.
 unsafe impl<A> Send for Ghost<A> {}
 
