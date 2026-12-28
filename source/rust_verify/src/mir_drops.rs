@@ -2419,14 +2419,52 @@ fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tc
 /// How deep `list_body` reads the bodies of constants that use constants that cannot be evaluated
 const MAX_CONST_DEPTH: usize = 16;
 
-/// The body of a constant that cannot be evaluated in `env` (`TooGeneric`), with the constant's
-/// arguments: the code that computes the value, which `list_body` reads as it reads the code of
-/// a function. `None` if its MIR is not available or does not normalize.
+/// The code of a constant that cannot be evaluated in `env` (`TooGeneric`)
+enum ConstBody<'tcx> {
+    /// the code that computes the value, with the constant's arguments, which `list_body` reads
+    /// as it reads the code of a function
+    Body(Box<Body<'tcx>>),
+    /// an associated constant of a trait whose impl only the parameter selects (`T::C`): left to
+    /// the instances, as a call that only the parameter selects is
+    OnlyTheParameterSelects,
+    /// its MIR is not available or does not normalize
+    Unreadable,
+}
+
 fn const_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
     u: rustc_middle::mir::UnevaluatedConst<'tcx>,
-) -> Option<Body<'tcx>> {
+) -> ConstBody<'tcx> {
+    match const_body_opt(tcx, env, u) {
+        Some(Some(b)) => ConstBody::Body(Box::new(b)),
+        Some(None) => ConstBody::OnlyTheParameterSelects,
+        None => ConstBody::Unreadable,
+    }
+}
+
+/// `Some(None)`: the impl of an associated constant of a trait is selected only by the parameter
+fn const_body_opt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    u: rustc_middle::mir::UnevaluatedConst<'tcx>,
+) -> Option<Option<Body<'tcx>>> {
+    let mut u = u;
+    // (an associated constant of a trait is the constant of the impl that is selected, as for
+    // the evaluation: the trait's own item has a body only if it has a default)
+    if u.promoted.is_none() && tcx.trait_of_assoc(u.def).is_some() {
+        match Instance::try_resolve(tcx, env, u.def, u.args) {
+            Ok(Some(i)) => {
+                u.def = i.def_id();
+                u.args = i.args;
+            }
+            Ok(None) => return Some(None),
+            Err(_) => return None,
+        }
+        if tcx.trait_of_assoc(u.def).is_some() && !tcx.defaultness(u.def).has_value() {
+            return Some(None);
+        }
+    }
     let def = u.def;
     // (the MIR of constants is in the metadata of their crate, with that of their promoted
     // constants; that of a promoted constant of a function, where the function's MIR is)
@@ -2452,6 +2490,7 @@ fn const_body<'tcx>(
         EarlyBinder::bind(tcx, generic.clone()),
     )
     .ok()
+    .map(Some)
 }
 
 /// What the code `body` (instantiated in `env`) makes the program use, as `used_in_env` says.
@@ -2531,10 +2570,15 @@ fn list_body<'tcx>(
                 // function)
                 if let rustc_middle::mir::Const::Unevaluated(u, _) = c
                     && depth < MAX_CONST_DEPTH
-                    && let Some(cbody) = const_body(tcx, env, u)
                 {
-                    list_body(tcx, &cbody, env, depth + 1, used);
-                    continue;
+                    match const_body(tcx, env, u) {
+                        ConstBody::Body(cbody) => {
+                            list_body(tcx, &cbody, env, depth + 1, used);
+                            continue;
+                        }
+                        ConstBody::OnlyTheParameterSelects => continue,
+                        ConstBody::Unreadable => {}
+                    }
                 }
                 // (the value of a constant parameter (`Const::Ty`) is a value tree, which has no
                 // pointers)
