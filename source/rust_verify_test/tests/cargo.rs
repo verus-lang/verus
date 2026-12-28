@@ -246,6 +246,29 @@ fn cargo_focus_invalidates_cached_module() {
     assert!(stderr.contains("postcondition not satisfied"), "{}", stderr);
 }
 
+#[cfg(unix)]
+#[test]
+fn cargo_verify_with_rustc_workspace_wrapper() {
+    let project = cache_invalidation_project();
+    let target_dir = tempdir().expect("Failed to create temporary target directory");
+
+    // `env` runs rustc unchanged, so verus must still work through it.
+    let wrapper = r#"--config=build.rustc-workspace-wrapper="env""#;
+
+    let run = run_cargo_verus_with_target(
+        &["focus", wrapper, "--", "--verify-module", "good"],
+        project.path(),
+        target_dir.path(),
+    );
+    assert!(run.status.success());
+
+    // The wrapper must not let the invalid proof skip verification.
+    let run = run_cargo_verus_with_target(&["verify", wrapper], project.path(), target_dir.path());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "the wrapper skipped verification: {}", stderr);
+    assert!(stderr.contains("postcondition not satisfied"), "{}", stderr);
+}
+
 // Tests that run `cargo verus {verify, build}` on each crate in the cargo-tests/verified directory
 cargo_examples!(true);
 
