@@ -796,3 +796,31 @@ test_verify_one_file! {
 
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // the result of `/=` and `%=` is in the type's range, as for `/` and `%` (#3069)
+    #[test] assign_div_rem_in_range verus_code! {
+        use vstd::prelude::*;
+        fn div_i64(a: i64, b: i64)
+            requires b != 0 && b != -1,
+        {
+            let mut x = a;
+            x /= b;
+            assert(i64::MIN <= x <= i64::MAX);
+        }
+        fn rem_i64(a: i64, b: i64)
+            requires b != 0 && b != -1,
+        {
+            let mut x = a;
+            x %= b;
+            assert(i64::MIN <= x <= i64::MAX);
+        }
+        fn div_isize(a: isize, b: isize)
+            requires b != 0 && b != -1,
+        {
+            let mut x = a;
+            x /= b;
+            assert(isize::MIN <= x <= isize::MAX);
+        }
+    } => Ok(())
+}
