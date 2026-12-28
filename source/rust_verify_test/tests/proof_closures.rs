@@ -2112,3 +2112,15 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file_with_options! {
+    #[test] test_closure_to_fn_proof_opens_mismatch ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+
+        macro_rules! mk { () => { || { verus_builtin::opens_invariant_mask(verus_builtin::inv_mask_any()); } } }
+
+        proof fn test() {
+            let tracked f = closure_to_fn_proof::<3, 0, 0, 0, 0, (), (), (), (), _>(mk!());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "opens_invariants requires the OpensInvariants option")
+}

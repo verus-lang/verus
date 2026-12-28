@@ -22,6 +22,7 @@ use crate::{err_unless, internal_err_unless, unsupported_err};
 use air::ast_util::str_ident;
 use rustc_ast::LitKind;
 use rustc_hir::{Block, Expr, ExprKind, QPath};
+use rustc_middle::ty::consts::ConstExt;
 use rustc_middle::ty::{GenericArg, GenericArgKind, Mutability, TyKind, TypingEnv};
 use rustc_mir_build_verus::verus::BodyErasure;
 use rustc_span::Span;
@@ -1304,7 +1305,19 @@ fn verus_item_to_vir<'tcx, 'a>(
                         record_spec_fn_pure_args_only(bctx, expr);
                         None
                     };
-                    closure_to_vir(bctx, &args[0], expr_typ()?, is_spec_fn, proof_fn_modes)
+                    let e =
+                        closure_to_vir(bctx, &args[0], expr_typ()?, is_spec_fn, proof_fn_modes)?;
+                    if let ExprX::NonSpecClosure { mask_spec: Some(_), .. } = &e.x
+                        && let TyKind::Adt(_, fn_args) = bctx.types.node_type(expr.hir_id).kind()
+                        && let TyKind::Adt(_, opts_args) = fn_args.type_at(1).kind()
+                        && opts_args.const_at(5).try_to_leaf().is_none_or(|i| i.is_null())
+                    {
+                        return err_span(
+                            args[0].span,
+                            "opens_invariants requires the OpensInvariants option",
+                        );
+                    }
+                    Ok(e)
                 } else {
                     err_span(args[0].span, "the argument to `closure_to_fn` must be a closure")
                 }
