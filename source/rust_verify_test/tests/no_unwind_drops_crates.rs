@@ -7168,7 +7168,7 @@ fn export_with_older_facts_version_is_refused() {
 
 #[test]
 fn dyn_vtables_of_unread_constant_in_imported_crate() {
-    // a constant of the imported crate that depends on a parameter holds a `dyn Tr` value that its check could not read (a chain of constants deeper than it reads): the crate exports that the vtables of `Tr` are not known, and a call of `Tr::clear` through `dyn` in an invariant block here fails
+    // a constant of the imported crate that depends on a parameter holds a `dyn Tr` value that its check could not read (a chain of constants deeper than it reads): the crate exports that its vtables are not known for any trait, and a call of `Tr::clear` through `dyn` in an invariant block here fails
     let result = verify_crates_with_options(
         "dyn_vtables_of_unread_constant_in_imported_crate",
         vec![
@@ -7257,17 +7257,17 @@ fn main() {}
     match result {
         Err(err) => assert_any_vir_error_msg(
             err,
-            "could not read a constant that may hold one, so its vtables are not known",
+            "or could not read all of it, so its vtables are not known",
         ),
         Ok(_) => panic!("expected an error"),
     }
 }
 
 #[test]
-fn dyn_vtables_of_unread_constant_in_imported_crate_other_trait() {
-    // control: the same constant holds a `dyn Tr2`, and the call here is of `Tr::clear`: the vtables of `Tr` are known
+fn dyn_vtables_of_unread_constant_in_imported_crate_other_trait_is_rejected() {
+    // the same constant holds a `dyn Tr2`, and the call here is of `Tr::clear`: a constant that is not read counts for every trait, whatever its type
     let result = verify_crates_with_options(
-        "dyn_vtables_of_unread_constant_in_imported_crate_other_trait",
+        "dyn_vtables_of_unread_constant_in_imported_crate_other_trait_is_rejected",
         vec![
             (
                 "liba",
@@ -7351,5 +7351,11 @@ fn main() {}
             ),
         ],
     );
-    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
+    match result {
+        Err(err) => assert_any_vir_error_msg(
+            err,
+            "or could not read all of it, so its vtables are not known",
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
 }

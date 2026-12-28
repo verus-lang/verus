@@ -1764,7 +1764,7 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 let dynf = self.table.dyn_facts();
                 if !dynf.complete {
                     return problem(
-                        "calls a method through a `dyn` value, which an imported crate may have made; the drop check did not run on that crate (or on a crate that it imported), so its vtables are not known"
+                        "calls a method through a `dyn` value, which an imported crate may have made; the drop check did not run on that crate (or on a crate that it imported), or could not read all of it, so its vtables are not known"
                             .to_string(),
                     );
                 }
@@ -2590,15 +2590,15 @@ fn list_body<'tcx>(
                 if matches!(c, rustc_middle::mir::Const::Ty(..)) {
                     continue;
                 }
+                // (whatever its type: the allocation that a reference or a pointer of any type
+                // points to may hold a vtable, which the type does not show)
                 let mut held = VtableHolder::default();
                 vtable_holder(tcx, env, c.ty(), &mut HashSet::new(), &mut held);
-                if held.any || held.fn_ptr || !held.traits.is_empty() {
-                    let name = match c {
-                        rustc_middle::mir::Const::Unevaluated(u, _) => tcx.def_path_str(u.def),
-                        _ => "a constant".to_string(),
-                    };
-                    used.unread_consts.push((name, span, held));
-                }
+                let name = match c {
+                    rustc_middle::mir::Const::Unevaluated(u, _) => tcx.def_path_str(u.def),
+                    _ => "a constant".to_string(),
+                };
+                used.unread_consts.push((name, span, held));
             }
             Err(_) => {}
         }
@@ -3076,9 +3076,7 @@ pub(crate) fn check_drops<'tcx>(
                             cx.unread.entry(m).or_insert_with(|| why.clone());
                         }
                     }
-                    if held.any {
-                        cx.unread_all.get_or_insert_with(|| why.clone());
-                    }
+                    cx.unread_all.get_or_insert_with(|| why.clone());
                     if held.any || held.fn_ptr {
                         identity_findings.push(DropFinding {
                             span: at(span),
