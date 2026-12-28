@@ -98,7 +98,7 @@ code it reads with the same type arguments, to any depth. It rejects:
 
 Verus also rejects the following, because it cannot see what they run: a call through a function
 pointer or a `dyn Fn` value, a callee whose code is not available, a chain of calls too long to
-follow, an instance whose type arguments cannot be resolved, and a call through a `dyn` value of a
+follow (more than 4000 instances), an instance whose type arguments cannot be resolved, and a call through a `dyn` value of a
 trait whose implementations may come from an imported crate that was built without this check.
 
 A generic `no_unwind` function is checked for the type arguments that verified code uses where it
@@ -107,10 +107,18 @@ or not anything instantiates the function: the drops of its own values (the firs
 what a callee does with a value, or a part of a value, whose type does not depend on the function's
 type parameters. For the second, the second check reads each verified generic function with its own
 type parameters as the type arguments, with the same code that reads an instance that the
-compiler lists: the code of the function and of every function that it reaches, verified or not, to
-any depth, for the callees, the vtables of the `dyn` values that it makes (also in a callee), the
-drop glue of the values that it drops, and the calls through `dyn` values. The one difference is
-that what does not resolve without a type parameter is skipped. A callee that is selected without
+compiler lists: the code of the function and of every function that it reaches, verified or not,
+the vtables of the `dyn` values that it makes (also in a callee), the vtables and function pointers
+that the values of the constants that it uses hold, the drop glue of the values that it drops, and
+the calls through `dyn` values. The reading has limits, and fails closed at each: it reads at most
+4000 functions and instances (an error, naming the function, if more are reached), and a chain of
+calls that has one function on it more than 128 times (the recursion limit of the compiler, which
+counts each function, not the length of the chain) or that repeats a function with types that
+grow (below) has endless instances. A constant that the code uses and whose value depends on a type
+parameter cannot be evaluated here: if its type may hold a `dyn` value or a function pointer (it has
+such a type inside, or a part that is a parameter or opaque), the function is rejected; any other
+such constant is skipped. The other difference is that what does not resolve without a type
+parameter is skipped. A callee that is selected without
 knowing the parameter (a free or inherent function, or a trait method whose impl the types that
 are not parameters decide) is read with the arguments as they are, and the drop glue of a value whose
 type mentions a parameter is checked for the parts that do not depend on it (the fields, tuple
@@ -159,10 +167,11 @@ Verus trusts, without checking:
   generic function. A function that calls itself, or through other functions, with types that
   each hold the types of an earlier call and more (`rec::<(T, P)>` called from `rec::<T>`) has
   endless instances, and the compiler cannot build an instance of such a function. The check
-  stops reading where the function repeats on a chain of calls; where code that is relied on
-  would stay unchecked (the function has a place that relies on no unwinding, or code that such
-  a place calls), it rejects the function with an error that says that the check cannot follow the
-  recursion. A function that repeats the same instances (`sw::<A, B>` calling `sw::<B, A>`, or a
+  stops reading where a function repeats with types that grow on a chain of calls, or is on the
+  chain more than 128 times; where code that is relied on would stay unchecked (the function has a
+  place that relies on no unwinding, or code that such a place calls), it rejects the function with
+  an error that says that the check cannot follow the recursion. A chain of more than 128 different
+  functions is not a recursion and is read to its end. A function that repeats the same instances (`sw::<A, B>` calling `sw::<B, A>`, or a
   call of a base instance `sw::<A, Q>`) is read once for each instance, and accepted when its
   code is clean;
 - the `Drop` implementations of the standard library and of crates that Verus did not build,
