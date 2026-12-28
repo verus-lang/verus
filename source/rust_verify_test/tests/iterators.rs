@@ -1348,6 +1348,54 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+test_verify_one_file! {
+    #[test] range_inclusive_invariants verus_code! {
+        use vstd::prelude::*;
+
+        fn symbolic_end() {
+            let ceiling = 10;
+            for next in 5..=ceiling invariant 5 <= next {}
+        }
+
+        fn symbolic_bounds(start: i32, ceiling: i32) {
+            for next in it: start..=ceiling
+                invariant
+                    start <= next,
+                    it.index() < it.seq().len() ==> next <= ceiling,
+                    ceiling < i32::MAX ==> next == start + it.index(),
+            {
+                assert(start <= next <= ceiling);
+            }
+        }
+
+        fn empty() {
+            for next in 5..=3 invariant next == 5 {
+                assert(false);
+            }
+        }
+
+        fn at_max() {
+            for next in it: 254u8..=u8::MAX
+                invariant
+                    next == if it.index() == 0 { 254 } else { u8::MAX },
+            {}
+            for next in i32::MAX..=i32::MAX invariant next == i32::MAX {}
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] range_inclusive_invariant_fails verus_code! {
+        use vstd::prelude::*;
+
+        fn test() {
+            for next in 254u8..=u8::MAX
+                invariant next < u8::MAX, // FAILS
+            {}
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 const CUSTOM_STEP: &str = code_str! {
     #![feature(step_trait)]
     use vstd::prelude::*;
