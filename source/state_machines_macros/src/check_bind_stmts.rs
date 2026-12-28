@@ -1,4 +1,9 @@
 use crate::ast::{MonoidElt, MonoidStmtType, SM, SplitKind, TransitionStmt};
+use crate::ident_visitor::pattern_get_bound_idents;
+use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
+use verus_syn::Ident;
+use verus_syn::ext::IdentExt;
 use verus_syn::parse::Error;
 
 pub fn check_bind_stmts(sm: &SM, ts: &mut TransitionStmt, errors: &mut Vec<Error>) {
@@ -13,13 +18,22 @@ pub fn check_bind_stmts(sm: &SM, ts: &mut TransitionStmt, errors: &mut Vec<Error
                 SplitKind::If(..) => {}
                 SplitKind::Match(..) => {}
                 SplitKind::Let(..) => {}
-                SplitKind::Special(_, op, _, _) => {
+                SplitKind::Special(_, op, _, pat) => {
                     if uses_bind(&op.elt) {
                         match op.stmt {
-                            MonoidStmtType::Have
-                            | MonoidStmtType::Withdraw
-                            | MonoidStmtType::Remove => {
+                            MonoidStmtType::Have => {
                                 // ok
+                            }
+                            MonoidStmtType::Withdraw | MonoidStmtType::Remove => {
+                                if let (MonoidElt::SingletonKV(key, _), Some(p)) = (&op.elt, pat) {
+                                    let ids = pattern_get_bound_idents(p);
+                                    if mentions_ident(key.to_token_stream(), &ids) {
+                                        errors.push(Error::new(
+                                            *span,
+                                            "pattern-binding cannot shadow a name used in the key",
+                                        ));
+                                    }
+                                }
                             }
 
                             MonoidStmtType::Add(_) => {
@@ -69,4 +83,12 @@ pub fn uses_bind(elt: &MonoidElt) -> bool {
         MonoidElt::True => false,
         MonoidElt::General(_) => false,
     }
+}
+
+fn mentions_ident(tokens: TokenStream, ids: &[Ident]) -> bool {
+    tokens.into_iter().any(|t| match t {
+        TokenTree::Ident(id) => ids.iter().any(|b| b.unraw() == id.unraw()),
+        TokenTree::Group(g) => mentions_ident(g.stream(), ids),
+        _ => false,
+    })
 }

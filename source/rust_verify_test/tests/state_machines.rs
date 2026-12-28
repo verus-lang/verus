@@ -9813,3 +9813,16 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] remove_binding_shadows_key IMPORTS.to_string() + verus_code_str! {
+        pub type F = spec_fn(int) -> int;
+        pub open spec fn g(x: int) -> int { x }
+        tokenized_state_machine!{ M {
+            fields { #[sharding(map)] pub m: Map<int, F> }
+            transition!{ tr() {
+                remove m -= [g(0) => let g];
+            } }
+        }}
+    } => Err(err) => assert_vir_error_msg(err, "pattern-binding cannot shadow a name used in the key")
+}
