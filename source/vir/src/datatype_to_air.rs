@@ -820,11 +820,13 @@ pub fn datatypes_and_primitives_to_air(ctx: &Ctx, datatypes: &crate::ast::Dataty
     }
 
     let array_commands = if ctx.used_builtins.uses_array {
-        let nodes =
-            crate::prelude::array_functions(&ctx.name_ctxt.prefix_box(&crate::def::array_type()));
+        let nodes = crate::prelude::array_functions(
+            &ctx.name_ctxt.prefix_box(&crate::def::array_type()),
+            &ctx.name_ctxt.prefix_unbox(&crate::def::array_type()),
+        );
         let cmds = air::parser::Parser::new(Arc::new(crate::messages::VirMessageInterface {}))
             .nodes_to_commands(&nodes)
-            .expect("internal error: malformed strslice functions");
+            .expect("internal error: malformed array functions");
         (*cmds).clone()
     } else {
         vec![]

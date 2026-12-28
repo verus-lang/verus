@@ -1075,8 +1075,9 @@ pub(crate) fn prelude_nodes(name_ctxt: &NameCtxt, config: PreludeConfig) -> Vec<
     prelude
 }
 
-pub(crate) fn array_functions(box_array: &str) -> Vec<Node> {
+pub(crate) fn array_functions(box_array: &str, unbox_array: &str) -> Vec<Node> {
     let box_array = str_to_node(box_array);
+    let unbox_array = str_to_node(unbox_array);
     let array_new = str_to_node(ARRAY_NEW);
     let array_index = str_to_node(ARRAY_INDEX);
     let typ = str_to_node(TYPE);
@@ -1093,23 +1094,20 @@ pub(crate) fn array_functions(box_array: &str) -> Vec<Node> {
         // array literals
         (declare-fun [array_new] ([decoration] [typ] Int Fun) [Poly])
         (declare-fun [array_index] ([decoration] [typ] [decoration] [typ] Fun Poly) [Poly])
-        (axiom (forall ((Tdcr [decoration]) (T [typ]) (N Int) (Fn Fun)) (!
-            (= ([array_new] Tdcr T N Fn) ([box_array] Fn))
-            :pattern (([array_new] Tdcr T N Fn))
-            :qid prelude_array_new
-            :skolemid skolem_prelude_array_new
-        )))
         (axiom
             (forall ((Tdcr [decoration]) (T [typ]) (N Int) (Fn Fun)) (!
                 (=>
-                    (forall ((i Int)) (!
-                        (=> (and (<= 0 i) (< i N))
-                            ([has_type] (apply [Poly] Fn i) T)
-                        )
-                        :pattern (([has_type] (apply [Poly] Fn i) T))
-                        :qid prelude_has_type_array_elts
-                        :skolemid skolem_prelude_has_type_array_elts
-                    ))
+                    (and
+                        (<= 0 N)
+                        (forall ((i Int)) (!
+                            (=> (and (<= 0 i) (< i N))
+                                ([has_type] (apply [Poly] Fn i) T)
+                            )
+                            :pattern (([has_type] (apply [Poly] Fn i) T))
+                            :qid prelude_has_type_array_elts
+                            :skolemid skolem_prelude_has_type_array_elts
+                        ))
+                    )
                     ([has_type] ([array_new] Tdcr T N Fn) ([type_id_array] Tdcr T $ ([type_id_const_int] N)))
                 )
                 :pattern (([array_new] Tdcr T N Fn))
@@ -1138,7 +1136,9 @@ pub(crate) fn array_functions(box_array: &str) -> Vec<Node> {
         // because that would create a matching loop on i via I and %I.)
         (axiom (!
             (forall ((Tdcr [decoration]) (T [typ]) (N Int) (Fn Fun) (i Int)) (!
-            (= ([array_index] Tdcr T $ ([type_id_const_int] N) Fn (I i)) (apply [Poly] Fn i))
+            (=> (and (<= 0 i) (< i N))
+                (= ([array_index] Tdcr T $ ([type_id_const_int] N) ([unbox_array] ([array_new] Tdcr T N Fn)) (I i)) (apply [Poly] Fn i))
+            )
             :pattern (([array_new] Tdcr T N Fn) (apply [Poly] Fn i))
             :qid prelude_array_index_trigger
             :skolemid skolem_prelude_array_index_trigger
