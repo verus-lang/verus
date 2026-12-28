@@ -95,4 +95,22 @@ pub broadcast group group_pin_axioms {
     axiom_pin_mut_ref_pointer,
 }
 
+// Do not call this function. Verus lowers the unsizing coercion `Pin<P> -> Pin<Q>` (e.g.
+// `Pin<Box<F>>` to `Pin<Box<dyn Future>>`) to a call of it. Nothing is said about the result:
+// the pointee is opaque on both sides.
+#[verifier::external_body]
+fn pin_unsize<P, Q>(p: Pin<P>) -> Pin<Q>
+    opens_invariants none
+    no_unwind
+{
+    unimplemented!()
+}
+
+/// `Box::pin(x)`: the pinned box holds `x`.
+#[cfg(feature = "alloc")]
+pub assume_specification<T>[ alloc::boxed::Box::<T>::pin ](x: T) -> (r: Pin<alloc::boxed::Box<T>>)
+    ensures
+        *r.pointer() == x,
+;
+
 } // verus!

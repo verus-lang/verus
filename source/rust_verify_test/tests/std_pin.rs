@@ -52,6 +52,163 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] pin_box_unsize verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+        use vstd::std_specs::pin::PinAdditionalFns;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 { 4 }
+        }
+
+        fn shape() -> Pin<Box<dyn Shape>> {
+            Box::pin(Square)
+        }
+
+        fn slice() -> Pin<Box<[u8]>> {
+            Box::pin([1u8, 2, 3])
+        }
+
+        fn pinned(x: u8) {
+            let b = Box::pin(x);
+            assert(*b.pointer() == x);
+        }
+
+        fn unsized_is_opaque() {
+            let b: Pin<Box<[u8]>> = Box::pin([1u8, 2, 3]);
+            assert(b.pointer()@.len() == 3); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// The coercion to `Pin<Box<dyn Shape>>` depends on the impl of `Shape`, so a cycle through it
+// is found (as for `Box<dyn Shape>`).
+test_verify_one_file! {
+    #[test] pin_box_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let b: Pin<Box<dyn Shape + Unpin>> = Box::pin(Square);
+                let c: Box<dyn Shape + Unpin> = Pin::into_inner(b);
+                c.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// The cycle is found through nested `Pin`s.
+test_verify_one_file! {
+    #[test] pin_pin_box_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let a: Pin<Pin<Box<Square>>> = Pin::new(Box::pin(Square));
+                let b: Pin<Pin<Box<dyn Shape + Unpin>>> = a;
+                let c: Pin<Box<dyn Shape + Unpin>> = Pin::into_inner(b);
+                let d: Box<dyn Shape + Unpin> = Pin::into_inner(c);
+                d.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// The cycle is found through `Pin<&mut T>`.
+test_verify_one_file! {
+    #[test] pin_mut_unsize_dyn_cycle verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                let mut sq = Square;
+                let p: Pin<&mut Square> = Pin::new(&mut sq);
+                let q: Pin<&mut (dyn Shape + Unpin)> = p;
+                let r: &mut (dyn Shape + Unpin) = Pin::into_inner(q);
+                r.sides()
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+// Only a `dyn` or slice pointee is supported, as without `Pin`.
+test_verify_one_file! {
+    #[test] pin_unsize_struct_tail_unsupported verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        trait Shape {
+            fn sides(&self) -> u8;
+        }
+        struct W<T: ?Sized> {
+            t: T,
+        }
+        struct Square;
+        impl Shape for Square {
+            fn sides(&self) -> u8 {
+                3
+            }
+        }
+        fn f() {
+            let a: Pin<Box<W<Square>>> = Box::pin(W { t: Square });
+            let b: Pin<Box<W<dyn Shape + Unpin>>> = a;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "unsizing operation")
+}
+
+// The coerced `Pin<&mut [u8]>` is opaque: the facts about the borrowed array are lost.
+test_verify_one_file! {
+    #[test] pin_mut_unsize_forgets_place verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        fn mut_slice() {
+            let mut a: [u8; 3] = [1, 2, 3];
+            {
+                let p: Pin<&mut [u8; 3]> = Pin::new(&mut a);
+                let q: Pin<&mut [u8]> = p;
+                let r: &mut [u8] = Pin::into_inner(q);
+                if r.len() > 0 {
+                    r[0] = 9;
+                }
+            }
+            assert(a[0] == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// The function that the coercion is lowered to is not callable
+test_verify_one_file! {
+    #[test] pin_unsize_not_callable verus_code! {
+        use vstd::prelude::*;
+        use core::pin::Pin;
+
+        fn call(b: Pin<Box<u8>>) {
+            let c: Pin<Box<u16>> = vstd::std_specs::pin::pin_unsize::<Box<u8>, Box<u16>>(b);
+        }
+    } => Err(err) => assert_rust_error_msg(err, "function `pin_unsize` is private")
+}
+
+test_verify_one_file! {
     #[test] pin_new_unchecked_ok verus_code! {
         use vstd::prelude::*;
         use vstd::std_specs::pin::{PinAdditionalFns, PinAdditionalSpecFns};
