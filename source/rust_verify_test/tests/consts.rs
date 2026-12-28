@@ -825,3 +825,72 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
+
+test_verify_one_file! {
+    // A C-string literal is an exec value whose contents are not modelled
+    #[test] c_string_literal_exec verus_code! {
+        use core::ffi::CStr;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExCStr(CStr);
+        exec const FILE_PATH: &CStr = c"/dev/urandom";
+        fn f() -> &'static CStr {
+            FILE_PATH
+        }
+        fn g() -> &'static CStr {
+            c"x"
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a const without a mode is also a spec value
+    #[test] c_string_literal_dual_const verus_code! {
+        use core::ffi::CStr;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExCStr(CStr);
+        const FILE_PATH: &CStr = c"/dev/urandom";
+    } => Err(err) => assert_vir_error_msg(err, "an unconstrained value, such as a C-string literal, cannot be used in spec code")
+}
+
+test_verify_one_file! {
+    #[test] c_string_literal_proof verus_code! {
+        use core::ffi::CStr;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExCStr(CStr);
+        fn f() {
+            proof {
+                let s = c"x";
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "an unconstrained value, such as a C-string literal, cannot be used in spec code")
+}
+
+test_verify_one_file! {
+    #[test] c_string_literal_pattern verus_code! {
+        use core::ffi::CStr;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExCStr(CStr);
+        fn f(s: &CStr) -> bool {
+            match s {
+                c"x" => true,
+                _ => false,
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "C-string literal patterns")
+}
+
+test_verify_one_file! {
+    #[test] c_string_literal_spec verus_code! {
+        use core::ffi::CStr;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExCStr(CStr);
+        spec fn s() -> &'static CStr {
+            c"x"
+        }
+    } => Err(err) => assert_vir_error_msg(err, "an unconstrained value, such as a C-string literal, cannot be used in spec code")
+}
