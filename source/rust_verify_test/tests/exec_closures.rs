@@ -2409,3 +2409,230 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // Inside `verus!`, `#[verus_spec(..)]` gives a closure its specification while the closure
+    // keeps its executable syntax: untyped parameters, no return type, a body that is not a
+    // block. The attribute is erased with the specification.
+    #[test] verus_spec_attr_on_closure_in_verus verus_code! {
+        use vstd::prelude::*;
+        fn untyped(v: u32) -> (r: u32)
+            requires v < 1000,
+            ensures r == v + 1,
+        {
+            let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x| x + 1;
+            f(v)
+        }
+        fn typed_param(v: u32) -> (r: u32)
+            requires v < 1000,
+            ensures r == v + 1,
+        {
+            let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x: u32| x + 1;
+            f(v)
+        }
+        fn with_ret_type(v: u32) -> (r: u32)
+            requires v < 1000,
+            ensures r == v + 1,
+        {
+            let f = #[verus_spec(y => requires x < 1000, ensures y == x + 1)] |x: u32| -> u32 { x + 1 };
+            f(v)
+        }
+        fn call_with<F: Fn(u32) -> u32>(f: F, v: u32) -> (r: u32)
+            requires
+                v < 1000,
+                forall|x: u32| x < 1000 ==> #[trigger] f.requires((x,)),
+            ensures f.ensures((v,), r),
+        {
+            f(v)
+        }
+        fn as_argument(v: u32) -> (r: u32)
+            requires v < 1000,
+            ensures r == v + 1,
+        {
+            call_with(#[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x| x + 1, v)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // Without a named result, the closure needs no return type, as with the closure's own
+    // `requires` inside `verus!`
+    #[test] verus_spec_attr_on_closure_in_verus_no_result verus_code! {
+        use vstd::prelude::*;
+        fn no_result(v: u32)
+            requires v < 1000,
+        {
+            let f = #[verus_spec(requires x < 1000)] |x: u32| { let _ = x + 1; };
+            f(v);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // The attribute needs no `#![feature(proc_macro_hygiene)]` inside `verus!`
+    #[test] verus_spec_attr_on_closure_in_verus_stable ["no-auto-import-verus_builtin"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        fn untyped(v: u32) -> (r: u32)
+            requires v < 1000,
+            ensures r == v + 1,
+        {
+            let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x| x + 1;
+            f(v)
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_twice verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec(requires x < 5)] #[verus_spec(requires x < 6)] |x: u32| x + 1;
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a closure can have only one `#[verus_spec]`")
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_result_named_twice verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec(y => ensures y == x + 1)] |x: u32| -> (z: u32) { x + 1 };
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the closure names its result already")
+}
+
+test_verify_one_file_with_options! {
+    // A body that is not a block is wrapped in one; the closure keeps its edition's captures
+    #[test] verus_spec_attr_on_closure_in_verus_capture_edition2021 ["--edition 2021"] => verus_code! {
+        use vstd::prelude::*;
+        struct X { }
+        fn consume(x: X) {}
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(requires true)] || consume(p.0);
+            let q = p.1;
+            a();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] verus_spec_attr_on_closure_in_verus_capture_edition2018 ["--edition 2018"] => verus_code! {
+        use vstd::prelude::*;
+        struct X { }
+        fn consume(x: X) {}
+        fn test() {
+            let p = (X {}, X {});
+            let a = #[verus_spec(requires true)] || consume(p.0);
+            let q = p.1;
+            a();
+        }
+    } => Err(e) => assert_rust_error_msg(e, "use of moved value: `p.1`")
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_fails verus_code! {
+        use vstd::prelude::*;
+        fn bad_pre(v: u32) {
+            let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 1)] |x| x + 1;
+            f(v); // FAILS
+        }
+        fn bad_post() {
+            let f = #[verus_spec(y: u32 => requires x < 1000, ensures y == x + 2)] |x: u32| x + 1; // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // The type in `y: u8 =>` does not decide the closure's type (the compiled program does not
+    // have it); Verus checks that it is the closure's return type
+    #[test] verus_spec_attr_on_closure_in_verus_ret_type verus_code! {
+        use vstd::prelude::*;
+        fn mismatch() {
+            let c = #[verus_spec(r: u8 => ensures r == 255u8)] || 255;
+            let v = c();
+        }
+    } => Err(err) => assert_vir_error_msg(err, "should match the actual closure return type (`ensures` clause type: `u8`, closure return type: `i32`)")
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_unsupported verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec(y: u32 => decreases x)] |x: u32| x + 1;
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`decreases` is not supported in `#[verus_spec]` on a closure")
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_needs_ret_type verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec(y => ensures y == x + 1)] |x: u32| x + 1;
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Closure must have a return type, or add `$ret: $type =>` in verus_spec")
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_with_own_spec verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec(requires x < 5)] |x: u32| requires x < 6 { x + 1 };
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a closure with `#[verus_spec]` cannot also have its own `requires`, `ensures` or `opens_invariants`")
+}
+
+test_verify_one_file! {
+    // a `proof_fn` closure takes the attribute too
+    #[test] verus_spec_attr_on_closure_in_verus_proof_fn verus_code! {
+        use vstd::prelude::*;
+        proof fn test() {
+            let tracked f = #[verus_spec(z: u64 => requires y == 2, ensures z == 2)] proof_fn|y: u64| y;
+            assert(f.requires((2,)));
+            let t = f(2);
+            assert(t == 2);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] verus_spec_attr_on_closure_in_verus_proof_fn_fails verus_code! {
+        use vstd::prelude::*;
+        proof fn test() {
+            let tracked f = #[verus_spec(z: u64 => requires y == 2, ensures z == 2)] proof_fn|y: u64| y;
+            let t = f(3); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // `#[verus_spec]` without arguments
+    #[test] verus_spec_attr_on_closure_in_verus_bare verus_code! {
+        use vstd::prelude::*;
+        fn g() {
+            let f = #[verus_spec] |x: u32| x + 1;
+            let _ = f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verus_spec]` on a closure needs a specification")
+}
+
+test_verify_one_file! {
+    // `opens_invariants` is for `proof_fn` closures; an exec closure rejects it
+    #[test] verus_spec_attr_on_closure_in_verus_opens_invariants verus_code! {
+        use vstd::prelude::*;
+        proof fn ok() {
+            let tracked f = #[verus_spec(requires true, opens_invariants any)] proof_fn|y: u64| { };
+            f(1);
+        }
+        fn exec_closure() {
+            let f = #[verus_spec(opens_invariants any)] |x: u32| { };
+            f(1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "opens_invariants is not supported for spec or exec closures")
+}
