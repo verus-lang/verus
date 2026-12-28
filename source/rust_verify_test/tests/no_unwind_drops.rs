@@ -22802,3 +22802,457 @@ impl<U: 'static> K<U, 17> { pub const V: &'static () = unsafe { &*(&(&Sd(Phantom
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "its value depends on a type parameter, and its code could not be read")
 }
 
+test_verify_one_file! {
+    // code of `core`, `alloc`, `std` and `hashbrown` that no type of the user is passed to, behind the limit of the reading, reaches nothing that is verified
+    #[test] std_only_code_behind_the_walk_limit_is_accepted r#"use std::marker::PhantomData;
+use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+pub struct UD<T>(pub T, pub u8);
+impl<T> Drop for UD<T> { fn drop(&mut self) { } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_type_specification] #[verifier::external_body] #[verifier::reject_recursive_types(T)]
+pub struct ExUD<T>(UD<T>);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn mkud<T>(t: T) -> (u: UD<T>) opens_invariants none no_unwind { UD(t, 1) }
+#[verifier::external_body] pub fn mkv<T>(t: T) -> (v: Vec<(T, PanickingDrop)>) opens_invariants none no_unwind { vec![(t, PanickingDrop(1))] }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn eat2_ext_nu<A, B>(a: A, b: B) opens_invariants none no_unwind { }
+#[verifier::atomic] #[verifier::external_body] pub fn at<T>(t: T) opens_invariants none no_unwind { }
+#[verifier::atomic] #[verifier::external_body] pub fn at2<A, B>(a: A, b: B) opens_invariants none no_unwind { }
+pub fn eat<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub struct S<T> { pub t: T, pub p: PanickingDrop }
+pub struct SQ<T> { pub t: T, pub q: Quiet }
+pub struct V<T> { pub t: T, pub p: PanickingDrop }
+impl<T> Drop for V<T> { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub struct W;
+pub trait Tr { type A; }
+impl Tr for u8 { type A = PanickingDrop; }
+impl Tr for W { type A = u8; }
+pub trait Dd { }
+impl Dd for u8 { }
+pub struct Wrap<U> { pub u: U }
+pub trait Run { fn run(self) opens_invariants none no_unwind; }
+impl<U> Run for Wrap<U> { #[verifier::external_body] fn run(self) { let _p = PanickingDrop(1); } }
+pub struct Q2<U>(pub U, pub PhantomData<U>);
+#[verifier::external_body] pub fn mkbp<T>(t: T) -> (b: Box<(T, PanickingDrop)>) opens_invariants none no_unwind { Box::new((t, PanickingDrop(1))) }
+#[verifier::external_body] pub fn mkrc<T>(t: T) -> (b: std::rc::Rc<(T, PanickingDrop)>) opens_invariants none no_unwind { std::rc::Rc::new((t, PanickingDrop(1))) }
+#[verifier::external_body] pub fn mkbd<T: Dd + 'static>(t: T) -> (b: Box<dyn Dd>) opens_invariants none no_unwind { Box::new(t) }
+#[verifier::external_body] pub fn tk<T>(o: Option<T>) -> (r: Option<T>) opens_invariants none no_unwind { o }
+#[verifier::external_body] pub fn wrap2<T>(t: T) -> (r: (T, PanickingDrop)) opens_invariants none no_unwind { (t, PanickingDrop(1)) }
+#[verifier::external_body] pub fn inner<U>(u: U) opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn chain<T>(t: T) opens_invariants none no_unwind { inner((t, PanickingDrop(1))); }
+#[verifier::external_body] pub fn chain_only<T>(t: T) opens_invariants none no_unwind { inner(t); }
+#[verifier::external_body] pub fn polyrec<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { polyrec(n - 1, (t,)); } }
+#[verifier::external_body] pub fn evn<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { odd(n - 1, t); } }
+#[verifier::external_body] pub fn odd<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { evn(n - 1, t); } }
+pub trait Mk2 { fn make() -> Self; }
+impl Mk2 for PanickingDrop { #[verifier::external_body] fn make() -> PanickingDrop { PanickingDrop(1) } }
+impl Mk2 for u8 { #[verifier::external_body] fn make() -> u8 { 1 } }
+#[verifier::external_body] pub fn mk2<T: Mk2>() -> (t: T) opens_invariants none no_unwind { T::make() }
+pub struct S0;
+pub struct GH<U>(pub Holder, pub PhantomData<U>);
+#[verifier::external_body] pub fn cw<U>(u: U) where U: IntoIterator, U::Item: Copy opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn cw2<U: Tr>(u: U, a: U::A) where U::A: Sized opens_invariants none no_unwind { let _p = PanickingDrop(1); }
+pub trait Sub: Tr { }
+#[verifier::external_body] pub fn cw3<U: Sub>(u: U, a: U::A) opens_invariants none no_unwind { }
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+
+#[verifier::external_body] pub fn ext<T: 'static + Clone + Ord + std::hash::Hash + std::fmt::Debug + Send + Sync>(t: T) opens_invariants none no_unwind { { let k = ((t.clone(), 0 as u8), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); } }
+#[verifier::external_body] pub fn grab() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+pub fn go4<T: 'static + Clone + Ord + std::hash::Hash + std::fmt::Debug + Send + Sync>(h: &Holder, d: T) { proof { use_type_invariant(h); } ext::<T>(d.clone()); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ 
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+
+test_verify_one_file! {
+    // the same, with a call through `dyn` where the code relies on no unwinding: the vtables behind the limit are not known
+    #[test] std_only_code_behind_the_walk_limit_with_dyn_call_is_rejected r#"use std::marker::PhantomData;
+use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+pub struct UD<T>(pub T, pub u8);
+impl<T> Drop for UD<T> { fn drop(&mut self) { } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+#[verifier::external_type_specification] #[verifier::external_body] #[verifier::reject_recursive_types(T)]
+pub struct ExUD<T>(UD<T>);
+#[verifier::external_body] pub fn mkp() -> (p: PanickingDrop) opens_invariants none no_unwind { PanickingDrop(1) }
+#[verifier::external_body] pub fn mkud<T>(t: T) -> (u: UD<T>) opens_invariants none no_unwind { UD(t, 1) }
+#[verifier::external_body] pub fn mkv<T>(t: T) -> (v: Vec<(T, PanickingDrop)>) opens_invariants none no_unwind { vec![(t, PanickingDrop(1))] }
+#[verifier::external_body] pub fn eat_ext_nu<T>(t: T) opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn eat2_ext_nu<A, B>(a: A, b: B) opens_invariants none no_unwind { }
+#[verifier::atomic] #[verifier::external_body] pub fn at<T>(t: T) opens_invariants none no_unwind { }
+#[verifier::atomic] #[verifier::external_body] pub fn at2<A, B>(a: A, b: B) opens_invariants none no_unwind { }
+pub fn eat<T>(t: T) opens_invariants none no_unwind { }
+pub struct Quiet(pub u8);
+impl Drop for Quiet { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub fn mkq() -> (q: Quiet) opens_invariants none no_unwind { Quiet(0) }
+pub struct S<T> { pub t: T, pub p: PanickingDrop }
+pub struct SQ<T> { pub t: T, pub q: Quiet }
+pub struct V<T> { pub t: T, pub p: PanickingDrop }
+impl<T> Drop for V<T> { fn drop(&mut self) opens_invariants none no_unwind { } }
+pub struct W;
+pub trait Tr { type A; }
+impl Tr for u8 { type A = PanickingDrop; }
+impl Tr for W { type A = u8; }
+pub trait Dd { }
+impl Dd for u8 { }
+pub struct Wrap<U> { pub u: U }
+pub trait Run { fn run(self) opens_invariants none no_unwind; }
+impl<U> Run for Wrap<U> { #[verifier::external_body] fn run(self) { let _p = PanickingDrop(1); } }
+pub struct Q2<U>(pub U, pub PhantomData<U>);
+#[verifier::external_body] pub fn mkbp<T>(t: T) -> (b: Box<(T, PanickingDrop)>) opens_invariants none no_unwind { Box::new((t, PanickingDrop(1))) }
+#[verifier::external_body] pub fn mkrc<T>(t: T) -> (b: std::rc::Rc<(T, PanickingDrop)>) opens_invariants none no_unwind { std::rc::Rc::new((t, PanickingDrop(1))) }
+#[verifier::external_body] pub fn mkbd<T: Dd + 'static>(t: T) -> (b: Box<dyn Dd>) opens_invariants none no_unwind { Box::new(t) }
+#[verifier::external_body] pub fn tk<T>(o: Option<T>) -> (r: Option<T>) opens_invariants none no_unwind { o }
+#[verifier::external_body] pub fn wrap2<T>(t: T) -> (r: (T, PanickingDrop)) opens_invariants none no_unwind { (t, PanickingDrop(1)) }
+#[verifier::external_body] pub fn inner<U>(u: U) opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn chain<T>(t: T) opens_invariants none no_unwind { inner((t, PanickingDrop(1))); }
+#[verifier::external_body] pub fn chain_only<T>(t: T) opens_invariants none no_unwind { inner(t); }
+#[verifier::external_body] pub fn polyrec<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { polyrec(n - 1, (t,)); } }
+#[verifier::external_body] pub fn evn<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { odd(n - 1, t); } }
+#[verifier::external_body] pub fn odd<T>(n: u32, t: T) opens_invariants none no_unwind { if n > 0 { evn(n - 1, t); } }
+pub trait Mk2 { fn make() -> Self; }
+impl Mk2 for PanickingDrop { #[verifier::external_body] fn make() -> PanickingDrop { PanickingDrop(1) } }
+impl Mk2 for u8 { #[verifier::external_body] fn make() -> u8 { 1 } }
+#[verifier::external_body] pub fn mk2<T: Mk2>() -> (t: T) opens_invariants none no_unwind { T::make() }
+pub struct S0;
+pub struct GH<U>(pub Holder, pub PhantomData<U>);
+#[verifier::external_body] pub fn cw<U>(u: U) where U: IntoIterator, U::Item: Copy opens_invariants none no_unwind { }
+#[verifier::external_body] pub fn cw2<U: Tr>(u: U, a: U::A) where U::A: Sized opens_invariants none no_unwind { let _p = PanickingDrop(1); }
+pub trait Sub: Tr { }
+#[verifier::external_body] pub fn cw3<U: Sub>(u: U, a: U::A) opens_invariants none no_unwind { }
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+
+#[verifier::external_body] pub fn ext<T: 'static + Clone + Ord + std::hash::Hash + std::fmt::Debug + Send + Sync>(t: T) opens_invariants none no_unwind { { let k = ((t.clone(), 0 as u8), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u8), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u16), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u32), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as u64), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as usize), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i8), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i16), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i32), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as i64), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as u64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as usize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i8); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i16); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i32); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as i64); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); }
+{ let k = ((t.clone(), 0 as isize), 0 as isize); let mut m = std::collections::HashMap::new(); m.insert(k.clone(), 1u8); let _ = m.get(&k); let mut bm = std::collections::BTreeMap::new(); bm.insert(k.clone(), 1u8); let _ = bm.get(&k); } }
+#[verifier::external_body] pub fn grab() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+pub fn go4<T: 'static + Clone + Ord + std::hash::Hash + std::fmt::Debug + Send + Sync>(h: &Holder, d: T) { proof { use_type_invariant(h); } ext::<T>(d.clone()); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = grab(); r.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "behind the limit of the reading")
+}
+
+test_verify_one_file! {
+    // a `HashMap` whose key is a type of the user, used in a function that is `no_unwind`: the code of `hashbrown` is read as the code of any crate, and a function of it that is given the key is followed
+    #[test] hashmap_with_user_key_in_no_unwind_callee_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+#[allow(unused_imports)] use std::marker::PhantomData;
+#[allow(unused_imports)] use std::any::Any;
+pub struct Pd(pub u8);
+impl Drop for Pd { fn drop(&mut self) { if self.0 == 1 { panic!("Pd drop"); } } }
+use std::collections::HashMap;
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
+pub struct W(pub u8);
+
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPd(Pd);
+#[verifier::external_body] pub fn mkp() -> (p: Pd) opens_invariants none no_unwind { Pd(1) }
+#[verifier::external_type_specification] #[verifier::external_body] pub struct ExW(W);
+#[verifier::external_body] pub fn mkw() -> W { W(0) }
+#[verifier::external_body] pub fn mkm() -> std::collections::HashMap<W, u8> { std::collections::HashMap::new() }
+#[verifier::external_body] pub fn hmw(m: &HashMap<W, u8>, k: &W) -> bool opens_invariants none no_unwind { m.contains_key(k) }
+
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+    pub fn go(&self) {
+        proof { use_type_invariant(self); }
+        let m = mkm(); let k = mkw();
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            let _b = hmw(&m, &k);
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+} // verus!
+fn main() {
+    let h = Holder::new();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { h.go(); }));
+    println!("caught panic: {} get() = {}", r.is_err(), h.get());
+}
+"#.to_string() => Ok(())
+}

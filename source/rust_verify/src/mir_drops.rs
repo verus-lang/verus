@@ -860,6 +860,21 @@ fn in_std(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local() && matches!(tcx.crate_name(def.krate).as_str(), "core" | "alloc" | "std")
 }
 
+/// `in_std`, or a function of `hashbrown` as the standard library builds it (the code of `HashMap`
+/// and `HashSet` is there; a crate of the user that has that name is not). Only for what the
+/// walk of a generic function leaves unread at its limit (`holds_user_type_with`): elsewhere
+/// the code of `hashbrown` is read as the code of any crate (`in_std` does not hold), and a
+/// function of it that is given a type of the user is followed.
+fn in_std_crates(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    in_std(tcx, def)
+        || (!def.is_local()
+            && tcx.crate_name(def.krate).as_str() == "hashbrown"
+            && tcx
+                .used_crate_source(def.krate)
+                .paths()
+                .any(|p| p.starts_with(tcx.sess.opts.sysroot.path())))
+}
+
 /// Whether no value of a user's type can be passed to, or returned from, a function with these
 /// types, through them: scalars, references, pointers, slices, arrays and tuples of such types,
 /// and the datatypes of `core`, `alloc` and `std` whose fields (to any depth) are such types and
@@ -980,31 +995,80 @@ fn via(chain: &[String]) -> String {
     if chain.len() > 1 { format!(" (`{}`)", chain.join("` calls `")) } else { String::new() }
 }
 
+/// Whether the arguments of an instance that the walk read hold a type of the user
+/// (`holds_user_type_with`). The arguments of a closure that `core`, `alloc`, `std` or `hashbrown`
+/// defines are those of its parent, the types of its captured values, and its signature, which holds
+/// no value.
+fn instance_holds_user_type<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>) -> bool {
+    let user = |t: Ty<'tcx>| holds_user_type_with(tcx, t, true, true);
+    if let InstanceKind::Item(def) = inst.def
+        && in_std_crates(tcx, def)
+        && matches!(tcx.def_kind(def), DefKind::Closure)
+    {
+        let c = inst.args.as_closure();
+        return c.upvar_tys().iter().any(user)
+            || c.parent_args().iter().filter_map(|a| a.as_type()).any(user);
+    }
+    inst.args.types().any(user)
+}
+
 /// Whether a type holds a type that the user wrote, or that can run code of the user: a datatype
 /// that is not std's, a closure, a function, a type parameter, an opaque type. (A `dyn` type is not
 /// listed: the walk of the drop glue reports it already.)
 fn holds_user_type<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, lenient: bool) -> bool {
-    ty.walk().filter_map(|a| a.as_type()).any(|t| match t.kind() {
-        TyKind::Adt(adt, _) => !in_std(tcx, adt.did()),
-        // (see `Cx::env`)
-        TyKind::Param(_) => !lenient,
-        TyKind::Alias(..) if lenient && is_param_projection(t) => false,
-        TyKind::Bool
-        | TyKind::Char
-        | TyKind::Int(_)
-        | TyKind::Uint(_)
-        | TyKind::Float(_)
-        | TyKind::Str
-        | TyKind::Never
-        | TyKind::Ref(..)
-        | TyKind::RawPtr(..)
-        | TyKind::Slice(_)
-        | TyKind::Array(..)
-        | TyKind::Pat(..)
-        | TyKind::Tuple(_)
-        | TyKind::Dynamic(..) => false,
-        _ => true,
-    })
+    holds_user_type_with(tcx, ty, lenient, false)
+}
+
+/// `holds_user_type`; with `std_fns`, `hashbrown` counts as std (`in_std_crates`), and a closure or
+/// function item that `core`, `alloc`, `std` or `hashbrown` defines counts for what its own
+/// arguments hold (the captured values and the arguments of its
+/// parent), and not as a closure or function: such a closure is part of the std code that uses it
+fn holds_user_type_with<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: Ty<'tcx>,
+    lenient: bool,
+    std_fns: bool,
+) -> bool {
+    let std = |d: DefId| if std_fns { in_std_crates(tcx, d) } else { in_std(tcx, d) };
+    let mut walker = ty.walk();
+    while let Some(a) = walker.next() {
+        let Some(t) = a.as_type() else { continue };
+        let user = match t.kind() {
+            TyKind::Closure(d, args) if std_fns && std(*d) => {
+                walker.skip_current_subtree();
+                let c = args.as_closure();
+                c.upvar_tys().iter().any(|u| holds_user_type_with(tcx, u, lenient, std_fns))
+                    || c.parent_args()
+                        .iter()
+                        .filter_map(|a| a.as_type())
+                        .any(|u| holds_user_type_with(tcx, u, lenient, std_fns))
+            }
+            TyKind::FnDef(d, _) if std_fns && std(*d) => false,
+            TyKind::Adt(adt, _) => !std(adt.did()),
+            // (see `Cx::env`)
+            TyKind::Param(_) => !lenient,
+            TyKind::Alias(..) if lenient && is_param_projection(t) => false,
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Never
+            | TyKind::Ref(..)
+            | TyKind::RawPtr(..)
+            | TyKind::Slice(_)
+            | TyKind::Array(..)
+            | TyKind::Pat(..)
+            | TyKind::Tuple(_)
+            | TyKind::Dynamic(..) => false,
+            _ => true,
+        };
+        if user {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a bound `T: tr` lets a function call code of `T`: the trait has an associated item
@@ -3026,20 +3090,21 @@ pub(crate) fn check_drops<'tcx>(
                     // import this one. The other things that the unread part could give are
                     // verified functions reached with arguments that the walk would have listed,
                     // which have places that rely of their own (the roots and `param_roots`).
-                    // Code of `core`, `alloc` or `std` whose arguments hold no type of the user
-                    // reaches the user's code only through the parameters, which the walk leaves
-                    // to the instances in any case: if every node that is not read yet is such,
-                    // nothing that the unread part reaches is verified. Otherwise the function
-                    // fails. (A place of the function that relies on no unwinding needs nothing of
-                    // this: `follow` reads the code that it calls, with a limit of its own, and
-                    // the calls through `dyn` fail as said)
+                    // Code of `core`, `alloc`, `std` or the `hashbrown` of `std` whose arguments
+                    // hold no type of the user (a closure or function of `std` counts for the
+                    // values it holds, and not as a closure) reaches the user's code only through
+                    // the parameters, which the walk leaves to the instances in any case: if
+                    // every node that is not read yet is such, nothing that the unread part
+                    // reaches is verified. Otherwise the function fails. (A place of the
+                    // function that relies on no unwinding needs nothing of this: `follow` reads
+                    // the code that it calls, with a limit of its own, and the calls through
+                    // `dyn` fail as said)
                     let name = tcx.def_path_str(tcx.typeck_root_def_id(def));
                     cx.unread_all.get_or_insert_with(|| {
                         format!("code that the drop check did not read (behind the limit of the reading of `{name}`)")
                     });
                     let user_code = nodes[i..].iter().any(|(n, _, _)| {
-                        !in_std(tcx, n.def_id())
-                            || n.args.types().any(|t| holds_user_type(tcx, t, true))
+                        !in_std_crates(tcx, n.def_id()) || instance_holds_user_type(tcx, *n)
                     });
                     if user_code {
                         identity_findings.push(DropFinding {
