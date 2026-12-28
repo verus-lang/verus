@@ -2234,3 +2234,55 @@ where
     let mut visitor = MapTypVisitorEnv { env, ft };
     visitor.visit_assoc_type_impl(assoc)
 }
+
+struct UsesVarVisitor<'a> {
+    vars: &'a ScopeMap<VarIdent, ScopeEntry>,
+}
+
+impl<'a> AstVisitor<Walk, (VarIdent, Span), NoScoper> for UsesVarVisitor<'a> {
+    fn visit_typ(&mut self, _typ: &Typ) -> Result<(), (VarIdent, Span)> {
+        Ok(())
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) -> Result<(), (VarIdent, Span)> {
+        match &expr.x {
+            ExprX::Var(x) | ExprX::VarAt(x, _) if self.vars.contains_key(x) => {
+                return Err((x.clone(), expr.span.clone()));
+            }
+            _ => {}
+        }
+        self.visit_expr_rec(expr)
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt) -> Result<(), (VarIdent, Span)> {
+        self.visit_stmt_rec(stmt)
+    }
+
+    fn visit_place(&mut self, place: &Place) -> Result<(), (VarIdent, Span)> {
+        if let PlaceX::Local(x) = &place.x {
+            if self.vars.contains_key(x) {
+                return Err((x.clone(), place.span.clone()));
+            }
+        }
+        self.visit_place_rec(place)
+    }
+
+    fn visit_pattern(&mut self, pattern: &Pattern) -> Result<(), (VarIdent, Span)> {
+        self.visit_pattern_rec(pattern)
+    }
+}
+
+/// The first use (variable and span) in `exprs` of a variable that `patterns` bind, if any.
+/// Variable identifiers are unique per binding, so no shadowing is considered.
+pub fn first_use_of_pattern_vars<'a>(
+    patterns: &[Pattern],
+    exprs: impl IntoIterator<Item = &'a Expr>,
+) -> Option<(VarIdent, Span)> {
+    let mut vars: VisitorScopeMap = ScopeMap::new();
+    vars.push_scope(true);
+    for p in patterns {
+        insert_pattern_vars(&mut vars, p, true);
+    }
+    let mut visitor = UsesVarVisitor { vars: &vars };
+    exprs.into_iter().find_map(|e| visitor.visit_expr(e).err())
+}

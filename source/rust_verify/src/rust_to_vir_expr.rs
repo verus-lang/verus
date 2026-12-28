@@ -3783,6 +3783,8 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
             let body_span = body.span;
             let mut body = expr_to_vir_consume(bctx, body)?;
             let header = vir::headers::read_header(&mut body, &vir::headers::HeaderAllows::Loop)?;
+            // patterns of the loop condition; their variables are bound in the body only
+            let mut cond_patterns: Vec<vir::ast::Pattern> = Vec::new();
             let (cond, body) = match &cond.peel_drop_temps().kind {
                 ExprKind::Let(_) => {
                     let body_ty = body.typ.clone();
@@ -3795,23 +3797,34 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                             value: None,
                         },
                     );
-                    (
-                        None,
-                        bctx.spanned_typed_new(
-                            cond.span,
-                            &body_ty,
-                            cond_let_expr_to_vir_match(
-                                cond,
-                                body,
-                                body_span,
-                                wildcard_body,
-                                cond.span,
-                            )?,
-                        ),
-                    )
+                    let m = cond_let_expr_to_vir_match(
+                        cond,
+                        body,
+                        body_span,
+                        wildcard_body,
+                        cond.span,
+                    )?;
+                    if let ExprX::Match(_, arms, _) = &m {
+                        cond_patterns.push(arms[0].x.pattern.clone());
+                    }
+                    (None, bctx.spanned_typed_new(cond.span, &body_ty, m))
                 }
                 _ => (Some(expr_to_vir_consume(bctx, cond)?), body),
             };
+            // The desugaring puts the invariants and decreases clauses inside the loop body, but
+            // they are checked outside of the pattern's scope: they cannot use its variables.
+            if let Some((x, span)) = vir::ast_visitor::first_use_of_pattern_vars(
+                &cond_patterns,
+                header.loop_invariants().iter().map(|i| &i.inv).chain(header.decrease.iter()),
+            ) {
+                return Err(vir::messages::error(
+                    &span,
+                    format!(
+                        "the variable `{}` is bound by the pattern of this `while let` loop, and loop invariants and decreases clauses cannot use variables bound by the loop's pattern (state the property in terms of variables declared before the loop)",
+                        vir::def::user_local_name(&x)
+                    ),
+                ));
+            }
             Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(
                 *header_span,
                 &expr_typ()?,
