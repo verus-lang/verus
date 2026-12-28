@@ -130,6 +130,7 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
             NullaryOpr::ConstTypBound(t1, t2) => {
                 Ok(NullaryOpr::ConstTypBound(self.visit_typ(t1)?, self.visit_typ(t2)?))
             }
+            NullaryOpr::TypeTag(typ) => Ok(NullaryOpr::TypeTag(self.visit_typ(typ)?)),
         }
     }
 
