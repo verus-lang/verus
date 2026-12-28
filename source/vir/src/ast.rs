@@ -1016,6 +1016,11 @@ pub type Arm = Arc<Spanned<ArmX>>;
 pub type Arms = Arc<Vec<Arm>>;
 #[derive(Debug, Serialize, Deserialize, ToDebugSNode, Clone)]
 pub struct ArmX {
+    /// Optional unit-typed expression evaluated *before* the pattern check (and guard) of
+    /// this arm, i.e., after all previous arms have failed to match.
+    /// Pattern bindings of this arm are not in scope.
+    /// (Inserted by resolution_inference; None before that.)
+    pub pre_check: Option<Expr>,
     /// pattern
     pub pattern: Pattern,
     /// "if" condition on a case

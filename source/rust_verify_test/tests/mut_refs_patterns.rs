@@ -3422,7 +3422,7 @@ test_verify_one_file_with_options! {
                     consume(t);
                 }
                 Foo::Bar(t) => {
-                    // the resolution lands in a "MatchIntermediate" block and is forwarded here
+                    // the resolution lands in a "MatchIntermediate" position (this arm's pre_check)
                     assert(has_resolved({b}));
                 }
             }
@@ -4372,8 +4372,7 @@ test_verify_one_file_with_options! {
 
             *refs2.0 = 30;
 
-            // This fails due to incompleteness
-            assert(x == 0); // FAILS
+            assert(x == 0);
             assert(y == 0);
             assert(w == 0);
             assert(z == 0);
@@ -4383,7 +4382,7 @@ test_verify_one_file_with_options! {
             // The point of the test is to make sure this fails:
             assert(false); // FAILS
         }
-    } => Err(err) => assert_fails(err, 2)
+    } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file_with_options! {
@@ -4414,4 +4413,19 @@ test_verify_one_file_with_options! {
             y
         }
     } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file_with_options! {
+    #[test] pattern_match_mutate_mut_ref_in_guard_issue3760 [] => verus_code! {
+        pub enum Item { Absent, Present(u8) }
+        pub fn guarded(item: Item, enabled: bool, seen: &mut u8) -> (ret: u8)
+            ensures item is Absent ==> *final(seen) == *old(seen),
+        {
+            match item {
+                Item::Present(x) if { *seen = x; enabled } => 17,
+                Item::Present(_) => *seen,
+                Item::Absent => *seen,
+            }
+        }
+    } => Ok(())
 }
