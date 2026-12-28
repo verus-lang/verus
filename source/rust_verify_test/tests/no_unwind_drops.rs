@@ -19776,3 +19776,23 @@ pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_in
 fn main() {}
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
 }
+test_verify_one_file! {
+    // a constant that depends on a parameter and has no `dyn` or function pointer type (an
+    // empty array of the parameter's type, a datatype of its associated type) is skipped
+    #[test] const_depending_on_parameter_without_dyn_type_is_accepted r#"use vstd::prelude::*;
+verus! {
+trait Tr { type Assoc; }
+enum Wrapper<A> { Empty, Full(A) }
+struct MyStruct<T> { t: T }
+impl<T: Tr> MyStruct<T> {
+    const X: Wrapper<T::Assoc> = Wrapper::Empty;
+}
+fn test<T: Tr>() {
+    let w = MyStruct::<T>::X;
+    assert(w is Empty);
+}
+fn empty<T>() { let s: &mut [T] = &mut []; }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}

@@ -2487,8 +2487,10 @@ fn alloc_used<'tcx>(
 }
 
 /// Whether a value of the type `ty` may hold a vtable or a function pointer, as far as the type
-/// tells: it has a `dyn` or function pointer type inside, or a part that depends on a parameter
-/// or is opaque
+/// tells: it has a `dyn` or a function pointer type inside (through references, arrays, tuples and
+/// the fields of datatypes). A part that is a type parameter or a projection stands for whatever
+/// the parameter is: a value of it that an impl selected by the parameter makes is left to the
+/// crates that instantiate the function, as a call that only the parameter selects is
 fn may_hold_vtable<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -2499,14 +2501,7 @@ fn may_hold_vtable<'tcx>(
         return false;
     }
     match ty.kind() {
-        TyKind::Bool
-        | TyKind::Char
-        | TyKind::Int(_)
-        | TyKind::Uint(_)
-        | TyKind::Float(_)
-        | TyKind::Str
-        | TyKind::Never
-        | TyKind::FnDef(..) => false,
+        TyKind::Dynamic(..) | TyKind::FnPtr(..) => true,
         TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) | TyKind::Slice(t) | TyKind::Array(t, _) => {
             may_hold_vtable(tcx, env, *t, seen)
         }
@@ -2517,7 +2512,7 @@ fn may_hold_vtable<'tcx>(
                 Err(_) => true,
             }
         }),
-        _ => true,
+        _ => false,
     }
 }
 

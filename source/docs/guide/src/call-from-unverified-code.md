@@ -115,9 +115,10 @@ the calls through `dyn` values. The reading has limits, and fails closed at each
 calls that has one function on it more than 128 times (the recursion limit of the compiler, which
 counts each function, not the length of the chain) or that repeats a function with types that
 grow (below) has endless instances. A constant that the code uses and whose value depends on a type
-parameter cannot be evaluated here: if its type may hold a `dyn` value or a function pointer (it has
-such a type inside, or a part that is a parameter or opaque), the function is rejected; any other
-such constant is skipped. The other difference is that what does not resolve without a type
+parameter cannot be evaluated here: if its type has a `dyn` or function pointer type inside, the
+function is rejected; any other such constant is skipped (a value of the parameter's own type, or
+of a projection, that an impl selected by the parameter makes is left to the crates that
+instantiate the function, as a call that only the parameter selects is). The other difference is that what does not resolve without a type
 parameter is skipped. A callee that is selected without
 knowing the parameter (a free or inherent function, or a trait method whose impl the types that
 are not parameters decide) is read with the arguments as they are, and the drop glue of a value whose
@@ -151,7 +152,9 @@ Verus trusts, without checking:
   (`let s = Sd(d); let r: &dyn Tr = &s;`) when the impl cannot be selected without the parameter
   (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and an impl that
   forwards to the parameter (`impl<T: Tr> Tr for Sd<T> { fn m(&self) { self.0.m() } }`), whose
-  call is then one that only the parameter selects. Where the impl is selected in every instance
+  call is then one that only the parameter selects. A constant that only the parameter selects
+  (`T::C`) is in the same case when its type has no `dyn` or function pointer type inside (it is
+  rejected otherwise). Where the impl is selected in every instance
   (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a function with that bound), its
   methods are read with the parameter kept, as a callee is, and are checked at every call through
   a `dyn` value of that trait method (also of `dyn Tr<T>`, whose trait arguments mention the
