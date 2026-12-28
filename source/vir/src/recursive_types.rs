@@ -425,6 +425,39 @@ pub(crate) fn build_datatype_graph(krate: &Krate, span_infos: &mut Vec<Span>) ->
         crate::ast_visitor::map_assoc_type_impl_visitor_env(a, &mut type_graph, &mut ft).unwrap();
     }
 
+    // As in the call graph (see add_trait_impl_to_graph and check_traits),
+    // the (type-only) dictionary of an implementation of T for A contains the dictionaries
+    // that T's bounds need for A, in particular those of T's supertraits.
+    // A datatype D<X: T> can use the associated types of T's supertraits
+    // (e.g. <X as U>::Y for trait T: U), but the impl_paths of D<A> list only
+    // the implementation of T for A, not the implementation of U for A that defines <A as U>::Y.
+    // So add impl_T_for_A --> impl_U_for_A for each impl in trait_typ_arg_impls.
+    for t in &krate.trait_impls {
+        let trait_impl_src = TypNode::TraitImpl(ImplPath::TraitImplPath(t.x.impl_path.clone()));
+        let mut dsts: Vec<TypNode> = Vec::new();
+        for imp in t.x.trait_typ_arg_impls.x.iter() {
+            let dst = TypNode::TraitImpl(imp.clone());
+            // Leave out the implementation itself, which satisfies T's own `Self: T` bound
+            if dst != trait_impl_src {
+                dsts.push(dst);
+            }
+        }
+        if dsts.is_empty() {
+            continue;
+        }
+        let src = new_span_info_typ_node(
+            span_infos,
+            t.x.trait_typ_arg_impls.span.clone(),
+            ": an implementation of a trait, which depends on the implementations \
+                that the trait's bounds need, such as the implementations of its supertraits"
+                .to_string(),
+        );
+        type_graph.add_edge(trait_impl_src, src.clone());
+        for dst in dsts {
+            type_graph.add_edge(src.clone(), dst);
+        }
+    }
+
     type_graph.compute_sccs();
 
     type_graph
