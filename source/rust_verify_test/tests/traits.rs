@@ -5437,3 +5437,36 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file! {
+    // An `#[automatically_derived]` impl for a primitive type gets the warning about an
+    // unknown automatically derived item
+    #[test] automatically_derived_impl_for_primitive verus_code! {
+        pub trait Describe {
+            fn describe(&self) -> u8;
+        }
+        #[automatically_derived]
+        impl Describe for bool {
+            fn describe(&self) -> u8 { 1 }
+        }
+    } => Ok(err) => assert_vir_warning_msg(err, "automatically derived item")
+}
+
+test_verify_one_file! {
+    // such an impl is verified as written
+    #[test] automatically_derived_impl_for_primitive_verified verus_code! {
+        pub trait Describe {
+            fn describe(&self) -> (r: u8) ensures r == 1; // FAILS
+        }
+        #[automatically_derived]
+        impl Describe for bool {
+            fn describe(&self) -> (r: u8) { 2 }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] structural_impl_for_primitive verus_code! {
+        unsafe impl Structural for f32 {}
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` can only be implemented for struct or enum types")
+}

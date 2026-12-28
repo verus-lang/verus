@@ -750,15 +750,15 @@ fn get_attributes_for_automatic_derive<'tcx>(
                     return None;
                 };
 
-                let type_def_id = match impll.self_ty.kind {
-                    rustc_hir::TyKind::Path(rustc_hir::QPath::Resolved(None, path)) => {
-                        path.res.def_id()
-                    }
-                    _ => {
-                        warn_unknown();
-                        return None;
-                    }
+                // only an impl for a struct, enum or union can be derived (wasm-bindgen also
+                // marks its impls for primitive types, `impl T for bool`)
+                let rustc_middle::ty::TyKind::Adt(adt, _) =
+                    ctxt.tcx.type_of(item.owner_id.to_def_id()).skip_binder().kind()
+                else {
+                    warn_unknown();
+                    return None;
                 };
+                let type_def_id = adt.did();
                 if let Some(type_local_def_id) = type_def_id.as_local() {
                     let type_hir_id = ctxt.tcx.local_def_id_to_hir_id(type_local_def_id);
                     let type_attrs = ctxt.tcx.hir_attrs(type_hir_id);

@@ -9,7 +9,7 @@ use crate::unsupported_err;
 use crate::util::{err_span, err_span_vec, vir_err_span_str};
 use crate::verus_items::{self, MarkerItem, RustItem, VerusItem};
 use indexmap::{IndexMap, IndexSet};
-use rustc_hir::{ConstItemRhs, ImplItemKind, Item, QPath, Safety, TraitImplHeader, TraitRef};
+use rustc_hir::{ConstItemRhs, ImplItemKind, Item, Safety, TraitImplHeader, TraitRef};
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::ty::{AssocKind, GenericArgKind, PseudoCanonicalInput, TypingEnv};
 use rustc_span::def_id::DefId;
@@ -543,21 +543,7 @@ pub(crate) fn translate_impl<'tcx>(
         }
 
         let ignore = if let Some(VerusItem::Marker(MarkerItem::Structural)) = verus_item {
-            let ty = {
-                // TODO extract to rust_to_vir_base, or use
-                // https://doc.rust-lang.org/nightly/nightly-rustc/rustc_typeck/fn.hir_ty_to_ty.html
-                // ?
-                let def_id = match impll.self_ty.kind {
-                    rustc_hir::TyKind::Path(QPath::Resolved(None, path)) => path.res.def_id(),
-                    _ => {
-                        return err_span_vec(
-                            item.span,
-                            "`Structural` can only be implemented for struct or enum types",
-                        );
-                    }
-                };
-                ctxt.tcx.type_of(def_id).skip_binder()
-            };
+            let ty = ctxt.tcx.type_of(impl_def_id).skip_binder();
             // TODO: this may be a bit of a hack: to query the TyCtxt for the StructuralEq impl it seems we need
             // a concrete type, so apply ! to all type parameters
             let ty_kind_applied_never = if let rustc_middle::ty::TyKind::Adt(def, substs) =
