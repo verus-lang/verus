@@ -819,14 +819,45 @@ const DYN_UPSTREAM_A: &str = verus_code_str! {
         fn lemma<X: T + ?Sized>(x1: &X, x2: &X) ensures same(x1, x2);
     }
 
-    // Valid in this crate: T's specs here allow no Lemma impl (dyn T has two distinct values)
+    // Valid in this crate: T's specs here allow no Lemma impl (dyn T has two distinct values).
+    // (`external_body`: the body hands `dyn T` values to an impl that Verus does not know, which
+    // the hand-over check rejects: a `dyn` value counts as holding a raw pointer. The premise,
+    // that `dyn T` has two distinct values, is checked by `premise`, which hands them to no one)
+    #[verifier::external_body]
     pub fn exploit<L: Lemma>() ensures false {
         let d1: Box<dyn T> = Box::new(A1);
         let d2: Box<dyn T> = Box::new(A2);
         L::lemma::<dyn T>(&*d1, &*d2);
         assert(d1.score() == d2.score());
     }
+
+    pub fn premise() {
+        let d1 = get1();
+        let d2 = get2();
+        assert(!same(&*d1, &*d2));
+    }
 };
+
+test_verify_one_file! {
+    // the shape of `exploit` above, with a verified body: it hands `dyn T` values to an impl of a
+    // bound that Verus does not know, which the hand-over check rejects
+    #[test] dyn_cross_crate_exploit_shape_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait T { fn f(&self); }
+        pub struct A1;
+        pub struct A2;
+        impl T for A1 { fn f(&self) {} }
+        impl T for A2 { fn f(&self) {} }
+        pub trait Lemma {
+            fn lemma<X: T + ?Sized>(x1: &X, x2: &X);
+        }
+        pub fn exploit<L: Lemma>() {
+            let d1: Box<dyn T> = Box::new(A1);
+            let d2: Box<dyn T> = Box::new(A2);
+            L::lemma::<dyn T>(&*d1, &*d2);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "handing a raw pointer to `Lemma::lemma`, whose impl here Verus does not know")
+}
 
 test_verify_crates! {
     #[test] dyn_cross_crate_compatible_ext_spec_ok [

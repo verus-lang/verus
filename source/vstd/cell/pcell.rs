@@ -78,6 +78,7 @@ fn example_pcell() {
 ```
 */
 
+#[verifier::holds_raw_ptr]
 #[verifier::external_body]
 #[verifier::accept_recursive_types(T)]
 pub struct PCell<T: ?Sized> {
@@ -137,6 +138,7 @@ impl<T: ?Sized> PCell<T> {
 
     /// Construct a new `PCell` with a fresh [`id`](Self::id).
     #[inline(always)]
+    #[verifier::writes_no_tracked_memory]
     #[verifier::external_body]
     pub const fn new(v: T) -> (pt: (PCell<T>, Tracked<PointsTo<T>>))
         where T: Sized
@@ -151,6 +153,7 @@ impl<T: ?Sized> PCell<T> {
 
     #[inline(always)]
     #[verifier::external_body]
+    #[verifier::returns_permission_place]
     pub fn borrow<'a>(&'a self, Tracked(perm): Tracked<&'a PointsTo<T>>) -> (v: &'a T)
         requires
             self.id() == perm.id(),
@@ -165,6 +168,7 @@ impl<T: ?Sized> PCell<T> {
 
     #[inline(always)]
     #[verifier::external_body]
+    #[verifier::returns_permission_place]
     pub fn borrow_mut<'a>(&'a self, Tracked(perm): Tracked<&'a mut PointsTo<T>>) -> (v: &'a mut T)
         requires
             self.id() == perm.id(),

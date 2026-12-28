@@ -73,6 +73,7 @@ test_verify_one_file! {
         { panic!() }
 
         verus! {
+            #[verifier::writes_no_tracked_memory]
             pub assume_specification<X, Y, Z> [crate::foo] (_0: X, _1: Y) -> Z
             where
             Y: std::cmp::Eq,
@@ -210,6 +211,7 @@ test_verify_one_file! {
             panic!()
         }
         verus! {
+            #[verifier::writes_no_tracked_memory]
             assume_specification<A, const N: usize, const M: usize> [crate::foo] (_0: &[A; N]) -> [A; M];
             pub fn bar<A>(inputs: &[A; 1]) {
                 let a = foo::<A, 1, 2>(inputs);
