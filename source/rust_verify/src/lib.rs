@@ -7,6 +7,7 @@ extern crate rustc_driver;
 
 extern crate rustc_arena;
 extern crate rustc_ast;
+extern crate rustc_borrowck;
 extern crate rustc_data_structures;
 extern crate rustc_error_messages;
 extern crate rustc_errors;
@@ -77,6 +78,7 @@ mod trait_check_ast;
 mod trait_check_emit;
 mod trait_check_generate;
 mod trait_conflicts;
+mod two_phase_activation;
 mod user_filter;
 pub mod util;
 pub mod verifier;

@@ -161,3 +161,26 @@ pub proof fn environment_axiom()
 
 }
 ```
+
+## Trust in rustc's check of two-phase borrows
+
+Verus relies on rustc to check the borrows of exec code. rustc's check of a two-phase borrow (the borrow
+of a method receiver in `v.push(..)`, or the reborrow of a `&mut` argument) has two known open soundness bugs,
+[rust-lang/rust#160598](https://github.com/rust-lang/rust/issues/160598) and
+[#166316](https://github.com/rust-lang/rust/issues/166316) (the same defect with a loop). rustc allows reads of
+the borrowed place between the creation of the borrow and the call that activates it, and decides by a dominator test
+whether a later location is still in that phase. When an argument leaves the call without performing it (`break`,
+`continue`, a labeled block) and the code then reads the borrowed place, the test is wrong: rustc accepts a read
+while the borrow is active on the path through the call. A verified program can then verify a false `ensures` and
+compile.
+
+Verus rejects a function in which a location that accesses the borrowed place is reachable from the creation of a
+two-phase borrow along a path that avoids its activation, and from the activation along a path that avoids its
+creation, while the borrow is in scope. This is the situation in which rustc's dominator test is wrong, so the check
+does not depend on the syntax that makes the path. It applies to method receivers and to reborrowed `&mut`
+arguments, and fails closed when the MIR is not available.
+
+Calls with `?` or `return` in an argument, `v.push(v.len())`, and a `break` or `continue` in an argument
+followed by no access to the borrowed place while the borrow is in scope are accepted. To fix a rejected call,
+evaluate the argument before the call (`let x = match .. { .. }; v.push(x)`). The check is not run with
+`--no-lifetime`.
