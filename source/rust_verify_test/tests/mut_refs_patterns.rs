@@ -2036,6 +2036,7 @@ test_verify_one_file_with_options! {
 
 test_verify_one_file_with_options! {
     #[test] binders_in_pattern_copy_vs_no_copy [] => verus_code! {
+        use vstd::prelude::*;
         enum Option<A> {
             Some(A),
             None,

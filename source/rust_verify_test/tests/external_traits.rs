@@ -1252,6 +1252,72 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "not a private non-local bound")
 }
 
+test_verify_crates! {
+    // The implied supertrait bound `A: a::Seal` of `A: a::T` is omitted,
+    // since a::Seal is named by external_trait_private_bound (in the same crate as the use)
+    #[test] external_trait_private_bound_implied_local [
+        "a" => code! {
+            trait Seal {}
+            #[allow(private_bounds)]
+            pub trait T: Seal {}
+            impl Seal for u8 {}
+            impl T for u8 {}
+        },
+        "b" => verus_code! {
+            #[verifier::external_trait_specification]
+            #[verifier::external_trait_private_bound(a::Seal)]
+            pub trait ExT {
+                type ExternalTraitSpecificationFor: a::T;
+            }
+
+            pub struct S<A: a::T>(pub A);
+
+            pub fn f<A: a::T>(x: A) {}
+
+            fn test(s: S<u8>) {
+                f(3u8);
+            }
+        },
+    ] => Ok(())
+}
+
+test_verify_crates! {
+    // Same as above, but the external_trait_specification is in a different crate from the use
+    #[test] external_trait_private_bound_implied_imported [
+        "a" => code! {
+            trait Seal {}
+            #[allow(private_bounds)]
+            pub trait T: Seal {}
+            impl Seal for u8 {}
+            impl T for u8 {}
+        },
+        "b" => verus_code! {
+            #[verifier::external_trait_specification]
+            #[verifier::external_trait_private_bound(a::Seal)]
+            pub trait ExT {
+                type ExternalTraitSpecificationFor: a::T;
+            }
+        },
+        "c" => verus_code! {
+            pub trait U: a::T {}
+            impl U for u8 {}
+
+            pub struct S<A: a::T>(pub A);
+
+            pub fn f<A: a::T>(x: A) {}
+
+            pub fn g<A: U>(x: A) {
+                f(x);
+            }
+
+            fn test(s: S<u8>) {
+                f(3u8);
+                g(3u8);
+            }
+        },
+    ] => Ok(())
+}
+
 test_verify_one_file! {
     // Regression test: an associated type fixed only by a where-clause bound
     // normalizes to a bare inference variable, which used to trip an

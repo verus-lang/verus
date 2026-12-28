@@ -807,8 +807,16 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
 pub(crate) struct VerusItems {
     pub(crate) id_to_name: HashMap<DefId, VerusItem>,
     pub(crate) name_to_id: HashMap<VerusItem, DefId>,
-    // RustPrivate items also map to an underlying Rust DefId (in addition to the Verus DefId):
+    /// RustPrivate items also map to an underlying Rust DefId (in addition to the Verus DefId):
     pub(crate) name_to_rust_private_id: HashMap<VerusItem, DefId>,
+
+    /// All traits that are named by some `verifier::external_trait_private_bound`
+    /// for a `verifier::external_trait_specification`.
+    ///
+    /// TODO: Cleanup. The only reason this is here is because it's
+    /// needed by mid_ty_to_vir, and it's annoying to add arguments to `mid_ty_to_vir`.
+    pub(crate) external_trait_private_bounds:
+        std::sync::OnceLock<HashMap<vir::ast::Path, Vec<vir::ast::Path>>>,
 }
 
 pub(crate) fn from_diagnostic_items(tcx: TyCtxt) -> VerusItems {
@@ -852,7 +860,12 @@ pub(crate) fn from_diagnostic_items(tcx: TyCtxt) -> VerusItems {
             }
         }
     }
-    VerusItems { id_to_name, name_to_id, name_to_rust_private_id }
+    VerusItems {
+        id_to_name,
+        name_to_id,
+        name_to_rust_private_id,
+        external_trait_private_bounds: std::sync::OnceLock::new(),
+    }
 }
 
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]

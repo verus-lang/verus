@@ -713,6 +713,142 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
 
+// test_termination_5_fail_* with the projection through a supertrait of the datatype's bound:
+// the impl_paths of S<D> name only `impl T for D`, which builds on `impl U for D`
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_1 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+
+        spec fn diag() -> S<D> {
+            S(|s: S<D>| !(s.0)(s))
+        }
+
+        proof fn test() ensures false {
+            let d = diag();
+            if (d.0)(d) {
+                assert(!(d.0)(d));
+            } else {
+                assert((d.0)(d));
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_2 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(<A as U>::X);
+        struct D;
+        impl U for D { type X = spec_fn(S<D>) -> bool; }
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_3 verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct Q<A: T>(spec_fn(<A as U>::X) -> int);
+        struct R;
+        impl U for R { type X = S; }
+        impl T for R {}
+        enum S { Nil, Cons(Q<R>) }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_4 verus_code! {
+        use vstd::prelude::*;
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>((Box<<A as U>::X>,));
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+
+        proof fn f(s: S<D>)
+            ensures false
+            decreases s
+        {
+            f(*(s.0).0);
+        }
+
+        proof fn test() ensures false {
+            f(arbitrary());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_5 verus_code! {
+        trait U { type X; }
+        trait M: U {}
+        trait T: M {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl M for D {}
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_fail_6 verus_code! {
+        trait U<P> { type X; }
+        trait T: U<u8> {}
+        struct S<A: T>(spec_fn(<A as U<u8>>::X) -> bool);
+        struct W<B>(B);
+        impl<B> U<u8> for W<B> { type X = S<W<B>>; }
+        impl<B> T for W<B> {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    // Conservative, as for a datatype bounded by U itself (S<A: U>):
+    // rejected even though S does not use the projection
+    #[test] test_termination_5_supertrait_fail_no_projection verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(A);
+        struct D;
+        impl U for D { type X = S<D>; }
+        impl T for D {}
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_5_supertrait_ok verus_code! {
+        trait U { type X; }
+        trait T: U {}
+        struct S<A: T>(spec_fn(<A as U>::X) -> bool);
+        struct D;
+        struct E;
+        impl U for E { type X = u8; }
+        impl T for E {}
+        impl U for D { type X = S<E>; }
+        impl T for D {}
+
+        spec fn mk_d() -> S<D> {
+            S(|s: S<E>| (s.0)(0u8))
+        }
+
+        spec fn mk_e() -> S<E> {
+            S(|y: u8| y == 0)
+        }
+
+        proof fn test() {
+            assert((mk_d().0)(mk_e()));
+            assert((mk_e().0)(1u8)); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 test_verify_one_file! {
     #[test] test_termination_6 verus_code! {
         pub trait T {
@@ -741,6 +877,223 @@ test_verify_one_file! {
             assert(<bool as T>::f(20) == 20); // FAILS
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+// A trait impl whose trait's bounds need the impl itself: with `trait T2: T3` and
+// `impl<X: T2> T3 for X`, the dictionary for `A: T2` contains the dictionary for `A: T3`,
+// which the blanket impl builds from the dictionary for `A: T2` itself.
+// Since supertrait bounds are explicit in VIR, the blanket impl has an explicit `X: T3` bound,
+// and the trait-conflict checker rejects the cycle `A: T3 --> A: T3`.
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_deep_fail verus_code! {
+        trait T4 { proof fn f(&self) ensures false; }
+        trait T3: T4 {}
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {}
+        impl<X: T3 + T2> T4 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_generic_where_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2 where Self: T3 + Sized {}
+        impl<X> T3 for X where X: T2 {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B>(b: B) where B: T2 ensures false { b.f(); }
+
+        struct P<Y>(Y);
+        impl<Y> T2 for P<Y> {}
+
+        proof fn bad() ensures false { g(P(0u8)); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_default_method_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        // A's p is T2's default body, which calls f; the blanket impl's f calls p
+        trait T2: T3 + Sized {
+            proof fn p(&self) ensures false { self.f(); }
+        }
+        impl<X: T2> T3 for X {
+            proof fn f(&self) { self.p(); }
+        }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { A.p(); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_trait_param_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2<Z>: T3 + Sized {}
+        impl<X: T2<u8>> T3 for X {
+            proof fn f(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2<u8>>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2<u8> for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_indirect_fail verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        trait T4 { proof fn q(&self) ensures false; }
+        // the blanket impl of T3 needs T4, whose blanket impl needs T2
+        impl<X: T4> T3 for X {
+            proof fn f(&self) { self.q(); }
+        }
+        impl<X: T2> T4 for X {
+            proof fn q(&self) { g::<X>(*self); }
+        }
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false { g(A); }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_spec_fail verus_code! {
+        trait T3 { spec fn f(&self) -> int; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            spec fn f(&self) -> int { g::<X>(*self) + 1 }
+        }
+        spec fn g<B: T2>(b: B) -> int { b.f() }
+
+        struct A;
+        impl T2 for A {}
+
+        proof fn bad() ensures false {
+            assert(A.f() == g(A) + 1);
+            assert(g(A) == A.f());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_exec_fail verus_code! {
+        trait T3 { fn f(&self) -> (r: u8) ensures r == 1; }
+        trait T2: T3 + Sized {}
+        impl<X: T2> T3 for X {
+            fn f(&self) -> (r: u8) { g::<X>(self) }
+        }
+        fn g<B: T2>(b: &B) -> (r: u8) ensures r == 1 { b.f() }
+
+        struct A;
+        impl T2 for A {}
+
+        // compiled and run, this does not return
+        fn bad() -> (r: u8) ensures r == 1 { g(&A) }
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_no_recursion_fail verus_code! {
+        // No function calls back through the dictionary for `A: T2`,
+        // but the dictionary still contains itself, so this is conservatively rejected
+        trait T3 { spec fn f(&self) -> int; }
+        trait T2: T3 {}
+        impl<X: T2> T3 for X {
+            spec fn f(&self) -> int { 0 }
+        }
+
+        struct A;
+        impl T2 for A {}
+    } => Err(err) => assert_vir_error_msg(err, "overflow evaluating the requirement")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_impls_ok verus_code! {
+        trait T3 { proof fn f(&self) ensures false; }
+        trait T2: T3 + Sized {}
+        proof fn g<B: T2>(b: B) ensures false { b.f(); }
+
+        // the supertrait implemented directly
+        struct A;
+        impl T3 for A {
+            proof fn f(&self) { assume(false); }
+        }
+        impl T2 for A {}
+
+        // the supertrait implemented by a blanket impl for an unrelated trait
+        trait T5 {}
+        impl<X: T5> T3 for X {
+            proof fn f(&self) { assume(false); }
+        }
+        struct B;
+        impl T5 for B {}
+        impl T2 for B {}
+
+        // a blanket impl of the subtrait for the supertrait's implementors (the other direction)
+        trait T6: T5 {}
+        impl<X: T5> T6 for X {}
+
+        proof fn ok() {
+            g(A);
+            g(B);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_termination_supertrait_blanket_wrapper_ok verus_code! {
+        trait T3 { proof fn f(&self) ensures true; }
+        trait T2: T3 + Sized {}
+        proof fn g<B: T2>(b: B) { b.f(); }
+
+        // the dictionary for `W<Y>: T2` is built from the one for `Y: T2`, not from itself
+        struct W<Y>(Y);
+        impl<Y: T2> T3 for W<Y> {
+            proof fn f(&self) { g::<Y>(self.0); }
+        }
+        impl<Y: T2> T2 for W<Y> {}
+
+        struct A;
+        impl T3 for A {
+            proof fn f(&self) {}
+        }
+        impl T2 for A {}
+
+        proof fn ok() { g(W(W(A))); }
+    } => Ok(())
 }
 
 test_verify_one_file! {
@@ -1002,6 +1355,78 @@ test_verify_one_file! {
         impl T for u8 {
             proof fn f() {
                 let _ = g::<(u8, S<u8>)>();
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition, which may result in nontermination")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_closure_copy verus_code! {
+        use vstd::prelude::*;
+        fn require_copy<T: Copy>(t: T) {
+        }
+        fn require_clone<T: Clone>(t: T) {
+        }
+        fn g() {
+            let y: u64 = 0;
+            let x = move || y;
+            require_copy(x);
+            require_clone(x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_termination_closure_clone_fail verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn f();
+        }
+
+        struct S<A>(A);
+        impl<A: T + Clone> Clone for S<A> {
+            fn clone(&self) -> Self {
+                S(self.0.clone())
+            }
+        }
+
+        fn require_clone<A: Clone>(a: A) {}
+
+        impl T for u8 {
+            fn f() {
+                let s = S(0u8);
+                let c = move || { let t = s; };
+                require_clone(c);
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition, which may result in nontermination")
+}
+
+test_verify_one_file! {
+    #[test] test_termination_closure_clone_spec_fail verus_code! {
+        use vstd::prelude::*;
+        trait T {
+            fn f();
+        }
+
+        struct S<A>(A);
+        impl<A: T + Clone> Clone for S<A> {
+            fn clone(&self) -> Self {
+                S(self.0.clone())
+            }
+        }
+
+        #[verifier::prophetic]
+        spec fn clone_ens<A: Clone>(a: A) -> bool {
+            forall|r: A| call_ensures(A::clone, (&a,), r) ==> true
+        }
+
+        impl T for u8 {
+            fn f() {
+                let s = S(0u8);
+                let c = move || { let t = s; };
+                // The closure's Clone is only referenced from spec code
+                assert(clone_ens(c));
             }
         }
     } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition, which may result in nontermination")
@@ -1691,6 +2116,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_generic_4 verus_code! {
+        use vstd::prelude::*;
         trait U1 {}
         trait U2 {}
 

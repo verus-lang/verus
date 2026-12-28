@@ -3021,6 +3021,70 @@ fn is_mut_ty<'tcx>(
     }
 }
 
+/// external_trait_private_bound should be for non-public bounds only.
+/// It's hard to check whether id is really "effectively" non-public,
+/// because of re-exports, but we can easily do a minimal sanity check to
+/// see that it's not obviously public.
+fn is_private_non_local<'tcx>(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
+    let mut is_public = true;
+    let mut ancestor = Some(id);
+    while let Some(a) = ancestor {
+        is_public = is_public && tcx.visibility(a).is_public();
+        ancestor = tcx.opt_parent(a);
+    }
+    !is_public && !id.is_local()
+}
+
+fn is_external_trait_private_bound_match<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    id: DefId,
+    bound: &Vec<String>,
+) -> bool {
+    use crate::rust_to_vir_path::def_path_to_segments_without_disambiguation;
+    if let Some(segments) = def_path_to_segments_without_disambiguation(tcx, tcx.def_path(id)) {
+        *bound == segments
+    } else {
+        false
+    }
+}
+
+/// For an external_trait_specification of external trait target_trait_id,
+/// return the paths of the traits named by external_trait_private_bound(...).
+/// (Any external_trait_private_bound that does not match a private non-local bound
+/// of the trait is skipped here; such errors are reported by translate_trait.)
+pub(crate) fn resolve_external_trait_private_bounds<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    verus_items: &crate::verus_items::VerusItems,
+    target_trait_id: DefId,
+    external_trait_private_bounds: &Vec<Vec<String>>,
+) -> Vec<Path> {
+    let mut paths: Vec<Path> = Vec::new();
+    if external_trait_private_bounds.is_empty() {
+        return paths;
+    }
+    for (clause, _) in tcx.clauses_of(target_trait_id).clauses.iter() {
+        if let rustc_middle::ty::ClauseKind::Trait(tp) = clause.kind().skip_binder() {
+            let id = tp.trait_ref.def_id;
+            if external_trait_private_bounds
+                .iter()
+                .any(|b| is_external_trait_private_bound_match(tcx, id, b))
+                && is_private_non_local(tcx, id)
+            {
+                let path = crate::rust_to_vir_path::def_id_to_vir_path(
+                    tcx,
+                    verus_items,
+                    id,
+                    None::<&mut HashMap<Path, DefId>>,
+                );
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
 pub(crate) fn remove_ignored_trait_bounds_from_predicates<'tcx>(
     ctxt: &Context<'tcx>,
     in_trait: bool,
@@ -3053,35 +3117,14 @@ pub(crate) fn remove_ignored_trait_bounds_from_predicates<'tcx>(
                     true
                 }
             } else {
-                use crate::rust_to_vir_path::def_path_to_segments_without_disambiguation;
                 use crate::verus_items::RustItem;
                 let id = tp.trait_ref.def_id;
                 let rust_item = crate::verus_items::get_rust_item(tcx, id);
-                let is_local = id.is_local();
                 let mut is_external_trait_private_bound = false;
-                let is_match = |ignore: &Vec<String>| -> bool {
-                    if let Some(segments) =
-                        def_path_to_segments_without_disambiguation(tcx, tcx.def_path(id))
-                    {
-                        *ignore == segments
-                    } else {
-                        false
-                    }
-                };
+                let is_match = |b: &Vec<String>| is_external_trait_private_bound_match(tcx, id, b);
                 if let Some(external_trait_private_bounds) = &mut external_trait_private_bounds {
                     if let Some(i) = external_trait_private_bounds.iter().position(is_match) {
-                        // external_trait_private_bound should be for non-public bounds only.
-                        // It's hard to check whether id is really "effectively" non-public,
-                        // because of re-exports, but we can easily do a minimal sanity check to
-                        // see that it's not obviously public:
-                        let mut is_public = true;
-                        let mut ancestor = Some(id);
-                        while let Some(a) = ancestor {
-                            is_public = is_public && tcx.visibility(a).is_public();
-                            ancestor = tcx.opt_parent(a);
-                        }
-
-                        if !is_public && !is_local {
+                        if is_private_non_local(tcx, id) {
                             external_trait_private_bounds.remove(i);
                             is_external_trait_private_bound = true;
                         }

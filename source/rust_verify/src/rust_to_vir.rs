@@ -587,6 +587,9 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
 
     let mut errors = vec![];
 
+    // This must come before any translation of types or trait bounds to VIR
+    crate::rust_to_vir_trait::set_external_trait_private_bounds(&ctxtx, imported, &crate_items);
+
     let mut typs_sizes_set: HashMap<TypIgnoreImplPaths, u128> = HashMap::new();
     for item in crate::util::iter_crate_free_items(tcx) {
         if let Err(err) = check_extern_crate_alias(&ctxtx, item) {

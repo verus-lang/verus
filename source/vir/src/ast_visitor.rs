@@ -1386,6 +1386,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             is_unsafe,
             dyn_compatible,
             external_trait_extension,
+            external_trait_private_bounds,
         } = &tr.x;
         let type_bounds = self.visit_generic_bounds(typ_bounds)?;
         let assoc_typs_bounds = self.visit_generic_bounds(assoc_typs_bounds)?;
@@ -1402,6 +1403,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 is_unsafe: *is_unsafe,
                 dyn_compatible: dyn_compatible.clone(),
                 external_trait_extension: external_trait_extension.clone(),
+                external_trait_private_bounds: external_trait_private_bounds.clone(),
             })
         })
     }

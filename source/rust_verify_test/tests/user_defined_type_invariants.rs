@@ -1650,6 +1650,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_with_generics verus_code! {
+        use vstd::prelude::*;
         struct X<T> {
             i: T,
             j: T,
@@ -1694,6 +1695,7 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_with_generics_and_traits verus_code! {
+        use vstd::prelude::*;
         trait Tr {
             spec fn is_good(&self) -> bool;
         }
