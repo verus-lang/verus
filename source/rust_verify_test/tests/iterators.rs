@@ -581,6 +581,37 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] rev_preserves_opaque_iterator_laws verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::iter::{IteratorSpec, rev_iter};
+
+        fn opaque_iter(v: &Vec<usize>) -> (iter: impl DoubleEndedIterator<Item = &usize>)
+            ensures
+                iter.obeys_prophetic_iter_laws(),
+                iter.decrease() is Some,
+                // forall|r| #[trigger] vstd::std_specs::iter::rev_post(iter, r) ==> r.obeys_prophetic_iter_laws(),
+        {
+            v.iter()
+        }
+
+        fn test(v: &Vec<usize>) {
+            let iter = opaque_iter(v);
+            let ghost initial = iter;
+
+            let reversed = iter.rev();
+            assert(rev_iter(reversed) == initial);
+            assert(reversed.obeys_prophetic_iter_laws());
+            assert(reversed.decrease() is Some);
+
+            for _ in iter: v.iter().zip(reversed)
+                invariant
+                    iter.iter.obeys_prophetic_iter_laws(),
+            {}
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] collect_works verus_code! {
         use vstd::prelude::*;
 
