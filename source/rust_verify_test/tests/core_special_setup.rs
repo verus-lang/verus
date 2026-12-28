@@ -67,6 +67,17 @@ test_verify_one_file_with_options! {
             use crate::vstd::prelude::*;
 
             verus!{
+            // In --is-core mode, vstd leaves the pointer `addr` spec to core.
+            #[verifier::inline]
+            pub open spec fn spec_addr<T: core::marker::PointeeSized>(p: *mut T) -> usize {
+                p@.addr
+            }
+
+            #[verifier::when_used_as_spec(spec_addr)]
+            pub assume_specification<T: core::marker::PointeeSized>[ <*mut T>::addr ](p: *mut T) -> (addr: usize)
+                ensures
+                    addr == spec_addr(p),
+            ;
 
             proof fn test_seqs(a: Seq<int>, b: Seq<int>)
                 requires a == b,

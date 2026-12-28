@@ -15,8 +15,6 @@ mod arith;
 pub use arith::*;
 mod map;
 pub use map::*;
-mod mem_contents;
-pub use mem_contents::*;
 mod multiset;
 pub use multiset::*;
 mod option;
@@ -29,6 +27,8 @@ mod set;
 pub use set::*;
 mod string;
 pub use string::*;
+mod typed_value;
+pub use typed_value::*;
 
 verus! {
 

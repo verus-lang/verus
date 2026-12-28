@@ -1,5 +1,5 @@
 use super::super::prelude::*;
-use super::super::raw_ptr::MemContents;
+use super::super::raw_ptr::TypedValue;
 use core::mem::MaybeUninit;
 
 use verus as verus_skip_verusfmt;
@@ -11,54 +11,54 @@ verus_skip_verusfmt! {
 pub struct ExMaybeUninit<T>(MaybeUninit<T>);
 
 pub trait MaybeUninitAdditionalSpecFns<T> {
-    spec fn mem_contents(self) -> MemContents<T>;
+    spec fn mem_contents(self) -> TypedValue<T>;
     spec fn as_option(self) -> Option<T>;
 }
 
 impl<T> MaybeUninitAdditionalSpecFns<T> for MaybeUninit<T> {
-    uninterp spec fn mem_contents(self) -> MemContents<T>;
+    uninterp spec fn mem_contents(self) -> TypedValue<T>;
 
     open spec fn as_option(self) -> Option<T> {
         match self.mem_contents() {
-            MemContents::Init(v) => Some(v),
-            MemContents::Uninit => None,
+            TypedValue::Valid(v) => Some(*v),
+            TypedValue::Empty => None,
         }
     }
 }
 
 pub assume_specification<T>[ MaybeUninit::<T>::new ](val: T) -> (res: MaybeUninit<T>)
-    ensures res.mem_contents() == MemContents::Init(val),
+    ensures res.mem_contents() == TypedValue::Valid(Tracked(val)),
     opens_invariants none
     no_unwind;
 
 pub assume_specification<T>[ MaybeUninit::<T>::uninit ]() -> (res: MaybeUninit<T>)
-    ensures res.mem_contents() == MemContents::Uninit,
+    ensures res.mem_contents() == TypedValue::Empty,
     opens_invariants none
     no_unwind;
 
 pub assume_specification<T>[ MaybeUninit::<T>::assume_init ](m: MaybeUninit<T>) -> T
-    requires m.mem_contents().is_init(),
+    requires m.mem_contents().is_valid(),
     returns m.mem_contents().value(),
     opens_invariants none
     no_unwind;
 
 pub assume_specification<T>[ MaybeUninit::<T>::assume_init_ref ](m: &MaybeUninit<T>) -> (ret: &T)
-    requires m.mem_contents().is_init(),
+    requires m.mem_contents().is_valid(),
     ensures ret == m.mem_contents().value(),
     opens_invariants none
     no_unwind;
 
 pub assume_specification<T>[ MaybeUninit::<T>::assume_init_mut ](m: &mut MaybeUninit<T>) -> (ret: &mut T)
-    requires m.mem_contents().is_init(),
+    requires m.mem_contents().is_valid(),
     ensures *ret == old(m).mem_contents().value(),
-        final(m).mem_contents().is_init(),
+        final(m).mem_contents().is_valid(),
         final(m).mem_contents().value() == *final(ret),
     opens_invariants none
     no_unwind;
 
 pub assume_specification<T>[ MaybeUninit::<T>::write ](m: &mut MaybeUninit<T>, val: T) -> (ret: &mut T)
     ensures *ret == val,
-        final(m).mem_contents().is_init(),
+        final(m).mem_contents().is_valid(),
         final(m).mem_contents().value() == *final(ret),
     opens_invariants none
     no_unwind;
@@ -67,7 +67,7 @@ pub assume_specification<T, const N: usize>[ MaybeUninit::<T>::array_assume_init
     array: [MaybeUninit<T>; N],
 ) -> (ret: [T; N])
     requires
-        forall|i: int| #![auto] 0 <= i < N ==> array@[i].mem_contents().is_init(),
+        forall|i: int| #![auto] 0 <= i < N ==> array@[i].mem_contents().is_valid(),
     ensures
         forall|i: int| #![auto] 0 <= i < N ==> ret@[i] == array@[i].mem_contents().value(),
     opens_invariants none

@@ -225,7 +225,7 @@ mod F1 {
             old(perm).is_init() && old(perm).value() < 100,
         ensures
             final(perm).pptr() == old(perm).pptr(),
-            final(perm).opt_value() == MemContents::Init((old(perm).value() + 1) as u64),
+            final(perm).opt_value() == TypedValue::Valid(Tracked((old(perm).value() + 1) as u64)),
     {
         // pub fn borrow<'a>(&self, perm: &'a Tracked<PointsTo<V>>) -> (v: &'a V)
         let cur_i: u64 = *counter.borrow(Tracked(&*perm));
@@ -236,16 +236,16 @@ mod F1 {
     fn start_thread(counter: PPtr<u64>, Tracked(perm): Tracked<PointsTo<u64>>)
         requires
             counter == perm.pptr(),
-            perm.opt_value() == MemContents::Uninit,
+            perm.opt_value() === TypedValue::Empty,
     {
         send_pointer(counter);
         let tracked mut perm: PointsTo<u64> = perm;
         // pub fn put(&self, perm: &mut Tracked<PointsTo<V>>, v: V)
         counter.put(Tracked(&mut perm), 5);
-        assert(perm.opt_value() == MemContents::Init(5));
+        assert(perm.opt_value() == TypedValue::Valid(Tracked(5u64)));
         //+ proof { transfer_permission(perm) };
         increment(counter, Tracked(&mut perm));
-        assert(perm.opt_value() == MemContents::Init(6));
+        assert(perm.opt_value() == TypedValue::Valid(Tracked(6u64)));
     }
 
 }
