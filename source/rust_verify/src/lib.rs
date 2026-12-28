@@ -21,6 +21,7 @@ extern crate rustc_macros;
 extern crate rustc_middle;
 extern crate rustc_mir_build;
 extern crate rustc_resolve;
+extern crate rustc_serialize;
 extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_trait_selection;
@@ -34,6 +35,8 @@ pub mod config;
 #[path = "../../../tools/common/consts.rs"]
 pub mod consts;
 
+mod auto_trait_requirements;
+mod auto_traits;
 mod automatic_derive;
 mod boundary_suggestions;
 pub mod cargo_verus;

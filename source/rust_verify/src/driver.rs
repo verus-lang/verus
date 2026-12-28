@@ -7,6 +7,7 @@ use rustc_hir::{HirId, ItemKind, OwnerId, OwnerNode};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::config::{OutFileName, OutputType};
 use rustc_span::{Span, sym};
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 struct DefaultCallbacks;
@@ -93,14 +94,18 @@ GHOST: Rust's type checking
 GHOST: Verus HIR/THIR -> VIR conversion
 GHOST: Verus mode checking
 GHOST: Verus lifetime/borrow checking for both proof and exec code (by generating synthetic code and running rustc), but delaying any lifetime/borrow checking error messages until EXEC has a chance to run
+GHOST: Record the auto-trait conditions of the `impl Trait` return types that other crates can see (auto_traits.rs)
 GHOST: If there were no lifetime/borrow checking errors, run Verus SMT solving
 EXEC: Parsing, AST construction, macro expansion (including the Verus syntax macro, erasing ghost code)
 EXEC: Rust AST -> HIR
 EXEC: Rust's type checking
 EXEC: Rust HIR/THIR -> MIR conversion
 EXEC: Rust's lifetime/borrow checking for non-ghost (exec) code
+EXEC: Check that the compiled auto-trait conditions match the verified ones, which GHOST sends on the EXEC process's stdin (auto_traits.rs)
 GHOST: If there were no EXEC errors, but there were GHOST lifetime/borrow checking errors, print the GHOST lifetime/borrow checking errors
 EXEC: Rust compilation to machine code (if --compile is set)
+
+EXEC runs in a new process (see run_with_erase_macro_compile) unless VERUS_ERASE_IN_PROCESS=1.
 
 To avoid having to run the EXEC lifetime/borrow checking before verification,
 which would add latency before verification,
@@ -157,8 +162,11 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     fn after_analysis<'tcx>(
         &mut self,
         _compiler: &rustc_interface::interface::Compiler,
-        _tcx: TyCtxt<'tcx>,
+        tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        if crate::auto_traits::check(tcx).is_err() {
+            return rustc_driver::Compilation::Stop;
+        }
         if self.do_compile {
             rustc_driver::Compilation::Continue
         } else {
@@ -193,7 +201,8 @@ fn vstd_to_str(vstd: Vstd) -> &'static str {
 }
 
 /// Entry point of the subprocess spawned by `run_with_erase_macro_compile`:
-/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <rustc args...>`.
+/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <rustc args...>`,
+/// with the encoded GHOST auto-trait records on stdin.
 pub fn erase_compile_driver(args: &[String]) -> ! {
     let do_compile = args[0] == "1";
     let vstd = match args[1].as_str() {
@@ -206,12 +215,25 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
     };
     let first_pass_dep_info = (!args[2].is_empty()).then(|| std::path::PathBuf::from(&args[2]));
     let rustc_args = args[3..].to_vec();
-    let r = erase_compile_and_combine_dep_info(
-        rustc_args,
-        do_compile,
-        vstd,
-        first_pass_dep_info.as_deref(),
-    );
+    // Read the records before rustc starts, so that a `-` input cannot read them as source
+    let mut records = Vec::new();
+    let received = std::io::stdin().read_to_end(&mut records).is_ok()
+        && crate::auto_traits::decode_ghost_records(&records).is_ok();
+    let r = if received {
+        erase_compile_and_combine_dep_info(
+            rustc_args,
+            do_compile,
+            vstd,
+            first_pass_dep_info.as_deref(),
+        )
+    } else {
+        eprintln!("error: the erased compilation did not receive the verified auto-trait records");
+        // rustc did not run, so the first pass's dep-info is restored here
+        if let Err(err) = combine_dep_info(first_pass_dep_info.as_deref(), None) {
+            eprintln!("error: {err}");
+        }
+        Err(())
+    };
     std::process::exit(if r.is_ok() { 0 } else { 1 })
 }
 
@@ -221,6 +243,7 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
 /// expansion could differ from the first. Running the pass in a new process gives it the
 /// same starting state as the verification pass (and as a plain `rustc` run).
 /// `VERUS_ERASE_IN_PROCESS=1` restores the old in-process behaviour.
+/// The subprocess receives the verification pass's auto-trait records on its stdin.
 /// The pass that runs the erased compilation also combines its dep-info file with the
 /// verification pass's (`first_pass_dep_info`).
 pub(crate) fn run_with_erase_macro_compile(
@@ -238,22 +261,44 @@ pub(crate) fn run_with_erase_macro_compile(
             first_pass_dep_info,
         );
     };
-    let status = std::process::Command::new(exe)
+    let records = crate::auto_traits::encode_ghost_records();
+    let spawned = std::process::Command::new(exe)
         .arg(ERASE_DRIVER_ARG)
         .arg(if do_compile { "1" } else { "0" })
         .arg(vstd_to_str(vstd))
         .arg(first_pass_dep_info.map(|p| p.as_os_str()).unwrap_or_default())
         .args(&rustc_args)
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err(()),
+        .stdin(std::process::Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
         Err(err) => {
             eprintln!("error: failed to run the erased compilation: {err}");
             // The subprocess did not run, so the first pass's dep-info is restored here
             if let Err(err) = combine_dep_info(first_pass_dep_info, None) {
                 eprintln!("error: {err}");
             }
+            return Err(());
+        }
+    };
+    // The subprocess reads stdin to the end before rustc starts, and its stdout and stderr are
+    // not piped, so this write does not wait on anything else
+    let mut stdin = child.stdin.take().expect("take stdin");
+    let sent = stdin.write_all(&records);
+    std::mem::drop(stdin);
+    // Wait before reporting a failed write, so that the subprocess's own errors come first
+    let status = child.wait();
+    if let Err(err) = sent {
+        eprintln!(
+            "error: failed to send the verified auto-trait records to the erased compilation: {err}"
+        );
+        return Err(());
+    }
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err(()),
+        Err(err) => {
+            eprintln!("error: failed to wait for the erased compilation: {err}");
             Err(())
         }
     }
@@ -454,6 +499,7 @@ pub fn run(
     } else {
         Ok(())
     };
+    crate::auto_traits::clear();
 
     let time2 = if first_pass_failed { time1 } else { Instant::now() };
 

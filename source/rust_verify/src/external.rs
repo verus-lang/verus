@@ -118,6 +118,19 @@ impl CrateItems {
     pub fn is_trait_item_external(&self, trait_item_id: TraitItemId) -> bool {
         matches!(self.map.get(&trait_item_id.owner_id), Some(VerifOrExternal::External { .. }))
     }
+
+    /// Items whose bodies the lifetime checks build GHOST MIR for and borrow-check
+    pub(crate) fn has_ghost_mir(&self, def_id: rustc_hir::def_id::LocalDefId) -> bool {
+        matches!(
+            self.map.get(&OwnerId { def_id }),
+            Some(VerifOrExternal::VerusAware {
+                module_path: _,
+                const_directive: false,
+                external_body: false,
+                external_fn_specification: false,
+            })
+        )
+    }
 }
 
 /// Collect all items (Items, ForeignItems, and ImplItems), classified as either
