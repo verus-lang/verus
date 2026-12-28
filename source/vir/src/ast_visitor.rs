@@ -785,9 +785,9 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 let e = self.visit_expr(e)?;
                 R::ret(|| expr_new(ExprX::ForcePureAndNonProphetic(reason.clone(), R::get(e))))
             }
-            ExprX::Await(e) => {
+            ExprX::Yield(e) => {
                 let e = self.visit_expr(e)?;
-                R::ret(|| expr_new(ExprX::Await(R::get(e))))
+                R::ret(|| expr_new(ExprX::Yield(R::get(e))))
             }
             ExprX::MatchGuardFreeze(p, e) => {
                 let p = self.visit_place(p)?;

@@ -1245,8 +1245,8 @@ pub fn unique_var_name(
     out
 }
 
-pub fn exec_await_path() -> Path {
-    fun!(CrateId::Vstd => "future"; "exec_await").path.clone()
+pub fn exec_yield_path() -> Path {
+    fun!(CrateId::Vstd => "future"; "exec_yield").path.clone()
 }
 
 pub fn nonstatic_call_fun(is_proof: bool) -> Fun {

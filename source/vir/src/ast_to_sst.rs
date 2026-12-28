@@ -3856,7 +3856,7 @@ pub(crate) fn expr_to_stm_opt(
             let stm = assume_has_typ(&var_ident, &expr.typ, &expr.span);
             Ok((vec![stm], Maybe::Some(Value::Exp(exp))))
         }
-        ExprX::Await(e) => {
+        ExprX::Yield(e) => {
             let attrs = crate::ast::CallTargetAttrs {
                 autospec: AutospecUsage::Final,
                 const_var: false,
@@ -3868,8 +3868,8 @@ pub(crate) fn expr_to_stm_opt(
                 ExprX::Call {
                     target: CallTarget::Fun(
                         crate::ast::CallTargetKind::Static,
-                        fun!(CrateId::Vstd => "future"; "exec_await"),
-                        Arc::new(vec![e.typ.clone()]),
+                        fun!(CrateId::Vstd => "future"; "exec_yield"),
+                        Arc::new(vec![e.typ.clone(), expr.typ.clone()]),
                         Arc::new(vec![]),
                         attrs,
                     ),

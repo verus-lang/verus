@@ -246,23 +246,14 @@ fn func_body_to_sst(
     Ok(FuncSpecBodySst { decrease_when, termination_check, body_exp })
 }
 
-fn async_future_spec_call(
-    function: &Function,
-    span: &Span,
-    fun: Fun,
-    typ: &Typ,
-    trait_typ: Option<&Typ>,
-) -> Expr {
+fn async_future_spec_call(function: &Function, span: &Span, fun: Fun, typ: &Typ) -> Expr {
     let call_target_attrs = crate::ast::CallTargetAttrs {
         autospec: AutospecUsage::Final,
         const_var: false,
         assume_external_allowed: false,
     };
     let future_typ = function.x.outer_ret.x.typ.clone();
-    let mut trait_typs = vec![future_typ.clone()];
-    if let Some(trait_typ) = trait_typ {
-        trait_typs.push(trait_typ.clone());
-    }
+    let trait_typs = vec![future_typ.clone()];
     SpannedTyped::new(
         span,
         typ,
@@ -297,9 +288,8 @@ fn rewrite_async_ens_vir(function: &Function, specs: &Vec<Expr>) -> Result<Vec<E
         let awaited_call = async_future_spec_call(
             function,
             &e.span,
-            fun!(CrateId::Vstd => "future", "FutureAdditionalSpecFns"; "awaited"),
+            fun!(CrateId::Vstd => "future", "FutureSpec"; "awaited"),
             &Arc::new(TypX::Bool),
-            Some(&output_typ),
         );
         let view_call = SpannedTyped::new(
             &e.span,
@@ -309,7 +299,6 @@ fn rewrite_async_ens_vir(function: &Function, specs: &Vec<Expr>) -> Result<Vec<E
                 &e.span,
                 fun!(CrateId::Vstd => "future", "FutureSpec"; "view"),
                 &output_typ,
-                None,
             )),
         );
         let block = SpannedTyped::new(
@@ -388,7 +377,6 @@ pub fn func_decl_to_sst(
             &function.span,
             fun!(CrateId::Vstd => "future", "FutureSpec"; "obeys_future_laws"),
             &Arc::new(TypX::Bool),
-            None,
         );
         enss0.push(expr_to_exp_skip_checks(ctx, diagnostics, &ens_pars, &obeys)?);
     }

@@ -293,7 +293,7 @@ impl<'a> AstVisitor<Walk, VirErr, NoScoper> for Visitor<'a> {
             | ExprX::EvalAndResolve(..)
             | ExprX::Old(_)
             | ExprX::ForcePureAndNonProphetic(..)
-            | ExprX::Await(_)
+            | ExprX::Yield(_)
             | ExprX::ShrRefStructWrap(..) => {}
         }
         self.visit_expr_rec(expr)

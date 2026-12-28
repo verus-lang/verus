@@ -496,7 +496,7 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                 reach_atomic_update_ops(state, ctxt);
             }
 
-            // ast_to_sst uses these for async ensures and .await (local or imported async fns)
+            // ast_to_sst uses these for async ensures and yield (local or imported async fns)
             if function.x.attrs.is_async {
                 reach_function(
                     ctxt,
@@ -511,9 +511,9 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                 reach_function(
                     ctxt,
                     state,
-                    &crate::fun!(CrateId::Vstd => "future", "FutureAdditionalSpecFns"; "awaited"),
+                    &crate::fun!(CrateId::Vstd => "future", "FutureSpec"; "awaited"),
                 );
-                reach_function(ctxt, state, &crate::fun!(CrateId::Vstd => "future"; "exec_await"));
+                reach_function(ctxt, state, &crate::fun!(CrateId::Vstd => "future"; "exec_yield"));
             }
 
             // note: the types in typ_bounds are handled below by map_function_visitor_env

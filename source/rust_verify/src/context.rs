@@ -154,6 +154,9 @@ pub(crate) struct BodyCtxt<'tcx> {
     pub(crate) in_old: bool,
     /// Are we inside an "after_borrow" or "has_resolved" node? (new-mut-ref only)
     pub(crate) in_explicit_prophecy_node: bool,
+    /// Are we translating the arm of a desugared `.await` match?
+    /// (The `loop` in the arm is translated with `loop_isolation: false`.)
+    pub(crate) in_await_desugar: bool,
     /// params for the enclosing function and all enclosing non-spec-closures
     pub(crate) params: Rc<Vec<Vec<vir::ast::VarIdent>>>,
     /// Assume specification defines a new opaque type for each opaque type in the external function.

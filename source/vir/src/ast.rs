@@ -1377,8 +1377,9 @@ pub enum ExprX {
     /// The string is a description of the context, used in the error message.
     /// Like `Old`, this is only used for checks (in modes.rs) and otherwise has no meaning.
     ForcePureAndNonProphetic(Arc<String>, Expr),
-    /// Async await
-    Await(Expr),
+    /// `yield e` (from the desugaring of `.await` in async functions).
+    /// Suspends execution, yielding `e`; evaluates to the value the coroutine is resumed with.
+    Yield(Expr),
     /// Used to check that match guards don't mutate the scrutinee, these are used between
     /// ast_simplify and ast_to_sst
     MatchGuardFreeze(Place, Expr),
