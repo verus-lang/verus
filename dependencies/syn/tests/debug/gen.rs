@@ -3833,8 +3833,13 @@ impl Debug for Lite<syn::ImplItemType> {
     }
 }
 impl Debug for Lite<syn::ImplRestriction> {
-    fn fmt(&self, _formatter: &mut fmt::Formatter) -> fmt::Result {
-        unreachable!()
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        let mut formatter = formatter.debug_struct("ImplRestriction");
+        if self.value.in_token.is_some() {
+            formatter.field("in_token", &Present);
+        }
+        formatter.field("path", Lite(&self.value.path));
+        formatter.finish()
     }
 }
 impl Debug for Lite<syn::Index> {
@@ -6566,6 +6571,9 @@ impl Debug for Lite<syn::TraitItem> {
                 if !_val.attrs.is_empty() {
                     formatter.field("attrs", Lite(&_val.attrs));
                 }
+                if _val.finalness.is_some() {
+                    formatter.field("finalness", &Present);
+                }
                 formatter.field("sig", Lite(&_val.sig));
                 if let Some(val) = &_val.default {
                     #[derive(RefCast)]
@@ -6670,6 +6678,9 @@ impl Debug for Lite<syn::TraitItemFn> {
         let mut formatter = formatter.debug_struct("TraitItemFn");
         if !self.value.attrs.is_empty() {
             formatter.field("attrs", Lite(&self.value.attrs));
+        }
+        if self.value.finalness.is_some() {
+            formatter.field("finalness", &Present);
         }
         formatter.field("sig", Lite(&self.value.sig));
         if let Some(val) = &self.value.default {

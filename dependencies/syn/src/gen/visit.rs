@@ -3195,7 +3195,10 @@ pub fn visit_impl_restriction<'ast, V>(v: &mut V, node: &'ast crate::ImplRestric
 where
     V: Visit<'ast> + ?Sized,
 {
-    match *node {}
+    skip!(node.impl_token);
+    skip!(node.paren_token);
+    skip!(node.in_token);
+    v.visit_path(&*node.path);
 }
 #[cfg(any(feature = "derive", feature = "full"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "derive", feature = "full"))))]
@@ -4841,6 +4844,7 @@ where
     for it in &node.attrs {
         v.visit_attribute(it);
     }
+    skip!(node.finalness);
     v.visit_signature(&node.sig);
     if let Some(it) = &node.default {
         v.visit_block(it);

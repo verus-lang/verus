@@ -1484,7 +1484,12 @@ impl Clone for crate::ImplItemType {
 #[cfg_attr(docsrs, doc(cfg(feature = "clone-impls")))]
 impl Clone for crate::ImplRestriction {
     fn clone(&self) -> Self {
-        match *self {}
+        crate::ImplRestriction {
+            impl_token: self.impl_token.clone(),
+            paren_token: self.paren_token.clone(),
+            in_token: self.in_token.clone(),
+            path: self.path.clone(),
+        }
     }
 }
 #[cfg(any(feature = "derive", feature = "full"))]
@@ -2761,6 +2766,7 @@ impl Clone for crate::TraitItemFn {
     fn clone(&self) -> Self {
         crate::TraitItemFn {
             attrs: self.attrs.clone(),
+            finalness: self.finalness.clone(),
             sig: self.sig.clone(),
             default: self.default.clone(),
             semi_token: self.semi_token.clone(),

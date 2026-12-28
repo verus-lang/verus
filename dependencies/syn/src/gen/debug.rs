@@ -2159,8 +2159,13 @@ impl crate::ImplItemType {
 #[cfg(feature = "full")]
 #[cfg_attr(docsrs, doc(cfg(feature = "extra-traits")))]
 impl Debug for crate::ImplRestriction {
-    fn fmt(&self, _formatter: &mut fmt::Formatter) -> fmt::Result {
-        match *self {}
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        let mut formatter = formatter.debug_struct("ImplRestriction");
+        formatter.field("impl_token", &self.impl_token);
+        formatter.field("paren_token", &self.paren_token);
+        formatter.field("in_token", &self.in_token);
+        formatter.field("path", &self.path);
+        formatter.finish()
     }
 }
 #[cfg(any(feature = "derive", feature = "full"))]
@@ -3808,6 +3813,7 @@ impl crate::TraitItemFn {
     fn debug(&self, formatter: &mut fmt::Formatter, name: &str) -> fmt::Result {
         let mut formatter = formatter.debug_struct(name);
         formatter.field("attrs", &self.attrs);
+        formatter.field("finalness", &self.finalness);
         formatter.field("sig", &self.sig);
         formatter.field("default", &self.default);
         formatter.field("semi_token", &self.semi_token);
