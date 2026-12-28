@@ -2897,6 +2897,181 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] to_bytes verus_code! {
+        use vstd::prelude::*;
+        use vstd::bytes::*;
+
+        fn test_u8(x: u8)
+            no_unwind
+        {
+            let le = x.to_le_bytes();
+            let be = x.to_be_bytes();
+            let ne = x.to_ne_bytes();
+            assert(le[0] == x);
+            assert(be[0] == x);
+            assert(ne[0] == x);
+        }
+
+        fn test_u16(x: u16)
+            no_unwind
+        {
+            let le = x.to_le_bytes();
+            let be = x.to_be_bytes();
+            let ne = x.to_ne_bytes();
+            assert(le@ == spec_u16_to_le_bytes(x));
+            assert(be@ == spec_u16_to_be_bytes(x));
+            assert(ne@ == spec_u16_to_ne_bytes(x));
+        }
+
+        fn test_u32(x: u32)
+            no_unwind
+        {
+            let le = x.to_le_bytes();
+            let be = x.to_be_bytes();
+            let ne = x.to_ne_bytes();
+            assert(le@ == spec_u32_to_le_bytes(x));
+            assert(be@ == spec_u32_to_be_bytes(x));
+            assert(ne@ == spec_u32_to_ne_bytes(x));
+        }
+
+        fn test_u64(x: u64)
+            no_unwind
+        {
+            let le = x.to_le_bytes();
+            let be = x.to_be_bytes();
+            let ne = x.to_ne_bytes();
+            assert(le@ == spec_u64_to_le_bytes(x));
+            assert(be@ == spec_u64_to_be_bytes(x));
+            assert(ne@ == spec_u64_to_ne_bytes(x));
+            proof {
+                lemma_auto_spec_u64_to_from_le_bytes();
+                lemma_auto_spec_u64_to_from_be_bytes();
+                lemma_auto_spec_u64_to_from_ne_bytes();
+            }
+            let a = u64::from_le_bytes(le);
+            let b = u64::from_be_bytes(be);
+            let c = u64::from_ne_bytes(ne);
+            assert(a == x && b == x && c == x);
+        }
+
+        fn test_u128(x: u128)
+            no_unwind
+        {
+            let le = x.to_le_bytes();
+            let be = x.to_be_bytes();
+            let ne = x.to_ne_bytes();
+            assert(le@ == spec_u128_to_le_bytes(x));
+            assert(be@ == spec_u128_to_be_bytes(x));
+            assert(ne@ == spec_u128_to_ne_bytes(x));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] be_and_ne_bytes verus_code! {
+        use vstd::prelude::*;
+        use vstd::bytes::*;
+
+        fn test_u8(bytes: [u8; 1])
+            no_unwind
+        {
+            let be = u8::from_be_bytes(bytes);
+            let ne = u8::from_ne_bytes(bytes);
+            assert(be == bytes[0]);
+            assert(ne == bytes[0]);
+        }
+
+        fn test_u16(bytes: [u8; 2])
+            no_unwind
+        {
+            let be = u16::from_be_bytes(bytes);
+            let ne = u16::from_ne_bytes(bytes);
+            assert(be == spec_u16_from_be_bytes(bytes@));
+            assert(ne == spec_u16_from_ne_bytes(bytes@));
+        }
+
+        fn test_u32(bytes: [u8; 4])
+            no_unwind
+        {
+            let be = u32::from_be_bytes(bytes);
+            let ne = u32::from_ne_bytes(bytes);
+            assert(be == spec_u32_from_be_bytes(bytes@));
+            assert(ne == spec_u32_from_ne_bytes(bytes@));
+        }
+
+        fn test_u64(bytes: [u8; 8])
+            no_unwind
+        {
+            let be = u64::from_be_bytes(bytes);
+            let ne = u64::from_ne_bytes(bytes);
+            assert(be == spec_u64_from_be_bytes(bytes@));
+            assert(ne == spec_u64_from_ne_bytes(bytes@));
+        }
+
+        fn test_u128(bytes: [u8; 16])
+            no_unwind
+        {
+            let be = u128::from_be_bytes(bytes);
+            let ne = u128::from_ne_bytes(bytes);
+            assert(be == spec_u128_from_be_bytes(bytes@));
+            assert(ne == spec_u128_from_ne_bytes(bytes@));
+        }
+
+        fn test_byte_order(x: u64, bytes: &[u8])
+            requires bytes@.len() == 8,
+        {
+            let be = u64_to_be_bytes(x);
+            let ne = u64_to_ne_bytes(x);
+            let a = u64_from_be_bytes(bytes);
+            let b = u64_from_ne_bytes(bytes);
+            proof {
+                spec_u64_to_be_bytes_to_open(x);
+                assert(be@[0] == ((x >> 56) & 0xff) as u8);
+                assert(be@[7] == (x & 0xff) as u8);
+                lemma_auto_spec_u64_to_from_be_bytes();
+                assert(spec_u64_to_be_bytes(a) == bytes@);
+            }
+            if cfg!(target_endian = "little") {
+                assert(ne@ == spec_u64_to_le_bytes(x));
+                assert(b == spec_u64_from_le_bytes(bytes@));
+            } else {
+                assert(ne@ == be@);
+                assert(b == a);
+            }
+        }
+
+        fn test_round_trip(x: u16, bytes: &[u8])
+            requires bytes@.len() == 4,
+        {
+            proof {
+                lemma_auto_spec_u16_to_from_be_bytes();
+                lemma_auto_spec_u16_to_from_ne_bytes();
+                lemma_auto_spec_u32_to_from_be_bytes();
+                lemma_auto_spec_u32_to_from_ne_bytes();
+            }
+            let a = u16_from_be_bytes(u16_to_be_bytes(x).as_slice());
+            let b = u16_from_ne_bytes(u16_to_ne_bytes(x).as_slice());
+            assert(a == x && b == x);
+            let be = u32_to_be_bytes(u32_from_be_bytes(bytes));
+            let ne = u32_to_ne_bytes(u32_from_ne_bytes(bytes));
+            assert(be@ == bytes@ && ne@ == bytes@);
+        }
+
+        fn test_slice_and_vec(x: u128) {
+            proof {
+                lemma_auto_spec_u128_to_from_be_bytes();
+                lemma_auto_spec_u128_to_from_ne_bytes();
+            }
+            let be = u128_to_be_bytes(x);
+            let ne = u128_to_ne_bytes(x);
+            let a = u128_from_be_bytes(be.as_slice());
+            let b = u128_from_ne_bytes(ne.as_slice());
+            assert(a == x && b == x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] reverse_bits verus_code! {
         use vstd::prelude::*;
 
