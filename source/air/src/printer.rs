@@ -735,6 +735,10 @@ pub(crate) fn node_to_string(node: &Node) -> String {
 }
 
 pub fn clean_up_lines(input: String, indentation: &str) -> String {
+    // the indentation without its first character (which may be more than one byte)
+    let mut indentation_chars = indentation.chars();
+    indentation_chars.next();
+    let indentation_rest = indentation_chars.as_str();
     let lines: Vec<&str> = input.lines().collect();
     let mut result: String = "".to_string();
     let mut i = 0;
@@ -743,7 +747,7 @@ pub fn clean_up_lines(input: String, indentation: &str) -> String {
         // Consolidate closing ) lines:
         if line.trim() == ")" {
             while i + 1 < lines.len() && lines[i + 1].trim() == ")" {
-                line = lines[i + 1].to_string() + &indentation[1..] + line.trim();
+                line = lines[i + 1].to_string() + indentation_rest + line.trim();
                 i += 1;
             }
         }

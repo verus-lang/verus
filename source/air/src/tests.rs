@@ -2339,6 +2339,15 @@ fn parse_solver_version() {
 }
 
 #[test]
+fn clean_up_lines_indentation() {
+    use crate::printer::clean_up_lines;
+    assert_eq!(clean_up_lines("(a\n  )\n)".to_string(), "  "), "(a\n) )");
+    // an empty indentation, or one whose first character is more than one byte
+    assert_eq!(clean_up_lines(")\n)".to_string(), ""), "))");
+    assert_eq!(clean_up_lines(")\n)".to_string(), "\u{e9} "), ") )");
+}
+
+#[test]
 fn parse_rlimit_count() {
     use crate::smt_verify::parse_rlimit_count;
     assert_eq!(parse_rlimit_count("12345"), Some(12345));
