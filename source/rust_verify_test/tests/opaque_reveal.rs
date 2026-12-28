@@ -485,3 +485,13 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "this function is not recursive (nor mutually recursive), so fuel cannot be set to more than 1")
 }
+
+test_verify_one_file! {
+    #[test] user_fn_named_reveal_internal verus_code! {
+        const ZERO: u8 = 0;
+        fn needs_one(x: u8) requires x == 1 {}
+        fn __VERUS_REVEAL_INTERNAL__() {
+            needs_one(ZERO) // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
