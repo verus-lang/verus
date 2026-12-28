@@ -654,6 +654,23 @@ fn check_one_expr(
                 emit,
             )?;
         }
+        ExprX::UnaryOpr(UnaryOpr::IsVariant { datatype: Dt::Path(path), variant: _ }, _) => {
+            // `e is A` is available wherever the datatype's variants are (its fields need not be
+            // visible), but not for an opaque datatype, which has no variants in the encoding
+            if let Some(dt) = ctxt.lookup.dts.get(path) {
+                if matches!(dt.x.transparency, DatatypeTransparency::Never) {
+                    check_datatype_access(
+                        ctxt,
+                        path,
+                        disallow_private_access,
+                        &function.x.owning_module,
+                        &expr.span,
+                        "variant test (`is`)",
+                        emit,
+                    )?;
+                }
+            }
+        }
         ExprX::Multi(MultiOp::Chained(ops), _) => {
             if ops.len() < 1 {
                 return Err(error(
