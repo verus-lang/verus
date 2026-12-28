@@ -218,8 +218,13 @@ impl<A: core::iter::Step> super::iter::IteratorSpecImpl for RangeInclusive<A> {
     }
 
     open spec fn peek(&self, index: int) -> Option<Self::Item> {
-        if 0 <= index <= spec_range_inclusive_len(self) {
+        let len = spec_range_inclusive_len(self);
+        if 0 <= index < len {
             Some(self@.start.spec_forward_checked_int(index).unwrap())
+        } else if index == len {
+            // The final invariant check peeks one past the last item. If that step
+            // would overflow, keep the inclusive endpoint instead.
+            Some(self@.start.spec_forward_checked_int(index).unwrap_or(self@.end))
         } else {
             None
         }
