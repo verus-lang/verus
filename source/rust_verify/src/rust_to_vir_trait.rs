@@ -663,11 +663,12 @@ fn make_trait_decls(methods: Vec<FunctionOrConstInfo>) -> Result<Vec<FunctionOrC
     let mut specs: HashMap<String, FunctionInfo> = HashMap::new();
     for method in methods.into_iter() {
         if let FunctionOrConstInfo::Function(f) = method {
-            let mut name =
-                f.function.x.name.path.segments.last().expect("method name last").to_string();
-            if name.starts_with(VERUS_SPEC) {
-                let name = name.split_off(VERUS_SPEC.len());
-                specs.insert(name, f);
+            let segment = f.function.x.name.path.segments.last().expect("method name last");
+            if let Some(name) = segment.name().and_then(|n| n.strip_prefix(VERUS_SPEC)) {
+                if specs.contains_key(name) {
+                    return Err(error(&f.function.span, "duplicate method specification"));
+                }
+                specs.insert(name.to_string(), f);
             } else {
                 decls.push(FunctionOrConstInfo::Function(f));
             }
