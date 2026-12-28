@@ -2365,9 +2365,22 @@ fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tc
     // (these list nothing: an instance that is not a function item, an intrinsic, a function
     // whose MIR is not in its crate's metadata, and a body that cannot be normalized in `env`; a
     // function without MIR has no code to read, as for the compiler's collector)
-    let InstanceKind::Item(def) = inst.def else { return used };
-    if !is_fn_like(tcx, def) || tcx.intrinsic(def).is_some() {
-        return used;
+    match inst.def {
+        InstanceKind::Item(def) => {
+            if !is_fn_like(tcx, def) || tcx.intrinsic(def).is_some() {
+                return used;
+            }
+        }
+        InstanceKind::Shim(ShimKind::DropGlue(_, Some(ty))) => {
+            // (the `Drop` impls that dropping a value of the type runs, as for a `drop` terminator)
+            add_drop_of(tcx, env, ty, tcx.def_span(inst.def_id()), &mut used);
+            return used;
+        }
+        // (the compiler's code for `Clone` of tuples and closures, for `FnOnce` of a closure
+        // that is `Fn` or `FnMut`, and for the `Fn*` traits of function pointers: it calls the
+        // same functions in every instance, so it is read like a function)
+        _ if walkable_shim(inst) => {}
+        _ => return used,
     }
     let Ok(generic) = crate::mono_items::instance_mir(tcx, inst) else { return used };
     let add = add_used;
@@ -2457,10 +2470,20 @@ fn list_body<'tcx>(
         // through a `dyn` value, or of an intrinsic, has no function item here)
         let e = if args.has_param() { env } else { TypingEnv::fully_monomorphized() };
         if let Ok(Some(c)) = Instance::try_resolve(tcx, e, d, args)
-            && matches!(c.def, InstanceKind::Item(_))
+            && (matches!(c.def, InstanceKind::Item(_)) || walkable_shim(c))
         {
             add(used, c, span);
         }
+    }
+    // (the closures that the code makes or passes on (an operand of a closure type; a closure
+    // without captures is a constant): their code is read whoever calls them. A closure that
+    // only a callee selected by the parameter, or a specialized impl of `std`, calls is then
+    // read too (`.map(|x| ..).collect()`); one that no instance calls adds only what its code
+    // uses, as a function that nothing calls does)
+    let mut closures = ClosureOperands { tcx, body, found: vec![] };
+    closures.visit_body(body);
+    for (d, args, span) in closures.found {
+        add(used, Instance::new_raw(d, tcx.erase_and_anonymize_regions(args)), span);
     }
     let (roots, param_entries) = vtable_roots(tcx, body, env);
     for (c, span) in roots {
@@ -2565,10 +2588,31 @@ fn add_drop_of<'tcx>(
     }
 }
 
+/// The shims that the walk of a generic function reads as it reads a function: the code that the
+/// compiler generates for `Clone` of a tuple or a closure (`CloneShim`), for `FnOnce::call_once`
+/// of a closure that is `Fn` or `FnMut` (`ClosureOnceShim`) and for the `Fn*` traits of a function
+/// pointer (`FnPtrShim`), and the drop glue of a type (`drop_in_place::<T>` named by the code,
+/// read through the `Drop` impls that it runs, `add_drop_of`). Their callees (the `Clone` impls of the fields, the closure's body)
+/// do not depend on which type the parameter stands for: the shim has the same code in every
+/// instance of the function. (The others are not read: the shims of `dyn` calls, of `#[track_caller]`
+/// function pointers and of thread locals call a function that the walk lists where the code
+/// names it, or a `dyn` method, whose vtables are listed where they are made.)
+fn walkable_shim(inst: Instance<'_>) -> bool {
+    matches!(
+        inst.def,
+        InstanceKind::Shim(
+            ShimKind::Clone(..)
+                | ShimKind::ClosureOnce { .. }
+                | ShimKind::FnPtr(..)
+                | ShimKind::DropGlue(_, Some(_))
+        )
+    )
+}
+
 fn add_used<'tcx>(used: &mut Used<'tcx>, c: Instance<'tcx>, span: Span) {
     use rustc_middle::ty::TypeVisitableExt;
     if c.args.has_param() {
-        if matches!(c.def, InstanceKind::Item(_)) {
+        if matches!(c.def, InstanceKind::Item(_)) || walkable_shim(c) {
             used.callees.push((c, span));
         }
     } else {
@@ -2718,6 +2762,24 @@ impl<'a, 'tcx> Visitor<'tcx> for ConstOperands<'a, 'tcx> {
     ) {
         if !self.body[loc.block].is_cleanup {
             self.found.push((constant.const_, constant.span));
+        }
+    }
+}
+
+/// The closures that a body makes or passes on: the closure types of its operands
+struct ClosureOperands<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    found: Vec<(DefId, rustc_middle::ty::GenericArgsRef<'tcx>, Span)>,
+}
+
+impl<'a, 'tcx> Visitor<'tcx> for ClosureOperands<'a, 'tcx> {
+    fn visit_operand(&mut self, op: &Operand<'tcx>, loc: rustc_middle::mir::Location) {
+        if self.body[loc.block].is_cleanup {
+            return;
+        }
+        if let TyKind::Closure(d, args) = op.ty(self.body, self.tcx).kind() {
+            self.found.push((*d, args, self.body.source_info(loc).span));
         }
     }
 }
