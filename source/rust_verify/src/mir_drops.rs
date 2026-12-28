@@ -2236,8 +2236,9 @@ fn unsize_tails<'tcx>(
 /// answer depends on what the types do not leave open and on the impls that exist, not on the
 /// parameter: `Instance::try_resolve` in the environment of the function gives `None` where it
 /// depends on the parameter, as for a call), so its method is in the vtable of every instance that
-/// makes the coercion. The drop glue of such a type is not listed: dropping the `dyn` value is
-/// reported where it is relied on (the glue of a `dyn` type is unknown).
+/// makes the coercion. The drop glue of the vtable of such a type is listed as the `Drop` impls
+/// that it runs (`drop_impls_of`), read with the parameter kept: the vtable of a `Box<dyn Any>`
+/// made from a `D<U>` runs the `Drop` impl of `D<U>` whoever drops the box.
 fn vtable_roots<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -2296,6 +2297,10 @@ fn vtable_listing<'tcx>(
         if matches!(s.kind(), TyKind::Param(..) | TyKind::Alias(..)) {
             return;
         }
+        // (the drop glue of the vtable: the `Drop` impls that dropping a value of `s` runs, read
+        // with the parameter kept as the drop of a value is; the parts that do not depend on the
+        // parameter are listed as such. Also for a `dyn` type that has no principal trait)
+        out.extend(drop_impls_of(tcx, env, s).into_iter().map(|i| (i, span)));
         let Some(principal) = preds.principal() else { return };
         let trait_ref = tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
         let _ = rustc_trait_selection::traits::vtable::prepare_vtable_segments(
@@ -2536,7 +2541,7 @@ fn list_body<'tcx>(
     }
     let (roots, param_entries) = vtable_roots(tcx, body, env);
     for (c, span) in roots {
-        used.fixed.push((c, span));
+        add(used, c, span);
     }
     for (m, c, span) in param_entries {
         if c.args.has_param() {
@@ -2628,8 +2633,22 @@ fn add_drop_of<'tcx>(
         used.fixed.push((Instance::resolve_drop_glue(tcx, ty), span));
         return;
     }
+    for c in drop_impls_of(tcx, env, ty) {
+        add_used(used, c, span);
+    }
+}
+
+/// The `Drop` impls that dropping a value of the type `ty` (which mentions a parameter) runs, as
+/// far as they are selected without the parameter
+fn drop_impls_of<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    ty: Ty<'tcx>,
+) -> Vec<Instance<'tcx>> {
+    use rustc_middle::ty::TypeVisitableExt;
     let mut glue = vec![];
     drop_glue_of(tcx, env, ty, true, &mut HashSet::new(), &mut glue);
+    let mut out = vec![];
     for g in glue {
         let DropGlue::Impl(dty, drop_fn) = g else { continue };
         let TyKind::Adt(_, args) = dty.kind() else { continue };
@@ -2637,9 +2656,10 @@ fn add_drop_of<'tcx>(
         if let Ok(Some(c)) = Instance::try_resolve(tcx, e, drop_fn, args)
             && matches!(c.def, InstanceKind::Item(_))
         {
-            add_used(used, c, span);
+            out.push(c);
         }
     }
+    out
 }
 
 /// The shims that the walk of a generic function reads as it reads a function: the code that the
@@ -2705,7 +2725,9 @@ fn alloc_used<'tcx>(
             }
             let (mut out, mut param_out) = (vec![], vec![]);
             vtable_listing(tcx, env, ty, preds, ty.has_param(), span, &mut out, &mut param_out);
-            used.fixed.extend(out);
+            for (c, span) in out {
+                add_used(used, c, span);
+            }
             for (m, c, span) in param_out {
                 if c.args.has_param() {
                     used.vtables.push((m, c, span));
