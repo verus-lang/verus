@@ -2025,3 +2025,54 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_rust_error_msg(err, "cannot borrow `*(Verus spec x)` as immutable because it is also borrowed as mutable")
 }
+
+test_verify_one_file_with_options! {
+    #[test] test_mut_ref_current_of_blocked_ref_fails [] => verus_code! {
+        use vstd::prelude::*;
+        fn x1() {
+            let mut gx: Ghost<int> = Ghost(0);
+            let r = &mut gx;
+            let r2 = &mut *r;
+            *r2 = Ghost(mut_ref_current(r)@ + 1);
+            assert(false);
+        }
+    } => Err(err) => assert_spec_borrowed(err, "r")
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_final_of_blocked_ref_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn x1(l: &mut u64)
+            ensures *final(l) == 5
+        {
+            let r = &mut *l;
+            assert(*final(l) == *final(r));
+            assert(mut_ref_future(l) == mut_ref_future(r));
+            *r = 5;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_final_of_blocked_ref_in_closure_ok [] => verus_code! {
+        use vstd::prelude::*;
+        fn b(l: &mut u64) {
+            let r = &mut *l;
+            let c = || ensures *final(l) == *final(l), mut_ref_future(l) == mut_ref_future(l) {};
+            *r = 5;
+            c();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_mut_ref_current_of_blocked_ref_in_closure_fails [] => verus_code! {
+        use vstd::prelude::*;
+        fn b(l: &mut u64) {
+            let r = &mut *l;
+            let c = || ensures mut_ref_current(l) == mut_ref_current(l) {};
+            *r = 5;
+            c();
+        }
+    } => Err(err) => assert_spec_borrowed_field(err, "l", "*", "")
+}

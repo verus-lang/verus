@@ -742,6 +742,8 @@ pub(crate) fn setup_full_erasure_ctxt<'tcx>(
                     | VerusItem::AfterBorrow
                     | VerusItem::HasResolved
                     | VerusItem::HasResolvedUnsized
+                    | VerusItem::Final
+                    | VerusItem::MutRefFuture
             )
         })
         .map(|(def_id, _)| *def_id)

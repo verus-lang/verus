@@ -63,7 +63,7 @@ pub struct GhostDetectionCtxt {
     /// skips pure spec code, so that it doesn't cause variables to be captured.
     pub pure_spec_fns: HashSet<DefId>,
     /// Uses of variables inside calls to these functions don't need time-travel checks
-    /// (`old`, `after_borrow`, and `has_resolved`; these correspond to `in_old` and
+    /// (`old`, `after_borrow`, `has_resolved`, `final`, and `mut_ref_future`; these correspond to `in_old` and
     /// `in_explicit_prophecy_node` in rust_verify), so they don't count as spec captures.
     pub no_shadow_check_fns: HashSet<DefId>,
     pub ghost_struct_def_id: DefId,

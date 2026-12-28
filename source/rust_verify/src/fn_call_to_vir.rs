@@ -2412,9 +2412,21 @@ fn verus_item_to_vir<'tcx, 'a>(
                     ),
                 );
             }
+            record_spec_fn_pure_args_only(&bctx, expr);
 
-            record_spec_fn(bctx, expr);
-            let exp = expr_to_vir_consume(bctx, &args[0])?;
+            // `final` and `mut_ref_future` are always prophetic, and modes.rs accounts for this,
+            // so their arguments don't need the shadow check.
+            // `mut_ref_current`, by contrast, just passes along the propheticness of its argument,
+            // so its argument still needs the shadow check:
+            // if the reference is blocked by a reborrow, its current value is really
+            // the reborrow's final value, which is a prophecy that modes.rs wouldn't know about.
+            let in_explicit_prophecy_node = match verus_item {
+                VerusItem::MutRefCurrent => bctx.in_explicit_prophecy_node,
+                VerusItem::MutRefFuture | VerusItem::Final => true,
+                _ => unreachable!(),
+            };
+            let bctx = BodyCtxt { in_explicit_prophecy_node, ..bctx.clone() };
+            let exp = expr_to_vir_consume(&bctx, &args[0])?;
             let op = match verus_item {
                 VerusItem::MutRefCurrent => UnaryOp::MutRefCurrent,
                 VerusItem::MutRefFuture => {
