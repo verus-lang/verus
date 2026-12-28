@@ -306,6 +306,7 @@ test_verify_one_file_with_options! {
         impl FromSpecImpl<u8> for E {
             open spec fn obeys_from_spec() -> bool { true }
             open spec fn from_spec(x: u8) -> E { E::A }
+            open spec fn from_no_unwind() -> bool { false }
         }
         impl From<u8> for E {
             fn from(x: u8) -> (r: E) { E::A }
@@ -313,6 +314,7 @@ test_verify_one_file_with_options! {
         impl FromSpecImpl<bool> for E {
             open spec fn obeys_from_spec() -> bool { true }
             open spec fn from_spec(x: bool) -> E { E::A }
+            open spec fn from_no_unwind() -> bool { false }
         }
         impl From<bool> for E {
             fn from(x: bool) -> (r: E) { E::B } // FAILS
