@@ -128,6 +128,14 @@ fn remapped_def_id_to_vir_path<'tcx>(
     return checked_def_id_to_vir_path(tcx, verus_items, def_id);
 }
 
+static DEF_ID_TO_VIR_MAP: std::sync::Mutex<Option<(HashMap<DefId, Path>, HashMap<Path, DefId>)>> =
+    std::sync::Mutex::new(None);
+
+/// The def id of the verification pass that `path` was made for
+pub(crate) fn vir_path_to_def_id(path: &Path) -> Option<DefId> {
+    DEF_ID_TO_VIR_MAP.lock().unwrap().as_ref()?.1.get(path).copied()
+}
+
 /// We want to translate the DefPaths to nice-looking-paths, when possible,
 /// which means throwing out the disambiguators. However, if we screw up, we could get
 /// conflicting paths. So we keep a map of all the translations we to do double-check.
@@ -140,10 +148,6 @@ fn checked_def_id_to_vir_path<'tcx>(
     verus_items: &VerusItems,
     def_id: DefId,
 ) -> Option<Path> {
-    static DEF_ID_TO_VIR_MAP: std::sync::Mutex<
-        Option<(HashMap<DefId, Path>, HashMap<Path, DefId>)>,
-    > = std::sync::Mutex::new(None);
-
     let mut maps = DEF_ID_TO_VIR_MAP.lock().unwrap();
     if maps.is_none() {
         *maps = Some((HashMap::new(), HashMap::new()));
@@ -169,7 +173,7 @@ fn checked_def_id_to_vir_path<'tcx>(
     Some(path)
 }
 
-fn unchecked_def_id_to_vir_path<'tcx>(
+pub(crate) fn unchecked_def_id_to_vir_path<'tcx>(
     tcx: TyCtxt<'tcx>,
     verus_items: &VerusItems,
     def_id: DefId,

@@ -193,6 +193,8 @@ pub axiom fn proof_from_false<A>() -> (tracked a: A)
         false,
 ;
 
+// (it never runs: `requires false`)
+#[verifier::writes_no_tracked_memory]
 #[verifier::external_body]  /* vattr */
 #[allow(dead_code)]
 pub fn unreached<A>() -> A

@@ -16,6 +16,22 @@ pub fn run_rustc_compiler_directly(rustc_args: &Vec<String>) -> () {
     rustc_driver::run_compiler(&rustc_args, &mut DefaultCallbacks)
 }
 
+struct EncodeMirCallbacks;
+
+impl rustc_driver::Callbacks for EncodeMirCallbacks {
+    fn config(&mut self, config: &mut rustc_interface::interface::Config) {
+        config.opts.unstable_opts.always_encode_mir = true;
+    }
+}
+
+/// Like `run_rustc_compiler_directly`, for a crate that Verus does not verify but that a crate
+/// that it verifies uses: the metadata keeps the MIR of all its functions, also when only the
+/// metadata is built (`cargo check`), since the hand-over check reads the code of the instances
+/// of its functions that the verified crate uses
+pub fn run_rustc_compiler_directly_encoding_mir(rustc_args: &Vec<String>) -> () {
+    rustc_driver::run_compiler(&rustc_args, &mut EncodeMirCallbacks)
+}
+
 fn run_compiler<'a, 'b>(
     mut rustc_args: Vec<String>,
     syntax_macro: bool,
@@ -116,18 +132,35 @@ In the long run, we'd like to move to a model where rustc only runs once on the 
 This would avoid the complex interleaving above and avoid needing to use lifetime.rs
 for all functions (it would only be needed for functions with tracked data in proof code).
 */
+/// Whether the stability attributes are overridden in the session (for verifying core)
+static OVERRIDE_STABILITY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the hand-over check runs in the session (it needs the MIR of closures and async blocks)
+static SNAPSHOT_MIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct CompilerCallbacksEraseMacro {
     pub do_compile: bool,
     pub override_stability: bool,
     pub second_pass_dep_info: Option<std::path::PathBuf>,
+    pub handover_facts: Option<std::sync::Arc<crate::mir_handover::HandoverFacts>>,
 }
 
 impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     // Adding `override_stability` and `stable_attr` functions is a hacky solution specifically for verifying core,
     // to fix an issue with stability attributes.
     fn config(&mut self, config: &mut rustc_interface::interface::Config) {
-        if self.override_stability {
-            config.override_queries = Some(|_session, providers| {
+        crate::mir_handover::forget_snapshots();
+        SNAPSHOT_MIR.store(self.handover_facts.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if self.handover_facts.is_some() {
+            // The crates that use this crate check its generic functions with their type
+            // arguments, from the MIR in its metadata (also when only the metadata is built, as by
+            // `cargo check`)
+            config.opts.unstable_opts.always_encode_mir = true;
+        }
+        OVERRIDE_STABILITY.store(self.override_stability, std::sync::atomic::Ordering::Relaxed);
+        config.override_queries = Some(|_session, providers| {
+            if OVERRIDE_STABILITY.load(std::sync::atomic::Ordering::Relaxed) {
                 providers.queries.hir_attr_map = |tcx, owner_id| {
                     let mut map = (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.hir_attr_map)(
                         tcx, owner_id,
@@ -137,8 +170,13 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
                     }
                     map
                 };
-            });
-        }
+            }
+            if SNAPSHOT_MIR.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::mir_handover::snapshot_coroutine_mir(providers);
+                crate::mir_handover::watch_missing_mir(providers);
+                crate::mir_handover::collect_as_compile(providers);
+            }
+        });
     }
 
     fn after_expansion<'tcx>(
@@ -157,8 +195,11 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
     fn after_analysis<'tcx>(
         &mut self,
         _compiler: &rustc_interface::interface::Compiler,
-        _tcx: TyCtxt<'tcx>,
+        tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
+        if let Some(facts) = &self.handover_facts {
+            crate::mir_handover::check_erased(tcx, facts);
+        }
         if self.do_compile {
             rustc_driver::Compilation::Continue
         } else {
@@ -193,7 +234,9 @@ fn vstd_to_str(vstd: Vstd) -> &'static str {
 }
 
 /// Entry point of the subprocess spawned by `run_with_erase_macro_compile`:
-/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <rustc args...>`.
+/// `verus ERASE_DRIVER_ARG <do_compile 0|1> <vstd> <first-pass dep-info file, or ""> <facts 0|1>
+/// <rustc args...>`. With `<facts>` 1, the hand-over facts of the verification pass arrive on
+/// standard input; the erased compilation does not run unless they are read and parsed.
 pub fn erase_compile_driver(args: &[String]) -> ! {
     let do_compile = args[0] == "1";
     let vstd = match args[1].as_str() {
@@ -205,14 +248,37 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
         other => panic!("erase_compile_driver: unknown vstd mode {other}"),
     };
     let first_pass_dep_info = (!args[2].is_empty()).then(|| std::path::PathBuf::from(&args[2]));
-    let rustc_args = args[3..].to_vec();
-    let r = erase_compile_and_combine_dep_info(
-        rustc_args,
-        do_compile,
-        vstd,
-        first_pass_dep_info.as_deref(),
-    );
+    let facts = match args[3].as_str() {
+        "0" => Ok(None),
+        "1" => read_handover_facts(std::io::stdin().lock()).map(|f| Some(std::sync::Arc::new(f))),
+        other => Err(format!("unknown facts flag {other}")),
+    };
+    let rustc_args = args[4..].to_vec();
+    let r = match facts {
+        Ok(facts) => erase_compile_and_combine_dep_info(
+            rustc_args,
+            do_compile,
+            vstd,
+            first_pass_dep_info.as_deref(),
+            facts,
+        ),
+        Err(err) => {
+            eprintln!("error: the erased compilation could not read the hand-over facts: {err}");
+            if let Err(err) = combine_dep_info(first_pass_dep_info.as_deref(), None) {
+                eprintln!("error: {err}");
+            }
+            Err(())
+        }
+    };
     std::process::exit(if r.is_ok() { 0 } else { 1 })
+}
+
+fn read_handover_facts(
+    mut from: impl std::io::Read,
+) -> Result<crate::mir_handover::HandoverFacts, String> {
+    let mut bytes = Vec::new();
+    from.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    crate::mir_handover::HandoverFacts::from_bytes(&bytes)
 }
 
 /// The erased compilation re-expands every macro. Proc macros may keep global state between
@@ -223,11 +289,15 @@ pub fn erase_compile_driver(args: &[String]) -> ! {
 /// `VERUS_ERASE_IN_PROCESS=1` restores the old in-process behaviour.
 /// The pass that runs the erased compilation also combines its dep-info file with the
 /// verification pass's (`first_pass_dep_info`).
+/// The facts of the verification pass go to the subprocess through a pipe on its standard input:
+/// no other process can read or replace them, and no file is left behind. If they cannot be
+/// delivered, the subprocess is not run to completion and the pass fails.
 pub(crate) fn run_with_erase_macro_compile(
     rustc_args: Vec<String>,
     do_compile: bool,
     vstd: Vstd,
     first_pass_dep_info: Option<&std::path::Path>,
+    handover_facts: Option<std::sync::Arc<crate::mir_handover::HandoverFacts>>,
 ) -> Result<(), ()> {
     let in_process = std::env::var("VERUS_ERASE_IN_PROCESS").as_deref() == Ok("1");
     let Some(exe) = (if in_process { None } else { std::env::current_exe().ok() }) else {
@@ -236,26 +306,50 @@ pub(crate) fn run_with_erase_macro_compile(
             do_compile,
             vstd,
             first_pass_dep_info,
+            handover_facts,
         );
     };
-    let status = std::process::Command::new(exe)
-        .arg(ERASE_DRIVER_ARG)
+    // The subprocess did not run to completion, so the first pass's dep-info is restored here
+    let fail = |msg: String| {
+        eprintln!("error: {msg}");
+        if let Err(err) = combine_dep_info(first_pass_dep_info, None) {
+            eprintln!("error: {err}");
+        }
+        Err(())
+    };
+    let facts_bytes = match handover_facts.as_deref().map(|f| f.to_bytes()).transpose() {
+        Ok(bytes) => bytes,
+        Err(err) => return fail(format!("failed to encode the hand-over facts: {err}")),
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(ERASE_DRIVER_ARG)
         .arg(if do_compile { "1" } else { "0" })
         .arg(vstd_to_str(vstd))
         .arg(first_pass_dep_info.map(|p| p.as_os_str()).unwrap_or_default())
-        .args(&rustc_args)
-        .status();
-    match status {
+        .arg(if facts_bytes.is_some() { "1" } else { "0" })
+        .args(&rustc_args);
+    if facts_bytes.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return fail(format!("failed to run the erased compilation: {err}")),
+    };
+    if let Some(bytes) = facts_bytes {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("piped standard input");
+        let written = stdin.write_all(&bytes);
+        drop(stdin);
+        if let Err(err) = written {
+            let _ = child.kill();
+            let _ = child.wait();
+            return fail(format!("failed to pass the hand-over facts to the erased pass: {err}"));
+        }
+    }
+    match child.wait() {
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err(()),
-        Err(err) => {
-            eprintln!("error: failed to run the erased compilation: {err}");
-            // The subprocess did not run, so the first pass's dep-info is restored here
-            if let Err(err) = combine_dep_info(first_pass_dep_info, None) {
-                eprintln!("error: {err}");
-            }
-            Err(())
-        }
+        Err(err) => fail(format!("failed to run the erased compilation: {err}")),
     }
 }
 
@@ -264,8 +358,9 @@ fn erase_compile_and_combine_dep_info(
     do_compile: bool,
     vstd: Vstd,
     first_pass_dep_info: Option<&std::path::Path>,
+    handover_facts: Option<std::sync::Arc<crate::mir_handover::HandoverFacts>>,
 ) -> Result<(), ()> {
-    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd);
+    let r = run_with_erase_macro_compile_in_process(rustc_args, do_compile, vstd, handover_facts);
     // Rustc writes dep-info after after_expansion, so combine files after the pass returns.
     let second_pass_dep_info = r.as_ref().ok().and_then(|path| path.as_deref());
     if let Err(err) = combine_dep_info(first_pass_dep_info, second_pass_dep_info) {
@@ -279,11 +374,13 @@ fn run_with_erase_macro_compile_in_process(
     mut rustc_args: Vec<String>,
     do_compile: bool,
     vstd: Vstd,
+    handover_facts: Option<std::sync::Arc<crate::mir_handover::HandoverFacts>>,
 ) -> Result<Option<std::path::PathBuf>, ()> {
     let mut callbacks = CompilerCallbacksEraseMacro {
         do_compile,
         override_stability: matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore),
         second_pass_dep_info: None,
+        handover_facts,
     };
     rustc_args.extend(["--cfg", "verus_only", "--cfg", "verus_keep_ghost"].map(|s| s.to_string()));
     if matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore) {
@@ -448,6 +545,7 @@ pub fn run(
             do_compile,
             verifier.args.vstd,
             first_pass_dep_info.as_deref(),
+            verifier.handover_facts.clone(),
         )
     } else if first_pass_failed {
         Err(())

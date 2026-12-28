@@ -150,6 +150,7 @@ verus! {
 ///  * `PointsTo` tokens are non-fungible. They can't be broken up or made variable-sized.
 // We want PPtr's fields to be public so the solver knows that equality of addresses
 // implies equality of PPtrs
+#[verifier::holds_raw_ptr]
 pub struct PPtr<V>(pub usize, pub PhantomData<V>);
 
 /// A `tracked` ghost object that gives the user permission to dereference a pointer

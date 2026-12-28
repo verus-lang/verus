@@ -295,6 +295,7 @@ impl<'a, T: DeepView + DeepViewClone> ExecSpecSeqUpdate<'a, Vec<T>> for &'a [T] 
 impl<'a, T: DeepView> ExecSpecSeqSubrange<'a> for &'a [T] {
     type Elem = &'a T;
 
+    #[verifier::writes_no_tracked_memory]
     #[verifier::external_body]
     #[inline(always)]
     fn exec_subrange(self, start_inclusive: usize, end_exclusive: usize) -> (res: Self)
