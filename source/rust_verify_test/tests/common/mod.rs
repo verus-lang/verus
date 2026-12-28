@@ -430,6 +430,11 @@ pub fn run_verus_with_crate_args(
             verus_args.push("--no-report-long-running".to_string());
         } else if *option == "--no-cheating" {
             verus_args.push("--no-cheating".to_string());
+        } else if let Some(opt) = option.strip_prefix("--smt-option=") {
+            verus_args.push("--smt-option".to_string());
+            verus_args.push(opt.to_string());
+        } else if *option == "--counterexample" {
+            verus_args.push("--counterexample".to_string());
         } else if *option == "--no-trait-conflicts" {
             verus_args.push("--no-trait-conflicts".to_string());
         } else if *option == "--output-json" {

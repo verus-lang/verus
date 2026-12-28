@@ -4,7 +4,7 @@ use crate::ast::{
 use crate::closure::ClosureTerm;
 use crate::emitter::Emitter;
 use crate::messages::{ArcDynMessage, Diagnostics};
-use crate::model::Model;
+use crate::model::{Model, Observation};
 use crate::node;
 use crate::printer::{macro_push_node, str_to_node};
 
@@ -45,7 +45,7 @@ pub enum UsageInfo {
 #[derive(Debug)]
 pub enum ValidityResult {
     Valid(UsageInfo),
-    Invalid(Option<Model>, Option<ArcDynMessage>, Option<AssertId>),
+    Invalid(Option<Box<Model>>, Option<ArcDynMessage>, Option<AssertId>),
     Canceled,
     TypeError(TypeError),
     UnexpectedOutput(String),
@@ -152,6 +152,10 @@ pub struct Context {
     pub(crate) check_valid_used: bool,
     pub(crate) solver: SmtSolver,
     pub(crate) smt_encoding: SmtEncoding,
+    /// What to report about the model of a failing query (see `Model::observed`)
+    pub(crate) observations: Vec<Observation>,
+    /// The current setting of Z3's `smt.mbqi` (Z3's default is on)
+    pub(crate) mbqi: bool,
 }
 
 impl Context {
@@ -231,6 +235,8 @@ impl Context {
             check_valid_used: false,
             solver,
             smt_encoding,
+            observations: Vec::new(),
+            mbqi: true,
         };
         context.axiom_infos.push_scope(false);
         context.array_map.push_scope(false);
@@ -394,6 +400,9 @@ impl Context {
         value: bool,
         write_to_logs: bool,
     ) {
+        if option == "smt.mbqi" {
+            self.mbqi = value;
+        }
         if option == "air_recommended_options" && value {
             if matches!(self.smt_encoding, SmtEncoding::Cvc5) {
                 self.smt_log.log_node(&node!((set-logic {str_to_node("ALL")})));
@@ -563,6 +572,10 @@ impl Context {
             Ok(query) => query,
             Err(err) => return ValidityResult::TypeError(err),
         };
+        if !self.observations.is_empty() {
+            self.observations =
+                crate::var_to_const::observations_at_entry(&query, &self.observations);
+        }
         let (query, snapshots, local_vars) = {
             // Scope the borrow so it is released before `on_query_lowered` below
             // (both use the same shared observer handle — no reentrant borrow).
@@ -628,6 +641,24 @@ impl Context {
             self.pop_name_scope();
             self.smt_log.log_pop();
             self.state = ContextState::ReadyForQuery;
+        }
+    }
+
+    /// What to report about the model of the next failed query. Variables of the observed
+    /// expressions refer to the values at the entry of the query.
+    pub fn set_observations(&mut self, obs: Vec<Observation>) {
+        self.observations = obs;
+    }
+
+    /// `eval_expr` that reports a solver error instead of panicking.
+    pub fn try_eval_expr(&mut self, expr: sise::TreeNode) -> Result<String, String> {
+        self.smt_log.log_eval(expr);
+        let smt_data = self.smt_log.take_pipe_data();
+        let smt_output = self.get_smt_process().send_commands(smt_data);
+        if smt_output.len() == 1 && !smt_output[0].starts_with("(error") {
+            Ok(smt_output[0].clone())
+        } else {
+            Err(smt_output.join(" "))
         }
     }
 

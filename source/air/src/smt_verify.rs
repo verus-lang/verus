@@ -6,7 +6,10 @@ use crate::ast_util::{ident_var, mk_and, mk_not};
 use crate::context::{AssertionInfo, AxiomInfo, Context, ContextState, SmtSolver, ValidityResult};
 use crate::def::{GLOBAL_PREFIX_LABEL, PREFIX_LABEL};
 use crate::messages::{ArcDynMessage, Diagnostics};
+use crate::model::Observation;
 pub use crate::model::{Model, ModelDef};
+use crate::printer::str_to_node;
+use sise::TreeNode as Node;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -521,10 +524,90 @@ fn restore_model_for_observer(context: &mut Context, infos: &Vec<AssertionInfo>,
     false
 }
 
+/// Assert that the query fails at assertion `i` only: its label is true and every other
+/// enabled label is false (as in `confirm_label`), so that a model is one of this failure.
+fn assert_only_failure(context: &mut Context, infos: &Vec<AssertionInfo>, i: usize) {
+    context.smt_log.log_assert(&None, &ident_var(&infos[i].label));
+    for (j, info) in infos.iter().enumerate() {
+        if j != i && !info.disabled {
+            context.smt_log.log_assert(&None, &mk_not(&ident_var(&info.label)));
+        }
+    }
+}
+
+/// `check-sat` under the query's resource limit; the solver's answer (`sat`, `unsat` or
+/// `unknown`; anything else is reported as `unknown`)
+fn check_sat_limited(context: &mut Context) -> String {
+    if matches!(context.solver, SmtSolver::Z3) {
+        context.smt_log.log_set_option("rlimit", &context.rlimit.to_string());
+    }
+    context.smt_log.log_word("check-sat");
+    if matches!(context.solver, SmtSolver::Z3) {
+        context.smt_log.log_set_option("rlimit", "0");
+    }
+    let smt_data = context.smt_log.take_pipe_data();
+    let smt_output = context.get_smt_process().send_commands(smt_data);
+    for answer in ["sat", "unsat"] {
+        if smt_output.iter().any(|l| l == answer) {
+            return answer.to_string();
+        }
+    }
+    "unknown".to_string()
+}
+
+/// Can a value the solver gave for an observation be asserted back? Model-internal constants
+/// (Z3's `Poly!val!3`, cvc5's `@a0`) and array values are not terms of the query.
+fn is_replayable_value(v: &Node) -> bool {
+    match v {
+        Node::Atom(a) => {
+            !a.is_empty()
+                && !a.contains('!')
+                && !a.contains('@')
+                && a != "as-array"
+                && a != "lambda"
+        }
+        Node::List(l) => l.iter().all(is_replayable_value),
+    }
+}
+
+/// A value of the solver as text, with SMT negative numbers `(- 5)` as `-5`
+fn value_to_string(v: &Node) -> String {
+    match v {
+        Node::Atom(a) => a.clone(),
+        Node::List(l) => match &l[..] {
+            [Node::Atom(minus), Node::Atom(n)] if minus == "-" => format!("-{n}"),
+            _ => format!("({})", l.iter().map(value_to_string).collect::<Vec<_>>().join(" ")),
+        },
+    }
+}
+
+/// The values of the `Observation::Value` items in the current model: `(name, expression, value)`.
+/// An expression the solver cannot evaluate is left out.
+fn eval_observations(
+    context: &mut Context,
+    obs: &Vec<Observation>,
+) -> Vec<(String, crate::ast::Expr, Node)> {
+    let printer = crate::printer::Printer::new(
+        context.message_interface.clone(),
+        true,
+        context.solver.clone(),
+    );
+    let mut values = vec![];
+    for o in obs.iter() {
+        let Observation::Value(name, e) = o else { continue };
+        let Ok(resp) = context.try_eval_expr(printer.expr_to_node(e)) else { continue };
+        // the response of `eval` is the value
+        let mut parser = sise::Parser::new(resp.as_str());
+        let Ok(value) = sise::parse_tree(&mut parser) else { continue };
+        values.push((name.clone(), e.clone(), value));
+    }
+    values
+}
+
 fn smt_get_model(
     context: &mut Context,
     mut infos: Vec<AssertionInfo>,
-    air_model: Model,
+    mut air_model: Model,
 ) -> ValidityResult {
     let mut discovered_error: Option<AssertionInfo> = None;
     let mut discovered_assert_id: Option<Option<Arc<Vec<u64>>>> = None;
@@ -546,6 +629,20 @@ fn smt_get_model(
     let mut model_defs: HashMap<Ident, ModelDef> = HashMap::new();
     for def in model.iter() {
         model_defs.insert(def.name.clone(), def.clone());
+    }
+    // observations: evaluate now, before any further check-sat replaces this model
+    let mut evaluated: Vec<(String, crate::ast::Expr, Node)> = vec![];
+    if !context.observations.is_empty() {
+        let obs = std::mem::take(&mut context.observations);
+        evaluated = eval_observations(context, &obs);
+        air_model.observed.meta = obs
+            .iter()
+            .filter(|o| !matches!(o, Observation::Value(..) | Observation::Bound(..)))
+            .cloned()
+            .collect();
+        air_model.observed.values =
+            evaluated.iter().map(|(n, _, v)| (n.clone(), value_to_string(v))).collect();
+        context.observations = obs;
     }
     // Each assertion A_i is encoded as (label_i => A_i), so a violated assertion has
     // label_i = true in the model. The converse does not hold: a label that is
@@ -600,6 +697,85 @@ fn smt_get_model(
     let mut axiom_infos: Vec<Arc<AxiomInfo>> =
         context.axiom_infos.map().values().cloned().collect();
     axiom_infos.sort_by_key(|info| info.label.clone());
+    // observations: look for a model of the same failure with small inputs (`Bound`
+    // observations, e.g. `len <= 16`), so that the reported inputs can be written down and
+    // replayed; then replay the reported inputs. Only for reporting: under push/pop, after
+    // the verdict is fixed. Both replace the solver's model (see `model_replaced`).
+    let mut model_replaced = false;
+    if !context.observations.is_empty() {
+        let chosen = discovered_info_index.expect("discovered error index");
+        let obs = std::mem::take(&mut context.observations);
+        let bounds: Vec<&crate::ast::Expr> = obs
+            .iter()
+            .filter_map(|o| if let Observation::Bound(b) = o { Some(b) } else { None })
+            .collect();
+        if !bounds.is_empty() {
+            model_replaced = true;
+            context.smt_log.log_push();
+            assert_only_failure(context, &infos, chosen);
+            for b in bounds {
+                context.smt_log.log_assert(&None, b);
+            }
+            // `unknown` (quantifiers, nonlinear arithmetic) still leaves a model, as for the
+            // query itself; whether that model is a real failure is decided by the replay
+            if !matches!(check_sat_limited(context).as_str(), "unsat") {
+                let small = eval_observations(context, &obs);
+                if !small.is_empty() {
+                    air_model.observed.values =
+                        small.iter().map(|(n, _, v)| (n.clone(), value_to_string(v))).collect();
+                    air_model.observed.small = true;
+                    evaluated = small;
+                }
+            }
+            context.smt_log.log_pop();
+        }
+        // Replay: with the inputs fixed to the reported values, is the same failure still
+        // satisfiable? The query's own result is almost never `sat` (vstd's quantifiers make
+        // Z3 answer `unknown`), so the model the solver gives need not be a failure: with
+        // nonlinear arithmetic in particular, its values often do not reproduce it. With the
+        // inputs fixed, the query is usually decided. `sat`: the failure happens with these
+        // inputs, as far as the solver's encoding goes; `unsat`: the model is spurious.
+        let printer = crate::printer::Printer::new(
+            context.message_interface.clone(),
+            true,
+            context.solver.clone(),
+        );
+        let fixed: Vec<Node> = evaluated
+            .iter()
+            .filter(|(_, _, v)| is_replayable_value(v))
+            .map(|(_, e, v)| {
+                Node::List(vec![
+                    str_to_node("assert"),
+                    Node::List(vec![str_to_node("="), printer.expr_to_node(e), v.clone()]),
+                ])
+            })
+            .collect();
+        if !fixed.is_empty() {
+            model_replaced = true;
+            context.smt_log.log_push();
+            assert_only_failure(context, &infos, chosen);
+            for f in fixed.iter() {
+                context.smt_log.log_node(f);
+            }
+            // with the inputs fixed, model-based quantifier instantiation can often build a
+            // model of the quantified axioms, which the query itself (without it) cannot
+            let z3 = matches!(context.solver, SmtSolver::Z3);
+            let mbqi = context.mbqi;
+            if z3 {
+                context.smt_log.log_set_option("smt.mbqi", "true");
+            }
+            let result = check_sat_limited(context);
+            if z3 {
+                context.smt_log.log_set_option("smt.mbqi", if mbqi { "true" } else { "false" });
+            }
+            context.smt_log.log_pop();
+            let smt_data = context.smt_log.take_pipe_data();
+            let _ = context.get_smt_process().send_commands(smt_data);
+            air_model.observed.replay = Some(result);
+        }
+        context.observations = obs;
+    }
+
     // stabilize order
     for info in axiom_infos {
         if let Some(def) = model_defs.get(&info.label) {
@@ -632,7 +808,9 @@ fn smt_get_model(
     // Clone the shared handle so `context` stays free for the eval_bool_expr closure.
     let obs = context.query_result_observer.clone();
     let scoped = match (&obs, discovered_info_index) {
-        (Some(_), Some(i)) if needs_confirmation => restore_model_for_observer(context, &infos, i),
+        (Some(_), Some(i)) if needs_confirmation || model_replaced => {
+            restore_model_for_observer(context, &infos, i)
+        }
         _ => false,
     };
     if let Some(obs) = &obs {
@@ -658,7 +836,7 @@ fn smt_get_model(
     }
 
     context.state = ContextState::FoundInvalid(infos, Some(air_model.clone()));
-    ValidityResult::Invalid(Some(air_model), Some(e), discovered_assert_id.unwrap())
+    ValidityResult::Invalid(Some(Box::new(air_model)), Some(e), discovered_assert_id.unwrap())
 }
 
 pub(crate) fn smt_check_query<'ctx>(
