@@ -119,7 +119,17 @@
 //! or the code of a function that a place that relies on it calls) the check fails and says that
 //! it cannot follow the recursion; elsewhere nothing is left that could be relied on. A chain
 //! that repeats the same instances (`sw<A, B>` calling `sw<B, A>`, or a call of a base instance)
-//! is read once for each instance.
+//! is read once for each instance. The compiler's recursion limit counts how often one function is
+//! on the chain (`MAX_DEPTH`), not the length of the chain, and so does the check: a chain of
+//! more than `MAX_DEPTH` different functions is read to its end.
+//!
+//! The reading has two limits and fails closed at both. It reads at most `MAX_FOLLOWED` functions
+//! and instances for each function (`follow`: the callee that a place relies on is rejected;
+//! the walk of a generic function: the function is rejected, as what lies behind the limit would
+//! give vtables, roots and callees that are missing). The values of the constants that the code
+//! uses are listed as the compiler's collector lists them (`used_in_env`: the function pointers
+//! and vtables that the evaluated value holds); a constant whose value depends on a parameter
+//! cannot be evaluated, and is rejected if its type may hold one of these (`may_hold_vtable`).
 //!
 //! # What fails closed
 //!
@@ -2201,66 +2211,80 @@ fn vtable_roots<'tcx>(
                 continue;
             }
             let span = stmt.source_info.span;
-            if source.has_param() || target.has_param() {
-                if matches!(s.kind(), TyKind::Param(..) | TyKind::Alias(..)) {
-                    continue;
-                }
-                let Some(principal) = preds.principal() else { continue };
-                let trait_ref =
-                    tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
-                let _ = rustc_trait_selection::traits::vtable::prepare_vtable_segments(
-                    tcx,
-                    trait_ref,
-                    |segment| {
-                        if let rustc_trait_selection::traits::vtable::VtblSegment::TraitOwnEntries {
-                            trait_ref,
-                            ..
-                        } = segment
-                        {
-                            for &m in tcx.own_existential_vtable_entries(trait_ref.def_id).iter() {
-                                let args = rustc_middle::ty::GenericArgs::for_item(
-                                    tcx,
-                                    m,
-                                    |param, _| match param.kind {
-                                        rustc_middle::ty::GenericParamDefKind::Lifetime => {
-                                            tcx.lifetimes.re_erased.into()
-                                        }
-                                        _ => trait_ref.args[param.index as usize],
-                                    },
-                                );
-                                let Ok(args) = tcx.try_normalize_erasing_regions(
-                                    env,
-                                    Unnormalized::new_wip(args),
-                                ) else {
-                                    continue;
-                                };
-                                if let Ok(Some(i)) = Instance::try_resolve(tcx, env, m, args)
-                                    && matches!(i.def, InstanceKind::Item(_))
-                                {
-                                    param_out.push((m, i, span));
-                                }
-                            }
-                        }
-                        std::ops::ControlFlow::<()>::Continue(())
-                    },
-                );
-                continue;
-            }
-            if let Some(principal) = preds.principal() {
-                let trait_ref =
-                    tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
-                for e in tcx.vtable_entries(trait_ref).iter() {
-                    if let rustc_middle::ty::VtblEntry::Method(i) = e {
-                        out.push((*i, span));
-                    }
-                }
-            }
-            if s.needs_drop(tcx, TypingEnv::fully_monomorphized()) {
-                out.push((Instance::resolve_drop_glue(tcx, s), span));
-            }
+            let has_param = source.has_param() || target.has_param();
+            vtable_listing(tcx, env, s, preds, has_param, span, &mut out, &mut param_out);
         }
     }
     (out, param_out)
+}
+
+/// The part of `vtable_roots` for one coercion of the type `s` to the `dyn` type with the
+/// predicates `preds`; also used for the vtables that an evaluated constant holds
+/// (`used_in_const`). `has_param`: whether the types mention a parameter.
+#[allow(clippy::too_many_arguments)]
+fn vtable_listing<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    s: Ty<'tcx>,
+    preds: &'tcx rustc_middle::ty::List<rustc_middle::ty::PolyExistentialPredicate<'tcx>>,
+    has_param: bool,
+    span: Span,
+    out: &mut Vec<(Instance<'tcx>, Span)>,
+    param_out: &mut Vec<(DefId, Instance<'tcx>, Span)>,
+) {
+    if has_param {
+        if matches!(s.kind(), TyKind::Param(..) | TyKind::Alias(..)) {
+            return;
+        }
+        let Some(principal) = preds.principal() else { return };
+        let trait_ref = tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
+        let _ = rustc_trait_selection::traits::vtable::prepare_vtable_segments(
+            tcx,
+            trait_ref,
+            |segment| {
+                if let rustc_trait_selection::traits::vtable::VtblSegment::TraitOwnEntries {
+                    trait_ref,
+                    ..
+                } = segment
+                {
+                    for &m in tcx.own_existential_vtable_entries(trait_ref.def_id).iter() {
+                        let args =
+                            rustc_middle::ty::GenericArgs::for_item(tcx, m, |param, _| match param
+                                .kind
+                            {
+                                rustc_middle::ty::GenericParamDefKind::Lifetime => {
+                                    tcx.lifetimes.re_erased.into()
+                                }
+                                _ => trait_ref.args[param.index as usize],
+                            });
+                        let Ok(args) =
+                            tcx.try_normalize_erasing_regions(env, Unnormalized::new_wip(args))
+                        else {
+                            continue;
+                        };
+                        if let Ok(Some(i)) = Instance::try_resolve(tcx, env, m, args)
+                            && matches!(i.def, InstanceKind::Item(_))
+                        {
+                            param_out.push((m, i, span));
+                        }
+                    }
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            },
+        );
+        return;
+    }
+    if let Some(principal) = preds.principal() {
+        let trait_ref = tcx.instantiate_bound_regions_with_erased(principal.with_self_ty(tcx, s));
+        for e in tcx.vtable_entries(trait_ref).iter() {
+            if let rustc_middle::ty::VtblEntry::Method(i) = e {
+                out.push((*i, span));
+            }
+        }
+    }
+    if s.needs_drop(tcx, TypingEnv::fully_monomorphized()) {
+        out.push((Instance::resolve_drop_glue(tcx, s), span));
+    }
 }
 
 /// What the code of `inst` makes the program use, as rustc's mono item collector lists it for an
@@ -2279,25 +2303,24 @@ struct Used<'tcx> {
     fixed: Vec<(Instance<'tcx>, Span)>,
     callees: Vec<(Instance<'tcx>, Span)>,
     vtables: Vec<(DefId, Instance<'tcx>, Span)>,
+    /// the constants that the code uses whose value depends on a parameter and may hold a
+    /// `dyn` value or a function pointer (the name, where): the walk cannot list what such a
+    /// value makes the program use
+    opaque_consts: Vec<(String, Span)>,
 }
 
 fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tcx>) -> Used<'tcx> {
     use rustc_middle::ty::TypeVisitableExt;
     let mut used = Used::default();
+    // (these list nothing: an instance that is not a function item, an intrinsic, a function
+    // whose MIR is not in its crate's metadata, and a body that cannot be normalized in `env`; a
+    // function without MIR has no code to read, as for the compiler's collector)
     let InstanceKind::Item(def) = inst.def else { return used };
     if !is_fn_like(tcx, def) || tcx.intrinsic(def).is_some() {
         return used;
     }
     let Ok(generic) = crate::mono_items::instance_mir(tcx, inst) else { return used };
-    let add = |used: &mut Used<'tcx>, c: Instance<'tcx>, span: Span| {
-        if c.args.has_param() {
-            if matches!(c.def, InstanceKind::Item(_)) {
-                used.callees.push((c, span));
-            }
-        } else {
-            used.fixed.push((c, span));
-        }
-    };
+    let add = add_used;
     // (the callees that MIR inlining put into the function's code)
     for data in generic.source_scopes.iter() {
         let Some((callee, call_span)) = data.inlined else { continue };
@@ -2348,6 +2371,34 @@ fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tc
             used.fixed.push((c, span));
         }
     }
+    // (the vtables and function pointers that the values of the constants that the code uses hold,
+    // as rustc's collector lists them from the evaluated constant)
+    let mut consts = ConstOperands { body: &body, found: vec![] };
+    consts.visit_body(&body);
+    let mut seen_allocs = HashSet::new();
+    for (c, span) in consts.found {
+        use rustc_middle::mir::ConstValue;
+        use rustc_middle::mir::interpret::Scalar;
+        match c.eval(tcx, env, span) {
+            Ok(ConstValue::Scalar(Scalar::Ptr(ptr, _))) => {
+                alloc_used(tcx, env, ptr.provenance.alloc_id(), span, &mut seen_allocs, &mut used)
+            }
+            Ok(ConstValue::Indirect { alloc_id, .. } | ConstValue::Slice { alloc_id, .. }) => {
+                alloc_used(tcx, env, alloc_id, span, &mut seen_allocs, &mut used)
+            }
+            Ok(_) => {}
+            Err(rustc_middle::mir::interpret::ErrorHandled::TooGeneric(_)) => {
+                if may_hold_vtable(tcx, env, c.ty(), &mut HashSet::new()) {
+                    let name = match c {
+                        rustc_middle::mir::Const::Unevaluated(u, _) => tcx.def_path_str(u.def),
+                        _ => "a constant".to_string(),
+                    };
+                    used.opaque_consts.push((name, span));
+                }
+            }
+            Err(_) => {}
+        }
+    }
     // (the drop glue of the values that the code drops: the `Drop` impls that run for a type
     // that mentions a parameter are read in the same way)
     for data in body.basic_blocks.iter() {
@@ -2379,6 +2430,113 @@ fn used_in_env<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>, env: TypingEnv<'tc
         }
     }
     used
+}
+
+fn add_used<'tcx>(used: &mut Used<'tcx>, c: Instance<'tcx>, span: Span) {
+    use rustc_middle::ty::TypeVisitableExt;
+    if c.args.has_param() {
+        if matches!(c.def, InstanceKind::Item(_)) {
+            used.callees.push((c, span));
+        }
+    } else {
+        used.fixed.push((c, span));
+    }
+}
+
+/// What an allocation of an evaluated constant makes the program use, as `collect_alloc` of
+/// rustc's collector lists it: the function pointers that it holds, the vtables (their methods
+/// and drop glue), and what the allocations that it points to hold. (A static is a root of the
+/// check where its crate is this one, and is checked by its own crate otherwise.)
+fn alloc_used<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    id: rustc_middle::mir::interpret::AllocId,
+    span: Span,
+    seen: &mut HashSet<rustc_middle::mir::interpret::AllocId>,
+    used: &mut Used<'tcx>,
+) {
+    use rustc_middle::mir::interpret::GlobalAlloc;
+    use rustc_middle::ty::TypeVisitableExt;
+    if !seen.insert(id) {
+        return;
+    }
+    match tcx.global_alloc(id) {
+        GlobalAlloc::Static(_) | GlobalAlloc::TypeId { .. } => {}
+        GlobalAlloc::Memory(alloc) => {
+            for &prov in alloc.inner().provenance().ptrs().values() {
+                alloc_used(tcx, env, prov.alloc_id(), span, seen, used);
+            }
+        }
+        GlobalAlloc::Function { instance, .. } => add_used(used, instance, span),
+        GlobalAlloc::VTable(ty, preds) => {
+            if matches!(ty.kind(), TyKind::Dynamic(..)) {
+                return;
+            }
+            let (mut out, mut param_out) = (vec![], vec![]);
+            vtable_listing(tcx, env, ty, preds, ty.has_param(), span, &mut out, &mut param_out);
+            used.fixed.extend(out);
+            for (m, c, span) in param_out {
+                if c.args.has_param() {
+                    used.vtables.push((m, c, span));
+                } else {
+                    used.fixed.push((c, span));
+                }
+            }
+        }
+    }
+}
+
+/// Whether a value of the type `ty` may hold a vtable or a function pointer, as far as the type
+/// tells: it has a `dyn` or function pointer type inside, or a part that depends on a parameter
+/// or is opaque
+fn may_hold_vtable<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    ty: Ty<'tcx>,
+    seen: &mut HashSet<Ty<'tcx>>,
+) -> bool {
+    if !seen.insert(ty) {
+        return false;
+    }
+    match ty.kind() {
+        TyKind::Bool
+        | TyKind::Char
+        | TyKind::Int(_)
+        | TyKind::Uint(_)
+        | TyKind::Float(_)
+        | TyKind::Str
+        | TyKind::Never
+        | TyKind::FnDef(..) => false,
+        TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) | TyKind::Slice(t) | TyKind::Array(t, _) => {
+            may_hold_vtable(tcx, env, *t, seen)
+        }
+        TyKind::Tuple(ts) => ts.iter().any(|t| may_hold_vtable(tcx, env, t, seen)),
+        TyKind::Adt(def, args) => def.all_fields().any(|f| {
+            match tcx.try_normalize_erasing_regions(env, f.ty(tcx, args)) {
+                Ok(t) => may_hold_vtable(tcx, env, t, seen),
+                Err(_) => true,
+            }
+        }),
+        _ => true,
+    }
+}
+
+/// The constants that a body uses
+struct ConstOperands<'a, 'tcx> {
+    body: &'a Body<'tcx>,
+    found: Vec<(rustc_middle::mir::Const<'tcx>, Span)>,
+}
+
+impl<'a, 'tcx> Visitor<'tcx> for ConstOperands<'a, 'tcx> {
+    fn visit_const_operand(
+        &mut self,
+        constant: &rustc_middle::mir::ConstOperand<'tcx>,
+        loc: rustc_middle::mir::Location,
+    ) {
+        if !self.body[loc.block].is_cleanup {
+            self.found.push((constant.const_, constant.span));
+        }
+    }
 }
 
 /// The functions that a body names: the `FnDef` types of its operands
@@ -2456,6 +2614,8 @@ pub(crate) fn check_drops<'tcx>(
     // parameters and that hold a type of the user or a `dyn` type too: the callee, the identity
     // instance that reaches it, where)
     let mut param_roots: Vec<(Instance<'tcx>, Instance<'tcx>, Span)> = vec![];
+    // The findings of the identity instances, merged with the others at the end
+    let mut identity_findings: Vec<DropFinding> = vec![];
     {
         let mut listed: HashSet<Instance<'tcx>> = instances.iter().copied().collect();
         let mut work: Vec<Instance<'tcx>> = vec![];
@@ -2497,7 +2657,7 @@ pub(crate) fn check_drops<'tcx>(
         }
         // What an identity instance (below) uses is what rustc's collector would list for any
         // instance of the function: the same walk (`used_in_env`) reads its code, and the code of
-        // every function that it reaches, to any depth. What does not mention a parameter is the
+        // every function that it reaches (up to `MAX_FOLLOWED`). What does not mention a parameter is the
         // same in every instance: it is a root of the check, with what it uses, as for a function
         // that is not generic. What mentions one is read in the environment of the function that
         // the walk started from (and a verified function among it that is given a type of the
@@ -2512,12 +2672,39 @@ pub(crate) fn check_drops<'tcx>(
                 vec![(owner, None, tcx.def_span(def))];
             let mut seen: HashSet<Instance<'tcx>> = HashSet::from([owner]);
             let mut i = 0;
-            while i < nodes.len() && nodes.len() <= MAX_FOLLOWED {
+            while i < nodes.len() {
+                if nodes.len() > MAX_FOLLOWED {
+                    // (what lies behind the limit is not listed: the vtables, the roots and the
+                    // callees that it would have given are missing, so the check stops here)
+                    identity_findings.push(DropFinding {
+                        span: tcx.def_span(def),
+                        msg: format!(
+                            "the drop check of the verified function `{}` reads what its code reaches, and stops at {MAX_FOLLOWED} functions and instances: what lies behind that limit is not read, so the check cannot rule out a `dyn` value or a call that it would have found",
+                            tcx.def_path_str(tcx.typeck_root_def_id(def))
+                        ),
+                        notes: vec![],
+                        function: tcx.def_path_str(tcx.typeck_root_def_id(def)),
+                        context: String::new(),
+                    });
+                    break;
+                }
                 let (inst, _, site) = nodes[i];
                 let this = i;
                 let at = |span: Span| if this == 0 { span } else { site };
                 i += 1;
                 let used = used_in_env(tcx, inst, env);
+                for (name, span) in used.opaque_consts {
+                    identity_findings.push(DropFinding {
+                        span: at(span),
+                        msg: format!(
+                            "the drop check of the verified function `{}` cannot read the constant `{name}` that it reaches: its value depends on a type parameter and may hold a `dyn` value or a function pointer, whose methods the check cannot list",
+                            tcx.def_path_str(tcx.typeck_root_def_id(def))
+                        ),
+                        notes: vec![],
+                        function: tcx.def_path_str(tcx.typeck_root_def_id(def)),
+                        context: String::new(),
+                    });
+                }
                 for (c, span) in used.fixed {
                     // (the same in every instance: the roots of a function that is not generic)
                     extra_users.entry(c).or_default().push((owner, at(span)));
@@ -2711,8 +2898,6 @@ pub(crate) fn check_drops<'tcx>(
     // (the instance whose specification the reliance comes from, if conditional; the
     // verified instance relied on; where)
     let mut marks: Vec<(Option<Instance<'tcx>>, Instance<'tcx>, Span)> = vec![];
-    // The findings of the identity instances, merged with the others at the end
-    let mut identity_findings: Vec<DropFinding> = vec![];
     let mut nchecked = 0usize;
     // The functions to check: (the instance, the generic function whose own parameters its
     // arguments mention, if it is read leniently (see `Cx::env`); whether that function is the
@@ -3078,9 +3263,9 @@ pub(crate) fn check_drops<'tcx>(
                     // is too long, has endless instances, which this check cannot read: see
                     // `grows`. Only a function with a place that relies on no unwinding has
                     // something that stays unchecked)
-                    let (mut depth, mut grew, mut path) = (1, false, Some(this));
+                    let (mut depth, mut grew, mut path) = (0, false, Some(this));
                     while let Some(i) = path {
-                        depth += 1;
+                        depth += (all[i].0.def_id() == r.def_id()) as usize;
                         grew |= grows(r, all[i].0);
                         path = all[i].3;
                     }

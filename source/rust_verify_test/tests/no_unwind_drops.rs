@@ -18849,6 +18849,593 @@ pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_in
 fn main() {}
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "Dg::m")
 }
+
+test_verify_one_file! {
+    // the callee returns a `dyn` value from a constant
+    #[test] const_dyn_in_unverified_callee_of_uninstantiated_generic r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] const SPC: &dyn Dy = &Sd(1u8);
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { SPC }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // the constant holds a `dyn` value of a type whose method is quiet
+    #[test] const_dyn_in_unverified_callee_control_quiet r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] const SPC: &dyn Dy = &Sq;
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { SPC }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // the `dyn` value is in an array in a constant
+    #[test] const_dyn_array_in_unverified_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] const SPA: [&dyn Dy; 1] = [&Sd(1u8)];
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { SPA[0] }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // the constant is the result of a `const fn`
+    #[test] const_dyn_from_const_fn_in_unverified_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] const fn mkc() -> &'static dyn Dy { &Sd(1u8) }
+#[verifier::external] const SPC: &dyn Dy = mkc();
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { SPC }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // an inline constant makes the `dyn` value
+    #[test] const_dyn_inline_in_unverified_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { const { &Sd(1u8) as &dyn Dy } }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // an associated constant of a trait impl
+    #[test] const_dyn_associated_in_unverified_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] pub trait HasD { const D: &'static dyn Dy; }
+#[verifier::external] pub struct Hd;
+#[verifier::external] impl HasD for Hd { const D: &'static dyn Dy = &Sd(1u8); }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { <Hd as HasD>::D }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // an associated constant of an impl with a parameter, used with the callee's parameter
+    #[test] const_dyn_associated_of_generic_impl_in_unverified_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] pub struct Gd<T>(pub PhantomData<T>);
+#[verifier::external] impl<T> Gd<T> { const D: &'static dyn Dy = &Sd(1u8); }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { Gd::<U>::D }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // the constant is two calls away
+    #[test] const_dyn_in_callee_of_callee r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] const SPC: &dyn Dy = &Sd(1u8);
+#[verifier::external] pub fn deep1<U: 'static>(u: U) -> &'static dyn Dy { SPC }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { deep1(u) }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // the constant depends on the parameter (its size): it cannot be read without the parameter and may hold a `dyn` value, so the check fails closed
+    #[test] const_depending_on_parameter_that_may_hold_dyn_is_rejected r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] pub struct Gd<T>(pub PhantomData<T>);
+#[verifier::external] impl<T> Gd<T> { const D: &'static dyn Dy = &Sd(std::mem::size_of::<T>()); }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { Gd::<U>::D }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "cannot read the constant")
+}
+test_verify_one_file! {
+    // a constant that depends on the parameter and has an integer type cannot hold a `dyn` value: it is skipped
+    #[test] const_depending_on_parameter_of_integer_type_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sq;
+impl Dy for Sq { #[verifier::external_body] fn m(&self) { } }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external_body] pub fn mkqd() -> (r: &'static dyn Dy) opens_invariants none no_unwind { &Sq }
+#[verifier::external] pub struct Gd<T>(pub PhantomData<T>);
+#[verifier::external] impl<T> Gd<T> { const N: usize = std::mem::size_of::<T>(); }
+#[verifier::external_body] pub fn mk<U: 'static>(u: U) -> (r: &'static dyn Dy) opens_invariants none no_unwind { if Gd::<U>::N > 0 { &Sq } else { &Sq } }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } let q = mkqd(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = mk(d); r.m(); q.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // a tree of 31 generic functions: the `dyn` value that the last one makes is found
+    #[test] walk_limit_small_tree_makes_the_finding r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external] pub static mut LK: Option<&'static dyn Dy> = None;
+#[verifier::external_body] pub fn grab() -> (r: &'static dyn Dy) opens_invariants none no_unwind { unsafe { LK.unwrap() } }
+#[verifier::external_body] pub fn ext<T: 'static>() { l1::<T>(); }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } ext::<T>(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = grab(); r.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+pub struct A0;
+pub struct A1;
+fn l1<T: 'static>() { l2::<T, A0>(); l2::<T, A1>(); }
+fn l2<T: 'static, X1: 'static>() { l3::<T, X1, A0>(); l3::<T, X1, A1>(); }
+fn l3<T: 'static, X1: 'static, X2: 'static>() { l4::<T, X1, X2, A0>(); l4::<T, X1, X2, A1>(); }
+fn l4<T: 'static, X1: 'static, X2: 'static, X3: 'static>() { l5::<T, X1, X2, X3, A0>(); l5::<T, X1, X2, X3, A1>(); }
+fn l5<T: 'static, X1: 'static, X2: 'static, X3: 'static, X4: 'static>() { unsafe { LK = Some(Box::leak(Box::new(Sd(PhantomData::<T>)))); } }
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+test_verify_one_file! {
+    // a tree of 4681 instances of generic functions: the walk stops at its limit and reports it, where the `dyn` value is made behind it
+    #[test] walk_limit_large_tree_fails_closed r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+pub trait Dy { fn m(&self) opens_invariants none no_unwind; }
+pub struct Sd<T>(pub T);
+impl<T> Dy for Sd<T> { #[verifier::external_body] fn m(&self) { let _p = PanickingDrop(1); } }
+#[verifier::external] pub static mut LK: Option<&'static dyn Dy> = None;
+#[verifier::external_body] pub fn grab() -> (r: &'static dyn Dy) opens_invariants none no_unwind { unsafe { LK.unwrap() } }
+#[verifier::external_body] pub fn ext<T: 'static>() { l1::<T>(); }
+pub fn go4<T: 'static>(h: &Holder, d: T) { proof { use_type_invariant(h); } ext::<T>(); open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ let r = grab(); r.m();
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+pub struct A0;
+pub struct A1;
+pub struct A2;
+pub struct A3;
+pub struct A4;
+pub struct A5;
+pub struct A6;
+pub struct A7;
+fn l1<T: 'static>() { l2::<T, A0>(); l2::<T, A1>(); l2::<T, A2>(); l2::<T, A3>(); l2::<T, A4>(); l2::<T, A5>(); l2::<T, A6>(); l2::<T, A7>(); }
+fn l2<T: 'static, X1: 'static>() { l3::<T, X1, A0>(); l3::<T, X1, A1>(); l3::<T, X1, A2>(); l3::<T, X1, A3>(); l3::<T, X1, A4>(); l3::<T, X1, A5>(); l3::<T, X1, A6>(); l3::<T, X1, A7>(); }
+fn l3<T: 'static, X1: 'static, X2: 'static>() { l4::<T, X1, X2, A0>(); l4::<T, X1, X2, A1>(); l4::<T, X1, X2, A2>(); l4::<T, X1, X2, A3>(); l4::<T, X1, X2, A4>(); l4::<T, X1, X2, A5>(); l4::<T, X1, X2, A6>(); l4::<T, X1, X2, A7>(); }
+fn l4<T: 'static, X1: 'static, X2: 'static, X3: 'static>() { l5::<T, X1, X2, X3, A0>(); l5::<T, X1, X2, X3, A1>(); l5::<T, X1, X2, X3, A2>(); l5::<T, X1, X2, X3, A3>(); l5::<T, X1, X2, X3, A4>(); l5::<T, X1, X2, X3, A5>(); l5::<T, X1, X2, X3, A6>(); l5::<T, X1, X2, X3, A7>(); }
+fn l5<T: 'static, X1: 'static, X2: 'static, X3: 'static, X4: 'static>() { unsafe { LK = Some(Box::leak(Box::new(Sd(PhantomData::<T>)))); } }
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "stops at 4000 functions and instances")
+}
 test_verify_one_file! {
     // a finite chain of 130 different generic functions is not an endless recursion: rustc's limit counts how often one function is on the chain
     #[test] finite_chain_of_130_generic_functions_is_accepted r#"use vstd::prelude::*;
