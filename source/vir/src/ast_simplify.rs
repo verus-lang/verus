@@ -1272,6 +1272,9 @@ fn add_fndef_axioms_to_function(
                 assume_external_impl: false,
                 is_unsafe: false,
                 auto_derived: false,
+                no_cheating_trusted: true,
+                std_derive: false,
+                derive_field_impls: Arc::new(vec![]),
             };
             trait_impls_out.push(Spanned::new(function.span.clone(), trait_implx));
         }
@@ -1611,6 +1614,9 @@ fn add_tuple_auto_impl(
         assume_external_impl: false,
         is_unsafe: false,
         auto_derived: false,
+        no_cheating_trusted: true,
+        std_derive: false,
+        derive_field_impls: Arc::new(vec![]),
     };
     trait_impls.push(Spanned::new(ctx.no_span.clone(), trait_implx));
 }
@@ -1815,6 +1821,9 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
             assume_external_impl: false,
             is_unsafe: false,
             auto_derived: false,
+            no_cheating_trusted: true,
+            std_derive: false,
+            derive_field_impls: Arc::new(vec![]),
         };
         trait_impls.push(Spanned::new(ctx.no_span.clone(), trait_implx));
 
