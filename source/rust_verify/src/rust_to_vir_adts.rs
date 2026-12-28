@@ -548,7 +548,7 @@ pub(crate) fn check_item_external<'tcx>(
     }
 
     let assumptions_allowed = !ctxt.cmd_line_args.no_cheating
-        || crate::no_cheating::effective_trust(ctxt.tcx, id.owner_id.to_def_id())?
+        || crate::no_cheating::effective_trust(ctxt, id.owner_id.to_def_id())?
             .permits_assumptions();
     if !assumptions_allowed && vattrs.external_body {
         return err_span(

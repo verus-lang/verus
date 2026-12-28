@@ -222,8 +222,16 @@ pub fn verify_files_vstd_all_diags(
 
     prepare_test_log_dir(&test_binary, &test_name, &entry_file, &files, options);
 
+    // `$VERUS_SOURCE` in a test stands for the Verus `source` directory,
+    // e.g. for a `#[path]` to the sources of vstd and verus_builtin there
+    let verus_source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("rust_verify_test should be inside the Verus source directory")
+        .to_string_lossy()
+        .replace('\\', "/");
     for (file_name, file_contents) in files {
         use std::io::Write;
+        let file_contents = file_contents.replace("$VERUS_SOURCE", &verus_source);
         let mut f = std::fs::File::create(test_input_dir.join(file_name))
             .expect("failed to create test file");
         f.write_all(file_contents.as_bytes()).expect("failed to write test file contents");
