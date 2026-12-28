@@ -220,8 +220,8 @@ use crate::verus_items::{OpenInvariantBlockItem, VerusItem, VerusItems};
 use rustc_hir::def::DefKind;
 use rustc_middle::mir::visit::Visitor;
 use rustc_middle::mir::{
-    BasicBlock, Body, BorrowKind, Local, Operand, Rvalue, START_BLOCK, SourceInfo, StatementKind,
-    TerminatorKind,
+    BasicBlock, Body, BorrowKind, Local, LocalDecl, Operand, Rvalue, START_BLOCK, SourceInfo,
+    StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{
     ClauseKind, EarlyBinder, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TyKind, TypingEnv,
@@ -2524,11 +2524,11 @@ fn list_body<'tcx>(
             add(used, c, span);
         }
     }
-    // (the closures that the code makes or passes on (an operand of a closure type; a closure
-    // without captures is a constant): their code is read whoever calls them. A closure that
-    // only a callee selected by the parameter, or a specialized impl of `std`, calls is then
-    // read too (`.map(|x| ..).collect()`); one that no instance calls adds only what its code
-    // uses, as a function that nothing calls does)
+    // (the closures that the code makes or passes on (an aggregate, also where the closure is
+    // only borrowed, `&mut f`; an operand of a closure type): their code is read whoever calls
+    // them. A closure that only a callee selected by the parameter, or a specialized impl of
+    // `std`, calls is then read too (`.map(|x| ..).collect()`); one that no instance calls adds
+    // only what its code uses, as a function that nothing calls does)
     let mut closures = ClosureOperands { tcx, body, found: vec![] };
     closures.visit_body(body);
     for (d, args, span) in closures.found {
@@ -2820,7 +2820,8 @@ impl<'a, 'tcx> Visitor<'tcx> for ConstOperands<'a, 'tcx> {
     }
 }
 
-/// The closures that a body makes or passes on: the closure types of its operands
+/// The closures that a body makes or passes on: the closure types of its operands and of its locals,
+/// and the closures that it makes (an aggregate, whether its value is moved or only borrowed)
 struct ClosureOperands<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
@@ -2828,6 +2829,27 @@ struct ClosureOperands<'a, 'tcx> {
 }
 
 impl<'a, 'tcx> Visitor<'tcx> for ClosureOperands<'a, 'tcx> {
+    fn visit_rvalue(&mut self, rvalue: &Rvalue<'tcx>, loc: rustc_middle::mir::Location) {
+        if !self.body[loc.block].is_cleanup
+            && let Rvalue::Aggregate(kind, _) = rvalue
+            && let rustc_middle::mir::AggregateKind::Closure(d, args) = &**kind
+        {
+            self.found.push((*d, args, self.body.source_info(loc).span));
+        }
+        self.super_rvalue(rvalue, loc);
+    }
+
+    // (the optimized MIR has no aggregates: a closure that the code makes is a local of the closure
+    // type, whose fields are assigned. A closure type inside the type of a local is found too: the
+    // type of a value that holds `&mut f`, or of an iterator adapter that is given it)
+    fn visit_local_decl(&mut self, _local: Local, decl: &LocalDecl<'tcx>) {
+        for t in decl.ty.walk().filter_map(|a| a.as_type()) {
+            if let TyKind::Closure(d, args) = t.kind() {
+                self.found.push((*d, args, decl.source_info.span));
+            }
+        }
+    }
+
     fn visit_operand(&mut self, op: &Operand<'tcx>, loc: rustc_middle::mir::Location) {
         if self.body[loc.block].is_cleanup {
             return;
