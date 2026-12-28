@@ -904,8 +904,11 @@ fn intrinsic_problem<'tcx>(
 
 const MAX_FOLLOWED: usize = 4000;
 
-/// The longest chain of calls that is read in the environment of a generic function
-/// (`Cx::env`) before the check gives up on it, where `grows` has not found a repeat that grows
+/// How often one function may be on a chain of calls that is read in the environment of a generic
+/// function (`Cx::env`) before the check gives up on it, where `grows` has not found a repeat
+/// that grows. This is rustc's recursion limit, which counts for each definition how often it is
+/// on the chain (an instantiation that goes deeper is an error of the compiler), not the length
+/// of the chain: a chain of many different functions is read to its end.
 const MAX_DEPTH: usize = 128;
 
 /// Whether `later` is the same generic definition as `earlier`, reached again with arguments that
@@ -2055,9 +2058,9 @@ impl<'a, 'tcx> Cx<'a, 'tcx> {
                 // (a chain that reaches a function again with a type that grows, or that is too
                 // long, has endless instances, which this check cannot follow: see `grows`)
                 if self.is_param_inst(c) {
-                    let (mut depth, mut grew, mut p) = (1, false, Some(i));
+                    let (mut depth, mut grew, mut p) = (0, false, Some(i));
                     while let Some(k) = p {
-                        depth += 1;
+                        depth += (nodes[k].0.def_id() == c.def_id()) as usize;
                         grew |= grows(c, nodes[k].0);
                         p = nodes[k].1;
                     }

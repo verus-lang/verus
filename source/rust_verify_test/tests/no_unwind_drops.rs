@@ -18849,3 +18849,343 @@ pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_in
 fn main() {}
 "#.to_string() => Err(err) => assert_any_vir_error_msg(err, "Dg::m")
 }
+test_verify_one_file! {
+    // a finite chain of 130 different generic functions is not an endless recursion: rustc's limit counts how often one function is on the chain
+    #[test] finite_chain_of_130_generic_functions_is_accepted r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+#[verifier::external_body] pub fn inert<T>(t: T) opens_invariants none no_unwind { std::mem::forget(t); }
+#[verifier::external_body] pub fn f0<T>(t: T) opens_invariants none no_unwind { f1(t); }
+#[verifier::external_body] pub fn f1<T>(t: T) opens_invariants none no_unwind { f2(t); }
+#[verifier::external_body] pub fn f2<T>(t: T) opens_invariants none no_unwind { f3(t); }
+#[verifier::external_body] pub fn f3<T>(t: T) opens_invariants none no_unwind { f4(t); }
+#[verifier::external_body] pub fn f4<T>(t: T) opens_invariants none no_unwind { f5(t); }
+#[verifier::external_body] pub fn f5<T>(t: T) opens_invariants none no_unwind { f6(t); }
+#[verifier::external_body] pub fn f6<T>(t: T) opens_invariants none no_unwind { f7(t); }
+#[verifier::external_body] pub fn f7<T>(t: T) opens_invariants none no_unwind { f8(t); }
+#[verifier::external_body] pub fn f8<T>(t: T) opens_invariants none no_unwind { f9(t); }
+#[verifier::external_body] pub fn f9<T>(t: T) opens_invariants none no_unwind { f10(t); }
+#[verifier::external_body] pub fn f10<T>(t: T) opens_invariants none no_unwind { f11(t); }
+#[verifier::external_body] pub fn f11<T>(t: T) opens_invariants none no_unwind { f12(t); }
+#[verifier::external_body] pub fn f12<T>(t: T) opens_invariants none no_unwind { f13(t); }
+#[verifier::external_body] pub fn f13<T>(t: T) opens_invariants none no_unwind { f14(t); }
+#[verifier::external_body] pub fn f14<T>(t: T) opens_invariants none no_unwind { f15(t); }
+#[verifier::external_body] pub fn f15<T>(t: T) opens_invariants none no_unwind { f16(t); }
+#[verifier::external_body] pub fn f16<T>(t: T) opens_invariants none no_unwind { f17(t); }
+#[verifier::external_body] pub fn f17<T>(t: T) opens_invariants none no_unwind { f18(t); }
+#[verifier::external_body] pub fn f18<T>(t: T) opens_invariants none no_unwind { f19(t); }
+#[verifier::external_body] pub fn f19<T>(t: T) opens_invariants none no_unwind { f20(t); }
+#[verifier::external_body] pub fn f20<T>(t: T) opens_invariants none no_unwind { f21(t); }
+#[verifier::external_body] pub fn f21<T>(t: T) opens_invariants none no_unwind { f22(t); }
+#[verifier::external_body] pub fn f22<T>(t: T) opens_invariants none no_unwind { f23(t); }
+#[verifier::external_body] pub fn f23<T>(t: T) opens_invariants none no_unwind { f24(t); }
+#[verifier::external_body] pub fn f24<T>(t: T) opens_invariants none no_unwind { f25(t); }
+#[verifier::external_body] pub fn f25<T>(t: T) opens_invariants none no_unwind { f26(t); }
+#[verifier::external_body] pub fn f26<T>(t: T) opens_invariants none no_unwind { f27(t); }
+#[verifier::external_body] pub fn f27<T>(t: T) opens_invariants none no_unwind { f28(t); }
+#[verifier::external_body] pub fn f28<T>(t: T) opens_invariants none no_unwind { f29(t); }
+#[verifier::external_body] pub fn f29<T>(t: T) opens_invariants none no_unwind { f30(t); }
+#[verifier::external_body] pub fn f30<T>(t: T) opens_invariants none no_unwind { f31(t); }
+#[verifier::external_body] pub fn f31<T>(t: T) opens_invariants none no_unwind { f32(t); }
+#[verifier::external_body] pub fn f32<T>(t: T) opens_invariants none no_unwind { f33(t); }
+#[verifier::external_body] pub fn f33<T>(t: T) opens_invariants none no_unwind { f34(t); }
+#[verifier::external_body] pub fn f34<T>(t: T) opens_invariants none no_unwind { f35(t); }
+#[verifier::external_body] pub fn f35<T>(t: T) opens_invariants none no_unwind { f36(t); }
+#[verifier::external_body] pub fn f36<T>(t: T) opens_invariants none no_unwind { f37(t); }
+#[verifier::external_body] pub fn f37<T>(t: T) opens_invariants none no_unwind { f38(t); }
+#[verifier::external_body] pub fn f38<T>(t: T) opens_invariants none no_unwind { f39(t); }
+#[verifier::external_body] pub fn f39<T>(t: T) opens_invariants none no_unwind { f40(t); }
+#[verifier::external_body] pub fn f40<T>(t: T) opens_invariants none no_unwind { f41(t); }
+#[verifier::external_body] pub fn f41<T>(t: T) opens_invariants none no_unwind { f42(t); }
+#[verifier::external_body] pub fn f42<T>(t: T) opens_invariants none no_unwind { f43(t); }
+#[verifier::external_body] pub fn f43<T>(t: T) opens_invariants none no_unwind { f44(t); }
+#[verifier::external_body] pub fn f44<T>(t: T) opens_invariants none no_unwind { f45(t); }
+#[verifier::external_body] pub fn f45<T>(t: T) opens_invariants none no_unwind { f46(t); }
+#[verifier::external_body] pub fn f46<T>(t: T) opens_invariants none no_unwind { f47(t); }
+#[verifier::external_body] pub fn f47<T>(t: T) opens_invariants none no_unwind { f48(t); }
+#[verifier::external_body] pub fn f48<T>(t: T) opens_invariants none no_unwind { f49(t); }
+#[verifier::external_body] pub fn f49<T>(t: T) opens_invariants none no_unwind { f50(t); }
+#[verifier::external_body] pub fn f50<T>(t: T) opens_invariants none no_unwind { f51(t); }
+#[verifier::external_body] pub fn f51<T>(t: T) opens_invariants none no_unwind { f52(t); }
+#[verifier::external_body] pub fn f52<T>(t: T) opens_invariants none no_unwind { f53(t); }
+#[verifier::external_body] pub fn f53<T>(t: T) opens_invariants none no_unwind { f54(t); }
+#[verifier::external_body] pub fn f54<T>(t: T) opens_invariants none no_unwind { f55(t); }
+#[verifier::external_body] pub fn f55<T>(t: T) opens_invariants none no_unwind { f56(t); }
+#[verifier::external_body] pub fn f56<T>(t: T) opens_invariants none no_unwind { f57(t); }
+#[verifier::external_body] pub fn f57<T>(t: T) opens_invariants none no_unwind { f58(t); }
+#[verifier::external_body] pub fn f58<T>(t: T) opens_invariants none no_unwind { f59(t); }
+#[verifier::external_body] pub fn f59<T>(t: T) opens_invariants none no_unwind { f60(t); }
+#[verifier::external_body] pub fn f60<T>(t: T) opens_invariants none no_unwind { f61(t); }
+#[verifier::external_body] pub fn f61<T>(t: T) opens_invariants none no_unwind { f62(t); }
+#[verifier::external_body] pub fn f62<T>(t: T) opens_invariants none no_unwind { f63(t); }
+#[verifier::external_body] pub fn f63<T>(t: T) opens_invariants none no_unwind { f64(t); }
+#[verifier::external_body] pub fn f64<T>(t: T) opens_invariants none no_unwind { f65(t); }
+#[verifier::external_body] pub fn f65<T>(t: T) opens_invariants none no_unwind { f66(t); }
+#[verifier::external_body] pub fn f66<T>(t: T) opens_invariants none no_unwind { f67(t); }
+#[verifier::external_body] pub fn f67<T>(t: T) opens_invariants none no_unwind { f68(t); }
+#[verifier::external_body] pub fn f68<T>(t: T) opens_invariants none no_unwind { f69(t); }
+#[verifier::external_body] pub fn f69<T>(t: T) opens_invariants none no_unwind { f70(t); }
+#[verifier::external_body] pub fn f70<T>(t: T) opens_invariants none no_unwind { f71(t); }
+#[verifier::external_body] pub fn f71<T>(t: T) opens_invariants none no_unwind { f72(t); }
+#[verifier::external_body] pub fn f72<T>(t: T) opens_invariants none no_unwind { f73(t); }
+#[verifier::external_body] pub fn f73<T>(t: T) opens_invariants none no_unwind { f74(t); }
+#[verifier::external_body] pub fn f74<T>(t: T) opens_invariants none no_unwind { f75(t); }
+#[verifier::external_body] pub fn f75<T>(t: T) opens_invariants none no_unwind { f76(t); }
+#[verifier::external_body] pub fn f76<T>(t: T) opens_invariants none no_unwind { f77(t); }
+#[verifier::external_body] pub fn f77<T>(t: T) opens_invariants none no_unwind { f78(t); }
+#[verifier::external_body] pub fn f78<T>(t: T) opens_invariants none no_unwind { f79(t); }
+#[verifier::external_body] pub fn f79<T>(t: T) opens_invariants none no_unwind { f80(t); }
+#[verifier::external_body] pub fn f80<T>(t: T) opens_invariants none no_unwind { f81(t); }
+#[verifier::external_body] pub fn f81<T>(t: T) opens_invariants none no_unwind { f82(t); }
+#[verifier::external_body] pub fn f82<T>(t: T) opens_invariants none no_unwind { f83(t); }
+#[verifier::external_body] pub fn f83<T>(t: T) opens_invariants none no_unwind { f84(t); }
+#[verifier::external_body] pub fn f84<T>(t: T) opens_invariants none no_unwind { f85(t); }
+#[verifier::external_body] pub fn f85<T>(t: T) opens_invariants none no_unwind { f86(t); }
+#[verifier::external_body] pub fn f86<T>(t: T) opens_invariants none no_unwind { f87(t); }
+#[verifier::external_body] pub fn f87<T>(t: T) opens_invariants none no_unwind { f88(t); }
+#[verifier::external_body] pub fn f88<T>(t: T) opens_invariants none no_unwind { f89(t); }
+#[verifier::external_body] pub fn f89<T>(t: T) opens_invariants none no_unwind { f90(t); }
+#[verifier::external_body] pub fn f90<T>(t: T) opens_invariants none no_unwind { f91(t); }
+#[verifier::external_body] pub fn f91<T>(t: T) opens_invariants none no_unwind { f92(t); }
+#[verifier::external_body] pub fn f92<T>(t: T) opens_invariants none no_unwind { f93(t); }
+#[verifier::external_body] pub fn f93<T>(t: T) opens_invariants none no_unwind { f94(t); }
+#[verifier::external_body] pub fn f94<T>(t: T) opens_invariants none no_unwind { f95(t); }
+#[verifier::external_body] pub fn f95<T>(t: T) opens_invariants none no_unwind { f96(t); }
+#[verifier::external_body] pub fn f96<T>(t: T) opens_invariants none no_unwind { f97(t); }
+#[verifier::external_body] pub fn f97<T>(t: T) opens_invariants none no_unwind { f98(t); }
+#[verifier::external_body] pub fn f98<T>(t: T) opens_invariants none no_unwind { f99(t); }
+#[verifier::external_body] pub fn f99<T>(t: T) opens_invariants none no_unwind { f100(t); }
+#[verifier::external_body] pub fn f100<T>(t: T) opens_invariants none no_unwind { f101(t); }
+#[verifier::external_body] pub fn f101<T>(t: T) opens_invariants none no_unwind { f102(t); }
+#[verifier::external_body] pub fn f102<T>(t: T) opens_invariants none no_unwind { f103(t); }
+#[verifier::external_body] pub fn f103<T>(t: T) opens_invariants none no_unwind { f104(t); }
+#[verifier::external_body] pub fn f104<T>(t: T) opens_invariants none no_unwind { f105(t); }
+#[verifier::external_body] pub fn f105<T>(t: T) opens_invariants none no_unwind { f106(t); }
+#[verifier::external_body] pub fn f106<T>(t: T) opens_invariants none no_unwind { f107(t); }
+#[verifier::external_body] pub fn f107<T>(t: T) opens_invariants none no_unwind { f108(t); }
+#[verifier::external_body] pub fn f108<T>(t: T) opens_invariants none no_unwind { f109(t); }
+#[verifier::external_body] pub fn f109<T>(t: T) opens_invariants none no_unwind { f110(t); }
+#[verifier::external_body] pub fn f110<T>(t: T) opens_invariants none no_unwind { f111(t); }
+#[verifier::external_body] pub fn f111<T>(t: T) opens_invariants none no_unwind { f112(t); }
+#[verifier::external_body] pub fn f112<T>(t: T) opens_invariants none no_unwind { f113(t); }
+#[verifier::external_body] pub fn f113<T>(t: T) opens_invariants none no_unwind { f114(t); }
+#[verifier::external_body] pub fn f114<T>(t: T) opens_invariants none no_unwind { f115(t); }
+#[verifier::external_body] pub fn f115<T>(t: T) opens_invariants none no_unwind { f116(t); }
+#[verifier::external_body] pub fn f116<T>(t: T) opens_invariants none no_unwind { f117(t); }
+#[verifier::external_body] pub fn f117<T>(t: T) opens_invariants none no_unwind { f118(t); }
+#[verifier::external_body] pub fn f118<T>(t: T) opens_invariants none no_unwind { f119(t); }
+#[verifier::external_body] pub fn f119<T>(t: T) opens_invariants none no_unwind { f120(t); }
+#[verifier::external_body] pub fn f120<T>(t: T) opens_invariants none no_unwind { f121(t); }
+#[verifier::external_body] pub fn f121<T>(t: T) opens_invariants none no_unwind { f122(t); }
+#[verifier::external_body] pub fn f122<T>(t: T) opens_invariants none no_unwind { f123(t); }
+#[verifier::external_body] pub fn f123<T>(t: T) opens_invariants none no_unwind { f124(t); }
+#[verifier::external_body] pub fn f124<T>(t: T) opens_invariants none no_unwind { f125(t); }
+#[verifier::external_body] pub fn f125<T>(t: T) opens_invariants none no_unwind { f126(t); }
+#[verifier::external_body] pub fn f126<T>(t: T) opens_invariants none no_unwind { f127(t); }
+#[verifier::external_body] pub fn f127<T>(t: T) opens_invariants none no_unwind { f128(t); }
+#[verifier::external_body] pub fn f128<T>(t: T) opens_invariants none no_unwind { f129(t); }
+#[verifier::external_body] pub fn f129<T>(t: T) opens_invariants none no_unwind { inert(t); }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ f0(d);
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Ok(())
+}
+test_verify_one_file! {
+    // the same chain, with a drop that may unwind at its end: the finding is the drop, not a recursion
+    #[test] finite_chain_of_130_generic_functions_reports_its_drop r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use std::marker::PhantomData;
+pub struct PanickingDrop(pub u8);
+impl Drop for PanickingDrop { fn drop(&mut self) { if self.0 == 1 { panic!("unverified Drop panicked"); } } }
+verus! {
+#[verifier::external_type_specification] #[verifier::external_body]
+pub struct ExPanickingDrop(PanickingDrop);
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn get(&self) -> (r: u32) ensures r > 0 {
+        proof { use_type_invariant(self); }
+        let r;
+        open_local_invariant!(self.inv.borrow() => g => { r = self.cell.read(Tracked(&g)); });
+        r
+    }
+}
+#[verifier::external_body] pub fn inert<T>(t: T) opens_invariants none no_unwind { std::mem::forget(t); }
+#[verifier::external_body] pub fn f0<T>(t: T) opens_invariants none no_unwind { f1(t); }
+#[verifier::external_body] pub fn f1<T>(t: T) opens_invariants none no_unwind { f2(t); }
+#[verifier::external_body] pub fn f2<T>(t: T) opens_invariants none no_unwind { f3(t); }
+#[verifier::external_body] pub fn f3<T>(t: T) opens_invariants none no_unwind { f4(t); }
+#[verifier::external_body] pub fn f4<T>(t: T) opens_invariants none no_unwind { f5(t); }
+#[verifier::external_body] pub fn f5<T>(t: T) opens_invariants none no_unwind { f6(t); }
+#[verifier::external_body] pub fn f6<T>(t: T) opens_invariants none no_unwind { f7(t); }
+#[verifier::external_body] pub fn f7<T>(t: T) opens_invariants none no_unwind { f8(t); }
+#[verifier::external_body] pub fn f8<T>(t: T) opens_invariants none no_unwind { f9(t); }
+#[verifier::external_body] pub fn f9<T>(t: T) opens_invariants none no_unwind { f10(t); }
+#[verifier::external_body] pub fn f10<T>(t: T) opens_invariants none no_unwind { f11(t); }
+#[verifier::external_body] pub fn f11<T>(t: T) opens_invariants none no_unwind { f12(t); }
+#[verifier::external_body] pub fn f12<T>(t: T) opens_invariants none no_unwind { f13(t); }
+#[verifier::external_body] pub fn f13<T>(t: T) opens_invariants none no_unwind { f14(t); }
+#[verifier::external_body] pub fn f14<T>(t: T) opens_invariants none no_unwind { f15(t); }
+#[verifier::external_body] pub fn f15<T>(t: T) opens_invariants none no_unwind { f16(t); }
+#[verifier::external_body] pub fn f16<T>(t: T) opens_invariants none no_unwind { f17(t); }
+#[verifier::external_body] pub fn f17<T>(t: T) opens_invariants none no_unwind { f18(t); }
+#[verifier::external_body] pub fn f18<T>(t: T) opens_invariants none no_unwind { f19(t); }
+#[verifier::external_body] pub fn f19<T>(t: T) opens_invariants none no_unwind { f20(t); }
+#[verifier::external_body] pub fn f20<T>(t: T) opens_invariants none no_unwind { f21(t); }
+#[verifier::external_body] pub fn f21<T>(t: T) opens_invariants none no_unwind { f22(t); }
+#[verifier::external_body] pub fn f22<T>(t: T) opens_invariants none no_unwind { f23(t); }
+#[verifier::external_body] pub fn f23<T>(t: T) opens_invariants none no_unwind { f24(t); }
+#[verifier::external_body] pub fn f24<T>(t: T) opens_invariants none no_unwind { f25(t); }
+#[verifier::external_body] pub fn f25<T>(t: T) opens_invariants none no_unwind { f26(t); }
+#[verifier::external_body] pub fn f26<T>(t: T) opens_invariants none no_unwind { f27(t); }
+#[verifier::external_body] pub fn f27<T>(t: T) opens_invariants none no_unwind { f28(t); }
+#[verifier::external_body] pub fn f28<T>(t: T) opens_invariants none no_unwind { f29(t); }
+#[verifier::external_body] pub fn f29<T>(t: T) opens_invariants none no_unwind { f30(t); }
+#[verifier::external_body] pub fn f30<T>(t: T) opens_invariants none no_unwind { f31(t); }
+#[verifier::external_body] pub fn f31<T>(t: T) opens_invariants none no_unwind { f32(t); }
+#[verifier::external_body] pub fn f32<T>(t: T) opens_invariants none no_unwind { f33(t); }
+#[verifier::external_body] pub fn f33<T>(t: T) opens_invariants none no_unwind { f34(t); }
+#[verifier::external_body] pub fn f34<T>(t: T) opens_invariants none no_unwind { f35(t); }
+#[verifier::external_body] pub fn f35<T>(t: T) opens_invariants none no_unwind { f36(t); }
+#[verifier::external_body] pub fn f36<T>(t: T) opens_invariants none no_unwind { f37(t); }
+#[verifier::external_body] pub fn f37<T>(t: T) opens_invariants none no_unwind { f38(t); }
+#[verifier::external_body] pub fn f38<T>(t: T) opens_invariants none no_unwind { f39(t); }
+#[verifier::external_body] pub fn f39<T>(t: T) opens_invariants none no_unwind { f40(t); }
+#[verifier::external_body] pub fn f40<T>(t: T) opens_invariants none no_unwind { f41(t); }
+#[verifier::external_body] pub fn f41<T>(t: T) opens_invariants none no_unwind { f42(t); }
+#[verifier::external_body] pub fn f42<T>(t: T) opens_invariants none no_unwind { f43(t); }
+#[verifier::external_body] pub fn f43<T>(t: T) opens_invariants none no_unwind { f44(t); }
+#[verifier::external_body] pub fn f44<T>(t: T) opens_invariants none no_unwind { f45(t); }
+#[verifier::external_body] pub fn f45<T>(t: T) opens_invariants none no_unwind { f46(t); }
+#[verifier::external_body] pub fn f46<T>(t: T) opens_invariants none no_unwind { f47(t); }
+#[verifier::external_body] pub fn f47<T>(t: T) opens_invariants none no_unwind { f48(t); }
+#[verifier::external_body] pub fn f48<T>(t: T) opens_invariants none no_unwind { f49(t); }
+#[verifier::external_body] pub fn f49<T>(t: T) opens_invariants none no_unwind { f50(t); }
+#[verifier::external_body] pub fn f50<T>(t: T) opens_invariants none no_unwind { f51(t); }
+#[verifier::external_body] pub fn f51<T>(t: T) opens_invariants none no_unwind { f52(t); }
+#[verifier::external_body] pub fn f52<T>(t: T) opens_invariants none no_unwind { f53(t); }
+#[verifier::external_body] pub fn f53<T>(t: T) opens_invariants none no_unwind { f54(t); }
+#[verifier::external_body] pub fn f54<T>(t: T) opens_invariants none no_unwind { f55(t); }
+#[verifier::external_body] pub fn f55<T>(t: T) opens_invariants none no_unwind { f56(t); }
+#[verifier::external_body] pub fn f56<T>(t: T) opens_invariants none no_unwind { f57(t); }
+#[verifier::external_body] pub fn f57<T>(t: T) opens_invariants none no_unwind { f58(t); }
+#[verifier::external_body] pub fn f58<T>(t: T) opens_invariants none no_unwind { f59(t); }
+#[verifier::external_body] pub fn f59<T>(t: T) opens_invariants none no_unwind { f60(t); }
+#[verifier::external_body] pub fn f60<T>(t: T) opens_invariants none no_unwind { f61(t); }
+#[verifier::external_body] pub fn f61<T>(t: T) opens_invariants none no_unwind { f62(t); }
+#[verifier::external_body] pub fn f62<T>(t: T) opens_invariants none no_unwind { f63(t); }
+#[verifier::external_body] pub fn f63<T>(t: T) opens_invariants none no_unwind { f64(t); }
+#[verifier::external_body] pub fn f64<T>(t: T) opens_invariants none no_unwind { f65(t); }
+#[verifier::external_body] pub fn f65<T>(t: T) opens_invariants none no_unwind { f66(t); }
+#[verifier::external_body] pub fn f66<T>(t: T) opens_invariants none no_unwind { f67(t); }
+#[verifier::external_body] pub fn f67<T>(t: T) opens_invariants none no_unwind { f68(t); }
+#[verifier::external_body] pub fn f68<T>(t: T) opens_invariants none no_unwind { f69(t); }
+#[verifier::external_body] pub fn f69<T>(t: T) opens_invariants none no_unwind { f70(t); }
+#[verifier::external_body] pub fn f70<T>(t: T) opens_invariants none no_unwind { f71(t); }
+#[verifier::external_body] pub fn f71<T>(t: T) opens_invariants none no_unwind { f72(t); }
+#[verifier::external_body] pub fn f72<T>(t: T) opens_invariants none no_unwind { f73(t); }
+#[verifier::external_body] pub fn f73<T>(t: T) opens_invariants none no_unwind { f74(t); }
+#[verifier::external_body] pub fn f74<T>(t: T) opens_invariants none no_unwind { f75(t); }
+#[verifier::external_body] pub fn f75<T>(t: T) opens_invariants none no_unwind { f76(t); }
+#[verifier::external_body] pub fn f76<T>(t: T) opens_invariants none no_unwind { f77(t); }
+#[verifier::external_body] pub fn f77<T>(t: T) opens_invariants none no_unwind { f78(t); }
+#[verifier::external_body] pub fn f78<T>(t: T) opens_invariants none no_unwind { f79(t); }
+#[verifier::external_body] pub fn f79<T>(t: T) opens_invariants none no_unwind { f80(t); }
+#[verifier::external_body] pub fn f80<T>(t: T) opens_invariants none no_unwind { f81(t); }
+#[verifier::external_body] pub fn f81<T>(t: T) opens_invariants none no_unwind { f82(t); }
+#[verifier::external_body] pub fn f82<T>(t: T) opens_invariants none no_unwind { f83(t); }
+#[verifier::external_body] pub fn f83<T>(t: T) opens_invariants none no_unwind { f84(t); }
+#[verifier::external_body] pub fn f84<T>(t: T) opens_invariants none no_unwind { f85(t); }
+#[verifier::external_body] pub fn f85<T>(t: T) opens_invariants none no_unwind { f86(t); }
+#[verifier::external_body] pub fn f86<T>(t: T) opens_invariants none no_unwind { f87(t); }
+#[verifier::external_body] pub fn f87<T>(t: T) opens_invariants none no_unwind { f88(t); }
+#[verifier::external_body] pub fn f88<T>(t: T) opens_invariants none no_unwind { f89(t); }
+#[verifier::external_body] pub fn f89<T>(t: T) opens_invariants none no_unwind { f90(t); }
+#[verifier::external_body] pub fn f90<T>(t: T) opens_invariants none no_unwind { f91(t); }
+#[verifier::external_body] pub fn f91<T>(t: T) opens_invariants none no_unwind { f92(t); }
+#[verifier::external_body] pub fn f92<T>(t: T) opens_invariants none no_unwind { f93(t); }
+#[verifier::external_body] pub fn f93<T>(t: T) opens_invariants none no_unwind { f94(t); }
+#[verifier::external_body] pub fn f94<T>(t: T) opens_invariants none no_unwind { f95(t); }
+#[verifier::external_body] pub fn f95<T>(t: T) opens_invariants none no_unwind { f96(t); }
+#[verifier::external_body] pub fn f96<T>(t: T) opens_invariants none no_unwind { f97(t); }
+#[verifier::external_body] pub fn f97<T>(t: T) opens_invariants none no_unwind { f98(t); }
+#[verifier::external_body] pub fn f98<T>(t: T) opens_invariants none no_unwind { f99(t); }
+#[verifier::external_body] pub fn f99<T>(t: T) opens_invariants none no_unwind { f100(t); }
+#[verifier::external_body] pub fn f100<T>(t: T) opens_invariants none no_unwind { f101(t); }
+#[verifier::external_body] pub fn f101<T>(t: T) opens_invariants none no_unwind { f102(t); }
+#[verifier::external_body] pub fn f102<T>(t: T) opens_invariants none no_unwind { f103(t); }
+#[verifier::external_body] pub fn f103<T>(t: T) opens_invariants none no_unwind { f104(t); }
+#[verifier::external_body] pub fn f104<T>(t: T) opens_invariants none no_unwind { f105(t); }
+#[verifier::external_body] pub fn f105<T>(t: T) opens_invariants none no_unwind { f106(t); }
+#[verifier::external_body] pub fn f106<T>(t: T) opens_invariants none no_unwind { f107(t); }
+#[verifier::external_body] pub fn f107<T>(t: T) opens_invariants none no_unwind { f108(t); }
+#[verifier::external_body] pub fn f108<T>(t: T) opens_invariants none no_unwind { f109(t); }
+#[verifier::external_body] pub fn f109<T>(t: T) opens_invariants none no_unwind { f110(t); }
+#[verifier::external_body] pub fn f110<T>(t: T) opens_invariants none no_unwind { f111(t); }
+#[verifier::external_body] pub fn f111<T>(t: T) opens_invariants none no_unwind { f112(t); }
+#[verifier::external_body] pub fn f112<T>(t: T) opens_invariants none no_unwind { f113(t); }
+#[verifier::external_body] pub fn f113<T>(t: T) opens_invariants none no_unwind { f114(t); }
+#[verifier::external_body] pub fn f114<T>(t: T) opens_invariants none no_unwind { f115(t); }
+#[verifier::external_body] pub fn f115<T>(t: T) opens_invariants none no_unwind { f116(t); }
+#[verifier::external_body] pub fn f116<T>(t: T) opens_invariants none no_unwind { f117(t); }
+#[verifier::external_body] pub fn f117<T>(t: T) opens_invariants none no_unwind { f118(t); }
+#[verifier::external_body] pub fn f118<T>(t: T) opens_invariants none no_unwind { f119(t); }
+#[verifier::external_body] pub fn f119<T>(t: T) opens_invariants none no_unwind { f120(t); }
+#[verifier::external_body] pub fn f120<T>(t: T) opens_invariants none no_unwind { f121(t); }
+#[verifier::external_body] pub fn f121<T>(t: T) opens_invariants none no_unwind { f122(t); }
+#[verifier::external_body] pub fn f122<T>(t: T) opens_invariants none no_unwind { f123(t); }
+#[verifier::external_body] pub fn f123<T>(t: T) opens_invariants none no_unwind { f124(t); }
+#[verifier::external_body] pub fn f124<T>(t: T) opens_invariants none no_unwind { f125(t); }
+#[verifier::external_body] pub fn f125<T>(t: T) opens_invariants none no_unwind { f126(t); }
+#[verifier::external_body] pub fn f126<T>(t: T) opens_invariants none no_unwind { f127(t); }
+#[verifier::external_body] pub fn f127<T>(t: T) opens_invariants none no_unwind { f128(t); }
+#[verifier::external_body] pub fn f128<T>(t: T) opens_invariants none no_unwind { f129(t); }
+#[verifier::external_body] pub fn f129<T>(t: T) opens_invariants none no_unwind { let _p = PanickingDrop(1); inert(t); }
+pub fn go4<T>(h: &Holder, d: T) { proof { use_type_invariant(h); } open_local_invariant!(h.inv.borrow() => g => {
+ h.cell.write(Tracked(&mut g), 0u32);
+ f0(d);
+ h.cell.write(Tracked(&mut g), 1u32);
+ }); }
+} // verus!
+fn main() {}
+"#.to_string() => Err(err) => assert_any_vir_error_msg(err, "which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
