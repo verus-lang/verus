@@ -16,6 +16,8 @@ impl FileStats {
                 .kinds
                 .retain(|x| !matches!(x, CodeKind::Spec | CodeKind::Proof | CodeKind::Exec));
             self.lines[l].kinds.insert(kind);
+            let additional = self.lines[l].additional_kinds.clone();
+            self.lines[l].kinds.extend(additional);
         }
     }
 
@@ -23,6 +25,7 @@ impl FileStats {
     pub fn mark_additional_kind(&mut self, spanned: &impl Spanned, kind: CodeKind) {
         for l in to_lines_range(spanned) {
             self.lines[l].kinds.insert(kind);
+            self.lines[l].additional_kinds.insert(kind);
         }
     }
 
@@ -38,6 +41,8 @@ impl FileStats {
                 .kinds
                 .retain(|x| !matches!(x, CodeKind::Spec | CodeKind::Proof | CodeKind::Exec));
             self.lines[l].kinds.insert(kind);
+            let additional = self.lines[l].additional_kinds.clone();
+            self.lines[l].kinds.extend(additional);
             self.lines[l].line_content.insert(content);
         }
     }
@@ -50,6 +55,7 @@ impl FileStats {
     ) {
         for l in to_lines_range(spanned) {
             self.lines[l].kinds.insert(kind);
+            self.lines[l].additional_kinds.insert(kind);
             self.lines[l].line_content.insert(content);
         }
     }

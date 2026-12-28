@@ -50,6 +50,7 @@ pub fn process_file(config: Rc<Config>, input_path: &std::path::Path) -> Result<
             .lines()
             .map(|x| LineInfo {
                 kinds: BTreeSet::new(),
+                additional_kinds: BTreeSet::new(),
                 path: Vec::new(),
                 line_content: BTreeSet::new(),
                 text: x.into(),
