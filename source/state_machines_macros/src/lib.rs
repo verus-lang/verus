@@ -78,7 +78,11 @@ pub fn tokenized_state_machine(input: TokenStream) -> TokenStream {
 
 #[proc_macro]
 pub fn tokenized_state_machine_vstd(input: TokenStream) -> TokenStream {
-    crate::vstd_path::set_is_vstd(true);
+    let is_vstd = match std::env::var("VSTD_KIND") {
+        Ok(s) => s == "IsVstd",
+        Err(_) => std::env::var("CARGO_PKG_NAME").map_or(false, |s| s == "vstd"),
+    };
+    crate::vstd_path::set_is_vstd(is_vstd);
     crate::vstd_path::set_is_core(cfg_verify_core());
     construct_state_machine(input, true)
 }

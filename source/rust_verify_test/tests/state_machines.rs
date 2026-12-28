@@ -9813,3 +9813,17 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] vstd_variant_shadowed_assert_safety IMPORTS.to_string() + verus_code_str! {
+        pub use vstd::{prelude, tokens};
+        pub mod state_machine_internal {
+            pub use vstd::state_machine_internal::*;
+            pub proof fn assert_safety(b: bool) {}
+        }
+        tokenized_state_machine_vstd!{ X {
+            fields { #[sharding(variable)] pub a: int }
+            transition!{ tr() { assert(false); } } // FAILS
+        }}
+    } => Err(err) => assert_one_fails(err)
+}
