@@ -1,7 +1,7 @@
 use crate::ast::{
     AutospecUsage, CallTarget, CallTargetKind, Constant, CrateId, Dt, ExprX, Fun, Function,
-    FunctionKind, GenericBoundX, ImplPath, IntRange, Path, SpannedTyped, TraitId, Typ, TypX, Typs,
-    UnaryOpr, VarBinder, VirErr,
+    FunctionKind, GenericBoundX, ImplPath, IntRange, Path, Primitive, SpannedTyped, TraitId, Typ,
+    TypX, Typs, UnaryOpr, VarBinder, VirErr,
 };
 use crate::ast_to_sst::PreLocalDecl;
 use crate::ast_to_sst::expr_to_exp_skip_checks;
@@ -104,7 +104,7 @@ fn height_typ(_ctx: &Ctx, exp: &Exp) -> Typ {
 fn exp_for_decrease(_ctx: &Ctx, exp: &Exp) -> Result<Exp, VirErr> {
     match &*undecorate_typ(&exp.typ) {
         TypX::Int(_) => Ok(exp.clone()),
-        TypX::Datatype(..) => Ok(exp.clone()),
+        TypX::Datatype(..) | TypX::Primitive(Primitive::Slice, _) => Ok(exp.clone()),
         _ => Err(crate::messages::internal_error(
             &exp.span,
             format!("unsupported type for decreases {}", typ_to_diagnostic_str(&exp.typ)),
