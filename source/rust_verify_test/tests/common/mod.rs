@@ -75,16 +75,15 @@ pub fn target_profile_dir() -> std::path::PathBuf {
         .to_path_buf()
 }
 
+pub fn source_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
 /// The directory with the Verus build artifacts (`target-verus/<profile>`).
 pub fn verus_target_profile_dir() -> std::path::PathBuf {
     let profile_dir = target_profile_dir();
     let profile = profile_dir.file_name().unwrap();
-    profile_dir
-        .ancestors()
-        .nth(2)
-        .expect("expected path to have at least two parents")
-        .join("target-verus")
-        .join(profile)
+    source_dir().join("target-verus").join(profile)
 }
 
 pub fn verify_files(
@@ -195,7 +194,7 @@ pub fn verify_files_vstd_all_diags(
 
     let files: Vec<(String, String)> = files.into_iter().collect();
 
-    let target_dir = target_profile_dir();
+    let target_dir = verus_target_profile_dir();
 
     let (test_binary, test_name) = {
         let mut args = std::env::args();
