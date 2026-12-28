@@ -99,7 +99,9 @@ code it reads with the same type arguments, to any depth. It rejects:
 Verus also rejects the following, because it cannot see what they run: a call through a function
 pointer or a `dyn Fn` value, a callee whose code is not available, a chain of calls too long to
 follow (more than 4000 instances), an instance whose type arguments cannot be resolved, and a call through a `dyn` value of a
-trait whose implementations may come from an imported crate that was built without this check.
+trait whose implementations may come from an imported crate that was built without this check, or
+whose vtables a reading of this crate or of an imported one (below) could not list because it
+stopped at one of its limits.
 
 A generic `no_unwind` function is checked for the type arguments that verified code uses where it
 relies on the function not unwinding. What the generic body shows is checked in the library whether
@@ -110,20 +112,24 @@ type parameters as the type arguments, with the same code that reads an instance
 compiler lists: the code of the function and of every function that it reaches, verified or not,
 the code that the compiler generates for `Clone` of tuples and closures, for `FnOnce` of a closure
 that is `Fn` or `FnMut` and for drop glue that the code names, the closures that the code makes
-(whoever calls them), the vtables of the `dyn` values that it makes (also in a callee), the
-vtables and function pointers that the values of the constants that it uses hold, the drop glue of
+(whoever calls them, also where the code only lends one, as `&mut f` to `map`), the vtables of
+the `dyn` values that it makes (also in a callee), with the `Drop` implementations that dropping
+their type runs, the vtables and function pointers that the values of the constants that it uses hold, the drop glue of
 the values that it drops, and the calls through `dyn` values. A constant that the code uses and
 whose value depends on a type parameter cannot be evaluated here: the code that computes it is
 read instead, as the code of a function is (a vtable or a function pointer in the value comes from
 that code), whatever the type of the constant (a vtable pointer can be transmuted into raw
 pointers, bytes or integers). The reading has limits, and fails closed at each. It reads at most
 32000 functions and instances, and a chain of up to 16 constants that depend on the parameter.
-Where it stops, the vtables of the crate are not known (of every trait at the first limit, of the
-traits that the type of the constant names at the second, or of every trait if the type may hold a
-vtable of a trait that it does not name), so a call through a `dyn` value of such a trait where
+Where it stops, the vtables of the crate are not known (of every trait, at either limit: the
+allocation that a constant points to can hold a vtable that the type of the constant does not
+show, so no type excepts a constant that is not read), so a call through a `dyn` value of such a trait where
 Verus relies on no unwinding is rejected, in the crate and in the crates that import it, as for a
 crate built without the check. The function itself is rejected where the part that is not read may
-reach code of the user (verified functions reached there would not be checked), and where a
+reach code of the user (verified functions reached there would not be checked; code of `core`,
+`alloc`, `std` and the `hashbrown` that `std` is built from, instantiated with types that hold
+nothing of the user, does not count, and the function is accepted with what lies behind the limit
+unread), and where a
 constant that is not read may hold a function pointer. A chain of calls that has one function on
 it more than 128 times (the recursion limit of the compiler, which counts each function, not the
 length of the chain) or that repeats a function with types that grow (below) has endless
@@ -162,12 +168,15 @@ Verus trusts, without checking:
   (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and an impl that
   forwards to the parameter (`impl<T: Tr> Tr for Sd<T> { fn m(&self) { self.0.m() } }`), whose
   call is then one that only the parameter selects. A constant that only the parameter selects
-  (`T::C`) is in the same case. So is a callee of the standard library whose implementation is
-  specialized on a property of the parameter (whether it is `Copy`, for instance): `Vec::clone`,
-  `vec![x; n]`, `<[T]>::to_vec`, `extend_from_slice` and `<[T; N]>::clone` are not resolved
-  without the parameter, and the `Clone` implementation that they call (of a type of the user
-  that holds the parameter) is not read; a closure that they call is read where the function
-  makes it. Where the impl is selected in every instance
+  (`T::C`) is in the same case. So is a standard library impl that is specialized on a property
+  of the parameter, such as `Copy` or `TrustedLen`: for a function that only crates that Verus
+  does not build instantiate, the specialized impl is not selected without the parameter, and
+  neither it nor the methods of a type of the user that it calls are read. Examples: `Vec::clone`,
+  `vec![x; n]`, `<[T]>::to_vec`, `extend_from_slice`, `clone_from_slice`, `Vec::from(&[T])`,
+  `concat` and `<[T; N]>::clone` with the `Clone` implementation of the element type; `collect`,
+  `extend` and `zip` over an iterator of the user with its `next`; `==` and `contains` over slices,
+  `Vec`s and arrays with the `PartialEq::eq` of the element type. (A closure that such a callee
+  calls is read where the function makes it.) Where the impl is selected in every instance
   (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a function with that bound), its
   methods are read with the parameter kept, as a callee is, and are checked at every call through
   a `dyn` value of that trait method (also of `dyn Tr<T>`, whose trait arguments mention the

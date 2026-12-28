@@ -134,12 +134,21 @@
 //! functions and instances for each place that relies on no unwinding (the callee is rejected).
 //! The walk of a generic function reads at most `MAX_WALKED`, and constants to a depth of
 //! `MAX_CONST_DEPTH`. Where the walk stops, what it would have listed is missing: the vtables
-//! (the crate's `dyn` facts are incomplete, for every trait at `MAX_WALKED` and for the traits that
-//! a constant may hold (`vtable_holder`), so a call through `dyn` at a place that relies on no
-//! unwinding fails closed, here and in the importing crates: `Cx::unread`, `Cx::unread_all`,
+//! (the crate's `dyn` facts are incomplete, for every trait at `MAX_WALKED` and at a constant that
+//! is not read, whatever its type: the allocation that it points to may hold a vtable that the
+//! type does not show; so a call through `dyn` at a place that relies on no unwinding fails
+//! closed, here and in the importing crates: `Cx::unread`, `Cx::unread_all`,
 //! `DynFacts::unknown`), and the verified functions reached with arguments that it would have
 //! listed, which have places that rely of their own: the function is rejected where the unread
 //! part may reach code of the user, or where an unread constant may hold a function pointer.
+//!
+//! What the reading leaves out for a reason other than a limit: where a callee is selected by the
+//! parameter, the code that it runs. This includes an impl of the standard library that is
+//! specialized on a property of the parameter (`Copy`, `TrustedLen`): `Instance::try_resolve`
+//! does not select it without the parameter, so for a function that only crates that Verus does
+//! not build instantiate, neither it nor the methods of a type of the user that it calls are read
+//! (`Iterator::next` under `collect`, `PartialEq::eq` under `==`, `Clone::clone` under
+//! `to_vec`). A crate that Verus builds and that instantiates the function checks them.
 //!
 //! # What fails closed
 //!
