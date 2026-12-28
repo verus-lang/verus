@@ -422,6 +422,7 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                 dest,
                 assert_id,
                 body,
+                must_check_no_unwind,
             } => {
                 let resolved_method = if let Some((f, ts)) = resolved_method {
                     let ts = self.visit_typs(ts)?;
@@ -445,6 +446,7 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                         dest: R::get_vec_a(dest),
                         assert_id: assert_id.clone(),
                         body: R::get_opt(body),
+                        must_check_no_unwind: must_check_no_unwind.clone(),
                     })
                 })
             }
@@ -555,10 +557,6 @@ pub(crate) trait Visitor<R: Returner, Err, Scope: Scoper> {
                         known_no_back_edge: *known_no_back_edge,
                     })
                 })
-            }
-            StmX::OpenInvariant(body) => {
-                let body = self.visit_stm(body)?;
-                R::ret(|| stm_new(StmX::OpenInvariant(R::get(body))))
             }
             StmX::Block(stms) => {
                 let stms = self.visit_stms(stms)?;

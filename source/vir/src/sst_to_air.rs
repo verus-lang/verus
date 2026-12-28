@@ -38,7 +38,6 @@ use air::ast_util::{
     str_apply, str_ident, str_typ, str_var, string_var,
 };
 use num_bigint::BigInt;
-use std::mem::swap;
 use std::sync::Arc;
 
 pub struct PostConditionInfo {
@@ -1862,6 +1861,7 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
             dest,
             assert_id,
             body,
+            must_check_no_unwind,
         } => {
             // When we emit the VCs for a call to `f`, we might also want these to include
             // the generic conditions
@@ -1919,11 +1919,16 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
 
             let callee_unwind_spec = func.x.unwind_spec_or_default();
             let callee_never_unwinds = matches!(callee_unwind_spec, UnwindSpec::NoUnwind);
-            if !matches!(state.unwind, UnwindAir::MayUnwind)
+            // Unwinding from a call inside the region of an open invariant is never allowed
+            let inv_unwind = must_check_no_unwind
+                .as_ref()
+                .map(|span| UnwindAir::NoUnwind(ReasonForNoUnwind::OpenInvariant(span.clone())));
+            let unwind = inv_unwind.as_ref().unwrap_or(&state.unwind);
+            if !matches!(unwind, UnwindAir::MayUnwind)
                 && !callee_never_unwinds
                 && !ctx.checking_spec_preconditions()
             {
-                let e1 = match &state.unwind {
+                let e1 = match unwind {
                     UnwindAir::MayUnwind => unreachable!(),
                     UnwindAir::NoUnwind(_) => Arc::new(ExprX::Const(Constant::Bool(true))),
                     UnwindAir::NoUnwindWhen(expr) => expr.clone(),
@@ -1937,7 +1942,7 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
                         Arc::new(ExprX::Apply(f_unwind, req_args.clone()))
                     }
                 };
-                let error = match &state.unwind {
+                let error = match unwind {
                     UnwindAir::MayUnwind => unreachable!(),
                     UnwindAir::NoUnwind(ReasonForNoUnwind::Function) => error_with_label(
                         &stm.span,
@@ -1950,7 +1955,10 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
                             "cannot show this call will not unwind",
                             format!("call to {:} might unwind", fun_as_friendly_rust_name(fun)),
                         )
-                        .secondary_label(span, "unwinding is not allowed in this invariant block")
+                        .secondary_label(
+                            span,
+                            "unwinding is not allowed while this invariant is open",
+                        )
                     }
                     UnwindAir::NoUnwindWhen(_e) => error_with_label(
                         &stm.span,
@@ -2462,22 +2470,6 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
                 stmts.iter().map(|s| air::remove_asserts::remove_asserts(s)).collect();
             let loop_stmts = loop_to_stmts(ctx, state, stm, assert_free_pre_stmts)?;
             stmts.extend(loop_stmts);
-            stmts
-        }
-        StmX::OpenInvariant(body_stm) => {
-            let mut stmts = vec![];
-
-            // Build the names_expr. Note: In the SST, this should have been assigned
-            // to an expression whose value is constant for the entire block.
-
-            // process the body
-            // Disallow unwinding inside the invariant block
-            let mut inner_unwind =
-                UnwindAir::NoUnwind(ReasonForNoUnwind::OpenInvariant(stm.span.clone()));
-            swap(&mut state.unwind, &mut inner_unwind);
-            stmts.append(&mut stm_to_stmts(ctx, state, body_stm)?);
-            swap(&mut state.unwind, &mut inner_unwind);
-
             stmts
         }
         StmX::Fuel(x, fuel) => {

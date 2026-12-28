@@ -355,8 +355,6 @@ pub(crate) enum Attr {
     BitVector,
     // for 'atomic' operations (e.g., CAS)
     Atomic,
-    // specifies an invariant block
-    InvariantBlock,
     // specifies an open atomic update block
     AtomicUpdateBlock,
     // for function calls with an `atomically` block
@@ -627,9 +625,6 @@ pub(crate) fn parse_attrs(
                 }
                 AttrTree::Fun(_, arg, None) if arg == "allow_in_spec" => v.push(Attr::AllowInSpec),
                 AttrTree::Fun(_, arg, None) if arg == "atomic" => v.push(Attr::Atomic),
-                AttrTree::Fun(_, arg, None) if arg == "invariant_block" => {
-                    v.push(Attr::InvariantBlock)
-                }
                 AttrTree::Fun(_, arg, None) if arg == "open_au_block" => {
                     v.push(Attr::AtomicUpdateBlock)
                 }

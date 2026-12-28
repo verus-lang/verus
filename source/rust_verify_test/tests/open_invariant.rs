@@ -376,7 +376,7 @@ test_both! {
           }
         }
 
-    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_both! {
@@ -392,7 +392,7 @@ test_both! {
           }
         }
 
-    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use loop in proof or spec mode")
 }
 
 test_verify_one_file! {
@@ -1120,4 +1120,814 @@ test_both! {
             });
         }
     } => Ok(())
+}
+
+// Using open_atomic_invariant_begin / open_local_invariant_begin / open_invariant_end directly
+
+test_both! {
+    prim_basic prim_basic_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.inv(0),
+        {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, mut inner) = open_atomic_invariant_begin(credit, &i);
+            proof { inner = 0u8; }
+            proof { open_invariant_end(guard, inner); }
+            let x: u8 = 5;
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_basic_fails prim_basic_fails_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.inv(0),
+        {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, 1u8); } // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_both! {
+    prim_assumes_inv prim_assumes_inv_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                forall |k: A, v: u8| B::inv(k, v) <==> v == 7,
+        {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            assert(inner == 7);
+            proof { open_invariant_end(guard, inner); }
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_both! {
+    prim_in_proof_fn prim_in_proof_fn_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            requires
+                i.inv(0),
+            opens_invariants any
+        {
+            let tracked (guard, mut inner) = open_atomic_invariant_begin(credit, i);
+            inner = 0u8;
+            open_invariant_end(guard, inner);
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_in_proof_fn_fails prim_in_proof_fn_fails_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked (guard, mut inner) = open_atomic_invariant_begin(credit, i);
+            inner = 0u8;
+            open_invariant_end(guard, inner); // FAILS
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot show invariant holds at end of block")
+}
+
+test_both! {
+    prim_tail_proof_block prim_tail_proof_block_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner) }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_mask prim_mask_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &i); // FAILS
+            proof { open_invariant_end(guard2, inner2); }
+            proof { open_invariant_end(guard1, inner1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "possible invariant collision")
+}
+
+test_both! {
+    prim_mask_restored prim_mask_restored_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            proof { open_invariant_end(guard1, inner1); }
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &i);
+            proof { open_invariant_end(guard2, inner2); }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_mask_callee prim_mask_callee_local verus_code! {
+        use vstd::invariant::*;
+
+        proof fn opens_any() opens_invariants any { }
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { opens_any(); } // FAILS
+            proof { open_invariant_end(guard, inner); }
+            proof { opens_any(); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "callee may open invariants")
+}
+
+test_both! {
+    prim_nested prim_nested_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>, Tracked(j): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &j);
+            proof { open_invariant_end(guard2, inner2); }
+            proof { open_invariant_end(guard1, inner1); }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_nested_one_proof_block prim_nested_one_proof_block_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>, Tracked(j): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked credit3 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &j);
+            proof {
+                open_invariant_end(guard2, inner2);
+                // open and close another invariant inside the proof block
+                let tracked (guard3, inner3) = open_atomic_invariant_begin(credit3, &j);
+                open_invariant_end(guard3, inner3);
+                open_invariant_end(guard1, inner1);
+            }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_bad_nesting prim_bad_nesting_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>, Tracked(j): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &j);
+            proof { open_invariant_end(guard1, inner1); }
+            proof { open_invariant_end(guard2, inner2); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` does not close the most recently opened invariant")
+}
+
+test_both! {
+    prim_not_closed prim_not_closed_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant opened here is not closed in the same block")
+}
+
+test_both! {
+    prim_closed_in_other_block prim_closed_in_other_block_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            if true {
+                proof { open_invariant_end(guard, inner); }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` has no matching statement opening the invariant in the same block")
+}
+
+test_both! {
+    prim_closed_in_nested_proof_block prim_closed_in_nested_proof_block_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof {
+                if true {
+                    open_invariant_end(guard, inner);
+                }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` has no matching statement opening the invariant in the same block")
+}
+
+test_both! {
+    prim_end_without_begin prim_end_without_begin_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, i);
+            {
+                open_invariant_end(guard, inner);
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` has no matching statement opening the invariant in the same block")
+}
+
+test_both! {
+    prim_begin_not_let prim_begin_not_let_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked pair = open_atomic_invariant_begin(credit, i);
+            open_invariant_end(pair.0, pair.1);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the first argument to `open_invariant_end` must be a variable holding the guard")
+}
+
+test_both! {
+    prim_begin_nested_expr prim_begin_nested_expr_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked (guard, inner) = { open_atomic_invariant_begin(credit, i) };
+            open_invariant_end(guard, inner);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the result of opening an invariant must be bound directly")
+}
+
+test_both! {
+    prim_ghost_guard prim_ghost_guard_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let ghost (guard, inner) = open_atomic_invariant_begin(credit, i);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "the guard and value obtained by opening an invariant must be `tracked`")
+}
+
+test_both! {
+    prim_mut_guard prim_mut_guard_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked (mut guard, inner) = open_atomic_invariant_begin(credit, i);
+            open_invariant_end(guard, inner);
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_wrong_value_type prim_wrong_value_type_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, i);
+            open_invariant_end(guard, 5u16);
+        }
+    } => Err(err) => assert_rust_error_msg(err, "mismatched types")
+}
+
+test_both! {
+    prim_spec_mode prim_spec_mode_local verus_code! {
+        use vstd::invariant::*;
+
+        pub open spec fn X<A, B: InvariantPredicate<A, u8>>(credit: OpenInvariantCredit, i: AtomicInvariant<A, u8, B>) -> bool {
+            let (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            true
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot open invariant in spec mode")
+}
+
+test_both! {
+    prim_return_early prim_return_early_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            if true {
+                return;
+            }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_both! {
+    prim_return_after_close prim_return_after_close_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner); }
+            if true {
+                return;
+            }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_guard_moved prim_guard_moved_local verus_code! {
+        use vstd::invariant::*;
+
+        proof fn consume<A>(tracked a: A) { }
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { consume(guard); }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_rust_error_msg_any(err, "moved value: `guard`")
+}
+
+test_verify_one_file_with_options! {
+    #[test] prim_infinite_loop_after_close ["exec_allows_no_decreases_clause"] => verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner); }
+            loop { }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_atomic_non_atomic_op verus_code! {
+        use vstd::invariant::*;
+
+        pub fn exec_fn() opens_invariants none no_unwind { }
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            exec_fn();
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "open_atomic_invariant cannot contain non-atomic operations")
+}
+
+test_verify_one_file! {
+    #[test] prim_atomic_non_atomic_op_after_close verus_code! {
+        use vstd::invariant::*;
+
+        pub fn exec_fn() opens_invariants none no_unwind { }
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            exec_fn();
+            let tracked (guard, inner) = open_atomic_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner); }
+            exec_fn();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_local_non_atomic_op verus_code! {
+        use vstd::invariant::*;
+
+        pub fn exec_fn() opens_invariants none no_unwind { }
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            exec_fn();
+            exec_fn();
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_local_lifetime verus_code! {
+        use vstd::invariant::*;
+
+        tracked struct X { u: u64 }
+
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            closed spec fn inv(k: (), v: X) -> bool { true }
+        }
+
+        proof fn consume<A>(tracked a: A) { }
+
+        fn exec_fn() opens_invariants none no_unwind { }
+
+        fn hello(Tracked(l): Tracked<LocalInvariant<(), X, P>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, i) = open_local_invariant_begin(credit, &l);
+            exec_fn();
+            proof { consume(l); }
+            exec_fn();
+            proof { open_invariant_end(guard, i); }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot move out of `l` because it is borrowed")
+}
+
+test_verify_one_file_with_options! {
+    #[test] prim_local_lifetime_nonterminating ["exec_allows_no_decreases_clause"] => verus_code! {
+        use vstd::invariant::*;
+
+        tracked struct X { u: u64 }
+
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            closed spec fn inv(k: (), v: X) -> bool { true }
+        }
+
+        proof fn consume<A>(tracked a: A) { }
+
+        fn exec_fn() opens_invariants none no_unwind { }
+
+        fn hello(Tracked(l): Tracked<LocalInvariant<(), X, P>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, i) = open_local_invariant_begin(credit, &l);
+            proof { consume(l); }
+            loop { exec_fn(); }
+            proof { open_invariant_end(guard, i); }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot move out of `l` because it is borrowed")
+}
+
+test_verify_one_file! {
+    #[test] prim_local_lifetime_after_close verus_code! {
+        use vstd::invariant::*;
+
+        tracked struct X { u: u64 }
+
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            closed spec fn inv(k: (), v: X) -> bool { true }
+        }
+
+        proof fn consume<A>(tracked a: A) { }
+
+        fn exec_fn() opens_invariants none no_unwind { }
+
+        fn hello(Tracked(l): Tracked<LocalInvariant<(), X, P>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, i) = open_local_invariant_begin(credit, &l);
+            exec_fn();
+            proof { open_invariant_end(guard, i); }
+            exec_fn();
+            proof { consume(l); }
+            exec_fn();
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_move_pair prim_move_pair_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            requires
+                i.inv(0),
+            opens_invariants any
+        {
+            let tracked pair = open_atomic_invariant_begin(credit, i);
+            let tracked pair2 = pair;
+            let tracked (guard, inner) = pair2;
+            let tracked guard2 = guard;
+            open_invariant_end(guard2, inner);
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_assign_form prim_assign_form_local verus_code! {
+        use vstd::invariant::*;
+
+        pub proof fn X<A, B: InvariantPredicate<A, u8>>(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<A, u8, B>)
+            opens_invariants any
+        {
+            let tracked pair;
+            pair = open_atomic_invariant_begin(credit, i);
+            let tracked guard;
+            let tracked (g, inner) = pair;
+            guard = g;
+            open_invariant_end(guard, inner);
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_assign_form_fails prim_assign_form_fails_local verus_code! {
+        use vstd::invariant::*;
+
+        tracked struct X { ghost u: u64 }
+
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            closed spec fn inv(k: (), v: X) -> bool { v.u == 0 }
+        }
+
+        pub proof fn test(tracked credit: OpenInvariantCredit, tracked i: &AtomicInvariant<(), X, P>)
+            opens_invariants any
+        {
+            let tracked pair;
+            pair = open_atomic_invariant_begin(credit, i);
+            let tracked (g, mut inner) = pair;
+            inner.u = 1;
+            open_invariant_end(g, inner); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_both! {
+    prim_exec_begin_in_proof_block prim_exec_begin_in_proof_block_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.inv(0),
+        {
+            let tracked credit = create_open_invariant_credit();
+            let tracked pair;
+            proof { pair = open_atomic_invariant_begin(credit, &i); }
+            let x: u8 = 5;
+            proof {
+                let tracked (guard, inner) = pair;
+                open_invariant_end(guard, inner);
+            }
+        }
+    } => Ok(())
+}
+
+test_both! {
+    prim_moved_guard_wrong_order prim_moved_guard_wrong_order_local verus_code! {
+        use vstd::invariant::*;
+
+        pub fn X<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<AtomicInvariant<A, u8, B>>, Tracked(j): Tracked<AtomicInvariant<A, u8, B>>)
+            requires
+                i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_atomic_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_atomic_invariant_begin(credit2, &j);
+            let tracked g = guard1;
+            proof { open_invariant_end(g, inner1); }
+            proof { open_invariant_end(guard2, inner2); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` does not close the most recently opened invariant")
+}
+
+test_verify_one_file! {
+    #[test] prim_local_lifetime_moved_guard verus_code! {
+        use vstd::invariant::*;
+
+        tracked struct X { u: u64 }
+
+        struct P {}
+        impl InvariantPredicate<(), X> for P {
+            closed spec fn inv(k: (), v: X) -> bool { true }
+        }
+
+        proof fn consume<A>(tracked a: A) { }
+
+        fn exec_fn() opens_invariants none no_unwind { }
+
+        fn hello(Tracked(l): Tracked<LocalInvariant<(), X, P>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked pair;
+            proof { pair = open_local_invariant_begin(credit, &l); }
+            exec_fn();
+            proof { consume(l); }
+            proof {
+                let tracked (guard, i) = pair;
+                open_invariant_end(guard, i);
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "cannot move out of `l` because it is borrowed")
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_region verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            might_unwind(); // FAILS
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_region_msg verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            might_unwind();
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot show this call will not unwind")
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_outside_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            might_unwind();
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            proof { open_invariant_end(guard, inner); }
+            might_unwind();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_unwind_in_closure_in_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn might_unwind() opens_invariants none { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            let f = || { might_unwind(); return 5u8; };
+            proof { open_invariant_end(guard, inner); }
+            f();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_break_out_of_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            loop {
+                let tracked credit = create_open_invariant_credit();
+                let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+                if b {
+                    break;
+                }
+                proof { open_invariant_end(guard, inner); }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_continue_out_of_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            loop {
+                let tracked credit = create_open_invariant_credit();
+                let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+                if b {
+                    continue;
+                }
+                proof { open_invariant_end(guard, inner); }
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_loop_inside_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        fn no_unwind_fn() opens_invariants none no_unwind { }
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            let mut j: u64 = 0;
+            while j < 10
+                decreases 10 - j
+            {
+                no_unwind_fn();
+                if b {
+                    break;
+                }
+                j = j + 1;
+                if j == 5 {
+                    continue;
+                }
+            }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_return_in_region verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, b: bool) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            if b {
+                return;
+            }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+test_verify_one_file! {
+    #[test] prim_nonterminating_region_ok verus_code! {
+        use vstd::invariant::*;
+
+        #[verifier::exec_allows_no_decreases_clause]
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>) {
+            let tracked credit = create_open_invariant_credit();
+            let tracked (guard, inner) = open_local_invariant_begin(credit, &i);
+            loop { }
+            proof { open_invariant_end(guard, inner); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] prim_mismatched_guard_via_move verus_code! {
+        use vstd::invariant::*;
+
+        fn test<A, B: InvariantPredicate<A, u8>>(Tracked(i): Tracked<LocalInvariant<A, u8, B>>, Tracked(j): Tracked<LocalInvariant<A, u8, B>>)
+            requires i.namespace() != j.namespace(),
+        {
+            let tracked credit1 = create_open_invariant_credit();
+            let tracked credit2 = create_open_invariant_credit();
+            let tracked (guard1, inner1) = open_local_invariant_begin(credit1, &i);
+            let tracked (guard2, inner2) = open_local_invariant_begin(credit2, &j);
+            let tracked g;
+            proof { g = guard1; }
+            proof { open_invariant_end(g, inner2); }
+            proof { open_invariant_end(guard2, inner1); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`open_invariant_end` does not close the most recently opened invariant")
 }

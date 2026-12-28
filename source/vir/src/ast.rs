@@ -1208,6 +1208,10 @@ pub enum ExprX {
         ///
         /// We use this for the `atomically |update| { ... }` block of the atomic function call.
         body: Option<Expr>,
+        /// If Some, the call must be shown not to unwind, because unwinding would exit
+        /// the region of an open invariant (the span is that of the OpenInvariantBegin).
+        /// This is set by resolution_inference.
+        must_check_no_unwind: Option<Span>,
     },
     /// Construct datatype value of type Path and variant Ident,
     /// with field initializers Binders<Expr> and an optional ".." update expression.
@@ -1310,8 +1314,28 @@ pub enum ExprX {
         known_no_back_edge: bool,
         source: LoopSource,
     },
-    /// Open invariant
-    OpenInvariant(Expr, Expr, VarBinder<Typ>, Expr, InvAtomicity),
+    /// Open an invariant: `open_atomic_invariant_begin(credit, inv)` or
+    /// `open_local_invariant_begin(credit, inv)`.
+    /// The arguments are the credit and the invariant;
+    /// the result is a tuple `(guard, value)`.
+    /// The u64 is an id (unique within the function) that pairs this with the matching
+    /// `OpenInvariantEnd`.
+    /// This may only be bound directly by a statement `let pat = ...;` or `x = ...;`
+    /// of a block (or of a proof block that is a statement of a block),
+    /// and the matching `OpenInvariantEnd` must appear later in the same block,
+    /// properly nested with respect to other begin/end pairs (checked by modes.rs).
+    /// resolution_inference checks that no path from the begin exits the function
+    /// (or leaves the block) without passing the matching end, except by unwinding
+    /// from a call, in which case the call is marked `must_check_no_unwind`.
+    OpenInvariantBegin(Expr, Expr, InvAtomicity, u64),
+    /// Close an invariant: `open_invariant_end(guard, value)`.
+    /// The arguments are the guard and the value to put back into the invariant.
+    /// The u64 is the id of the matching `OpenInvariantBegin`
+    /// (computed in rust_to_vir by following where the guard came from).
+    /// This may only appear as a statement of the block containing the
+    /// matching `OpenInvariantBegin`, or as a statement of a `proof { ... }` block
+    /// that is itself a statement of that block (checked by modes.rs).
+    OpenInvariantEnd(Expr, Expr, u64),
     /// Open Atomic Update
     TryOpenAtomicUpdate(Expr, VarBinder<Typ>, Expr),
     /// Placeholder expression for the atomic update argument in the atomic function call

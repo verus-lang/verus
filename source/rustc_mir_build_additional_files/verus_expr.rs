@@ -1,7 +1,7 @@
 use crate::thir::cx::ThirBuildCx;
 use crate::verus::CallErasure;
 use crate::verus::{
-    erase_node, erase_node_unadjusted, erase_tree_kind, handle_call,
+    LocalInvariantBody, erase_node, erase_node_unadjusted, erase_tree_kind, handle_call,
     is_node_with_single_arg_erased_or_shadow,
 };
 use crate::verus_time_travel_prevention::try_move_head_into_shadow;
@@ -143,44 +143,96 @@ pub(crate) fn exit_guard<'tcx>(cx: &mut ThirBuildCx<'tcx>) {
     cx.verus_ctxt.guard_pattern_vars.pop().unwrap();
 }
 
-pub(crate) fn enter_block<'tcx>(
+/// Called before mirroring a statement of a block.
+/// Returns the index of the first ExprId for the statement (to be passed to `after_stmt`).
+pub(crate) fn before_stmt<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
-    block: &'tcx rustc_hir::Block<'tcx>,
-) -> bool {
+    stmt: &'tcx rustc_hir::Stmt<'tcx>,
+) -> usize {
+    exit_local_invariants_ending_at(cx, stmt.hir_id);
+    cx.thir.exprs.len()
+}
+
+/// Called before mirroring the tail expression of a block
+pub(crate) fn before_tail_expr<'tcx>(cx: &mut ThirBuildCx<'tcx>, expr: &'tcx Expr<'tcx>) {
+    exit_local_invariants_ending_at(cx, expr.hir_id);
+}
+
+fn exit_local_invariants_ending_at<'tcx>(cx: &mut ThirBuildCx<'tcx>, hir_id: HirId) {
     if let Some(ctxt) = cx.verus_ctxt.ctxt.clone()
-        && ctxt.local_invariant_bodies.contains_key(&block.hir_id)
+        && let Some(bodies) = ctxt.local_invariant_ends.get(&hir_id)
     {
-        cx.verus_ctxt.local_invariants.push(cx.thir.exprs.len());
-        true
-    } else {
-        false
+        for body in bodies.iter() {
+            exit_local_invariant(cx, body);
+        }
     }
 }
 
-pub(crate) fn exit_block<'tcx>(cx: &mut ThirBuildCx<'tcx>, block: &'tcx rustc_hir::Block<'tcx>) {
-    if let Some(ctxt) = cx.verus_ctxt.ctxt.clone()
-        && let Some(body) = ctxt.local_invariant_bodies.get(&block.hir_id)
-    {
-        let old_idx = cx.verus_ctxt.local_invariants.pop().unwrap();
-        let new_idx = cx.thir.exprs.len();
-        for i in old_idx..new_idx {
-            let expr_id = ExprId::from_usize(i);
-            if matches!(
-                cx.thir.exprs[expr_id].kind,
-                rustc_middle::thir::ExprKind::Call { .. }
-                    | rustc_middle::thir::ExprKind::Loop { .. }
-                    | rustc_middle::thir::ExprKind::LoopMatch { .. }
-            ) {
-                cx.verus_ctxt
-                    .extra_thir
-                    .local_invs_for_node
-                    .entry(expr_id)
-                    .or_insert_with(|| vec![])
-                    .push(body.clone());
-            }
+/// Called after mirroring a statement of a block
+pub(crate) fn after_stmt<'tcx>(
+    cx: &mut ThirBuildCx<'tcx>,
+    stmt: &'tcx rustc_hir::Stmt<'tcx>,
+    start_idx: usize,
+) {
+    let Some(ctxt) = cx.verus_ctxt.ctxt.clone() else {
+        return;
+    };
+    let Some(bodies) = ctxt.local_invariant_begins.get(&stmt.hir_id) else {
+        return;
+    };
+    // Find the calls to open_local_invariant_begin in the statement, in order
+    let mut begin_calls = vec![];
+    for i in start_idx..cx.thir.exprs.len() {
+        let expr_id = ExprId::from_usize(i);
+        if let thir::ExprKind::Call { ty, .. } = &cx.thir.exprs[expr_id].kind
+            && let TyKind::FnDef(def_id, _) = ty.kind()
+            && Some(*def_id) == ctxt.open_local_invariant_begin_fn_def_id
+        {
+            begin_calls.push(expr_id);
         }
-    } else {
-        unreachable!()
+    }
+    for body in bodies.iter() {
+        if let Some(expr_id) = begin_calls.get(body.begin_call_index) {
+            cx.verus_ctxt.extra_thir.local_inv_begin_calls.insert(*expr_id, body.begin_key());
+        }
+        cx.verus_ctxt.local_invariants.push((cx.thir.exprs.len(), body.clone()));
+    }
+}
+
+/// Called after mirroring a block
+pub(crate) fn exit_block<'tcx>(cx: &mut ThirBuildCx<'tcx>, block: &'tcx rustc_hir::Block<'tcx>) {
+    // Bodies that last until the end of the block
+    while let Some((_, body)) = cx.verus_ctxt.local_invariants.last()
+        && body.block_hir_id == block.hir_id
+    {
+        let body = body.clone();
+        exit_local_invariant(cx, &body);
+    }
+}
+
+fn exit_local_invariant<'tcx>(cx: &mut ThirBuildCx<'tcx>, body: &LocalInvariantBody) {
+    let Some(pos) =
+        cx.verus_ctxt.local_invariants.iter().rposition(|(_, b)| b.begin_key() == body.begin_key())
+    else {
+        return;
+    };
+    let (old_idx, _) = cx.verus_ctxt.local_invariants.remove(pos);
+    let new_idx = cx.thir.exprs.len();
+    for i in old_idx..new_idx {
+        let expr_id = ExprId::from_usize(i);
+        if matches!(
+            cx.thir.exprs[expr_id].kind,
+            rustc_middle::thir::ExprKind::Call { .. }
+                | rustc_middle::thir::ExprKind::Loop { .. }
+                | rustc_middle::thir::ExprKind::LoopMatch { .. }
+        ) {
+            cx.verus_ctxt
+                .extra_thir
+                .local_invs_for_node
+                .entry(expr_id)
+                .or_insert_with(|| vec![])
+                .push(body.clone());
+        }
     }
 }
 

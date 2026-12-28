@@ -75,6 +75,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } if !traits.contains(&get_trait(fun)) || !funs.contains(fun) => {
             if let Some(spec_trait) = impl_to_spec_traits.get(&get_trait(fun)) {
                 return Err(error(
@@ -98,6 +99,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             }))
         }
         ExprX::Call {
@@ -117,6 +119,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } if traits.contains(&get_trait(fun))
             && !internal_traits.contains(&get_trait(fun))
             && funs.contains(fun)
@@ -136,6 +139,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             }))
         }
         ExprX::Call {
@@ -155,6 +159,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } if extension_traits.contains(&get_trait(fun)) && !funs.contains(resolved_fun) => {
             assert!(traits.contains(&get_trait(fun)));
             assert!(funs.contains(fun));
@@ -174,6 +179,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             }))
         }
         ExprX::Call {
@@ -193,6 +199,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } if traits.contains(&get_trait(fun))
             && !internal_traits.contains(&get_trait(fun))
             && funs.contains(fun)
@@ -213,6 +220,7 @@ fn demote_one_expr(lookup: &DemoteTraitLookup, expr: &Expr) -> Result<Expr, VirE
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             }))
         }
         _ => Ok(expr.clone()),
@@ -401,6 +409,7 @@ pub fn rewrite_one_external_expr(
                 args,
                 post_args,
                 body,
+                must_check_no_unwind,
             },
             Some(to_spec),
         ) => {
@@ -427,6 +436,7 @@ pub fn rewrite_one_external_expr(
                 args: args.clone(),
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             })
         }
         _ => expr.clone(),
@@ -786,6 +796,7 @@ pub fn inherit_default_bodies(
                         args: Arc::new(vec![]),
                         post_args: None,
                         body: None,
+                        must_check_no_unwind: None,
                     },
                 );
                 let eq_false =
@@ -2195,6 +2206,7 @@ fn check_dyn_spec(f: &Function) -> Result<(), ()> {
                 args,
                 post_args,
                 body,
+                must_check_no_unwind: _,
             } = &expr.x
             {
                 if args.first().is_some_and(|a| self.is_receiver_expr(a))

@@ -234,6 +234,9 @@ pub enum StmX {
         /// Code to be executed *inside* the function call,
         /// i.e. emplaced between the pre- and postcondition
         body: Option<Stm>,
+        /// If Some, the call must be shown not to unwind, because it is inside the region
+        /// of an open invariant (opened at the given span)
+        must_check_no_unwind: Option<Span>,
     },
     /// Assertion to be verified by the SMT solver; reports Stm's span on failure plus optional extra info
     Assert(Option<AssertId>, Option<Message>, Exp),
@@ -317,8 +320,6 @@ pub enum StmX {
         pre_modified_params_excl: Option<Arc<crate::sst_vars::HavocSet>>,
         known_no_back_edge: bool,
     },
-    /// Atomic invariant opening for concurrent verification
-    OpenInvariant(Stm),
     /// Body of an exec closure, with associated type invariants
     ClosureInner { body: Stm, typ_inv_vars: Arc<Vec<(UniqueIdent, Typ)>> },
     /// Raw AIR code injection (for internal use only)

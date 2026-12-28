@@ -224,7 +224,7 @@ pub(crate) fn check_drops<'tcx>(
         }
         let has_block = std::cell::Cell::new(false);
         let _ = vir::ast_visitor::map_expr_visitor(f.x.body.as_ref().unwrap(), &|e| {
-            if let vir::ast::ExprX::OpenInvariant(..) = &e.x {
+            if let vir::ast::ExprX::OpenInvariantBegin(..) = &e.x {
                 has_block.set(true);
             }
             Ok(e.clone())

@@ -66,7 +66,7 @@ use crate::rust_to_vir_base::{
     typ_of_expr_adjusted, typ_of_node_unadjusted,
 };
 use crate::rust_to_vir_ctor::{resolve_braces_ctor, resolve_ctor};
-use crate::util::{err_span, slice_vec_map_result, vec_map_result};
+use crate::util::{err_span, vec_map_result};
 use crate::verus_items::{
     self, CompilableOprItem, OpenAtomicUpdateItem, OpenInvariantBlockItem, RustItem,
     SpecGhostTrackedItem, UnaryOpItem, VerusItem,
@@ -99,9 +99,9 @@ use vir::ast::{
     ArithOp, ArmX, AutospecUsage, BinaryOp, BitshiftBehavior, BitwiseOp, BoundsCheck, CallTarget,
     Constant, CrateId, Div0Behavior, Dt, ExprX, FieldOpr, FunX, HeaderExprX, ImplPath,
     InequalityOp, IntRange, IntegerTypeBitwidth, InvAtomicity, Mode, OverflowBehavior, PatternX,
-    Place, PlaceX, Primitive, ProofNoteLabel, SignedDivEdgeCaseBehavior, SpannedTyped, StmtX,
-    Stmts, Typ, TypDecoration, TypX, UnaryOp, UnaryOpr, UnfinalizedReadKind,
-    UninterpretedFloatBinaryOp, VarBinder, VarBinderX, VarIdent, VariantCheck, VirErr,
+    Place, PlaceX, Primitive, ProofNoteLabel, SignedDivEdgeCaseBehavior, SpannedTyped, StmtX, Typ,
+    TypDecoration, TypX, UnaryOp, UnaryOpr, UnfinalizedReadKind, UninterpretedFloatBinaryOp,
+    VarBinder, VarBinderX, VarIdent, VariantCheck, VirErr,
 };
 use vir::ast_util::{
     bool_typ, ident_binder, mk_tuple_field_opr, mk_tuple_typ, mk_tuple_x, str_unique_var,
@@ -1124,10 +1124,6 @@ pub(crate) fn block_expr_to_vir_inner<'tcx>(
 ) -> Result<ExprOrPlace, VirErr> {
     let ExprKind::Block(body, _label) = &expr.kind else { unreachable!() };
 
-    if is_invariant_block(bctx, expr)? {
-        return invariant_block_to_vir(bctx, expr);
-    }
-
     if is_open_au_block(bctx, expr)? {
         return open_au_block_to_vir(bctx, expr);
     }
@@ -1171,12 +1167,296 @@ pub(crate) fn block_expr_to_vir_inner<'tcx>(
     }
 }
 
+/// If `expr` is a call to one of the open invariant functions, return which one
+fn open_invariant_call<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    expr: &Expr<'tcx>,
+) -> Option<OpenInvariantBlockItem> {
+    let ExprKind::Call(fun, _) = &expr.kind else {
+        return None;
+    };
+    let ExprKind::Path(qpath) = &fun.kind else {
+        return None;
+    };
+    let Res::Def(DefKind::Fn, fun_id) = bctx.types.qpath_res(qpath, fun.hir_id) else {
+        return None;
+    };
+    match bctx.ctxt.verus_items.id_to_name.get(&fun_id) {
+        Some(VerusItem::OpenInvariantBlock(item)) => Some(*item),
+        _ => None,
+    }
+}
+
+/// The id of an OpenInvariantBegin, for the given `open_*_invariant_begin(..)` call expression
+/// (unique within the function, since closures share the HirId owner with the function)
+pub(crate) fn open_invariant_begin_id(begin_call: &Expr) -> u64 {
+    begin_call.hir_id.local_id.as_u32() as u64
+}
+
+/// What a value obtained from opening an invariant is: the (guard, value) pair returned by
+/// `open_*_invariant_begin`, or the guard
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvValue {
+    Pair(u64),
+    Guard(u64),
+}
+
+/// Bound on the length of chains of moves we follow (to avoid looping on cycles)
+const INV_TRACE_DEPTH: usize = 64;
+
+/// If `e` evaluates to a pair or guard obtained by opening an invariant, return which
+fn trace_inv_value<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>, depth: usize) -> Option<InvValue> {
+    if depth > INV_TRACE_DEPTH {
+        return None;
+    }
+    let e = e.peel_drop_temps();
+    match open_invariant_call(bctx, e) {
+        Some(
+            OpenInvariantBlockItem::OpenAtomicInvariantBegin
+            | OpenInvariantBlockItem::OpenLocalInvariantBegin,
+        ) => return Some(InvValue::Pair(open_invariant_begin_id(e))),
+        Some(OpenInvariantBlockItem::OpenInvariantEnd) => return None,
+        None => {}
+    }
+    match &e.kind {
+        ExprKind::Path(QPath::Resolved(None, path)) => match path.res {
+            Res::Local(local) => trace_inv_local(bctx, local, depth + 1),
+            _ => None,
+        },
+        ExprKind::Block(Block { stmts: [], expr: Some(tail), .. }, None) => {
+            trace_inv_value(bctx, tail, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// If the local variable `local` holds a pair or guard obtained by opening an invariant,
+/// return which. We follow the variable's initializer (through tuple patterns),
+/// and any assignments `local = e;`; all of these must agree.
+fn trace_inv_local<'tcx>(bctx: &BodyCtxt<'tcx>, local: HirId, depth: usize) -> Option<InvValue> {
+    let tcx = bctx.ctxt.tcx;
+    // Positions (in tuple patterns) of the binding, innermost first
+    let mut projs: Vec<usize> = vec![];
+    let mut child = local;
+    let mut let_stmt: Option<&LetStmt> = None;
+    let mut enclosing_block: Option<&Block> = None;
+    for (parent_id, node) in tcx.hir_parent_iter(local) {
+        match node {
+            Node::Pat(pat) if let_stmt.is_none() => match &pat.kind {
+                PatKind::Tuple(pats, dotdot) => {
+                    let idx = pats.iter().position(|p| p.hir_id == child)?;
+                    if let Some(d) = dotdot.as_opt_usize()
+                        && idx >= d
+                    {
+                        return None;
+                    }
+                    projs.push(idx);
+                }
+                _ => return None,
+            },
+            Node::LetStmt(l) if let_stmt.is_none() => {
+                let_stmt = Some(l);
+            }
+            Node::Stmt(_) if let_stmt.is_some() => {}
+            Node::Block(b) if let_stmt.is_some() => {
+                enclosing_block = Some(b);
+                break;
+            }
+            _ => return None,
+        }
+        child = parent_id;
+    }
+    let (Some(let_stmt), Some(block)) = (let_stmt, enclosing_block) else {
+        return None;
+    };
+
+    // Sources for the value of the whole pattern of the let statement
+    let mut sources: Vec<&Expr<'tcx>> = let_stmt.init.into_iter().collect();
+    if projs.is_empty() {
+        struct AssignVisitor<'tcx> {
+            local: HirId,
+            rhss: Vec<&'tcx Expr<'tcx>>,
+        }
+        impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for AssignVisitor<'tcx> {
+            fn visit_expr(&mut self, e: &'tcx Expr<'tcx>) {
+                if let ExprKind::Assign(lhs, rhs, _) = &e.kind
+                    && let ExprKind::Path(QPath::Resolved(None, path)) = &lhs.kind
+                    && path.res == Res::Local(self.local)
+                {
+                    self.rhss.push(rhs);
+                }
+                rustc_hir::intravisit::walk_expr(self, e);
+            }
+        }
+        let mut visitor = AssignVisitor { local, rhss: vec![] };
+        rustc_hir::intravisit::walk_block(&mut visitor, block);
+        sources.extend(visitor.rhss);
+    }
+
+    let mut result: Option<InvValue> = None;
+    for source in sources {
+        let mut v = trace_inv_value(bctx, source, depth)?;
+        for idx in projs.iter().rev() {
+            v = match (v, idx) {
+                (InvValue::Pair(id), 0) => InvValue::Guard(id),
+                _ => return None,
+            };
+        }
+        if result.is_some() && result != Some(v) {
+            return None;
+        }
+        result = Some(v);
+    }
+    result
+}
+
+/// For `open_invariant_end(guard, value)`, find the id of the matching OpenInvariantBegin
+/// by following where the guard came from
+pub(crate) fn open_invariant_end_id<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    guard: &Expr<'tcx>,
+) -> Option<u64> {
+    match trace_inv_value(bctx, guard, 0)? {
+        InvValue::Guard(id) => Some(id),
+        InvValue::Pair(_) => None,
+    }
+}
+
+/// An operation in a statement of a block that opens or closes an invariant
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvOp {
+    Begin(InvAtomicity),
+    End,
+}
+
+fn inv_op_of_call<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Option<InvOp> {
+    match open_invariant_call(bctx, e)? {
+        OpenInvariantBlockItem::OpenAtomicInvariantBegin => {
+            Some(InvOp::Begin(InvAtomicity::Atomic))
+        }
+        OpenInvariantBlockItem::OpenLocalInvariantBegin => {
+            Some(InvOp::Begin(InvAtomicity::NonAtomic))
+        }
+        OpenInvariantBlockItem::OpenInvariantEnd => Some(InvOp::End),
+    }
+}
+
+/// The InvOp of an expression statement (or tail expression):
+/// `open_invariant_end(..)` or `x = open_*_invariant_begin(..)`
+fn inv_op_of_expr<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Option<InvOp> {
+    match &e.kind {
+        ExprKind::Assign(_, rhs, _) => match inv_op_of_call(bctx, rhs)? {
+            op @ InvOp::Begin(_) => Some(op),
+            InvOp::End => None,
+        },
+        _ => match inv_op_of_call(bctx, e)? {
+            InvOp::End => Some(InvOp::End),
+            InvOp::Begin(_) => None,
+        },
+    }
+}
+
+/// The InvOp of a statement: `let pat = open_*_invariant_begin(..);`, or an expression statement
+fn inv_op_of_stmt<'tcx>(bctx: &BodyCtxt<'tcx>, stmt: &Stmt<'tcx>) -> Option<InvOp> {
+    match &stmt.kind {
+        StmtKind::Let(LetStmt { init: Some(init), .. }) => match inv_op_of_call(bctx, init)? {
+            op @ InvOp::Begin(_) => Some(op),
+            InvOp::End => None,
+        },
+        StmtKind::Expr(e) | StmtKind::Semi(e) => inv_op_of_expr(bctx, e),
+        _ => None,
+    }
+}
+
+/// The InvOps of a statement (or tail expression) `e` of a block:
+/// those of `e` itself, or, if `e` is a block (e.g., a proof block),
+/// those of the statements and tail of the block.
+fn inv_ops_of_expr<'tcx>(bctx: &BodyCtxt<'tcx>, e: &Expr<'tcx>) -> Vec<InvOp> {
+    if let ExprKind::Block(block, None) = &e.kind {
+        let mut ops: Vec<InvOp> =
+            block.stmts.iter().filter_map(|s| inv_op_of_stmt(bctx, s)).collect();
+        ops.extend(block.expr.and_then(|e| inv_op_of_expr(bctx, e)));
+        ops
+    } else {
+        inv_op_of_expr(bctx, e).into_iter().collect()
+    }
+}
+
+/// Find the statements of the block between each `open_local_invariant_begin` and the
+/// matching `open_invariant_end`, and record them for lifetime checking
+/// (see `LocalInvariantBody`).
+/// (Note: the begin/end pairing is checked by modes.rs; here, we just use the nesting
+/// of the begins and ends to collect the information for the lifetime checking.)
+fn record_local_invariant_bodies<'tcx>(bctx: &BodyCtxt<'tcx>, block: &Block<'tcx>) {
+    struct Open {
+        atomicity: InvAtomicity,
+        begin_stmt_hir_id: HirId,
+        begin_call_index: usize,
+        span: Span,
+    }
+    let mut open: Vec<Open> = Vec::new();
+    let mut bodies = vec![];
+    let mut process = |hir_id: HirId, span: Span, ops: Vec<InvOp>| {
+        let mut local_begins = 0;
+        for op in ops {
+            match op {
+                InvOp::Begin(atomicity) => {
+                    open.push(Open {
+                        atomicity,
+                        begin_stmt_hir_id: hir_id,
+                        begin_call_index: local_begins,
+                        span,
+                    });
+                    if atomicity == InvAtomicity::NonAtomic {
+                        local_begins += 1;
+                    }
+                }
+                InvOp::End => {
+                    let Some(o) = open.pop() else { continue };
+                    if o.atomicity == InvAtomicity::NonAtomic && o.begin_stmt_hir_id != hir_id {
+                        bodies.push((o, Some(hir_id)));
+                    }
+                }
+            }
+        }
+    };
+    for stmt in block.stmts.iter() {
+        let ops = match &stmt.kind {
+            StmtKind::Expr(e) | StmtKind::Semi(e) => inv_ops_of_expr(bctx, e),
+            _ => inv_op_of_stmt(bctx, stmt).into_iter().collect(),
+        };
+        process(stmt.hir_id, stmt.span, ops);
+    }
+    if let Some(e) = block.expr {
+        process(e.hir_id, e.span, inv_ops_of_expr(bctx, e));
+    }
+    // Invariants that aren't closed (this is an error, reported by modes.rs)
+    for o in open.into_iter() {
+        if o.atomicity == InvAtomicity::NonAtomic {
+            bodies.push((o, None));
+        }
+    }
+    let mut erasure_info = bctx.erasure_info.borrow_mut();
+    for (o, end_hir_id) in bodies.into_iter() {
+        erasure_info.local_invariant_bodies.push(
+            rustc_mir_build_verus::verus::LocalInvariantBody {
+                block_hir_id: block.hir_id,
+                begin_stmt_hir_id: o.begin_stmt_hir_id,
+                begin_call_index: o.begin_call_index,
+                end_hir_id,
+                span: o.span,
+            },
+        );
+    }
+}
+
 pub(crate) fn block_to_vir<'tcx>(
     bctx: &BodyCtxt<'tcx>,
     block: &Block<'tcx>,
     span: &Span,
     ty: &Typ,
 ) -> Result<vir::ast::Expr, VirErr> {
+    record_local_invariant_bodies(bctx, block);
     let mut vir_stmts: Vec<vir::ast::Stmt> = Vec::new();
     let mut stmts_iter = block.stmts.iter();
     while let Some(mut some_stmts) = stmts_to_vir(bctx, &mut stmts_iter)? {
@@ -1540,274 +1820,6 @@ pub(crate) fn check_proof_with_callee<'tcx>(
         ));
     }
     Ok(())
-}
-
-/// Check for the #[verifier(invariant_block)] attribute
-pub fn attrs_is_invariant_block(attrs: &[Attribute]) -> Result<bool, VirErr> {
-    let attrs_vec = parse_attrs(attrs, None)?;
-    for attr in &attrs_vec {
-        match attr {
-            Attr::InvariantBlock => {
-                return Ok(true);
-            }
-            _ => {}
-        }
-    }
-    Ok(false)
-}
-
-/// Check for the #[verifier(invariant_block)] attribute on a block
-fn is_invariant_block(bctx: &BodyCtxt, expr: &Expr) -> Result<bool, VirErr> {
-    let attrs = bctx.ctxt.tcx.hir_attrs(expr.hir_id);
-    attrs_is_invariant_block(attrs)
-}
-
-fn malformed_inv_block_err<'tcx, X>(expr: &Expr<'tcx>) -> Result<X, VirErr> {
-    err_span(
-        expr.span,
-        "malformed invariant block; use `open_atomic_invariant!` or `open_local_invariant!` macro instead",
-    )
-}
-
-pub(crate) fn invariant_block_open<'a>(
-    verus_items: &verus_items::VerusItems,
-    open_stmt: &'a Stmt,
-) -> Option<(
-    HirId,
-    HirId,
-    &'a rustc_hir::Pat<'a>,
-    &'a rustc_hir::Expr<'a>,
-    &'a rustc_hir::Expr<'a>,
-    InvAtomicity,
-)> {
-    match open_stmt.kind {
-        StmtKind::Let(LetStmt {
-            pat:
-                Pat {
-                    kind:
-                        PatKind::Tuple(
-                            [
-                                Pat {
-                                    kind:
-                                        PatKind::Binding(
-                                            BindingMode(_, Mutability::Not),
-                                            guard_hir,
-                                            _,
-                                            None,
-                                        ),
-                                    default_binding_modes: true,
-                                    ..
-                                },
-                                inner_pat @ Pat {
-                                    kind:
-                                        PatKind::Binding(
-                                            BindingMode(_, Mutability::Mut),
-                                            inner_hir,
-                                            _,
-                                            None,
-                                        ),
-                                    default_binding_modes: true,
-                                    ..
-                                },
-                            ],
-                            dot_dot_pos,
-                        ),
-                    ..
-                },
-            init:
-                Some(Expr {
-                    kind:
-                        ExprKind::Call(
-                            Expr {
-                                kind:
-                                    ExprKind::Path(QPath::Resolved(
-                                        None,
-                                        rustc_hir::Path {
-                                            res: Res::Def(DefKind::Fn, fun_id), ..
-                                        },
-                                    )),
-                                ..
-                            },
-                            [credit_arg, inv_arg],
-                        ),
-                    ..
-                }),
-            els: None,
-            ..
-        }) if dot_dot_pos.as_opt_usize().is_none() => {
-            let verus_item = verus_items.id_to_name.get(fun_id);
-            let atomicity = match verus_item {
-                Some(VerusItem::OpenInvariantBlock(
-                    OpenInvariantBlockItem::OpenAtomicInvariantBegin,
-                )) => InvAtomicity::Atomic,
-                Some(VerusItem::OpenInvariantBlock(
-                    OpenInvariantBlockItem::OpenLocalInvariantBegin,
-                )) => InvAtomicity::NonAtomic,
-                _ => {
-                    return None;
-                }
-            };
-
-            Some((*guard_hir, *inner_hir, inner_pat, credit_arg, inv_arg, atomicity))
-        }
-        _ => {
-            dbg!(&open_stmt);
-            None
-        }
-    }
-}
-
-pub(crate) fn invariant_block_close(close_stmt: &Stmt) -> Option<(HirId, HirId, DefId)> {
-    match close_stmt.kind {
-        StmtKind::Semi(Expr {
-            kind:
-                ExprKind::Call(
-                    Expr {
-                        kind:
-                            ExprKind::Path(QPath::Resolved(
-                                None,
-                                rustc_hir::Path { res: Res::Def(_, fun_id), .. },
-                            )),
-                        ..
-                    },
-                    [
-                        Expr {
-                            kind:
-                                ExprKind::Path(QPath::Resolved(
-                                    None,
-                                    rustc_hir::Path { res: Res::Local(hir_id1), .. },
-                                )),
-                            ..
-                        },
-                        Expr {
-                            kind:
-                                ExprKind::Path(QPath::Resolved(
-                                    None,
-                                    rustc_hir::Path { res: Res::Local(hir_id2), .. },
-                                )),
-                            ..
-                        },
-                    ],
-                ),
-            ..
-        }) => Some((*hir_id1, *hir_id2, *fun_id)),
-        _ => None,
-    }
-}
-
-fn invariant_block_to_vir<'tcx>(
-    bctx: &BodyCtxt<'tcx>,
-    expr: &Expr<'tcx>,
-) -> Result<ExprOrPlace, VirErr> {
-    // The open_atomic_invariant! macro produces code that looks like this
-    // (and similarly for open_local_invariant!)
-    //
-    // #[verifier(invariant_block)] {
-    //      spend_open_invariant_credit($credit_expr);
-    //      let (guard, mut $inner) = open_atomic_invariant_begin($eexpr);
-    //      $bblock
-    //      open_invariant_end(guard, $inner);
-    //  }
-    //
-    // We need to check that it really does have this form, including
-    // that the identifiers `guard` and `inner` used in the last statement
-    // are the same as in the first statement. This is what the giant
-    // `match` statements below are for.
-    //
-    // We also need to "recover" the $inner, $eexpr, and $bblock for conversion to VIR.
-    //
-    // If the AST doesn't look exactly like we expect, print an error asking the user
-    // to use the open_atomic_invariant! macro.
-
-    let body = match &expr.kind {
-        ExprKind::Block(body, None) => body,
-        _ => panic!("invariant_block_to_vir called with non-Body expression"),
-    };
-
-    if body.stmts.len() != 3 || body.expr.is_some() {
-        return malformed_inv_block_err(expr);
-    }
-
-    let open_stmt = &body.stmts[0];
-    let mid_stmt = &body.stmts[1];
-    let close_stmt = &body.stmts[2];
-
-    let (guard_hir, inner_hir, inner_pat, credit_arg, inv_arg, atomicity) = {
-        if let Some(block_open) = invariant_block_open(&bctx.ctxt.verus_items, open_stmt) {
-            block_open
-        } else {
-            return malformed_inv_block_err(expr);
-        }
-    };
-
-    if let Some((hir_id1, hir_id2, fun_id)) = invariant_block_close(close_stmt) {
-        let verus_item = bctx.ctxt.verus_items.id_to_name.get(&fun_id);
-        if verus_item
-            != Some(&VerusItem::OpenInvariantBlock(OpenInvariantBlockItem::OpenInvariantEnd))
-        {
-            return malformed_inv_block_err(expr);
-        }
-
-        if hir_id1 != guard_hir || hir_id2 != inner_hir {
-            return malformed_inv_block_err(expr);
-        }
-    } else {
-        return malformed_inv_block_err(expr);
-    }
-
-    let (vir_body, block_hir_id) = match mid_stmt.kind {
-        StmtKind::Expr(e @ Expr { kind: ExprKind::Block(body, None), .. }) => {
-            assert!(!is_invariant_block(bctx, e)?);
-            let vir_stmts: Stmts = Arc::new(
-                slice_vec_map_result(body.stmts, |stmt| stmt_to_vir(bctx, stmt))?
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-            );
-            let vir_expr = body.expr.map(|expr| expr_to_vir_consume(bctx, &expr)).transpose()?;
-            let ty = typ_of_node_unadjusted(bctx, e.span, &e.hir_id)?;
-            // NOTE: we use body.span here instead of e.span
-            // body.span leads to better error messages
-            // (e.g., the "Cannot show invariant holds at end of block" error)
-            // (e.span or mid_stmt.span would expose macro internals)
-            let vir_body =
-                bctx.spanned_typed_new(body.span, &ty, ExprX::Block(vir_stmts, vir_expr));
-            (vir_body, body.hir_id)
-        }
-        _ => {
-            return malformed_inv_block_err(expr);
-        }
-    };
-
-    if matches!(atomicity, InvAtomicity::NonAtomic) {
-        let mut erasure_info = bctx.erasure_info.borrow_mut();
-        erasure_info.local_invariant_bodies.push(
-            rustc_mir_build_verus::verus::LocalInvariantBody {
-                inner_block_hir_id: block_hir_id,
-                span: expr.span,
-                guard_var: rustc_middle::thir::LocalVarId(guard_hir),
-            },
-        );
-    }
-
-    let ghost_bctx = &BodyCtxt { in_ghost: true, ..bctx.clone() };
-    let vir_credit_arg = expr_to_vir_consume(ghost_bctx, &credit_arg)?;
-    let vir_inv_arg = expr_to_vir_consume(ghost_bctx, &inv_arg)?;
-
-    let name = pat_to_var(inner_pat)?;
-    let inner_ty = typ_of_node_unadjusted(bctx, inner_pat.span, &inner_hir)?;
-    let vir_binder = Arc::new(VarBinderX { name, a: inner_ty });
-
-    let mid_exp = bctx.spanned_typed_new(
-        mid_stmt.span,
-        &typ_of_node_unadjusted(bctx, expr.span, &expr.hir_id)?,
-        ExprX::OpenInvariant(vir_credit_arg, vir_inv_arg, vir_binder, vir_body, atomicity),
-    );
-    Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(
-        expr.span,
-        &typ_of_node_unadjusted(bctx, expr.span, &expr.hir_id)?,
-        ExprX::Block(Arc::new(vec![]), Some(mid_exp)),
-    )))
 }
 
 fn is_open_au_block(bctx: &BodyCtxt, expr: &Expr) -> Result<bool, VirErr> {
@@ -2449,7 +2461,13 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 );
                 let arg = arg.consume(bctx, get_inner_ty());
                 let args = Arc::new(vec![arg.clone()]);
-                let x = ExprX::Call { target: call_target, args, post_args: None, body: None };
+                let x = ExprX::Call {
+                    target: call_target,
+                    args,
+                    post_args: None,
+                    body: None,
+                    must_check_no_unwind: None,
+                };
                 let expr_typ = bctx.mid_ty_to_vir(expr.span, &ty2)?;
                 Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &expr_typ, x)))
             } else {
@@ -2884,6 +2902,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                             args: Arc::new(vir_args),
                             post_args: None,
                             body: None,
+                            must_check_no_unwind: None,
                         },
                     )))
                 }
@@ -2937,7 +2956,13 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                     call_target_attrs,
                 );
                 let args = Arc::new(vec![arg_vir.clone()]);
-                mk_expr(ExprX::Call { target: call_target, args, post_args: None, body: None })
+                mk_expr(ExprX::Call {
+                    target: call_target,
+                    args,
+                    post_args: None,
+                    body: None,
+                    must_check_no_unwind: None,
+                })
             } else {
                 // Could be a const. In this case the array needs to be translated like:
                 //    forall |i| array[i] satisfies post-condition of const
@@ -3050,7 +3075,13 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         call_target_attrs,
                     );
                     let args = Arc::new(vec![source_vir_expr.clone()]);
-                    mk_expr(ExprX::Call { target: call_target, args, post_args: None, body: None })
+                    mk_expr(ExprX::Call {
+                        target: call_target,
+                        args,
+                        post_args: None,
+                        body: None,
+                        must_check_no_unwind: None,
+                    })
                 }
                 _ => {
                     let to_ty = bctx.types.expr_ty(expr);
@@ -4012,6 +4043,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         args: args,
                         post_args: None,
                         body: None,
+                        must_check_no_unwind: None,
                     };
                     bctx.spanned_typed_new(expr.span, &call_ret_typ, x)
                 } else {
@@ -5059,7 +5091,13 @@ pub(crate) fn maybe_do_ptr_cast<'tcx>(
                 call_target_attrs,
             );
             let args = Arc::new(vec![src_vir.clone()]);
-            let x = ExprX::Call { target: call_target, args, post_args: None, body: None };
+            let x = ExprX::Call {
+                target: call_target,
+                args,
+                post_args: None,
+                body: None,
+                must_check_no_unwind: None,
+            };
             let expr_typ = typ_of_node_unadjusted(bctx, dst_expr.span, &dst_expr.hir_id)?;
 
             if clip {

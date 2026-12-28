@@ -393,6 +393,7 @@ fn simplify_one_expr(
                 args: Arc::new(vec![]),
                 post_args: None,
                 body: None,
+                must_check_no_unwind: None,
             };
             Ok(SpannedTyped::new(&expr.span, &expr.typ, call))
         }
@@ -401,6 +402,7 @@ fn simplify_one_expr(
             args,
             post_args,
             body,
+            must_check_no_unwind,
         } => {
             assert!(attrs.autospec == AutospecUsage::Final);
 
@@ -433,6 +435,7 @@ fn simplify_one_expr(
                 args,
                 post_args: post_args.clone(),
                 body: body.clone(),
+                must_check_no_unwind: must_check_no_unwind.clone(),
             };
             Ok(SpannedTyped::new(&expr.span, &expr.typ, call))
         }
@@ -880,6 +883,7 @@ fn mk_closure_req_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone()]),
             post_args: None,
             body: None,
+            must_check_no_unwind: None,
         },
     )
 }
@@ -906,6 +910,7 @@ fn mk_closure_ens_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone(), ret_arg.clone()]),
             post_args: None,
             body: None,
+            must_check_no_unwind: None,
         },
     )
 }
@@ -932,6 +937,7 @@ fn mk_closure_opens_call(
             args: Arc::new(vec![fn_val.clone(), arg_tuple.clone()]),
             post_args: None,
             body: None,
+            must_check_no_unwind: None,
         },
     )
 }

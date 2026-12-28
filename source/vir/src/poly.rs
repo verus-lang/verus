@@ -861,6 +861,7 @@ fn visit_stm(ctx: &Ctx, state: &mut State, stm: &Stm) -> Stm {
             dest,
             assert_id,
             body,
+            must_check_no_unwind,
         } => {
             let (is_polys, function) = if let crate::sst::CallTarget::Fun(fun) = fun {
                 let function = &ctx.func_sst_map[fun].x;
@@ -915,6 +916,7 @@ fn visit_stm(ctx: &Ctx, state: &mut State, stm: &Stm) -> Stm {
                 dest: Arc::new(dests),
                 assert_id: assert_id.clone(),
                 body,
+                must_check_no_unwind: must_check_no_unwind.clone(),
             })
         }
         StmX::Assert(id, msg, e1) => {
@@ -1056,10 +1058,6 @@ fn visit_stm(ctx: &Ctx, state: &mut State, stm: &Stm) -> Stm {
                 pre_modified_params_incl: pre_modified_params_incl.clone(),
                 known_no_back_edge: *known_no_back_edge,
             })
-        }
-        StmX::OpenInvariant(s) => {
-            let s = visit_stm(ctx, state, s);
-            mk_stm(StmX::OpenInvariant(s))
         }
         StmX::ClosureInner { body, typ_inv_vars } => {
             let typ_inv_vars = Arc::new(
