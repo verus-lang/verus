@@ -267,7 +267,95 @@ impl<'tcx> Query<'tcx> {
             }
         }
 
+        self.compute_const_taint(&mut stubs)?;
         Ok(Arc::new(stubs))
+    }
+
+    /// A const whose spec value can be arbitrary is marked: a read in ghost code is a `spec`
+    /// value (see `FunctionAttrsX::const_panic_value`). That is a free const or an associated
+    /// const of an inherent impl whose initializer has a panic arm (a call of
+    /// `vstd::pervasive::const_panic_value`), or reads a marked const; repeated to a fixpoint (a
+    /// const of a const). An associated const of a trait (a default, or in an impl) is never
+    /// marked: its initializer is checked as before, so a panic arm is still rejected there, and
+    /// a read of a marked const is rejected here, because a generic
+    /// read `T::N` of the trait const could then be the arbitrary value of any impl.
+    fn compute_const_taint(&self, stubs: &mut HashMap<Fun, FunctionStub>) -> Res<()> {
+        use vir::ast::{FunctionKind, ItemKind, Mode};
+        let pre_crate = self.get_pre_crate()?;
+        let dual_consts: Vec<&FunctionStub> = pre_crate
+            .infos
+            .iter()
+            .flat_map(|info| info.iter_stubs())
+            .filter(|stub| {
+                matches!(stub.x.item_kind, ItemKind::Const)
+                    && stub.x.mode == Mode::Spec
+                    && stub.x.outer_ret.x.mode == Mode::Exec
+            })
+            .collect();
+        let mut candidates: Vec<Fun> = Vec::new();
+        let mut trait_consts: Vec<Fun> = Vec::new();
+        for stub in dual_consts {
+            let funs = if matches!(stub.x.kind, FunctionKind::Static) {
+                &mut candidates
+            } else {
+                &mut trait_consts
+            };
+            funs.push(stub.x.name.clone());
+        }
+        if candidates.is_empty() && trait_consts.is_empty() {
+            return Ok(());
+        }
+        let marker = vir::fun!(vir::ast::CrateId::Vstd => "pervasive"; "const_panic_value");
+        // (also `arbitrary`: the mode check accepts a call of it in a const body as a panic arm)
+        let arbitrary = vir::fun!(vir::ast::CrateId::Vstd => "pervasive"; "arbitrary");
+        let is_marker = |f: &Fun| f == &marker || f == &arbitrary;
+        loop {
+            let mut tainted: Vec<Fun> = Vec::new();
+            for fun in candidates.iter() {
+                if stubs[fun].x.attrs.const_panic_value {
+                    continue;
+                }
+                let function = self.get_unchecked_function(fun)?;
+                let Some(body) = &function.x.body else { continue };
+                let reads_tainted =
+                    |f: &Fun| stubs.get(f).map_or(false, |s| s.x.attrs.const_panic_value);
+                if vir::ast_util::const_body_may_be_arbitrary(body, &is_marker, &reads_tainted)
+                    .is_some()
+                {
+                    tainted.push(fun.clone());
+                }
+            }
+            if tainted.is_empty() {
+                break;
+            }
+            for fun in tainted {
+                let stub = &stubs[&fun];
+                let mut sx = stub.x.clone();
+                let mut attrs = (*sx.attrs).clone();
+                attrs.const_panic_value = true;
+                sx.attrs = Arc::new(attrs);
+                let stub = stub.new_x(sx);
+                stubs.insert(fun, stub);
+            }
+        }
+        // (a call of `arbitrary` in a trait const is rejected by the mode check, as before)
+        let no_marker = |_: &Fun| false;
+        for fun in trait_consts.iter() {
+            let function = self.get_unchecked_function(fun)?;
+            let Some(body) = &function.x.body else { continue };
+            let reads_tainted =
+                |f: &Fun| stubs.get(f).map_or(false, |s| s.x.attrs.const_panic_value);
+            if let Some(span) =
+                vir::ast_util::const_body_may_be_arbitrary(body, &no_marker, &reads_tainted)
+            {
+                return Err(self.emit_error(vir::messages::error(
+                    &span,
+                    "the initializer of an associated const of a trait cannot read a const whose \
+                    value is arbitrary where its initializer panics",
+                )));
+            }
+        }
+        Ok(())
     }
 
     //// DemoteTraitsLookup
@@ -529,6 +617,18 @@ impl<'tcx> Query<'tcx> {
 
         let function = vir::autospec::resolve_autospec_in_function(&function_stubs, &function)
             .map_err(|e| self.emit_error(e))?;
+
+        // (see `compute_const_taint`)
+        let function = match function_stubs.get(fun) {
+            Some(stub) if stub.x.attrs.const_panic_value && !function.x.attrs.const_panic_value => {
+                let mut fx = function.x.clone();
+                let mut attrs = (*fx.attrs).clone();
+                attrs.const_panic_value = true;
+                fx.attrs = Arc::new(attrs);
+                function.new_x(fx)
+            }
+            _ => function,
+        };
 
         // Mode checking
 

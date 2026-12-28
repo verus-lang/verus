@@ -512,6 +512,10 @@ struct Ctxt {
     pub(crate) funs: Arc<HashMap<Fun, FunctionStub>>,
     pub(crate) lookup: Arc<WfLookup>,
     pub(crate) fun_mode: Mode,
+    /// The function is a dual-use const that is not an associated const of a trait: a free const
+    /// or an associated const of an inherent impl (the initializer of an associated const of a
+    /// trait is translated and checked as before)
+    pub(crate) dual_use_const: bool,
     pub(crate) special_paths: SpecialPaths,
 }
 
@@ -538,6 +542,10 @@ struct Record {
     /// Does the function contain any calls to `Pin::new_unchecked`?
     /// (If so, pin_new_unchecked.rs needs to check the function.)
     has_pin_new_unchecked: bool,
+    /// Reads in ghost code of consts whose spec value may be arbitrary, which have mode `spec`
+    /// for that reason (see `FunctionAttrsX::const_panic_value`), with the const's name for the
+    /// error message when proof code needs the value
+    arbitrary_const_reads: HashMap<crate::messages::AstId, String>,
 }
 
 #[derive(Debug)]
@@ -1257,7 +1265,7 @@ fn check_place_has_mode(
         return Ok((expected, Proph::No));
     }
     if !mode_le(mode, expected) {
-        Err(error(&place.span, format!("expression has mode {}, expected mode {}", mode, expected)))
+        Err(mode_mismatch_error(record, &place.span, mode, expected))
     } else {
         Ok((mode, p))
     }
@@ -1842,6 +1850,20 @@ fn move_exec_to_proof_error(span: &Span, s: &str) -> VirErr {
         .help("consider using `vstd::modes::forget`")
 }
 
+/// "expression has mode spec, expected mode proof", with the reason when the expression is a read
+/// of a const whose spec value may be arbitrary
+fn mode_mismatch_error(record: &Record, span: &Span, mode: Mode, expected: Mode) -> VirErr {
+    let msg = format!("expression has mode {}, expected mode {}", mode, expected);
+    match record.arbitrary_const_reads.get(&span.id) {
+        Some(name) => error(span, msg).help(format!(
+            "`{}` is a const whose spec value may not be the value of any evaluation (its \
+            initializer panics), so proof code gets no value from it; use it in spec code",
+            name
+        )),
+        None => error(span, msg),
+    }
+}
+
 fn check_expr_has_mode(
     ctxt: &Ctxt,
     record: &mut Record,
@@ -1857,7 +1879,7 @@ fn check_expr_has_mode(
         return Ok(Proph::No);
     }
     if !mode_le(mode, expected) {
-        Err(error(&expr.span, format!("expression has mode {}, expected mode {}", mode, expected)))
+        Err(mode_mismatch_error(record, &expr.span, mode, expected))
     } else {
         Ok(proph)
     }
@@ -1957,7 +1979,18 @@ fn check_expr(
                     format!("cannot read {} with mode {}", kind, function.x.mode),
                 ));
             }
-            let mode = typing.block_ghostness.join_mode(function.x.outer_ret.x.mode);
+            let mut mode = typing.block_ghostness.join_mode(function.x.outer_ret.x.mode);
+            // The spec value of a const whose initializer can panic is `arbitrary()` where it
+            // does: no value of its type need exist for the instance that is read (rustc
+            // evaluates a const only where compiled code reads it), so proof code gets no value
+            // from it (a zero-arm `match`, `let tracked`, `use_type_invariant`).
+            if typing.block_ghostness != Ghost::Exec && function.x.attrs.const_panic_value {
+                mode = Mode::Spec;
+                if outer_mode != Mode::Spec {
+                    let name = crate::ast_util::path_as_friendly_rust_name(&x.path);
+                    record.arbitrary_const_reads.insert(expr.span.id, name);
+                }
+            }
 
             let out_proph = if function.x.attrs.prophecy_dependent {
                 Proph::Yes(ProphReason {
@@ -2089,11 +2122,25 @@ fn check_expr(
                     format!("cannot call function `{}` with mode {}", name, function.x.mode)
                 }
             };
-            if (function.x.mode == Mode::Exec) != (typing.block_ghostness == Ghost::Exec) {
-                return Err(error(&expr.span, mode_error_msg()));
-            }
-            if !mode_le(outer_mode, function.x.mode) {
-                return Err(error(&expr.span, mode_error_msg()));
+            // The body of a dual-use `const` (spec function, exec value) is both the spec
+            // definition and, as compiled by rustc, the exec value. A panic in it is the call
+            // `vstd::pervasive::const_panic_value`, which autospec resolution has replaced by
+            // `arbitrary`: the spec definition has an arbitrary value there, and no exec value
+            // exists (rustc rejects the program where it evaluates the panic). Treat the call as
+            // exec here.
+            let const_panic_arm = ctxt.dual_use_const
+                && ctxt.fun_mode == Mode::Spec
+                && typing.ret_mode == Some(Mode::Exec)
+                && typing.block_ghostness == Ghost::Exec
+                && crate::ast_util::path_as_friendly_rust_name(&x.path)
+                    == "vstd::pervasive::arbitrary";
+            if !const_panic_arm {
+                if (function.x.mode == Mode::Exec) != (typing.block_ghostness == Ghost::Exec) {
+                    return Err(error(&expr.span, mode_error_msg()));
+                }
+                if !mode_le(outer_mode, function.x.mode) {
+                    return Err(error(&expr.span, mode_error_msg()));
+                }
             }
             for (param, arg) in function.x.params.iter().zip(es.iter()) {
                 let param_mode = mode_join(outer_mode, param.x.mode);
@@ -2130,7 +2177,9 @@ fn check_expr(
                 let _ = check_expr(ctxt, record, typing, outer_mode, expect, expr, outer_proph)?;
             }
 
-            Ok((function.x.outer_ret.x.mode, out_proph))
+            // (the value of a panic arm is never the exec value of the const)
+            let ret_mode = if const_panic_arm { Mode::Exec } else { function.x.outer_ret.x.mode };
+            Ok((ret_mode, out_proph))
         }
         ExprX::Call { target: CallTarget::FnSpec(e0), args: es, post_args: None, body } => {
             assert!(body.is_none());
@@ -2999,7 +3048,14 @@ fn check_expr(
                 }
                 _ => {}
             }
-            let mut final_mode = outer_mode;
+            // In the body of a dual-use `const` (a spec function whose exec-checked body also
+            // gives the exec value, `block_ghostness` Exec with `outer_mode` Spec), the mode of
+            // a `match` is the join of its arms, as for `If`: starting from `outer_mode` (Spec)
+            // would make every `match` spec, where exec is expected.
+            let dual_use = ctxt.dual_use_const
+                && typing.block_ghostness == Ghost::Exec
+                && outer_mode == Mode::Spec;
+            let mut final_mode = if dual_use && !arms.is_empty() { Mode::Exec } else { outer_mode };
             let mut final_proph = proph1.clone();
             let mut arm_outer_proph = outer_proph.clone().join(proph1);
             let proph_for_binders = match &arm_outer_proph {
@@ -3934,7 +3990,13 @@ fn check_stmt(
             if typing.block_ghostness == Ghost::Exec && mode != Mode::Exec && init.is_some() {
                 return Err(error(&stmt.span, "exec code cannot initialize non-exec variables"));
             }
-            if !mode_le(outer_mode, mode) {
+            // A `let` in the body of a dual-use `const` (`block_ghostness` Exec with `outer_mode`
+            // Spec) has the mode of its initializer, which `check_place_has_mode` below checks
+            // against `mode` (exec): `outer_mode` Spec is only the mode of the spec function.
+            let dual_use = ctxt.dual_use_const
+                && typing.block_ghostness == Ghost::Exec
+                && outer_mode == Mode::Spec;
+            if !dual_use && !mode_le(outer_mode, mode) {
                 return Err(error(&stmt.span, format!("pattern cannot have mode {}", mode)));
             }
             let (scrutinee_mode, proph) = match init.as_ref() {
@@ -4015,6 +4077,7 @@ fn check_function_inner(
         mut_bor_place_modes,
         assert_irrefutable,
         has_pin_new_unchecked,
+        arbitrary_const_reads,
     } = record;
     // Reset the fields that are per-function
     *type_inv_info = TypeInvInfo { ctor_needs_check: HashMap::new() };
@@ -4025,6 +4088,7 @@ fn check_function_inner(
     *mut_bor_place_modes = HashMap::new();
     *assert_irrefutable = HashSet::new();
     *has_pin_new_unchecked = false;
+    *arbitrary_const_reads = HashMap::new();
 
     let mut fun_typing = typing.push_var_scope();
 
@@ -4380,7 +4444,11 @@ pub fn check_function(
     let erasure_modes =
         ErasureModes { local_modes: vec![], binder_modes: vec![], ctor_modes: vec![] };
     let special_paths = SpecialPaths::new();
-    let ctxt = Ctxt { funs, lookup, fun_mode: function.x.mode, special_paths };
+    let dual_use_const = matches!(function.x.item_kind, ItemKind::Const)
+        && matches!(function.x.kind, FunctionKind::Static)
+        && function.x.mode == Mode::Spec
+        && function.x.outer_ret.x.mode == Mode::Exec;
+    let ctxt = Ctxt { funs, lookup, fun_mode: function.x.mode, dual_use_const, special_paths };
     let type_inv_info = TypeInvInfo { ctor_needs_check: HashMap::new() };
     let mut record = Record {
         erasure_modes,
@@ -4392,6 +4460,7 @@ pub fn check_function(
         mut_bor_place_modes: HashMap::new(),
         assert_irrefutable: HashSet::new(),
         has_pin_new_unchecked: false,
+        arbitrary_const_reads: HashMap::new(),
     };
     let mut state = State {
         vars: ScopeMap::new(),

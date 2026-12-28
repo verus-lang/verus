@@ -14,6 +14,11 @@ Assumptions can be introduced through the following mechanisms:
 The `--no-cheating` command-line flag can help identify and control such assumptions
 in your code base.
 
+A panic in the initializer of a `const` item is not an assumption: its `spec` value is an
+arbitrary value of the type (`vstd::pervasive::arbitrary`, see [const declarations](./const.md#specexec-consts)),
+and evaluating the panic is a compilation error, so no executable code sees a value for it.
+Proof code gets no value from such a const.
+
 Types (structs and enums) can also be marked as `#[verifier::external_body]`,
 though to be pedantic, this does not introduce a new assumption _per se_.
 In practice, though, such types are usually associated with additional assumptions

@@ -188,6 +188,20 @@ pub closed spec fn spec_affirm(b: bool) -> bool
 #[allow(dead_code)]
 pub uninterp spec fn arbitrary<A>() -> A;
 
+/// A panic in the initializer of a `const` item has the spec value `arbitrary()` (and exec
+/// code never sees it: evaluating the panic is a compile error). Verus calls `arbitrary` there
+/// in the exec-checked body of the const; this function, which it is the `when_used_as_spec` of,
+/// lets the mode checker accept that call. It is not meant to be called.
+#[verifier::external_body]  /* vattr */
+#[verifier::when_used_as_spec(arbitrary)]
+#[allow(dead_code)]
+pub fn const_panic_value<A>() -> A
+    requires
+        false,
+{
+    panic!("const_panic_value")
+}
+
 pub axiom fn proof_from_false<A>() -> (tracked a: A)
     requires
         false,
