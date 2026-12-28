@@ -73,7 +73,7 @@ fn full_erasure_def_id<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option<LocalDe
 }
 
 /// Replacement for `tcx.mir_for_ctfe(def_id)`
-pub(crate) fn mir_for_ctfe<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx Body<'tcx> {
+pub fn mir_for_ctfe<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx Body<'tcx> {
     match full_erasure_def_id(tcx, def_id) {
         Some(local_def_id) => {
             if let Some(entry) = cache_lookup(tcx, local_def_id)
@@ -102,7 +102,7 @@ pub fn ensure_mir_for_ctfe<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId) {
 }
 
 /// Replacement for `tcx.promoted_mir(def_id)`
-pub(crate) fn promoted_mir<'tcx>(
+pub fn promoted_mir<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
 ) -> &'tcx IndexVec<Promoted, Body<'tcx>> {

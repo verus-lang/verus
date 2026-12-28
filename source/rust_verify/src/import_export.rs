@@ -156,6 +156,11 @@ pub(crate) fn add_check_results(
     if let Some((own, imports_complete)) = own {
         let d = &mut c.fun_facts.dyn_facts;
         d.complete = imports_complete && own.complete;
+        for u in own.unknown {
+            if !d.unknown.contains(&u) {
+                d.unknown.push(u);
+            }
+        }
         for p in own.problems {
             if !d.problems.contains(&p) {
                 d.problems.push(p);

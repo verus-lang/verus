@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use vir::ast::{ExprX, FunctionKind, Krate, Mode, Path, UnwindSpec};
 
 /// The version of the exported table; a crate exported with another version is rejected
-pub(crate) const FUN_FACTS_VERSION: u32 = 6;
+pub(crate) const FUN_FACTS_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum NoUnwindFact {
@@ -179,6 +179,12 @@ pub(crate) struct DynFacts {
     /// are complete. If not, a call through a `dyn` value where Verus relies on no unwinding
     /// cannot be accepted: a vtable of the crate where the check did not run is unknown.
     pub(crate) complete: bool,
+    /// trait methods whose vtables in this crate (or in a crate that it imported) are not known
+    /// although the check ran: the check could not read a constant that may hold a `dyn` value of
+    /// the trait (or code that lies behind its limit, which counts for every trait method and
+    /// makes `complete` false). A call of such a method through a `dyn` value where Verus relies
+    /// on no unwinding cannot be accepted, as where `complete` is false.
+    pub(crate) unknown: Vec<Path>,
     pub(crate) problems: Vec<VtableProblem>,
     /// trait methods that the crate calls through a `dyn` value where Verus relies on no
     /// unwinding (second: in an atomic context): a crate that makes a vtable with such a method
@@ -408,6 +414,11 @@ impl FunFactsTable {
         }
         let d = &imported.dyn_facts;
         self.dyn_facts.complete &= d.complete;
+        for u in d.unknown.iter() {
+            if !self.dyn_facts.unknown.contains(u) {
+                self.dyn_facts.unknown.push(u.clone());
+            }
+        }
         for p in d.problems.iter() {
             if !self.dyn_facts.problems.contains(p) {
                 self.dyn_facts.problems.push(p.clone());

@@ -7139,14 +7139,14 @@ fn export_with_older_facts_version_is_refused() {
     let mut bytes = std::fs::read(&vir).expect("read the export");
     let at: Vec<usize> = (0..bytes.len() - 12)
         .filter(|&i| {
-            bytes[i..i + 4] == 6u32.to_le_bytes()
+            bytes[i..i + 4] == 7u32.to_le_bytes()
                 && u64::from_le_bytes(
                     std::convert::TryInto::try_into(&bytes[i + 4..i + 12]).unwrap(),
                 ) < 100_000
         })
         .collect();
     assert_eq!(at.len(), 1, "the version is where the test expects it: {at:?}");
-    bytes[at[0]..at[0] + 4].copy_from_slice(&5u32.to_le_bytes());
+    bytes[at[0]..at[0] + 4].copy_from_slice(&6u32.to_le_bytes());
     std::fs::write(&vir, bytes).expect("write the export");
     let main = write("main", "fn main() {}\n");
     let run = run_verus_with_crate_args(
@@ -7160,8 +7160,196 @@ fn export_with_older_facts_version_is_refused() {
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        stderr.contains("has facts of version 5, expected 6")
+        stderr.contains("has facts of version 6, expected 7")
             && stderr.contains("it may need to be rebuilt by Verus"),
         "{stderr}"
     );
+}
+
+#[test]
+fn dyn_vtables_of_unread_constant_in_imported_crate() {
+    // a constant of the imported crate that depends on a parameter holds a `dyn Tr` value that its check could not read (a chain of constants deeper than it reads): the crate exports that the vtables of `Tr` are not known, and a call of `Tr::clear` through `dyn` in an invariant block here fails
+    let result = verify_crates_with_options(
+        "dyn_vtables_of_unread_constant_in_imported_crate",
+        vec![
+            (
+                "liba",
+                None,
+                r#"use vstd::prelude::*;
+use std::marker::PhantomData;
+verus! {
+pub trait Tr { fn clear(&self) opens_invariants none no_unwind; }
+pub trait Tr2 { fn clear2(&self) opens_invariants none no_unwind; }
+pub struct Q<U>(pub PhantomData<U>);
+impl<U> Tr for Q<U> { #[verifier::external_body] fn clear(&self) { } }
+pub struct Q2<U>(pub PhantomData<U>);
+impl<U> Tr2 for Q2<U> { #[verifier::external_body] fn clear2(&self) { } }
+pub struct Z;
+impl Tr for Z { #[verifier::external_body] fn clear(&self) { } }
+impl Tr2 for Z { #[verifier::external_body] fn clear2(&self) { } }
+#[verifier::external_body] pub fn mk<U: 'static>() -> &'static dyn Tr { Gd::<U>::C0 }
+pub fn lib_go<U: 'static>() { let _d = mk::<U>(); }
+} // verus!
+pub struct Gd<U>(pub PhantomData<U>);
+impl<U: 'static> Gd<U> {
+    const C0: &'static dyn Tr = Self::C1;
+    const C1: &'static dyn Tr = Self::C2;
+    const C2: &'static dyn Tr = Self::C3;
+    const C3: &'static dyn Tr = Self::C4;
+    const C4: &'static dyn Tr = Self::C5;
+    const C5: &'static dyn Tr = Self::C6;
+    const C6: &'static dyn Tr = Self::C7;
+    const C7: &'static dyn Tr = Self::C8;
+    const C8: &'static dyn Tr = Self::C9;
+    const C9: &'static dyn Tr = Self::C10;
+    const C10: &'static dyn Tr = Self::C11;
+    const C11: &'static dyn Tr = Self::C12;
+    const C12: &'static dyn Tr = Self::C13;
+    const C13: &'static dyn Tr = Self::C14;
+    const C14: &'static dyn Tr = Self::C15;
+    const C15: &'static dyn Tr = Self::C16;
+    const C16: &'static dyn Tr = Self::C17;
+    const C17: &'static dyn Tr = Self::C18;
+    const C18: &'static dyn Tr = Self::C19;
+    const C19: &'static dyn Tr = Self::C20;
+    const C20: &'static dyn Tr = &Q(PhantomData::<U>);
+}
+"#,
+                &[],
+            ),
+            (
+                "mainb",
+                None,
+                r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use liba::*;
+verus! {
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn zap(&self, d: &dyn Tr) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            d.clear();
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+pub fn go(h: &Holder) { h.zap(&Z); }
+} // verus!
+fn main() {}
+"#,
+                &[],
+            ),
+        ],
+    );
+    match result {
+        Err(err) => assert_any_vir_error_msg(
+            err,
+            "could not read a constant that may hold one, so its vtables are not known",
+        ),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn dyn_vtables_of_unread_constant_in_imported_crate_other_trait() {
+    // control: the same constant holds a `dyn Tr2`, and the call here is of `Tr::clear`: the vtables of `Tr` are known
+    let result = verify_crates_with_options(
+        "dyn_vtables_of_unread_constant_in_imported_crate_other_trait",
+        vec![
+            (
+                "liba",
+                None,
+                r#"use vstd::prelude::*;
+use std::marker::PhantomData;
+verus! {
+pub trait Tr { fn clear(&self) opens_invariants none no_unwind; }
+pub trait Tr2 { fn clear2(&self) opens_invariants none no_unwind; }
+pub struct Q<U>(pub PhantomData<U>);
+impl<U> Tr for Q<U> { #[verifier::external_body] fn clear(&self) { } }
+pub struct Q2<U>(pub PhantomData<U>);
+impl<U> Tr2 for Q2<U> { #[verifier::external_body] fn clear2(&self) { } }
+pub struct Z;
+impl Tr for Z { #[verifier::external_body] fn clear(&self) { } }
+impl Tr2 for Z { #[verifier::external_body] fn clear2(&self) { } }
+#[verifier::external_body] pub fn mk<U: 'static>() -> &'static dyn Tr2 { Gd::<U>::C0 }
+pub fn lib_go<U: 'static>() { let _d = mk::<U>(); }
+} // verus!
+pub struct Gd<U>(pub PhantomData<U>);
+impl<U: 'static> Gd<U> {
+    const C0: &'static dyn Tr2 = Self::C1;
+    const C1: &'static dyn Tr2 = Self::C2;
+    const C2: &'static dyn Tr2 = Self::C3;
+    const C3: &'static dyn Tr2 = Self::C4;
+    const C4: &'static dyn Tr2 = Self::C5;
+    const C5: &'static dyn Tr2 = Self::C6;
+    const C6: &'static dyn Tr2 = Self::C7;
+    const C7: &'static dyn Tr2 = Self::C8;
+    const C8: &'static dyn Tr2 = Self::C9;
+    const C9: &'static dyn Tr2 = Self::C10;
+    const C10: &'static dyn Tr2 = Self::C11;
+    const C11: &'static dyn Tr2 = Self::C12;
+    const C12: &'static dyn Tr2 = Self::C13;
+    const C13: &'static dyn Tr2 = Self::C14;
+    const C14: &'static dyn Tr2 = Self::C15;
+    const C15: &'static dyn Tr2 = Self::C16;
+    const C16: &'static dyn Tr2 = Self::C17;
+    const C17: &'static dyn Tr2 = Self::C18;
+    const C18: &'static dyn Tr2 = Self::C19;
+    const C19: &'static dyn Tr2 = Self::C20;
+    const C20: &'static dyn Tr2 = &Q2(PhantomData::<U>);
+}
+"#,
+                &[],
+            ),
+            (
+                "mainb",
+                None,
+                r#"use vstd::prelude::*;
+use vstd::cell::pcell::*;
+use vstd::invariant::*;
+use liba::*;
+verus! {
+pub struct Pred;
+impl InvariantPredicate<vstd::cell::CellId, PointsTo<u32>> for Pred {
+    closed spec fn inv(k: vstd::cell::CellId, v: PointsTo<u32>) -> bool { v.id() == k && *v.value() > 0 }
+}
+pub struct Holder { cell: PCell<u32>, inv: Tracked<LocalInvariant<vstd::cell::CellId, PointsTo<u32>, Pred>> }
+impl Holder {
+    #[verifier::type_invariant] spec fn wf(&self) -> bool { self.inv@.constant() == self.cell.id() }
+    pub fn new() -> (h: Holder) {
+        let (cell, Tracked(perm)) = PCell::new(1u32);
+        let tracked inv = LocalInvariant::<vstd::cell::CellId, PointsTo<u32>, Pred>::new(cell.id(), perm, 0int);
+        Holder { cell, inv: Tracked(inv) }
+    }
+    pub fn zap(&self, d: &dyn Tr) {
+        proof { use_type_invariant(self); }
+        open_local_invariant!(self.inv.borrow() => g => {
+            self.cell.write(Tracked(&mut g), 0u32);
+            d.clear();
+            self.cell.write(Tracked(&mut g), 1u32);
+        });
+    }
+}
+pub fn go(h: &Holder) { h.zap(&Z); }
+} // verus!
+fn main() {}
+"#,
+                &[],
+            ),
+        ],
+    );
+    assert!(result.is_ok(), "expected Ok: {:?}", result.err().map(|e| e.errors));
 }
