@@ -1671,6 +1671,7 @@ pub(crate) enum FunctionOrConstInfo<'tcx> {
     Function(FunctionInfo<'tcx>),
     ForeignFunction(ForeignFunctionInfo),
     Const(ConstInfo),
+    Constructor(crate::rust_to_vir_ctor::ConstructorInfo),
 }
 
 impl<'tcx> FunctionOrConstInfo<'tcx> {
@@ -1681,6 +1682,7 @@ impl<'tcx> FunctionOrConstInfo<'tcx> {
             }
             FunctionOrConstInfo::Const(f) => (&f.function, f.function_for_autospec.as_ref(), None),
             FunctionOrConstInfo::ForeignFunction(f) => (&f.function_stub, None, None),
+            FunctionOrConstInfo::Constructor(f) => (&f.function_stub, None, None),
         };
         std::iter::once(f).chain(opt_f.into_iter()).chain(opt_aux.into_iter())
     }
@@ -2388,6 +2390,10 @@ pub(crate) fn finish_item<'tcx>(
         }
         FunctionOrConstInfo::ForeignFunction(foreign_function_info) => {
             functions.push((foreign_function_info.function_full.clone(), ErasureInfo::new()));
+            Ok(())
+        }
+        FunctionOrConstInfo::Constructor(constructor_info) => {
+            functions.push((constructor_info.function_full.clone(), ErasureInfo::new()));
             Ok(())
         }
     }

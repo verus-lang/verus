@@ -1,9 +1,184 @@
+use crate::context::Context;
+use crate::rust_to_vir_adts::get_mid_variant_def_by_name;
+use crate::rust_to_vir_base::mk_visibility;
+use crate::rust_to_vir_func::FunctionOrConstInfo;
 use crate::unsupported_err;
 use rustc_hir::def::{CtorKind, CtorOf, DefKind, Res};
 use rustc_middle::ty::{Ty, TyCtxt, TyKind, VariantDef};
 use rustc_span::Span;
 use rustc_span::def_id::DefId;
-use vir::ast::VirErr;
+use std::collections::HashSet;
+use std::sync::Arc;
+use vir::ast::{
+    BodyVisibility, Datatype, DatatypeTransparency, Dt, ExprX, FunX, Function, FunctionKind,
+    FunctionX, Idents, ItemKind, Mode, Opaqueness, ParamX, Typ, TypX, Variant, VirErr,
+};
+use vir::ast_util::{air_unique_var, function_to_stub, ident_binder};
+use vir::def::{RETURN_VALUE, Spanned};
+
+pub(crate) struct ConstructorInfo {
+    pub function_stub: vir::ast::FunctionStub,
+    pub function_full: Function,
+}
+
+pub(crate) fn collect_constructor_functions<'tcx>(
+    ctxt: &Context<'tcx>,
+    vir: &vir::ast::KrateX,
+    imported: &[vir::ast::Krate],
+    infos: &mut Vec<FunctionOrConstInfo<'tcx>>,
+    state: &mut crate::rust_to_vir::State,
+) {
+    let mut datatypes: HashSet<_> = imported
+        .iter()
+        .flat_map(|krate| krate.datatypes.iter().map(|d| d.x.name.clone()))
+        .collect();
+
+    for datatype in &vir.datatypes {
+        // Leave duplicate datatype diagnostics to datatype well-formedness checking.
+        if !datatypes.insert(datatype.x.name.clone()) {
+            continue;
+        }
+
+        if datatype.x.mode != Mode::Exec
+            || matches!(datatype.x.transparency, DatatypeTransparency::Never)
+            || datatype.x.user_defined_invariant_fn.is_some()
+        {
+            continue;
+        }
+
+        let Dt::Path(path) = &datatype.x.name else { continue };
+        let def_id = ctxt.name_def_id_map.borrow()[path];
+        let adt = ctxt.tcx.adt_def(def_id);
+        if adt.is_union() {
+            continue;
+        }
+
+        let typ_params: Idents =
+            Arc::new(datatype.x.typ_params.iter().map(|(name, _)| name.clone()).collect());
+        let typ_args =
+            typ_params.iter().map(|name| Arc::new(TypX::TypParam(name.clone()))).collect();
+        let ret_typ =
+            Arc::new(TypX::Datatype(datatype.x.name.clone(), Arc::new(typ_args), Arc::new(vec![])));
+
+        for variant in datatype.x.variants.iter() {
+            let rust_variant = get_mid_variant_def_by_name(ctxt, adt, &variant.name);
+            let Some(ctor_id) = rust_variant.ctor_def_id() else { continue };
+            if rust_variant.ctor_kind() != Some(CtorKind::Fn)
+                || variant.fields.iter().any(|f| f.a.1 != Mode::Exec)
+            {
+                continue;
+            }
+
+            let function =
+                make_constructor_function(ctxt, datatype, variant, ctor_id, &typ_params, &ret_typ);
+
+            state.insert_fun_warn_config(ctxt, &function.x.name, def_id);
+            infos.push(FunctionOrConstInfo::Constructor(ConstructorInfo {
+                function_stub: function_to_stub(&function),
+                function_full: function,
+            }));
+        }
+    }
+}
+
+fn make_constructor_function(
+    ctxt: &Context<'_>,
+    datatype: &Datatype,
+    variant: &Variant,
+    ctor_id: DefId,
+    typ_params: &Idents,
+    ret_typ: &Typ,
+) -> Function {
+    let rust_span = ctxt.tcx.def_span(ctor_id);
+    let span = &ctxt.spans.to_air_span(rust_span);
+    let params: Vec<_> = variant
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            ctxt.spanned_new(
+                rust_span,
+                ParamX {
+                    name: air_unique_var(&format!("arg{i}")),
+                    typ: field.a.0.clone(),
+                    mode: Mode::Exec,
+                    unwrapped_info: None,
+                    user_mut: false,
+                },
+            )
+        })
+        .collect();
+
+    let make_body = || {
+        let fields = variant
+            .fields
+            .iter()
+            .zip(params.iter())
+            .map(|(field, param)| {
+                let value = ctxt.spanned_typed_new_vir(
+                    span,
+                    &param.x.typ,
+                    ExprX::Var(param.x.name.clone()),
+                );
+                ident_binder(&field.name, &value)
+            })
+            .collect();
+        ctxt.spanned_typed_new_vir(
+            span,
+            ret_typ,
+            ExprX::Ctor(datatype.x.name.clone(), variant.name.clone(), Arc::new(fields), None),
+        )
+    };
+    let body = make_body();
+    let returns = Some(make_body());
+
+    let ret = ctxt.spanned_new(
+        rust_span,
+        ParamX {
+            name: air_unique_var(RETURN_VALUE),
+            typ: ret_typ.clone(),
+            mode: Mode::Exec,
+            unwrapped_info: None,
+            user_mut: false,
+        },
+    );
+    let name = Arc::new(FunX { path: ctxt.def_id_to_vir_path(ctor_id) });
+    let visibility = mk_visibility(ctxt, ctor_id);
+    Spanned::new(
+        span.clone(),
+        FunctionX {
+            name,
+            proxy: None,
+            kind: FunctionKind::Static,
+            body_visibility: BodyVisibility::Visibility(visibility.clone()),
+            opaqueness: Opaqueness::Opaque,
+            visibility,
+            owning_module: datatype.x.owning_module.clone(),
+            mode: Mode::Exec,
+            typ_params: typ_params.clone(),
+            typ_bounds: datatype.x.typ_bounds.clone(),
+            params: Arc::new(params),
+            outer_ret: ret.clone(),
+            inner_ret: ret,
+            require: Arc::new(vec![]),
+            ensure: (Arc::new(vec![]), Arc::new(vec![])),
+            returns,
+            decrease: Arc::new(vec![]),
+            decrease_when: None,
+            decrease_by: None,
+            fndef_axioms: None,
+            mask_spec: Some(vir::ast::MaskSpec::InvariantOpens(span.clone(), Arc::new(vec![]))),
+            atomic_update: None,
+            unwind_spec: Some(vir::ast::UnwindSpec::NoUnwind),
+            item_kind: ItemKind::Function,
+            attrs: Default::default(),
+            body: Some(body),
+            return_opaque_type_eqs: Arc::new(vec![]),
+            extra_dependencies: vec![],
+            hidden: Arc::new(vec![]),
+        },
+    )
+}
 
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) enum AdtKind {
