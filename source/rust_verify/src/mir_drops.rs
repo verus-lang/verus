@@ -76,9 +76,10 @@
 //! parameters as the arguments (`identity` in `check_drops`), even if nothing in the crate
 //! instantiates it. It is read by the code that reads the instances that rustc's collector lists:
 //! what its body, and the body of every function that it reaches (verified or not), makes the
-//! program use is listed as the collector lists it (`used_in_env`: the callees, the methods and
-//! the drop glue of the vtables of coercions to `dyn`, the drop glue of the values that are
-//! dropped), and the places that rely on no unwinding are read with the same code as in any
+//! program use is listed as the collector lists it (`used_in_env`: the callees, also the shims of
+//! the compiler that call the same code in every instance (`walkable_shim`), the closures that the
+//! code makes, the methods and the drop glue of the vtables of coercions to `dyn`, the drop glue of
+//! the values that are dropped), and the places that rely on no unwinding are read with the same code as in any
 //! instance (`follow`, `glue_problems`, `resolve`, the recorded findings and the facts that
 //! importing crates get). The one difference is that whatever does not resolve without the
 //! parameters is skipped (`Cx::env`): a callee or an impl that only a parameter selects, the
@@ -123,13 +124,22 @@
 //! on the chain (`MAX_DEPTH`), not the length of the chain, and so does the check: a chain of
 //! more than `MAX_DEPTH` different functions is read to its end.
 //!
-//! The reading has two limits and fails closed at both. It reads at most `MAX_FOLLOWED` functions
-//! and instances for each function (`follow`: the callee that a place relies on is rejected;
-//! the walk of a generic function: the function is rejected, as what lies behind the limit would
-//! give vtables, roots and callees that are missing). The values of the constants that the code
-//! uses are listed as the compiler's collector lists them (`used_in_env`: the function pointers
-//! and vtables that the evaluated value holds); a constant whose value depends on a parameter
-//! cannot be evaluated, and is rejected if its type may hold one of these (`may_hold_vtable`).
+//! The values of the constants that the code uses are listed as the compiler's collector lists
+//! them (`used_in_env`: the function pointers and vtables that the evaluated value holds). A
+//! constant whose value depends on a parameter cannot be evaluated: the code that computes it is
+//! read instead (`list_body`, `const_body`), with the parameter kept, since every vtable or
+//! function pointer in the value comes from that code.
+//!
+//! The reading has limits and fails closed at each. `follow` reads at most `MAX_FOLLOWED`
+//! functions and instances for each place that relies on no unwinding (the callee is rejected).
+//! The walk of a generic function reads at most `MAX_WALKED`, and constants to a depth of
+//! `MAX_CONST_DEPTH`. Where the walk stops, what it would have listed is missing: the vtables
+//! (the crate's `dyn` facts are incomplete, for every trait at `MAX_WALKED` and for the traits that
+//! a constant may hold (`vtable_holder`), so a call through `dyn` at a place that relies on no
+//! unwinding fails closed, here and in the importing crates: `Cx::unread`, `Cx::unread_all`,
+//! `DynFacts::unknown`), and the verified functions reached with arguments that it would have
+//! listed, which have places that rely of their own: the function is rejected where the unread
+//! part may reach code of the user, or where an unread constant may hold a function pointer.
 //!
 //! # What fails closed
 //!

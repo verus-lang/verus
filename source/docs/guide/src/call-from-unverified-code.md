@@ -108,18 +108,27 @@ what a callee does with a value, or a part of a value, whose type does not depen
 type parameters. For the second, the second check reads each verified generic function with its own
 type parameters as the type arguments, with the same code that reads an instance that the
 compiler lists: the code of the function and of every function that it reaches, verified or not,
-the vtables of the `dyn` values that it makes (also in a callee), the vtables and function pointers
-that the values of the constants that it uses hold, the drop glue of the values that it drops, and
-the calls through `dyn` values. The reading has limits, and fails closed at each: it reads at most
-4000 functions and instances (an error, naming the function, if more are reached), and a chain of
-calls that has one function on it more than 128 times (the recursion limit of the compiler, which
-counts each function, not the length of the chain) or that repeats a function with types that
-grow (below) has endless instances. A constant that the code uses and whose value depends on a type
-parameter cannot be evaluated here: if its type has a `dyn` or function pointer type inside, the
-function is rejected; any other such constant is skipped (a value of the parameter's own type, or
-of a projection, that an impl selected by the parameter makes is left to the crates that
-instantiate the function, as a call that only the parameter selects is). The other difference is that what does not resolve without a type
-parameter is skipped. A callee that is selected without
+the code that the compiler generates for `Clone` of tuples and closures, for `FnOnce` of a closure
+that is `Fn` or `FnMut` and for drop glue that the code names, the closures that the code makes
+(whoever calls them), the vtables of the `dyn` values that it makes (also in a callee), the
+vtables and function pointers that the values of the constants that it uses hold, the drop glue of
+the values that it drops, and the calls through `dyn` values. A constant that the code uses and
+whose value depends on a type parameter cannot be evaluated here: the code that computes it is
+read instead, as the code of a function is (a vtable or a function pointer in the value comes from
+that code), whatever the type of the constant (a vtable pointer can be transmuted into raw
+pointers, bytes or integers). The reading has limits, and fails closed at each. It reads at most
+32000 functions and instances, and a chain of up to 16 constants that depend on the parameter.
+Where it stops, the vtables of the crate are not known (of every trait at the first limit, of the
+traits that the type of the constant names at the second, or of every trait if the type may hold a
+vtable of a trait that it does not name), so a call through a `dyn` value of such a trait where
+Verus relies on no unwinding is rejected, in the crate and in the crates that import it, as for a
+crate built without the check. The function itself is rejected where the part that is not read may
+reach code of the user (verified functions reached there would not be checked), and where a
+constant that is not read may hold a function pointer. A chain of calls that has one function on
+it more than 128 times (the recursion limit of the compiler, which counts each function, not the
+length of the chain) or that repeats a function with types that grow (below) has endless
+instances. The other difference is that what does not resolve without a type parameter is
+skipped. A callee that is selected without
 knowing the parameter (a free or inherent function, or a trait method whose impl the types that
 are not parameters decide) is read with the arguments as they are, and the drop glue of a value whose
 type mentions a parameter is checked for the parts that do not depend on it (the fields, tuple
@@ -153,8 +162,12 @@ Verus trusts, without checking:
   (an impl for `Sd<u8>` only, with the bound `Sd<T>: Tr` on the function), and an impl that
   forwards to the parameter (`impl<T: Tr> Tr for Sd<T> { fn m(&self) { self.0.m() } }`), whose
   call is then one that only the parameter selects. A constant that only the parameter selects
-  (`T::C`) is in the same case when its type has no `dyn` or function pointer type inside (it is
-  rejected otherwise). Where the impl is selected in every instance
+  (`T::C`) is in the same case. So is a callee of the standard library whose implementation is
+  specialized on a property of the parameter (whether it is `Copy`, for instance): `Vec::clone`,
+  `vec![x; n]`, `<[T]>::to_vec`, `extend_from_slice` and `<[T; N]>::clone` are not resolved
+  without the parameter, and the `Clone` implementation that they call (of a type of the user
+  that holds the parameter) is not read; a closure that they call is read where the function
+  makes it. Where the impl is selected in every instance
   (`impl<T> Tr for Sd<T>`, or `impl<T: Bound> Tr for Sd<T>` in a function with that bound), its
   methods are read with the parameter kept, as a callee is, and are checked at every call through
   a `dyn` value of that trait method (also of `dyn Tr<T>`, whose trait arguments mention the
