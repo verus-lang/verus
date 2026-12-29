@@ -1399,3 +1399,111 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] test_string_add_str verus_code! {
+        use vstd::prelude::*;
+        fn f(a: &str) -> (r: String)
+            ensures r@ == "-march=rv"@ + a@,
+        {
+            "-march=rv".to_owned() + a
+        }
+        fn g(s: String, a: &str) -> (r: String)
+            ensures r@ == s@ + a@ + a@,
+        {
+            let mut t = s;
+            t += a;
+            t + a
+        }
+        fn wrong(a: &str) -> (r: String)
+            ensures r@ == a@, // FAILS
+        {
+            "x".to_owned() + a
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] test_string_reserve verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::*;
+        use vstd::utf8::encode_utf8;
+        fn f(s: &mut String, a: &str)
+            requires encode_utf8(old(s)@).len() + a.spec_bytes().len() <= isize::MAX,
+            ensures final(s)@ == old(s)@ + a@,
+        {
+            s.reserve(a.len());
+            s.push_str(a);
+        }
+        fn wrong(s: &mut String)
+            requires encode_utf8(old(s)@).len() < 1000,
+        {
+            s.reserve(1);
+            assert(s@.len() > 0); // FAILS
+        }
+        // the new capacity must fit in isize::MAX bytes
+        fn too_big(s: &mut String, n: usize) {
+            s.reserve(n); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file! {
+    // `str::repeat`: the result is the string repeated, so its length is the product; the
+    // product must fit in isize::MAX bytes (std panics otherwise)
+    #[test] test_str_repeat verus_code! {
+        use vstd::prelude::*;
+        use vstd::string::*;
+        fn ok(depth: usize) -> (r: String)
+            requires depth <= 100,
+            ensures r@.len() == depth,
+        {
+            let tab = "\t";
+            proof {
+                reveal_strlit("\t");
+                is_ascii_spec_bytes(tab);
+            }
+            tab.repeat(depth)
+        }
+        fn bad(n: usize) -> String {
+            "ab".repeat(n) // FAILS
+        }
+        // one byte per repetition: the bound is isize::MAX, not usize::MAX
+        fn bad_one_byte(n: usize) -> String {
+            let tab = "\t";
+            proof {
+                reveal_strlit("\t");
+                is_ascii_spec_bytes(tab);
+            }
+            tab.repeat(n) // FAILS
+        }
+        // two bytes per repetition: usize::MAX / 2 repetitions exceed isize::MAX bytes
+        fn bad_two() -> String {
+            let ab = "ab";
+            proof {
+                reveal_strlit("ab");
+                is_ascii_spec_bytes(ab);
+            }
+            assert(ab.spec_bytes().len() == 2);
+            ab.repeat(usize::MAX / 2) // FAILS
+        }
+        // isize::MAX / 2 repetitions of two bytes fit in isize::MAX bytes
+        fn ok_two() -> String {
+            let ab = "ab";
+            proof {
+                reveal_strlit("ab");
+                is_ascii_spec_bytes(ab);
+            }
+            assert(ab.spec_bytes().len() == 2);
+            ab.repeat(isize::MAX as usize / 2)
+        }
+        // control: an empty string passes under any bound
+        fn ok_empty(n: usize) -> String {
+            let e = "";
+            proof {
+                reveal_strlit("");
+            }
+            e.repeat(n)
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
