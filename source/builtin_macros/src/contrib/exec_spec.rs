@@ -1411,6 +1411,59 @@ enum ExprPathKind {
     Unknown,
 }
 
+/// The compilation of a path only looks at the path, so it would drop the `<T>` of `<T>::x`:
+/// qualified paths other than the constants of `is_qualified_primitive_constant` are rejected.
+fn reject_qself(qself: &Option<verus_syn::QSelf>) -> Result<(), Error> {
+    match qself {
+        Some(qself) => Err(Error::new(qself.lt_token.span, "unsupported qualified path")),
+        None => Ok(()),
+    }
+}
+
+/// Whether `name` is a primitive type with associated constants such as `MAX`
+fn is_primitive_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "usize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "isize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "char"
+            | "f32"
+            | "f64"
+    )
+}
+
+/// Whether `ident` names an associated constant, such as `MAX` (all capital letters)
+fn is_constant_name(ident: &Ident) -> bool {
+    ident.to_string().chars().all(|c| c.is_uppercase())
+}
+
+/// Whether `expr_path` is a constant of a primitive type written with a qualified path,
+/// e.g. `<u8>::MAX`, as vstd's integer specifications write it
+fn is_qualified_primitive_constant(expr_path: &ExprPath) -> bool {
+    let Some(qself) = &expr_path.qself else {
+        return false;
+    };
+    let Type::Path(ty) = qself.ty.as_ref() else {
+        return false;
+    };
+    qself.position == 0
+        && ty.qself.is_none()
+        && ty.path.get_ident().is_some_and(|id| is_primitive_type_name(&id.to_string()))
+        && expr_path.path.segments.len() == 1
+        && expr_path.path.segments[0].arguments.is_none()
+        && is_constant_name(&expr_path.path.segments[0].ident)
+}
+
 /// Infers the kind of path based on context and the form of the path.
 /// TODO: a bit ad-hoc
 fn infer_expr_path_kind(ctx: &LocalCtx, path: &Path) -> ExprPathKind {
@@ -1431,27 +1484,11 @@ fn infer_expr_path_kind(ctx: &LocalCtx, path: &Path) -> ExprPathKind {
     }
 
     // e.g. usize::MAX, usize::MIN, ...
-    if path.segments.len() == 2 {
-        // Check if the last segment is all capital letters
-        let all_capitals = path
-            .segments
-            .last()
-            .as_ref()
-            .unwrap()
-            .ident
-            .to_string()
-            .chars()
-            .all(|c| c.is_uppercase());
-
-        let first_seg = path.segments[0].ident.to_string();
-
-        if all_capitals {
-            match first_seg.as_str() {
-                "usize" | "u8" | "u16" | "u32" | "u64" | "u128" | "isize" | "i8" | "i16"
-                | "i32" | "i64" | "i128" | "char" | "f32" | "f64" => return ExprPathKind::Constant,
-                _ => {}
-            }
-        }
+    if path.segments.len() == 2
+        && is_constant_name(&path.segments[1].ident)
+        && is_primitive_type_name(&path.segments[0].ident.to_string())
+    {
+        return ExprPathKind::Constant;
     }
 
     if path.segments.len() == 1 {
@@ -1623,6 +1660,7 @@ fn compile_pattern(
         }
 
         Pat::Path(pat_path) => {
+            reject_qself(&pat_path.qself)?;
             let new_path = compile_pat_path(&pat_path.path)?;
             Ok(quote! { #new_path })
         }
@@ -1631,6 +1669,7 @@ fn compile_pattern(
         Pat::Rest(..) => Ok(quote! { #pat }),
 
         Pat::TupleStruct(pat_tuple_struct) => {
+            reject_qself(&pat_tuple_struct.qself)?;
             let new_path = compile_pat_path(&pat_tuple_struct.path)?;
             let pats = pat_tuple_struct
                 .elems
@@ -1644,6 +1683,7 @@ fn compile_pattern(
         }
 
         Pat::Struct(pat_struct) => {
+            reject_qself(&pat_struct.qself)?;
             let new_path = compile_pat_path(&pat_struct.path)?;
             let pats = pat_struct
                 .fields
@@ -2553,11 +2593,18 @@ fn compile_expr(
             }
         }
 
+        // A constant such as `<u8>::MAX`, which has the borrowed type, as `u8::MAX`
+        Expr::Path(expr_path) if is_qualified_primitive_constant(expr_path) => match mode {
+            VarMode::Ref => quote! { #expr_path },
+            VarMode::Owned => quote! { #expr_path.get_owned() },
+        },
+
         // If the variable is a local variable
         // we need to convert it into ref type;
         // otherwise if it is a parameter,
         // we can directly use it
         Expr::Path(expr_path) => {
+            reject_qself(&expr_path.qself)?;
             let (new_path, kind) = compile_expr_path(ctx, &expr_path.path, None)?;
 
             match kind {
@@ -2888,6 +2935,7 @@ fn compile_expr(
                 }
             }
 
+            reject_qself(&fn_path.qself)?;
             let (exec_fn_path, kind) = compile_expr_path(ctx, &fn_path.path, None)?;
 
             let owned = match kind {
@@ -3444,6 +3492,7 @@ fn compile_expr(
         }
 
         Expr::Struct(expr_struct) => {
+            reject_qself(&expr_struct.qself)?;
             let (new_path, kind) =
                 compile_expr_path(ctx, &expr_struct.path, Some(ExprPathKind::StructOrEnum))?;
 
