@@ -9813,3 +9813,30 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file_with_options! {
+    #[test] count_ge_not_user_trait ["no-auto-import-verus_builtin"] => code! {
+        use vstd::prelude::{verus, nat};
+        use verus_state_machines_macros::tokenized_state_machine;
+        verus! {
+        pub trait MyOrd {
+            spec fn spec_ge(self, rhs: nat) -> bool;
+        }
+        impl MyOrd for nat {
+            open spec fn spec_ge(self, rhs: nat) -> bool { false }
+        }
+        tokenized_state_machine!{ X {
+            fields {
+                #[sharding(count)]
+                pub c: nat,
+            }
+            transition!{
+                tr() {
+                    have c >= (5);
+                    assert(false); // FAILS
+                }
+            }
+        }}
+        }
+    } => Err(err) => assert_one_fails(err)
+}
