@@ -1,0 +1,13 @@
+[package]
+name = "build_script_rustc_version"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+vstd = { path = "../../../../../vstd" }
+
+[package.metadata.verus]
+verify = true
+trusted_crates = ["vstd"]
+
+[workspace]
