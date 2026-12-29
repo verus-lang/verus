@@ -256,6 +256,15 @@ pub enum TypDecoration {
     /// `dyn T + Send` differ from that of `dyn T` (so that impls for the two types are kept
     /// apart); Verus does not otherwise reason about auto traits.
     AutoTrait(AutoTrait),
+    /// The higher-ranked lifetimes of a trait object, applied to the `dyn` type (inside the
+    /// `AutoTrait` decorations). VIR erases lifetimes, but a binder makes types that differ only
+    /// in lifetimes different Rust types: `dyn for<'a> T<&'a u8>` and `dyn T<&'static u8>` may
+    /// have different trait impls, as may `dyn for<'a, 'b> T<&'a u8, &'b u8>` and
+    /// `dyn for<'a> T<&'a u8, &'a u8>`. The number encodes which lifetime positions the binders
+    /// bind, and which of them are the same lifetime (see `rust_to_vir_base::binders_code`); it
+    /// is the same for alpha-equivalent binders. A type whose binders bind no lifetime it uses
+    /// has no `Binders` decoration.
+    Binders(u64),
 }
 
 impl TypDecoration {
@@ -271,6 +280,8 @@ impl TypDecoration {
             TypDecoration::Never => 6,
             TypDecoration::ConstPtr => 7,
             TypDecoration::AutoTrait(a) => 8 + a as u32,
+            // (only applied to `dyn` types, which have no monomorphic name)
+            TypDecoration::Binders(_) => 30,
         }
     }
 }

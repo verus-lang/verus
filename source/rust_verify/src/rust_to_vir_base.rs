@@ -923,6 +923,118 @@ fn auto_trait_of<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option<vir::ast::Aut
     }
 }
 
+/// Which lifetime positions of a binder's contents the binder binds. Visits the lifetimes in the
+/// contents in order (`pattern`): each is 0 if the binder does not bind it (a free lifetime, or
+/// one bound by a binder further in), and k if it is the k-th distinct lifetime of the binder to
+/// appear. Alpha-equivalent binders give the same pattern.
+struct BinderPattern {
+    depth: rustc_middle::ty::DebruijnIndex,
+    vars: Vec<rustc_middle::ty::BoundVar>,
+    pattern: Vec<u64>,
+}
+
+impl<'tcx> rustc_type_ir::TypeVisitor<TyCtxt<'tcx>> for BinderPattern {
+    fn visit_binder<T: rustc_type_ir::TypeVisitable<TyCtxt<'tcx>>>(
+        &mut self,
+        t: &rustc_middle::ty::Binder<'tcx, T>,
+    ) {
+        use rustc_type_ir::TypeSuperVisitable;
+        self.depth.shift_in(1);
+        t.super_visit_with(self);
+        self.depth.shift_out(1);
+    }
+
+    fn visit_region(&mut self, r: rustc_middle::ty::Region<'tcx>) {
+        let k = match r.kind() {
+            rustc_middle::ty::ReBound(BoundVarIndexKind::Bound(debruijn), br)
+                if debruijn == self.depth =>
+            {
+                match self.vars.iter().position(|v| *v == br.var) {
+                    Some(i) => i + 1,
+                    None => {
+                        self.vars.push(br.var);
+                        self.vars.len()
+                    }
+                }
+            }
+            _ => 0,
+        };
+        self.pattern.push(k as u64);
+    }
+}
+
+/// The code of `TypDecoration::Binders` for the binders of a trait object's predicates (in
+/// rustc's order), or None if they bind no lifetime they use (then the type needs no
+/// decoration). VIR erases lifetimes, so without the code, types that differ only in lifetimes
+/// under a binder would be one VIR type: `dyn for<'a> T<&'a u8>` and `dyn T<&'static u8>` are
+/// different Rust types, which may have different trait impls (rustc accepts both impls, with
+/// the future-compatibility warning `coherence_leak_check`).
+/// The code is the patterns of the binders, one after the other, read as the digits of a number
+/// in base n + 1 (n the number of lifetime positions; each digit is at most n), the first
+/// position as the lowest digit. For a trait object with a used binder, the predicates contain
+/// no type or const parameters and no aliases (projections, opaque types), otherwise the type is
+/// rejected: a substitution of a type parameter or a normalization of an alias can change n and
+/// the pattern, but the code is computed once, before. Lifetime parameters are allowed:
+/// substituting a region for one changes neither n nor the pattern, since the substituted region
+/// is never bound by this binder (bound variables are shifted). For predicates without type or
+/// const parameters and without aliases, two types with the same VIR type without the decoration
+/// differ at most in their lifetimes, so they have the same lifetime positions, so the same n;
+/// their codes are equal exactly when their patterns are. Examples (`BinderPattern` lists the
+/// lifetimes in the order the visitor meets them):
+/// - `dyn for<'a, 'b> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 1 + 2 * 4 + 1 * 16 = 25
+/// - `dyn for<'a> T<&'a u8, &'a u8, &'static u16>`: pattern [1, 1, 0], code 1 + 1 * 4 = 5
+/// - `dyn for<'b, 'a> T<&'a u8, &'b u8, &'a u16>`: pattern [1, 2, 1], code 25 (alpha-equivalent
+///   to the first)
+/// - `dyn for<'a> T<&'a dyn for<'b> U<&'b u8>>`: pattern [1, 0, 1] (the reference's `'a`, then
+///   `'b`, which the inner binder binds, then the inner trait object's default lifetime bound
+///   `'a`), code 1 + 1 * 16 = 17; the inner `dyn for<'b> U<&'b u8>` has its own decoration
+///   (pattern [1], code 1)
+/// - `dyn T<&'static u8>` and `dyn for<'a> T<&'static u8>`: pattern [0], no decoration
+fn binders_code<'tcx, T: rustc_type_ir::TypeVisitable<TyCtxt<'tcx>>>(
+    binders: impl Iterator<Item = rustc_middle::ty::Binder<'tcx, T>>,
+    span: Span,
+) -> Result<Option<u64>, VirErr> {
+    let mut pattern: Vec<u64> = Vec::new();
+    let mut has_param_or_alias = false;
+    for binder in binders {
+        has_param_or_alias |= binder.has_type_flags(
+            rustc_middle::ty::TypeFlags::HAS_TY_PARAM | rustc_middle::ty::TypeFlags::HAS_CT_PARAM,
+        ) || binder.has_aliases();
+        if binder
+            .bound_vars()
+            .iter()
+            .any(|v| !matches!(v, rustc_middle::ty::BoundVariableKind::Region(_)))
+        {
+            unsupported_err!(span, "binders of types or constants (`for<T>`)");
+        }
+        let mut visitor = BinderPattern {
+            depth: rustc_middle::ty::INNERMOST,
+            vars: Vec::new(),
+            pattern: Vec::new(),
+        };
+        binder.skip_binder().visit_with(&mut visitor);
+        pattern.extend(visitor.pattern);
+    }
+    if pattern.iter().all(|k| *k == 0) {
+        return Ok(None);
+    }
+    if has_param_or_alias {
+        unsupported_err!(
+            span,
+            "higher-ranked trait object (`dyn for<'a> ...`) that uses its bound lifetimes and has type or const parameters or associated or opaque types"
+        );
+    }
+    let base = pattern.len() as u64 + 1;
+    let mut code: u64 = 0;
+    for k in pattern.iter().rev() {
+        match code.checked_mul(base).and_then(|c| c.checked_add(*k)) {
+            Some(c) => code = c,
+            None => unsupported_err!(span, "higher-ranked types with this many lifetimes"),
+        }
+    }
+    Ok(Some(code))
+}
+
 // returns VIR Typ and whether Ghost/Tracked was erased from around the outside of the VIR Typ
 pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -1375,6 +1487,11 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                 }
                 ExistentialPredicate::AutoTrait(_) => unreachable!(),
             };
+            // `dyn for<'a> T<&'a u8>` and `dyn T<&'static u8>` are different types
+            let mut dyn_typ = dyn_typ;
+            if let Some(code) = binders_code(preds.iter(), span)? {
+                dyn_typ = Arc::new(TypX::Decorate(TypDecoration::Binders(code), None, dyn_typ));
+            }
             // in the order of `AutoTrait`, so that the order in the source does not matter
             auto_traits.sort();
             auto_traits.dedup();

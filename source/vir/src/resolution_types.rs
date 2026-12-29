@@ -113,7 +113,8 @@ fn typ_node_resolvability(t: &Typ) -> NodeResolve {
             | TypDecoration::Ghost
             | TypDecoration::Never
             | TypDecoration::ConstPtr
-            | TypDecoration::AutoTrait(_) => NodeResolve::No,
+            | TypDecoration::AutoTrait(_)
+            | TypDecoration::Binders(_) => NodeResolve::No,
             TypDecoration::Box | TypDecoration::Tracked => NodeResolve::TypArgDependent,
         },
 

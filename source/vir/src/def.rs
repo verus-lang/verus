@@ -205,6 +205,8 @@ pub const DECORATE_GHOST: &str = "GHOST";
 pub const DECORATE_TRACKED: &str = "TRACKED";
 pub const DECORATE_NEVER: &str = "NEVER";
 pub const DECORATE_CONST_PTR: &str = "CONST_PTR";
+/// The higher-ranked lifetimes of a trait object (see `TypDecoration::Binders`): `(BINDERS d code)`
+pub const DECORATE_BINDERS: &str = "BINDERS";
 pub const DECORATE_AUTO_SEND: &str = "AUTO_SEND";
 pub const DECORATE_AUTO_SYNC: &str = "AUTO_SYNC";
 pub const DECORATE_AUTO_UNPIN: &str = "AUTO_UNPIN";

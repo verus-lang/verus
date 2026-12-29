@@ -222,6 +222,7 @@ fn decoration_str(d: TypDecoration) -> &'static str {
         TypDecoration::Never => crate::def::DECORATE_NEVER,
         TypDecoration::ConstPtr => crate::def::DECORATE_CONST_PTR,
         TypDecoration::AutoTrait(a) => crate::def::decorate_auto_trait(a),
+        TypDecoration::Binders(_) => crate::def::DECORATE_BINDERS,
     }
 }
 
@@ -363,6 +364,15 @@ pub fn typ_to_ids(ctx: &Ctx, typ: &Typ) -> Vec<Expr> {
             let f_name = str_ident(crate::def::TYPE_ID_MUT_REF);
             let args = typ_to_ids(ctx, typ);
             mk_id_sized(air::ast_util::ident_apply_or_var(&f_name, &Arc::new(args)))
+        }
+        TypX::Decorate(d @ TypDecoration::Binders(code), None, typ) if crate::context::DECORATE => {
+            // (BINDERS d code): the code is part of the decoration, so each binder pattern is a
+            // different type
+            let ds_typ = typ_to_ids(ctx, typ);
+            assert!(ds_typ.len() == 2);
+            let code = big_int_to_expr(&BigInt::from(*code));
+            let ds = str_apply(decoration_str(*d), &vec![ds_typ[0].clone(), code]);
+            vec![ds, ds_typ[1].clone()]
         }
         TypX::Decorate(d, None, typ) if crate::context::DECORATE => {
             let ds_typ = typ_to_ids(ctx, typ);
