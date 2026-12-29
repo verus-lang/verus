@@ -1938,7 +1938,7 @@ fn check_expr(
                 }
                 Some(f) => f.clone(),
             };
-            let kind = if matches!(&expr.x, ExprX::ConstVar(..)) { "const" } else { "static" };
+            let kind = if matches!(&expr.x, ExprX::StaticVar(..)) { "static" } else { "const" };
             if function.x.mode == Mode::Exec && typing.block_ghostness != Ghost::Exec {
                 return Err(error(
                     &expr.span,

@@ -819,6 +819,20 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] assoc_const_impl_type_param_exec_in_proof verus_code! {
+        struct S<T> { t: T }
+
+        impl<T> S<T> {
+            exec const C: u64 ensures true { 7 }
+        }
+
+        proof fn test() {
+            let c = S::<bool>::C;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode exec")
+}
+
+test_verify_one_file! {
     #[test] exec_attr_spec_const_issue3147 verus_code! {
         #[verifier::exec]
         spec const C: bool = true;
