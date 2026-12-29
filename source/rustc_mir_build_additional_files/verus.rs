@@ -1376,6 +1376,43 @@ aren't emitted. Instead, for each spec capture that isn't covered by an actual c
 we emit a shadow use at the point where the closure is created.
 */
 
+/// Is the root variable of a closure's captured place a spec variable, whose binding is erased?
+/// The typeck fork captures every variable used outside pure spec code, which includes a spec
+/// variable passed to a proof function in a `proof` block (`proof { lemma(s); }`); its uses
+/// are erased, and so is its binding, so nothing in the erased body can be captured.
+pub(crate) fn is_erased_capture<'tcx>(cx: &ThirBuildCx<'tcx>, place: &Place<'tcx>) -> bool {
+    let Some(erasure_ctxt) = cx.verus_ctxt.ctxt.as_ref() else {
+        return false;
+    };
+    let PlaceBase::Upvar(upvar_id) = place.base else {
+        return false;
+    };
+    matches!(erasure_ctxt.binders.get(&upvar_id.var_path.hir_id), Some(VarErasure::Erase))
+}
+
+/// The value of a closure's capture of an erased spec variable (see `is_erased_capture`):
+/// an erased ghost value of the capture's type, so that the closure's type is unchanged
+pub(crate) fn erased_capture<'tcx>(
+    cx: &mut ThirBuildCx<'tcx>,
+    closure_expr: &'tcx hir::Expr<'tcx>,
+    upvar_ty: Ty<'tcx>,
+) -> Expr<'tcx> {
+    let erasure_ctxt = cx.verus_ctxt.ctxt.clone().expect("erasure context");
+    let kind = erased_ghost_value_kind(
+        cx,
+        &erasure_ctxt,
+        closure_expr.hir_id,
+        closure_expr.span,
+        upvar_ty,
+    );
+    Expr {
+        temp_scope_id: closure_expr.hir_id.local_id,
+        ty: upvar_ty,
+        span: closure_expr.span,
+        kind,
+    }
+}
+
 /// Add shadow uses for the spec captures of a closure (see above) after the closure expression
 pub(crate) fn closure_shadow_uses<'tcx>(
     cx: &mut ThirBuildCx<'tcx>,
