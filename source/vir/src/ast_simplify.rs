@@ -58,6 +58,8 @@ struct State {
     closure_typs: HashMap<usize, ClosureDatatype>,
     // Functions for which the corresponding FnDef type is used
     fndef_typs: HashSet<Fun>,
+    // Functions that represent consts and statics
+    const_statics: HashSet<Fun>,
 }
 
 impl State {
@@ -69,6 +71,7 @@ impl State {
             tuple_typs: HashSet::new(),
             closure_typs: HashMap::new(),
             fndef_typs: HashSet::new(),
+            const_statics: HashSet::new(),
         }
     }
 
@@ -411,7 +414,14 @@ fn simplify_one_expr(
                 CallTargetKind::DynamicResolved { .. } => true,
                 CallTargetKind::ExternalTraitDefault => true,
             };
-            let args = if typs.len() == 0 && args.len() == 0 && !is_trait_impl {
+            // This must agree with where simplify_function adds the dummy parameter
+            // (a const has no dummy parameter, even if it's called with ExprX::Call, as happens
+            // for a const in an impl that only has lifetime parameters)
+            let args = if typs.len() == 0
+                && args.len() == 0
+                && !state.const_statics.contains(tgt)
+                && !is_trait_impl
+            {
                 // To simplify the AIR/SMT encoding, add a dummy argument to any function with 0 arguments
                 let typ = Arc::new(TypX::Int(IntRange::Int));
                 use num_traits::Zero;
@@ -1642,6 +1652,11 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
             .map(|d| (d.x.name.expect_path(), (d.x.typ_params.clone(), d.x.variants.clone())))
             .collect(),
     );
+    state.const_statics = functions
+        .iter()
+        .filter(|f| matches!(f.x.item_kind, ItemKind::Const | ItemKind::Static))
+        .map(|f| f.x.name.clone())
+        .collect();
     let functions = vec_map_result(functions, |f| simplify_function(ctx, &mut state, f))?;
     let mut trait_impls = vec_map_result(&trait_impls, |t| simplify_trait_impl(&mut state, t))?;
     let mut assoc_type_impls =
