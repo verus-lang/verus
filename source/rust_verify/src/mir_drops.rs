@@ -1089,6 +1089,12 @@ fn trait_gives_code(tcx: TyCtxt<'_>, tr: DefId, seen: &mut HashSet<DefId>) -> bo
     if !seen.insert(tr) {
         return false;
     }
+    // (a trait alias, such as `core::ptr::Thin` in the bound of `ptr::null`, has no items of its
+    // own, and rustc has none to give for it: count it as giving code, which only makes the
+    // callee be read)
+    if tcx.def_kind(tr) == DefKind::TraitAlias {
+        return true;
+    }
     if !tcx.associated_item_def_ids(tr).is_empty() {
         return true;
     }

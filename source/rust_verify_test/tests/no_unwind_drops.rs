@@ -23256,3 +23256,21 @@ fn main() {
 }
 "#.to_string() => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] std_callee_with_trait_alias_bound_is_read verus_code! {
+        // `ptr::null` and `ptr::null_mut` are bounded by the trait alias `core::ptr::Thin`
+        use vstd::prelude::*;
+        pub struct W { pub a: u8 }
+        pub fn f() opens_invariants none no_unwind {
+            let p: *const W = core::ptr::null();
+            let q: *mut W = core::ptr::null_mut();
+        }
+        pub fn g<T>() opens_invariants none no_unwind {
+            let p: *const T = core::ptr::null();
+        }
+        pub fn h() opens_invariants none no_unwind {
+            g::<W>();
+        }
+    } => Ok(())
+}
