@@ -1767,6 +1767,36 @@ fn export_of_another_build_than_the_rlib_is_rejected() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+// A binary has no metadata, and rustc does not hash its HIR without incremental compilation: its
+// export is written without the crate hash (nothing can import a binary), instead of an internal
+// compiler error when the hash is asked for
+#[test]
+fn export_of_a_binary_is_written_without_crate_hash() {
+    let current_exe = std::env::current_exe().unwrap();
+    let target_dir = current_exe.parent().unwrap().parent().unwrap();
+    let dir = target_dir.join("test_inputs").join("export_of_a_binary_84366");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("m.rs");
+    let code = format!(
+        "{FEATURE_PRELUDE}{USE_PRELUDE}\nuse vstd::prelude::*; verus!{{ fn f(x: u8) -> (r: u8) ensures r == x {{ x }} fn main() {{ let _ = f(1); }} }}\n"
+    );
+    std::fs::write(&file, code).unwrap();
+    let vir = dir.join("m.vir");
+    let args = CrateArgs { export: Some((dir.join("m"), vir.clone())), ..Default::default() };
+    let out = run_verus_with_crate_args(
+        &["--crate-name=m", "--crate-type=bin"],
+        &dir,
+        &file,
+        true,
+        true,
+        &args,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(vir.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // the callee that states the bound, and a closure without a region in its signature, are accepted
 test_verify_crates! {
     #[test] callee_of_other_crate_states_projection_bound_84366 [

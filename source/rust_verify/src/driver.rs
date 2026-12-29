@@ -192,7 +192,11 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
         _compiler: &rustc_interface::interface::Compiler,
         tcx: TyCtxt<'tcx>,
     ) -> rustc_driver::Compilation {
-        if let Some(path) = &self.export_path {
+        // Only a crate with metadata (a library) can be imported, so only its export needs the
+        // hash. rustc does not hash the HIR of a crate without metadata (a binary) that is built
+        // without incremental compilation, and asking it for the crate hash there ends in an
+        // internal compiler error. Such an export keeps no hash (no crate can import a binary).
+        if let Some(path) = self.export_path.as_ref().filter(|_| tcx.needs_metadata()) {
             let hash = tcx.crate_hash(rustc_span::def_id::LOCAL_CRATE).as_u128();
             if let Err(err) = crate::import_export::record_crate_hash(path, hash) {
                 tcx.dcx().err(err);

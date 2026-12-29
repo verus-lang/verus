@@ -402,10 +402,13 @@ pub fn run_verus_with_crate_args(
     let mut use_internal_test_mode = true;
     let mut allow_hand_written_internal_attrs = false;
     let mut crate_name = "test_crate";
+    let mut crate_type = "lib";
 
     for option in options.iter() {
         if let Some(name) = option.strip_prefix("--crate-name=") {
             crate_name = name;
+        } else if *option == "--crate-type=bin" {
+            crate_type = "bin";
         } else if let Some(metadata) = option.strip_prefix("-Cmetadata=") {
             verus_args.push("-C".to_string());
             verus_args.push(format!("metadata={metadata}"));
@@ -520,7 +523,7 @@ pub fn run_verus_with_crate_args(
             "--crate-name".to_string(),
             crate_name.to_string(),
             "--crate-type".to_string(),
-            "lib".to_string(),
+            crate_type.to_string(),
         ]
         .into_iter(),
     );
