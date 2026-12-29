@@ -6140,6 +6140,14 @@ fn take_sig_with_spec(
     let mut spec_stmts = vec![];
     if inputs.len() > 0 {
         for arg in inputs.iter_mut() {
+            // the erased copy of the function has no `with` parameters, so they must be ghost
+            if !matches!(&arg.kind, FnArgKind::Typed(PatType { pat, .. })
+                if matches!(&**pat, Pat::TupleStruct(t)
+                    if path_is_ident(&t.path, "Ghost") || path_is_ident(&t.path, "Tracked")))
+            {
+                let err = "`with` parameter must be `Ghost(..)` or `Tracked(..)`";
+                spec_stmts.push(stmt_with_semi!(arg.span() => ::core::compile_error!(#err)));
+            }
             spec_stmts.extend(rewrite_args_unwrap_ghost_tracked(&erase_ghost, arg));
             sig.inputs.push(syn::parse_quote_spanned! { arg.span() => #arg })
         }
