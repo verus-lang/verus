@@ -523,6 +523,8 @@ fn output_take_step_fns(
         if matches!(trans.kind, TransitionKind::Transition | TransitionKind::ReadonlyTransition) {
             let self_ty = get_self_ty(sm);
             let super_self_ty = Type::Verbatim(quote! { super::#self_ty });
+            let self_ty_turbo = get_self_ty_turbofish(sm);
+            let super_self_ty_turbo = Type::Verbatim(quote! { super::#self_ty_turbo });
             let params = pre_assoc_params(&super_self_ty, &trans.params);
             let args = pre_args(&trans.params);
             let args2 = pre_post_args(&trans.params);
@@ -535,8 +537,12 @@ fn output_take_step_fns(
             let tr_name_strong =
                 Ident::new(&(trans.name.to_string() + "_strong"), trans.name.span());
 
-            let extra_deps =
-                crate::concurrency_tokens::get_extra_deps(bundle, trans, safety_condition_lemmas);
+            let extra_deps = crate::concurrency_tokens::get_extra_deps(
+                bundle,
+                &super_self_ty_turbo,
+                trans,
+                safety_condition_lemmas,
+            );
 
             //let step_args = just_args(&trans.params);
             stream.extend(quote_vstd! { vstd =>
@@ -576,8 +582,12 @@ fn output_take_step_fns(
             let tr_name_enabled =
                 Ident::new(&(trans.name.to_string() + "_enabled"), trans.name.span());
 
-            let extra_deps =
-                crate::concurrency_tokens::get_extra_deps(bundle, trans, safety_condition_lemmas);
+            let extra_deps = crate::concurrency_tokens::get_extra_deps(
+                bundle,
+                &super_self_ty_turbo,
+                trans,
+                safety_condition_lemmas,
+            );
 
             stream.extend(quote_vstd! { vstd =>
                 #[cfg(verus_keep_ghost_body)]

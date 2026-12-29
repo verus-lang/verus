@@ -1058,7 +1058,8 @@ pub fn exchange_stream(
 
     // Tie it all together
 
-    let extra_deps = get_extra_deps(bundle, &tr, safety_condition_lemmas);
+    let ty = get_self_ty_turbofish(&bundle.sm);
+    let extra_deps = get_extra_deps(bundle, &ty, &tr, safety_condition_lemmas);
 
     let gen = if use_explicit_lifetime {
         quote! { <'a> }
@@ -1635,10 +1636,10 @@ fn mk_eq(span: Span, lhs: &Expr, rhs: &Expr) -> Expr {
 
 pub fn get_extra_deps(
     bundle: &SMBundle,
+    ty: &Type,
     trans: &Transition,
     safety_condition_lemmas: &HashMap<String, Ident>,
 ) -> TokenStream {
-    let ty = get_self_ty_turbofish(&bundle.sm);
     let deps: Vec<TokenStream> =
         get_all_lemmas_for_transition(bundle, trans, safety_condition_lemmas)
             .iter()
