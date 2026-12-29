@@ -69,7 +69,8 @@ pub struct OpGenerator<'a> {
     func_map: HashMap<Fun, FunctionSst>,
     trait_impl_map: HashMap<Path, TraitImpl>,
 
-    scc_idx: usize,
+    /// Representatives of the SCCs that contain functions or trait impls from this bucket's krate
+    scc_reps: std::vec::IntoIter<Node>,
 }
 
 pub struct FunctionOpGenerator<'a: 'b, 'b> {
@@ -92,7 +93,15 @@ impl<'a> OpGenerator<'a> {
             trait_impl_map.insert(imp.x.impl_path.clone(), imp.clone());
         }
 
-        OpGenerator { ctx, func_map, trait_impl_map, bucket, scc_idx: 0 }
+        let fun_nodes = func_map.keys().cloned().map(Node::Fun);
+        let trait_impl_nodes = trait_impl_map
+            .keys()
+            .cloned()
+            .map(|path| Node::TraitImpl(ImplPath::TraitImplPath(path)));
+        let scc_reps =
+            ctx.global.func_call_sccs_containing(fun_nodes.chain(trait_impl_nodes)).into_iter();
+
+        OpGenerator { ctx, func_map, trait_impl_map, bucket, scc_reps }
     }
 
     pub fn next<'b>(&'b mut self) -> Result<Option<FunctionOpGenerator<'a, 'b>>, VirErr>
@@ -100,11 +109,8 @@ impl<'a> OpGenerator<'a> {
         'a: 'b,
     {
         // Iterate through each SCC
-        if self.scc_idx < self.ctx.global.func_call_sccs.len() {
-            let current_queue = VecDeque::from(
-                self.handle_scc_component(self.ctx.global.func_call_sccs[self.scc_idx].clone())?,
-            );
-            self.scc_idx += 1;
+        if let Some(scc_rep) = self.scc_reps.next() {
+            let current_queue = VecDeque::from(self.handle_scc_component(scc_rep)?);
             Ok(Some(FunctionOpGenerator {
                 op_generator: self,
                 current_queue,

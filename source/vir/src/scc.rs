@@ -158,29 +158,18 @@ impl<T: std::cmp::Eq + std::hash::Hash + Clone> Graph<T> {
         }
     }
 
-    fn sort_sccs_node(&self, visited: &mut Vec<bool>, sorted: &mut Vec<T>, s: SccId) {
-        if visited[s] {
-            return;
-        }
-        visited[s] = true;
-        for v in self.sccs[s].nodes.iter() {
-            for w in self.nodes[*v].edges.iter() {
-                self.sort_sccs_node(visited, sorted, self.mapping[&self.nodes[*w].t]);
-            }
-        }
-        sorted.push(self.nodes[self.sccs[s].rep()].t.clone());
-    }
-
     // Return vector of representatives, one for each SCC, sorted so that later
     // elements point only to earlier elements.
+    // (sccs is already in this order: strongconnect adds an SCC after all SCCs that it points to.)
     pub fn sort_sccs(&self) -> Vec<T> {
         assert!(self.has_run);
-        let mut visited: Vec<bool> = self.sccs.iter().map(|_| false).collect();
-        let mut sorted: Vec<T> = Vec::new();
-        for s in 0..self.sccs.len() {
-            self.sort_sccs_node(&mut visited, &mut sorted, s);
-        }
-        sorted
+        self.sccs.iter().map(|scc| self.nodes[scc.rep()].t.clone()).collect()
+    }
+
+    /// Return the index in sort_sccs() of the SCC that contains t, if t is in the graph
+    pub fn get_scc_index(&self, t: &T) -> Option<usize> {
+        assert!(self.has_run);
+        self.mapping.get(t).copied()
     }
 
     pub fn node_has_direct_edge_to_itself(&self, t: &T) -> bool {

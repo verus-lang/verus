@@ -17,7 +17,7 @@ use air::ast_util::{mk_unnamed_axiom, str_typ};
 use air::context::SmtSolver;
 use num_bigint::BigUint;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::sync::Arc;
 
@@ -762,6 +762,15 @@ impl GlobalCtx {
             no_bv_simplify: self.no_bv_simplify,
             report_long_running: self.report_long_running,
         }
+    }
+
+    /// Return the elements of func_call_sccs whose SCCs contain any of the nodes, in the same order.
+    /// (func_call_sccs covers the whole crate and its imports; a module typically needs few of them.)
+    pub fn func_call_sccs_containing(&self, nodes: impl Iterator<Item = Node>) -> Vec<Node> {
+        // use BTreeSet to sort and dedup: nodes can share an SCC, and the SCCs must stay in order
+        let indices: BTreeSet<usize> =
+            nodes.filter_map(|n| self.func_call_graph.get_scc_index(&n)).collect();
+        indices.into_iter().map(|i| self.func_call_sccs[i].clone()).collect()
     }
 
     pub fn merge(&mut self, other: Self) {
