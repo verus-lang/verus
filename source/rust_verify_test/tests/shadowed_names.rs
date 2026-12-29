@@ -74,3 +74,60 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support renaming a crate to `vstd`")
 }
+
+test_verify_one_file! {
+    // `extern crate std as core;` (thiserror, phf): the `::core::` paths of the Verus macros
+    // name the same items in std
+    #[test] extern_crate_std_as_core code! {
+        extern crate std as core;
+
+        use vstd::prelude::*;
+
+        verus! {
+
+        fn f(x: Option<u8>, v: &Vec<u8>) -> (r: bool)
+            ensures r == (x is Some),
+        {
+            for y in v.iter() {
+            }
+            matches!(x, Some(_))
+        }
+
+        proof fn bad()
+            ensures false, // FAILS
+        {
+        }
+
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_crates! {
+    // a crate compiled with `--crate-name std` is not std: renaming it to `core` is rejected
+    #[test] extern_crate_fake_std_as_core [
+        "std" => code! {
+            pub mod prelude {
+                pub mod rust_2015 {
+                    pub use ::std::prelude::rust_2015::*;
+                }
+                pub mod rust_2018 {
+                    pub use ::std::prelude::rust_2018::*;
+                }
+                pub mod rust_2021 {
+                    pub use ::std::prelude::rust_2021::*;
+                }
+                pub mod rust_2024 {
+                    pub use ::std::prelude::rust_2024::*;
+                }
+            }
+            pub use ::std::*;
+        },
+        "b" ["std"] => code! {
+            extern crate std as core;
+
+            verus! {
+            fn f() {}
+            } // verus!
+        },
+    ] => Err(err) => assert_vir_error_msg(err, "Verus does not currently support renaming a crate to `core`")
+}

@@ -246,6 +246,11 @@ pub(crate) fn def_path_to_segments_without_disambiguation<'tcx>(
 /// used to identify the actual vstd crate.
 const VSTD_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::vstd::invariant::open_invariant_end";
 
+/// Whether `krate` is the actual `std` crate: the crate that defines the `termination` lang item.
+pub(crate) fn is_std_crate<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> bool {
+    tcx.lang_items().termination().map(|d| d.krate) == Some(krate)
+}
+
 /// Map a crate to its CrateId.
 ///
 /// The actual `core`, `alloc`, and `vstd` crates get the special ids
@@ -260,6 +265,8 @@ const VSTD_IDENTIFYING_DIAGNOSTIC_ITEM: &str = "verus::vstd::invariant::open_inv
 /// - `vstd` defines the `VSTD_IDENTIFYING_DIAGNOSTIC_ITEM` diagnostic item
 /// All other crates (including crates that merely share one of these names)
 /// get a `CrateId::Id` with Rust's stable crate id.
+/// The actual `std` is identified in the same way, by the `termination` lang item
+/// (see `is_std_crate`); it has no special id.
 pub(crate) fn mk_crate_id<'tcx>(tcx: TyCtxt<'tcx>, krate: CrateNum) -> CrateId {
     let s = tcx.crate_name(krate).to_string();
     let defined_by_krate = |def_id: Option<DefId>| def_id.map(|d| d.krate) == Some(krate);

@@ -519,9 +519,9 @@ pub(crate) fn get_root_module_path<'tcx>(ctxt: &ContextX<'tcx>) -> Path {
 /// The code emitted by the Verus macros refers to these crates by absolute paths
 /// (e.g., `::core::cfg!`, `::vstd::prelude`), so an `extern crate` item must not
 /// make these names refer to a different crate.
-/// The exception is `extern crate self as core;` in the actual core crate
-/// (identified by its lang items, see `mk_crate_id`),
-/// where `core` still refers to core.
+/// The exceptions are `extern crate self as core;` in the actual core crate and
+/// `extern crate std as core;` for the actual std, both identified by lang items
+/// (see `mk_crate_id`).
 const RESERVED_EXTERN_CRATE_NAMES: &[&str] =
     &["core", "vstd", "verus_builtin", "verus_builtin_macros"];
 
@@ -534,9 +534,20 @@ fn check_extern_crate_alias<'tcx>(
         let is_core_self = ctxt.crate_name == vir::ast::CrateId::Core
             && alias == "core"
             && orig_name.as_str() == "self";
+        // `extern crate std as core;` (thiserror, phf): std re-exports core's modules and
+        // primitives at the same paths, and the user's crate cannot change std. The crate the
+        // item refers to must define the `termination` lang item, which std defines (any crate
+        // can be compiled with `--crate-name std`).
+        let std_as_core = alias == "core"
+            && orig_name.as_str() == "std"
+            && ctxt
+                .tcx
+                .extern_mod_stmt_cnum(item.owner_id.def_id)
+                .is_some_and(|cnum| crate::rust_to_vir_path::is_std_crate(ctxt.tcx, cnum));
         if RESERVED_EXTERN_CRATE_NAMES.contains(&alias)
             && orig_name.as_str() != alias
             && !is_core_self
+            && !std_as_core
         {
             return err_span(
                 item.span,
