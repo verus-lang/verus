@@ -698,6 +698,105 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // https://github.com/verus-lang/verus/issues/3826
+    // An associated const of an impl whose only generic parameters are lifetimes.
+    #[test] assoc_const_impl_lifetime_param_issue3826 verus_code! {
+        use vstd::prelude::*;
+
+        struct Name<'a>(&'a ());
+
+        impl<'a> Name<'a> {
+            const MAX: u8 = 3;
+            const NEXT: u8 = Self::MAX;
+            const REF: Option<&'a u8> = None;
+            spec const SPEC: int = 4;
+
+            fn get() -> (r: u8) ensures r == Self::MAX { Self::MAX }
+        }
+
+        impl Name<'_> {
+            const UNIT: () = ();
+        }
+
+        proof fn test_proof() {
+            let u = Name::UNIT;
+            assert(Name::MAX == 3);
+            assert(Name::SPEC == 4);
+        }
+
+        fn test_exec() {
+            let m = Name::MAX;
+            assert(m == 3);
+            let n = Name::NEXT;
+            assert(n == 3);
+            let r = Name::REF;
+            assert(r is None);
+            let u = Name::UNIT;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] assoc_const_impl_lifetime_param_fails_issue3826 verus_code! {
+        struct Name<'a>(&'a ());
+
+        impl<'a> Name<'a> {
+            const MAX: u8 = 3;
+        }
+
+        fn test() {
+            let m = Name::MAX;
+            assert(m == 4); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // Reading the const depends on the impl that satisfies the bound `&'a u8: T`,
+    // so this must be rejected as a cycle.
+    #[test] assoc_const_impl_lifetime_param_cycle_issue3826 verus_code! {
+        trait T { spec fn f() -> int; }
+
+        struct S<'a>(&'a u8);
+
+        impl<'a> S<'a> where &'a u8: T {
+            spec const C: int = <&'a u8 as T>::f() + 1;
+        }
+
+        impl<'b> T for &'b u8 {
+            spec fn f() -> int { S::<'b>::C }
+        }
+
+        proof fn test() ensures false {
+            assert(S::<'static>::C == <&'static u8 as T>::f() + 1);
+            assert(<&'static u8 as T>::f() == S::<'static>::C);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    // `when_used_as_spec` may redirect a const to a spec const or to a spec fn
+    #[test] assoc_const_impl_lifetime_param_when_used_as_spec_issue3826 verus_code! {
+        struct Name<'a>(&'a ());
+
+        impl<'a> Name<'a> {
+            spec const SPEC_C: u64 = 7;
+            #[verifier::when_used_as_spec(SPEC_C)]
+            exec const C: u64 ensures Self::SPEC_C == 7 { 7 }
+
+            spec fn spec_d() -> u64 { 8 }
+            #[verifier::when_used_as_spec(spec_d)]
+            exec const D: u64 ensures Self::spec_d() == 8 { 8 }
+        }
+
+        proof fn test() {
+            assert(Name::C == 7);
+            assert(Name::D == 8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] exec_attr_spec_const_issue3147 verus_code! {
         #[verifier::exec]
         spec const C: bool = true;
