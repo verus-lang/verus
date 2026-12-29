@@ -253,6 +253,26 @@ pub(crate) fn check_no_hand_written_internal_attrs<'tcx>(
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
+/// Report every `verifier`, `verus` or `verus_verify` attribute that does not parse, wherever it
+/// is: some readers of attributes (on `let` statements, fields, parameters, match arms, ...) use
+/// `parse_attrs_opt`, which ignores all attributes of a node when one of them does not parse,
+/// including the mode that `verus!` adds (#3041)
+pub(crate) fn check_attrs_parse<'tcx>(
+    tcx: rustc_middle::ty::TyCtxt<'tcx>,
+) -> Result<(), Vec<VirErr>> {
+    let mut errs = Vec::new();
+    for owner in tcx.hir_crate_items(()).owners() {
+        for (_, attrs) in tcx.hir_attr_map(owner).map.iter() {
+            for attr in attrs.iter() {
+                if let Err(err) = parse_attrs(std::slice::from_ref(attr), None) {
+                    errs.push(err);
+                }
+            }
+        }
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GhostBlockAttr {
     Proof,
