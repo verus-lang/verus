@@ -9813,3 +9813,34 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] trait_method_named_invariant IMPORTS.to_string() + verus_code_str! {
+        pub trait T {
+            spec fn invariant(self) -> bool;
+            spec fn inv(self) -> bool;
+        }
+
+        state_machine!{ X {
+            fields { pub x: int }
+
+            init!{ initialize() { init x = 0; } }
+
+            transition!{ t() { update x = pre.x + 1; } }
+
+            #[invariant]
+            pub fn inv(&self) -> bool { self.x == 0 }
+
+            #[inductive(initialize)]
+            fn initialize_inductive(post: Self) { }
+
+            #[inductive(t)]
+            fn t_inductive(pre: Self, post: Self) { } // FAILS
+        }}
+
+        impl T for X::State {
+            open spec fn invariant(self) -> bool { true }
+            open spec fn inv(self) -> bool { true }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
