@@ -537,6 +537,18 @@ pub fn path_as_vstd_name(path: &Path) -> Option<String> {
     crate::def::name_as_vstd_name(&path_as_friendly_rust_name(path))
 }
 
+/// A name for `fun` that no other function has, among crates of distinct names: its path as
+/// Verus names it internally (as `--log vir` prints it), with each segment's namespace and
+/// disambiguator, and impls named by their index (`impl&%0`). Friendly names are not unique: an inherent method
+/// and a trait impl's method of the same name on one type have the same one, and so do
+/// functions of the same name nested in different blocks.
+pub fn fun_as_unique_name(fun: &Fun) -> String {
+    let path = &fun.path;
+    let mut strings = vec![crate::def::krate_to_string_ignore_stable_id(&path.krate)];
+    strings.extend(path.segments.iter().map(|s| s.to_string()));
+    strings.join("::")
+}
+
 pub fn fun_as_friendly_rust_name(fun: &Fun) -> String {
     let FunX { path } = &**fun;
     path_as_friendly_rust_name(path)

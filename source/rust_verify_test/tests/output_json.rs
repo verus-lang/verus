@@ -350,3 +350,66 @@ test_verify_one_file_with_options! {
         );
     }
 }
+
+test_verify_one_file_with_options! {
+    // An inherent method and a trait impl's method of the same name on one type have the same
+    // `function` name; each has its own `id`, in the function breakdown and as the key of
+    // `func-details-by-id`
+    #[test] test_json_unique_function_id ["--output-json", "--time"] => verus_code! {
+        pub struct C { pub v: u8 }
+        impl C {
+            pub fn get(&self) -> (r: u8) ensures r == self.v { self.v }
+        }
+        pub trait T { fn get(&self) -> u8; }
+        impl T for C {
+            fn get(&self) -> u8 { 1 }
+        }
+    } => Ok(res) => {
+        let json = res.json_output.unwrap();
+        let modules = json["times-ms"]["smt"]["smt-run-module-times"].as_array().unwrap();
+        let ids: HashSet<String> = modules
+            .iter()
+            .flat_map(|m| m["function-breakdown"].as_array().unwrap().iter())
+            .filter(|e| e["function"] == "test_crate::C::get")
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let by_id = json["func-details-by-id"].as_object().unwrap();
+        for id in ids.iter() {
+            let d = by_id.get(id).unwrap_or_else(|| panic!("no func-details-by-id entry for {id}"));
+            assert_eq!(d["function"], "test_crate::C::get");
+        }
+    }
+}
+
+test_verify_one_file_with_options! {
+    // Functions of the same name nested in different blocks, and a function nested in a
+    // function next to one in a module of the same name, each have their own `id`
+    #[test] test_json_unique_function_id_nested ["--output-json", "--time"] => verus_code! {
+        pub fn f() {
+            {
+                fn g() -> (r: u8) ensures r == 1 { 1 }
+            }
+            {
+                fn g() -> (r: u8) ensures r == 2 { 2 }
+            }
+        }
+        pub fn foo() {
+            fn bar() -> (r: u8) ensures r == 3 { 3 }
+        }
+        pub mod foo {
+            pub fn bar() -> (r: u8) ensures r == 4 { 4 }
+        }
+    } => Ok(res) => {
+        let json = res.json_output.unwrap();
+        let modules = json["times-ms"]["smt"]["smt-run-module-times"].as_array().unwrap();
+        let entries: Vec<(String, String)> = modules
+            .iter()
+            .flat_map(|m| m["function-breakdown"].as_array().unwrap().iter())
+            .map(|e| (e["function"].as_str().unwrap().to_string(), e["id"].as_str().unwrap().to_string()))
+            .collect();
+        let ids: HashSet<&String> = entries.iter().map(|(_, id)| id).collect();
+        assert_eq!(ids.len(), entries.len(), "{entries:?}");
+        assert_eq!(json["func-details-by-id"].as_object().unwrap().len(), 6, "{entries:?}");
+    }
+}

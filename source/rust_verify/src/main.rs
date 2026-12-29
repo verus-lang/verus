@@ -425,6 +425,7 @@ pub fn main() {
                                 "function-breakdown" : smt_function_breakdown.get_mut(*m).map(|b| b.iter().map(|(f, t)| {
                                     serde_json::json!({
                                         "function" : vir::ast_util::fun_as_friendly_rust_name(f),
+                                        "id" : vir::ast_util::fun_as_unique_name(f),
                                         "def-path" : verifier.func_def_paths.get(f),
                                         "mode:" : verifier.get_function_mode(f).map(|m| m.to_string()),
                                         "time" : t.time_millis,
@@ -544,10 +545,23 @@ pub fn main() {
 
     if verifier.args.output_json {
         // Render function verification details as JSON.
+        // `func-details` is keyed by the friendly name, which two functions can share;
+        // `func-details-by-id` is keyed by the unique `id` of the function breakdown.
         let mut func_details: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+        let mut func_details_by_id: serde_json::Map<String, serde_json::Value> =
+            serde_json::Map::new();
         for (func, details) in verifier.func_details.lock().unwrap().iter() {
             let name = vir::ast_util::fun_as_friendly_rust_name(&func);
-            func_details.insert(name, details.to_json());
+            let mut entry = details.to_json();
+            func_details.insert(name.clone(), entry.clone());
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("function".to_string(), serde_json::json!(name));
+                obj.insert(
+                    "def-path".to_string(),
+                    serde_json::json!(verifier.func_def_paths.get(func)),
+                );
+            }
+            func_details_by_id.insert(vir::ast_util::fun_as_unique_name(&func), entry);
         }
 
         let mut res = serde_json::json!({
@@ -572,6 +586,7 @@ pub fn main() {
         }
         let mut out: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
         out.insert("func-details".to_string(), serde_json::Value::Object(func_details));
+        out.insert("func-details-by-id".to_string(), serde_json::Value::Object(func_details_by_id));
         out.insert("verification-results".to_string(), res);
         if let Some(times_ms) = times_ms_json_data {
             out.insert("times-ms".to_string(), times_ms);
