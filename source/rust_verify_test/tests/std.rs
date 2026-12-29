@@ -3439,6 +3439,1259 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // `Option::<T>::unwrap_or` is `no_unwind` in vstd, and drops `default` inside std when the
+    // option is `Some`: that drop may unwind
+    #[test] check_drops_callee_unwrap_or DROP_TYPES.to_string() + verus_code_str! {
+        fn f(o: Option<PanickingDrop>, d: PanickingDrop) -> PanickingDrop no_unwind {
+            o.unwrap_or(d)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `std::option::Option::<T>::unwrap_or`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // a type invariant is left broken by the unwinding drop inside the callee
+    #[test] check_drops_callee_unwrap_or_field_borrow DROP_TYPES.to_string() + verus_code_str! {
+        pub struct B { x: u32 }
+        impl B {
+            #[verifier::type_invariant]
+            spec fn inv(&self) -> bool { self.x > 0 }
+            pub fn go(&mut self, o: Option<PanickingDrop>, d: PanickingDrop) -> PanickingDrop {
+                helper(&mut self.x, o, d)
+            }
+        }
+        fn helper(x: &mut u32, o: Option<PanickingDrop>, d: PanickingDrop) -> (t: PanickingDrop)
+            ensures *final(x) > 0,
+            no_unwind
+        {
+            *x = 0;
+            let t = o.unwrap_or(d);
+            *x = 1;
+            t
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `std::option::Option::<T>::unwrap_or`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // `Result::<T, E>::ok` drops the error
+    #[test] check_drops_callee_result_ok DROP_TYPES.to_string() + verus_code_str! {
+        fn f(r: Result<u8, PanickingDrop>) -> Option<u8> no_unwind {
+            r.ok()
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `std::result::Result::<T, E>::ok`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // `Result::<T, E>::err` drops the value
+    #[test] check_drops_callee_result_err DROP_TYPES.to_string() + verus_code_str! {
+        fn f(r: Result<PanickingDrop, u8>) -> Option<u8> no_unwind {
+            r.err()
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `std::result::Result::<T, E>::err`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // a generic `no_unwind` function of this crate called with types that have no `Drop` impl to run
+    #[test] check_drops_callee_generic_verified DROP_TYPES.to_string() + verus_code_str! {
+        fn consume<T>(x: T) no_unwind { }
+        fn g(d: &PanickingDrop) no_unwind { consume::<&PanickingDrop>(d); }
+        fn h(v: Vec<u8>) no_unwind { consume(v); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // (the same call with a value of the unverified type)
+    #[test] check_drops_callee_generic_verified_rejected DROP_TYPES.to_string() + verus_code_str! {
+        fn consume<T>(x: T) no_unwind { }
+        fn f(d: Option<PanickingDrop>) no_unwind { consume::<Option<PanickingDrop>>(d); }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // an instantiation that may drop through a `&mut` type argument
+    // (checked on the monomorphized instances: the instance `set::<&mut Vec<PanickingDrop>>` drops only a reference)
+    #[test] check_drops_callee_mut_ref_type_argument DROP_TYPES.to_string() + verus_code_str! {
+        fn set<T>(x: T) no_unwind { }
+        fn f(v: &mut Vec<PanickingDrop>) no_unwind { set::<&mut Vec<PanickingDrop>>(v); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an unwinding drop in a callee of an invariant block exits it early (the callee is
+    // `opens_invariants none no_unwind`, so Verus accepts the call in the block)
+    #[test] check_drops_callee_local_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn f(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // `Box<T>` with `T: ?Sized` is a sized value that the callee drops: a slice is watched by
+    // its element type
+    #[test] check_drops_callee_unsized_slice DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T: ?Sized>(d: Box<T>) no_unwind { }
+        fn f(d: Box<[PanickingDrop]>) no_unwind { eat::<[PanickingDrop]>(d); }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the drop glue of a `dyn` type argument is not known
+    #[test] check_drops_callee_unsized_dyn DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { }
+        fn eat<T: ?Sized>(d: Box<T>) no_unwind { }
+        fn f(d: Box<dyn Tr>) no_unwind { eat::<dyn Tr>(d); }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `dyn Tr` in a `no_unwind` function, whose drop glue is not known here")
+}
+
+test_verify_one_file! {
+    // the same in an invariant block, with a callee Verus accepts there
+    #[test] check_drops_callee_unsized_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T: ?Sized>(d: Box<T>) opens_invariants none no_unwind { }
+        fn f(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: Box<[PanickingDrop]>) {
+            open_local_invariant!(i => inner => {
+                eat::<[PanickingDrop]>(d);
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // controls: unsized type arguments without drop glue or with a verified `Drop` impl
+    #[test] check_drops_callee_unsized_controls DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T: ?Sized>(d: Box<T>) no_unwind { }
+        fn a(d: Box<[u8]>) no_unwind { eat::<[u8]>(d); }
+        fn b(d: Box<str>) no_unwind { eat::<str>(d); }
+        fn c(d: Box<[VerifiedDrop]>) no_unwind { eat::<[VerifiedDrop]>(d); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // A generic function relies on drops of its type parameter's values in an invariant block
+    // (here through a callee): this is checked where the parameter is instantiated
+    #[test] check_drops_generic_invariant_block_callee DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the same for a `T` value dropped in the block itself
+    #[test] check_drops_generic_invariant_block_drop DROP_TYPES.to_string() + verus_code_str! {
+        fn h<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            open_local_invariant!(i => inner => {
+                let x = d;
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in an invariant block")
+}
+
+test_verify_one_file! {
+    // an atomic invariant block: running any `Drop` impl is a step of its own
+    #[test] check_drops_generic_atomic_invariant_block DROP_TYPES.to_string() + verus_code_str! {
+        fn h<T>(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, d: T) {
+            open_atomic_invariant!(i => inner => {
+                let x = d;
+            });
+        }
+        fn go(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, d: VerifiedDrop) {
+            h(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `VerifiedDrop` in an atomic invariant block, but running its `Drop` impl is not one atomic step (move the value out)")
+}
+
+test_verify_one_file! {
+    // the reliance is passed on through generic callers, also recursive ones
+    #[test] check_drops_generic_invariant_block_chain DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h2<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T, n: u8)
+            decreases n,
+        {
+            if n == 0 {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            } else {
+                h2(Tracked(i), d, (n - 1) as u8);
+            }
+        }
+        fn h1<Q>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: Q) {
+            h2(Tracked(i), d, 3);
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h1(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a generic caller that must not unwind passes the reliance on
+    #[test] check_drops_generic_invariant_block_no_unwind_caller DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) no_unwind {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn n<Q>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: Q) no_unwind {
+            h(Tracked(i), d);
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            n(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a generic impl of a trait method, called through a type parameter whose impl is chosen
+    // where the function is instantiated
+    #[test] check_drops_generic_invariant_block_trait_method DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Run { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl Run for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Run, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            call(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the block is in a closure of the generic function
+    #[test] check_drops_generic_invariant_block_closure DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            let c = move || {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            };
+            c();
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // A projection `S::A` is named in the summary of the function and normalized where `S` is
+    // instantiated
+    #[test] check_drops_generic_invariant_block_assoc_type DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A; }
+        struct Q;
+        impl Tr for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a projection with generic arguments (of the trait and of the function), passed on by a
+    // generic caller, nested, and equal to another type parameter
+    #[test] check_drops_generic_invariant_block_assoc_type_args DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X> { type A; }
+        struct Q;
+        impl Tr<Vec<u8>> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<X, S: Tr<Vec<X>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn k<Y, R: Tr<Vec<Y>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: R::A) {
+            h::<Y, R>(Tracked(i), d);
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            k::<u8, Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    #[test] check_drops_generic_invariant_block_assoc_type_nested DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A: Tr0; }
+        trait Tr0 { type B; }
+        struct M;
+        struct Q;
+        impl Tr0 for M { type B = PanickingDrop; }
+        impl Tr for Q { type A = M; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: <S::A as Tr0>::B) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // `S::A` equals the type parameter `U` in the function's environment: the summary names `U`
+    #[test] check_drops_generic_invariant_block_assoc_type_is_param DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A; }
+        struct Q;
+        impl Tr for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr<A = U>, U>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q, PanickingDrop>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a trait method called on a projection: the impl is chosen where the projection is known
+    #[test] check_drops_generic_invariant_block_assoc_type_self DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A; }
+        struct Q;
+        struct S;
+        impl Tr for Q { type A = S; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Run { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        impl Run for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Tr, T>(r: &R::A, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) where R::A: Run {
+            r.run(Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            call::<Q, PanickingDrop>(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a `no_unwind` function that drops a projection: relied on at every use
+    // (the check of the body of each function rejects it, as the generic body shows the drop)
+    #[test] check_drops_no_unwind_assoc_type DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A; }
+        struct Q;
+        impl Tr for Q { type A = PanickingDrop; }
+        fn nu<S: Tr>(d: S::A) opens_invariants none no_unwind { let x = d; }
+        fn go(d: PanickingDrop) {
+            nu::<Q>(d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `<S as Tr>::A` in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a generic function with an invariant block that drops a value whose type does not depend
+    // on the type parameter, and that nothing in the crate instantiates: no instance shows the
+    // drop, and a crate that imports the function can call it, so the check of the generic body
+    // rejects it
+    #[test] check_drops_generic_invariant_block_independent_type DROP_TYPES.to_string() + verus_code_str! {
+        fn f<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            open_local_invariant!(i => inner => {
+                let x = d;
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "whose `Drop` impl is not verified, in an invariant block")
+}
+
+test_verify_one_file! {
+    // control: the same function with a type whose `Drop` impl is verified
+    #[test] check_drops_generic_invariant_block_independent_type_verified DROP_TYPES.to_string() + verus_code_str! {
+        fn f<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: VerifiedDrop) {
+            open_local_invariant!(i => inner => {
+                let x = d;
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: projections that normalize to a type without a `Drop` impl, or that nobody
+    // instantiates with one
+    #[test] check_drops_generic_invariant_block_assoc_type_controls DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { type A; }
+        trait Tr2<X> { type A; }
+        trait Tr0 { type B; }
+        struct Q;
+        struct Q8;
+        struct M8;
+        impl Tr for Q { type A = PanickingDrop; }
+        impl Tr for Q8 { type A = u8; }
+        impl Tr2<u8> for Q8 { type A = VerifiedDrop; }
+        impl Tr0 for M8 { type B = u8; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn h2<S: Tr2<u8>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn k<R: Tr>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: R::A) {
+            h::<R>(Tracked(i), d);
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, e: u8, f: VerifiedDrop) {
+            h::<Q8>(Tracked(i), e);
+            k::<Q8>(Tracked(i), e);
+            h2::<Q8>(Tracked(i), f);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an array in the arguments of a trait that a bound names is named in the summary: the use
+    // normalizes `<S as Tr<[u8; 2]>>::A` for its own `S`
+    #[test] check_drops_generic_invariant_block_array_arg DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X> { type A; }
+        struct Q;
+        impl Tr<[u8; 2]> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr<[u8; 2]>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the length of the array is a const parameter of the function
+    #[test] check_drops_generic_invariant_block_array_const_param DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X> { type A; }
+        struct Q;
+        impl Tr<[u8; 4]> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<const N: usize, S: Tr<[u8; N]>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<4, Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a constant in the arguments of a trait
+    #[test] check_drops_generic_invariant_block_const_arg DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<const B: bool, const N: u8> { type A; }
+        struct Q;
+        impl Tr<true, 3> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr<true, 3>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a `dyn` type in the arguments of a trait
+    #[test] check_drops_generic_invariant_block_dyn_arg DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X> { type A; }
+        trait Z {}
+        struct Q;
+        impl Tr<Box<dyn Z>> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr<Box<dyn Z>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a trait method called on a bound with an array argument: the entry in the summary names
+    // the array
+    #[test] check_drops_generic_invariant_block_trait_method_array_arg DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Run<X> { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl Run<[u8; 2]> for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                eat(d);
+            });
+            }
+        }
+        fn call<R: Run<[u8; 2]>, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            call(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a trait method called on a bound whose trait argument is a `dyn` type with an auto trait:
+    // the summary names it, and the impl that runs is checked
+    #[test] check_drops_generic_invariant_block_trait_method_dyn_send_arg DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Z {}
+        trait Run<X: ?Sized> { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl Run<Box<dyn Z + Send>> for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Run<Box<dyn Z + Send>>, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            call(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the same with a higher-ranked `dyn` type
+    #[test] check_drops_generic_invariant_block_trait_method_dyn_hr_arg DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Zh<A> {}
+        trait Run<X: ?Sized> { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl Run<Box<dyn for<'a> Zh<&'a u8>>> for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Run<Box<dyn for<'a> Zh<&'a u8>>>, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            call(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a projection with a `dyn` type with auto traits in the arguments of the trait
+    #[test] check_drops_generic_invariant_block_dyn_send_arg DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X: ?Sized> { type A; }
+        trait Z {}
+        struct Q;
+        impl Tr<Box<dyn Z + Send + Sync>> for Q { type A = PanickingDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h<S: Tr<Box<dyn Z + Send + Sync>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h::<Q>(Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // a trait method called on a bound whose trait argument a summary cannot name (a closure
+    // type): the placeholder still selects the blanket impl, whose summary is checked
+    #[test] check_drops_generic_invariant_block_trait_method_closure_arg DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Run<X> { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl<X> Run<Box<X>> for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Run<Box<G>>, G, T>(r: &R, g: G, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn mid<T>(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            call(s, || {}, Tracked(i), d);
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            mid(s, Tracked(i), d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // controls: the shapes above with types that cannot unwind
+    #[test] check_drops_generic_invariant_block_dyn_auto_controls DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        trait Z {}
+        trait Zh<A> {}
+        trait Run<X: ?Sized> { fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T); }
+        struct S;
+        impl<X: ?Sized> Run<Box<X>> for S {
+            fn run<T>(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+                open_local_invariant!(i => inner => {
+                    eat(d);
+                });
+            }
+        }
+        fn call<R: Run<Box<dyn Z + Send>>, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        fn call_hr<R: Run<Box<dyn for<'a> Zh<&'a u8>>>, T>(r: &R, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            r.run(Tracked(i), d);
+        }
+        trait Tr<X: ?Sized> { type A; }
+        struct Q;
+        impl Tr<Box<dyn Z + Send + Sync>> for Q { type A = VerifiedDrop; }
+        impl Tr<Box<dyn for<'a> Zh<&'a u8>>> for Q { type A = u8; }
+        fn h<S: Tr<Box<dyn Z + Send + Sync>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn h_hr<S: Tr<Box<dyn for<'a> Zh<&'a u8>>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(s: &S, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: VerifiedDrop, e: VerifiedDrop) {
+            call(s, Tracked(i), d);
+            call_hr(s, Tracked(i), 7u8);
+            h::<Q>(Tracked(i), e);
+            h_hr::<Q>(Tracked(i), 7u8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: the same shapes with types that cannot unwind
+    #[test] check_drops_generic_invariant_block_named_args_controls DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr<X> { type A; }
+        trait Tc<const B: bool, const N: u8> { type A; }
+        trait Z {}
+        struct Q8;
+        struct QV;
+        impl Tr<[u8; 2]> for Q8 { type A = u8; }
+        impl Tr<[u8; 4]> for Q8 { type A = u8; }
+        impl Tr<Box<dyn Z>> for Q8 { type A = VerifiedDrop; }
+        impl Tc<true, 3> for Q8 { type A = u8; }
+        // (the same arguments, a type that panics: not the one the use asks for)
+        impl Tc<false, 3> for QV { type A = PanickingDrop; }
+        impl Tc<true, 3> for QV { type A = VerifiedDrop; }
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h1<S: Tr<[u8; 2]>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn h2<const N: usize, S: Tr<[u8; N]>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn h3<S: Tr<Box<dyn Z>>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn h4<S: Tc<true, 3>>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: S::A) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, e: u8, f: VerifiedDrop) {
+            h1::<Q8>(Tracked(i), e);
+            h2::<4, Q8>(Tracked(i), e);
+            h3::<Q8>(Tracked(i), f);
+            h4::<Q8>(Tracked(i), e);
+            h4::<QV>(Tracked(i), VerifiedDrop { x: 1 });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // two `impl Trait` parameters are two parameters (they have the same name): the one that
+    // the block drops is the second
+    #[test] check_drops_generic_invariant_block_impl_trait_params DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, a: impl Sized, d: impl Sized) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h(Tracked(i), 1u8, d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // the parameters of the impl come first (index 0), the `impl Trait` parameters after them
+    #[test] check_drops_generic_invariant_block_impl_trait_params_in_impl DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        struct W<T>(Option<T>);
+        impl<T> W<T> {
+            fn h(&self, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, a: impl Sized, d: impl Sized) {
+                open_local_invariant!(i => inner => {
+                eat(d);
+            });
+            }
+        }
+        fn go(w: &W<u8>, Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            w.h(Tracked(i), 1u8, d);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // control: the value that the block drops is the one that cannot unwind (the other `impl
+    // Trait` argument is dropped outside the block)
+    #[test] check_drops_generic_invariant_block_impl_trait_params_control DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn h(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, a: impl Sized, d: impl Sized) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            h(Tracked(i), d, 1u8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: generic functions with invariant blocks that drop no `T` value
+    #[test] check_drops_generic_invariant_block_controls DROP_TYPES.to_string() + verus_code_str! {
+        fn eat_ref<T>(d: &T) opens_invariants none no_unwind { }
+        fn eat_copy<T: Copy>(d: T) opens_invariants none no_unwind { }
+        fn a<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: &T) {
+            open_local_invariant!(i => inner => {
+                eat_ref(d);
+            });
+        }
+        fn b<T: Copy>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            open_local_invariant!(i => inner => {
+                let x = d;
+                eat_copy(d);
+            });
+        }
+        fn c<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) -> T {
+            open_local_invariant!(i => inner => {
+                let y: u8 = 1;
+            });
+            d
+        }
+        fn e<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            let x = d;
+            open_local_invariant!(i => inner => {
+                let y: u8 = 1;
+            });
+        }
+        // a generic function that drops a `T` in an invariant block is accepted when no caller
+        // instantiates `T` with a type whose drop may unwind (it is checked where `T` is
+        // instantiated), also with a type whose `Drop` impl is verified
+        fn eat<T>(d: T) opens_invariants none no_unwind { }
+        fn g<T>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: T) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+        fn g1<Q>(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: Q) {
+            g(Tracked(i), d);
+        }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: VerifiedDrop, e: u8) {
+            g1(Tracked(i), d);
+            g1(Tracked(i), e);
+        }
+    } => Ok(())
+
+}
+
+test_verify_one_file! {
+    // `no_unwind when c` is relied on like `no_unwind`: by a caller that proves `c`, and in its body
+    #[test] check_drops_no_unwind_when_callee DROP_TYPES.to_string() + verus_code_str! {
+        fn eat<T>(d: T) opens_invariants none no_unwind when true { }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, d: PanickingDrop) {
+            open_local_invariant!(i => inner => {
+                eat(d);
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    #[test] check_drops_no_unwind_when_body DROP_TYPES.to_string() + verus_code_str! {
+        fn f(d: PanickingDrop) opens_invariants none no_unwind when true {
+            let x = d;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // an atomic callee that drops a value of its type argument runs the value's `Drop` impl,
+    // which is a step of its own (also a verified impl), here and where a generic caller is
+    // instantiated
+    #[test] check_drops_atomic_callee_drop_impl DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::atomic] #[verifier::external_body]
+        fn at<T>(d: T) opens_invariants none no_unwind { }
+        fn f(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, v: VerifiedDrop) {
+            open_atomic_invariant!(i => inner => {
+                at(v);
+            });
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `at`, which may drop a `VerifiedDrop`, but running its `Drop` impl is not one atomic step, in an atomic invariant block")
+}
+
+test_verify_one_file! {
+    #[test] check_drops_atomic_callee_drop_impl_generic DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::atomic] #[verifier::external_body]
+        fn at<T>(d: T) opens_invariants none no_unwind { }
+        fn h<T>(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, d: T) {
+            open_atomic_invariant!(i => inner => {
+                at(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, v: VerifiedDrop) {
+            h(Tracked(i), v);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `at`, which may drop a `VerifiedDrop`, but running its `Drop` impl is not one atomic step, in an atomic invariant block")
+}
+
+test_verify_one_file! {
+    // control: a type without a `Drop` impl
+    #[test] check_drops_atomic_callee_drop_impl_controls DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::atomic] #[verifier::external_body]
+        fn at<T>(d: T) opens_invariants none no_unwind { }
+        fn h<T>(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, d: T) {
+            open_atomic_invariant!(i => inner => {
+                at(d);
+            });
+        }
+        fn go(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>, e: u8) {
+            h(Tracked(i), e);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an atomic callee is trusted, as an atomic function is, with the drops of the values that its
+    // own code makes (a `Vec<u8>`), if it is given nothing that has a `Drop` impl
+    #[test] check_drops_atomic_callee_own_values DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::atomic] #[verifier::external_body]
+        fn at(n: u32) opens_invariants none no_unwind { let _x = vec![1u8]; let _y = n; }
+        fn f(Tracked(i): Tracked<&AtomicInvariant<int, u8, P>>) {
+            open_atomic_invariant!(i => inner => {
+                at(5u32);
+            });
+        }
+    } => Ok(())
+}
+
+/// A user type that a std type calls through its `Drop` impl
+const WRITE_TYPES: &str = code_str! {
+    // writing to it panics, and `BufWriter`'s `Drop` impl writes what is buffered
+    struct PW;
+    impl std::io::Write for PW {
+        fn write(&mut self, _b: &[u8]) -> std::io::Result<usize> { panic!("user write panicked") }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    struct Wrap(std::io::BufWriter<PW>);
+    struct WrapVec(std::io::BufWriter<Vec<u8>>);
+    struct Plain(u8);
+};
+
+test_verify_one_file! {
+    // the `Drop` impl of a std type runs the user's method (`BufWriter<PW>` calls `PW::write`), where Verus
+    // relies on no unwinding
+    #[test] check_drops_std_drop_calls_user_method DROP_TYPES.to_string() + WRITE_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrap(Wrap);
+        #[verifier::external_body]
+        fn mkw() -> (w: Wrap) opens_invariants none no_unwind {
+            use std::io::Write;
+            let mut b = std::io::BufWriter::new(PW);
+            b.write_all(b"x").unwrap();
+            Wrap(b)
+        }
+        fn eat_g<T>(w: T) opens_invariants none no_unwind { }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>) {
+            open_local_invariant!(i => inner => {
+                eat_g(mkw());
+            });
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "whose `Drop` impl runs code of the user's types")
+}
+
+test_verify_one_file! {
+    // the same for a value that is dropped where it goes out of scope, in the function that relies on no unwinding
+    #[test] check_drops_std_drop_calls_user_method_scope_end DROP_TYPES.to_string() + WRITE_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrap(Wrap);
+        fn f(w: Wrap) opens_invariants none no_unwind {
+            let x = w;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "whose `Drop` impl runs code of the user's types")
+}
+
+test_verify_one_file! {
+    // controls: std types whose `Drop` impls run no user method (their type arguments are std's, or a
+    // user type that has no method to run)
+    #[test] check_drops_std_drop_controls DROP_TYPES.to_string() + WRITE_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrapVec(WrapVec);
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExPlain(Plain);
+        fn f(w: WrapVec, v: Vec<Plain>, b: Box<Plain>) opens_invariants none no_unwind {
+            let x = w;
+            let y = v;
+            let z = b;
+        }
+        fn eat_g<T>(w: T) opens_invariants none no_unwind { }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, w: WrapVec, v: Vec<Plain>) {
+            open_local_invariant!(i => inner => {
+                eat_g(w);
+                eat_g(v);
+            });
+        }
+    } => Ok(())
+}
+
+const STD_GENERIC_TYPES: &str = code_str! {
+    // std's `Drop` code reaches the user's methods through std generic functions: `PeekMut::drop`
+    // calls `PartialOrd::le::<X>`, which calls `X::partial_cmp`; `Splice::drop` calls `It::next`
+    // through std's adapters. `X` and `It` have no `Drop` impl.
+    struct X(u8);
+    impl PartialEq for X { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+    impl Eq for X {}
+    impl PartialOrd for X {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) }
+    }
+    impl Ord for X {
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            if self.0 == 0 || o.0 == 0 { panic!("user cmp panicked") }
+            self.0.cmp(&o.0)
+        }
+    }
+    struct WrapPeek(std::collections::binary_heap::PeekMut<'static, X>);
+    struct WrapPeekStd(std::collections::binary_heap::PeekMut<'static, u32>);
+    struct It;
+    impl Iterator for It {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> { panic!("user next panicked") }
+    }
+    struct WrapSplice(std::vec::Splice<'static, It>);
+    struct WrapSpliceStd(std::vec::Splice<'static, std::vec::IntoIter<u8>>);
+};
+
+test_verify_one_file! {
+    // the code of a std `Drop` impl reaches a user's method through a std generic function that
+    // is given a user's type without a `Drop` impl
+    #[test] check_drops_std_drop_generic_calls_user_method DROP_TYPES.to_string() + STD_GENERIC_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrapPeek(WrapPeek);
+        fn f(w: WrapPeek) opens_invariants none no_unwind {
+            let x = w;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "whose `Drop` impl runs code of the user's types")
+}
+
+test_verify_one_file! {
+    #[test] check_drops_std_drop_generic_calls_user_iterator DROP_TYPES.to_string() + STD_GENERIC_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrapSplice(WrapSplice);
+        fn eat_g<T>(w: T) opens_invariants none no_unwind { }
+        fn go(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, w: WrapSplice) {
+            open_local_invariant!(i => inner => {
+                eat_g(w);
+            });
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "whose `Drop` impl runs code of the user's types")
+}
+
+test_verify_one_file! {
+    // controls: the same std types with std's type arguments run no method of the user
+    #[test] check_drops_std_drop_generic_controls DROP_TYPES.to_string() + STD_GENERIC_TYPES + verus_code_str! {
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrapPeekStd(WrapPeekStd);
+        #[verifier::external_type_specification] #[verifier::external_body]
+        struct ExWrapSpliceStd(WrapSpliceStd);
+        fn f(w: WrapPeekStd, v: WrapSpliceStd) opens_invariants none no_unwind {
+            let x = w;
+            let y = v;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a value coerced to `dyn Tr` is dropped through the impl for its type, which may drop a
+    // value of its type parameter in a method that Verus relies on not unwinding
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        fn f(w: &mut W<PanickingDrop>) {
+            let d: &mut dyn Tr = w;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the coercion in a generic function: checked where the type parameter is instantiated
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion_generic DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        fn mk<T>(w: &mut W<T>) {
+            let d: &mut dyn Tr = w;
+        }
+        fn go(w: &mut W<PanickingDrop>) {
+            mk(w);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a method of a supertrait that has generic arguments (`Sup<u8>`)
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion_supertrait_args DROP_TYPES.to_string() + verus_code_str! {
+        trait Sup<X> { fn clear(&mut self) ensures no_unwind; }
+        trait Tr: Sup<u8> { }
+        struct W<T> { v: Option<T> }
+        impl<T> Sup<u8> for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Tr for W<T> { }
+        fn f(w: &mut W<PanickingDrop>) {
+            let d: &mut dyn Tr = w;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a supertrait with arguments, reached through another supertrait
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion_supertrait_chain DROP_TYPES.to_string() + verus_code_str! {
+        trait Sup<X> { fn clear(&mut self) ensures no_unwind; }
+        trait Mid: Sup<u8> { }
+        trait Tr: Mid { }
+        struct W<T> { v: Option<T> }
+        impl<T> Sup<u8> for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Mid for W<T> { }
+        impl<T> Tr for W<T> { }
+        fn f(w: &mut W<PanickingDrop>) {
+            let d: &mut dyn Tr = w;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: a supertrait with arguments, for a type with a verified `Drop` impl, and for an
+    // impl that drops nothing
+    #[test] check_drops_dyn_coercion_supertrait_args_controls DROP_TYPES.to_string() + verus_code_str! {
+        trait Sup<X> { fn clear(&mut self) ensures no_unwind; }
+        trait Tr: Sup<u8> { }
+        struct W<T> { v: Option<T> }
+        impl<T> Sup<u8> for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Tr for W<T> { }
+        struct N<T> { v: u8, t: core::marker::PhantomData<T> }
+        impl<T> Sup<u8> for N<T> { fn clear(&mut self) { self.v = 0; } }
+        impl<T> Tr for N<T> { }
+        fn f(a: &mut W<VerifiedDrop>, b: &mut N<PanickingDrop>) {
+            let d1: &mut dyn Tr = a;
+            let d2: &mut dyn Tr = b;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: a type whose `Drop` impl is verified, a type without one, a method that is not
+    // `no_unwind`, and an impl that drops nothing
+    #[test] check_drops_dyn_coercion_controls DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        trait Tr2 { fn clear2(&mut self); }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Tr2 for W<T> { fn clear2(&mut self) { self.v = None; } }
+        struct N<T> { v: u8, t: core::marker::PhantomData<T> }
+        impl<T> Tr for N<T> { fn clear(&mut self) { self.v = 0; } }
+        fn mk<T>(w: &mut W<T>) {
+            let d: &mut dyn Tr2 = w;
+        }
+        fn f(a: &mut W<VerifiedDrop>, b: &mut W<u8>, c: &mut W<PanickingDrop>, e: &mut N<PanickingDrop>) {
+            let d1: &mut dyn Tr = a;
+            let d2: &mut dyn Tr = b;
+            let d3: &mut dyn Tr2 = c;
+            let d4: &mut dyn Tr = e;
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the coercion of a value whose type is a type parameter: the impl is checked where the
+    // type parameter is instantiated
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion_param_source DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        fn conv<S: Tr + 'static>(w: &mut S) -> &mut dyn Tr { w }
+        fn conv2<S: Tr + 'static>(w: &mut S) -> &mut dyn Tr { conv(w) }
+        fn go(w: &mut W<PanickingDrop>) {
+            let d = conv2(w);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the same through a supertrait with generic arguments
+    // (checked on the monomorphized instances: a coercion to `dyn` is not a reliance point: the instance of the method is checked where a call through the `dyn` value relies on it, and there is none here)
+    #[test] check_drops_dyn_coercion_param_source_supertrait DROP_TYPES.to_string() + verus_code_str! {
+        trait Sup<X> { fn clear(&mut self) ensures no_unwind; }
+        trait Tr: Sup<u8> { }
+        struct W<T> { v: Option<T> }
+        impl<T> Sup<u8> for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Tr for W<T> { }
+        fn conv<S: Tr + 'static>(w: &mut S) -> &mut dyn Tr { w }
+        fn go(w: &mut W<PanickingDrop>) {
+            let d = conv(w);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: a type whose `Drop` impl is verified, a type without one, a method that is not
+    // `no_unwind`, an impl that drops nothing
+    #[test] check_drops_dyn_coercion_param_source_controls DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        trait Tr2 { fn clear2(&mut self); }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        impl<T> Tr2 for W<T> { fn clear2(&mut self) { self.v = None; } }
+        struct N<T> { v: u8, t: core::marker::PhantomData<T> }
+        impl<T> Tr for N<T> { fn clear(&mut self) { self.v = 0; } }
+        fn conv<S: Tr + 'static>(w: &mut S) -> &mut dyn Tr { w }
+        fn conv2<S: Tr2 + 'static>(w: &mut S) -> &mut dyn Tr2 { w }
+        fn go(a: &mut W<VerifiedDrop>, b: &mut W<u8>, c: &mut W<PanickingDrop>, e: &mut N<PanickingDrop>) {
+            let d1 = conv(a);
+            let d2 = conv(b);
+            let d3 = conv2(c);
+            let d4 = conv(e);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a drop through a shared reference: `Cell::set` drops the old `Box<T>`
+    #[test] check_drops_callee_shared_cell_unsized DROP_TYPES.to_string() + verus_code_str! {
+        use std::cell::Cell;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        #[verifier::reject_recursive_types(T)]
+        pub struct ExCell<T: ?Sized>(Cell<T>);
+        pub assume_specification<T>[ Cell::<T>::set ](c: &Cell<T>, v: T) ensures no_unwind;
+        fn clear<T: ?Sized>(c: &Cell<Option<Box<T>>>) ensures no_unwind { c.set(None); }
+        fn f(c: &Cell<Option<Box<[PanickingDrop]>>>) ensures no_unwind { clear::<[PanickingDrop]>(c); }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `std::cell::Cell::<T>::set`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // a drop through a raw pointer
+    #[test] check_drops_callee_raw_pointer_unsized DROP_TYPES.to_string() + verus_code_str! {
+        #[verifier::external_body]
+        fn clear<T: ?Sized>(p: *mut Box<T>) ensures no_unwind { unsafe { core::ptr::drop_in_place(p); } }
+        fn f(p: *mut Box<[PanickingDrop]>) ensures no_unwind { clear::<[PanickingDrop]>(p); }
+    } => Err(err) => assert_vir_error_msg(err, "this calls `clear`, which may drop a `PanickingDrop`, whose `Drop` impl is not verified")
+}
+
+test_verify_one_file! {
+    // a generic impl of a `no_unwind` trait method drops a value of its type parameter; the
+    // impl does not repeat `no_unwind`, the trait's specification does
+    #[test] check_drops_callee_generic_trait_impl DROP_TYPES.to_string() + verus_code_str! {
+        trait Tr { fn clear(&mut self) ensures no_unwind; }
+        struct W<T> { v: Option<T> }
+        impl<T> Tr for W<T> { fn clear(&mut self) { self.v = None; } }
+        fn f(d: &mut W<PanickingDrop>) no_unwind { d.clear(); }
+    } => Err(err) => assert_vir_error_msg(err, "this may drop a `PanickingDrop`, whose `Drop` impl is not verified, in a `no_unwind` function")
+}
+
+test_verify_one_file! {
+    // controls: generic `no_unwind` callees of this crate that drop nothing
+    #[test] check_drops_callee_generic_borrow_only DROP_TYPES.to_string() + verus_code_str! {
+        fn count<T>(v: &Vec<T>) -> (n: usize) ensures no_unwind { v.len() }
+        fn keep<T>(d: T) -> (r: T) ensures no_unwind { d }
+        struct W<T>(T);
+        impl<T> W<T> { fn n(&self) -> u8 ensures no_unwind { 1 } }
+        fn f(v: &Vec<PanickingDrop>, w: &W<PanickingDrop>) no_unwind { count(v); w.n(); }
+        fn g(d: PanickingDrop) -> PanickingDrop no_unwind { keep(d) }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // controls: the callee's type has a verified `Drop` impl, no drop glue, or the caller may unwind
+    #[test] check_drops_callee_controls DROP_TYPES.to_string() + verus_code_str! {
+        fn a(o: Option<VerifiedDrop>, d: VerifiedDrop) -> VerifiedDrop no_unwind { o.unwrap_or(d) }
+        fn b(o: Option<u8>) -> u8 no_unwind { o.unwrap_or(3) }
+        fn c(o: Option<PanickingDrop>, d: PanickingDrop) -> PanickingDrop { o.unwrap_or(d) }
+        fn d(o: Option<&PanickingDrop>, e: &PanickingDrop) -> bool no_unwind { o.is_some() }
+        fn e(r: Result<u8, VerifiedDrop>) -> Option<u8> no_unwind { r.ok() }
+        // a call outside the invariant block
+        fn f(Tracked(i): Tracked<&LocalInvariant<int, u8, P>>, o: Option<PanickingDrop>, d: PanickingDrop) {
+            let x = o.unwrap_or(d);
+            open_local_invariant!(i => inner => {
+                let y: u8 = 1;
+            });
+        }
+        // a verified callee: its own drops are checked in its body
+        fn callee(x: &mut u8) no_unwind { *x = 1; }
+        fn g(x: &mut u8, p: &PanickingDrop) no_unwind { callee(x); }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     // the drop glue of a `dyn` type is not known: it may run any `Drop` impl
     #[test] check_drops_dyn verus_code! {
         use vstd::prelude::*;

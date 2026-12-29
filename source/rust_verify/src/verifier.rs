@@ -350,7 +350,12 @@ pub struct Verifier {
     dep_tracker: Option<crate::cargo_verus_dep_tracker::DepTracker>,
     import_virs_via_cargo: Option<Vec<(String, String)>>,
     export_vir_path_via_cargo: Option<std::path::PathBuf>,
+    /// the export file this run wrote (see `remove_export_of_failed_run`)
+    export_written: Option<std::path::PathBuf>,
     pub(crate) compile: bool,
+    /// What is known about every function of this crate and of the crates it imported
+    /// (see `fun_facts`), set when the VIR crate is constructed
+    pub(crate) fun_facts: Option<Arc<crate::fun_facts::FunFactsTable>>,
     /// Only set by Verus's own tests (see `--internal-test-mode` in main.rs)
     pub allow_hand_written_internal_attrs: bool,
 
@@ -548,7 +553,9 @@ impl Verifier {
             via_cargo_args,
             import_virs_via_cargo: None,
             export_vir_path_via_cargo: None,
+            export_written: None,
             compile,
+            fun_facts: None,
             allow_hand_written_internal_attrs: false,
 
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
@@ -565,6 +572,20 @@ impl Verifier {
             expand_flag: false,
             error_format: None,
         }
+    }
+
+    /// The export is written before the checks that follow it (the VIR is needed for them), and
+    /// its facts say that the crate was verified and which checks ran. A run that then fails
+    /// must not leave such a file, next to the artifacts of an earlier build.
+    pub fn remove_export_of_failed_run(&mut self) {
+        if let Some(path) = self.export_written.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Whether this run writes an export of the crate (`--export`, or through cargo)
+    pub fn exports(&self) -> bool {
+        self.export_written.is_some()
     }
 
     pub fn from_self(&self) -> Verifier {
@@ -599,7 +620,9 @@ impl Verifier {
             dep_tracker: None,
             import_virs_via_cargo: self.import_virs_via_cargo.clone(),
             export_vir_path_via_cargo: self.export_vir_path_via_cargo.clone(),
+            export_written: None,
             compile: self.compile,
+            fun_facts: self.fun_facts.clone(),
             allow_hand_written_internal_attrs: self.allow_hand_written_internal_attrs,
 
             created_log_dir: self.created_log_dir.clone(),
@@ -2697,6 +2720,7 @@ impl Verifier {
         verus_items: Arc<VerusItems>,
         spans: &SpanContext,
         other_vir_crates: Vec<Krate>,
+        imported_fun_facts: &[crate::fun_facts::ExportedFunFacts],
         diagnostics: &impl air::messages::Diagnostics,
     ) -> Result<bool, (Vec<VirErr>, Vec<vir::ast::VirErrAs>, Option<QueryError>)> {
         if self.args.no_lifetime {
@@ -2769,7 +2793,7 @@ impl Verifier {
             self.args.clone(),
             tcx,
             spans.clone(),
-            verus_items,
+            verus_items.clone(),
             self.args.vstd == crate::config::Vstd::NoVstd,
             self.crate_id.clone().expect("crate_id"),
         );
@@ -2854,13 +2878,43 @@ impl Verifier {
             crate_id: spans.local_crate.as_u64(),
             original_files: spans.local_files.clone(),
         };
+        // The facts about every function of this crate (private ones too) and of the crates that
+        // it imported, which go into the export, so that a crate that imports this one knows
+        // them as well
+        let mut fun_facts = crate::fun_facts::FunFactsTable::of_krate(
+            &local_crate,
+            crate::fun_facts::ChecksRun::of_args(&self.args),
+            &|span| {
+                let s = crate::spans::from_raw_span(&span.raw_span)?;
+                crate::mir_drops::source_range(tcx, s)
+            },
+        );
+        for imported in imported_fun_facts {
+            fun_facts.add_imported(imported);
+        }
+        fun_facts.inherit_from_trait_methods();
+        // (the `Drop` impls of this crate that Verus does not know, for the crates that import it)
+        let unverified_drops =
+            crate::mir_drops::unverified_drop_impls(tcx, &verus_items, &fun_facts);
+        fun_facts.add_unverified_drops(unverified_drops);
+        // (every crate that imports vstd has its facts: they are not copied into each export)
+        let exported_fun_facts =
+            fun_facts.to_exported(self.args.vstd == crate::config::Vstd::IsVstd);
+        self.fun_facts = Some(Arc::new(fun_facts));
         crate::import_export::export_crate(
             &self.args,
             &self.export_vir_path_via_cargo,
             crate_metadata,
             local_crate.clone(),
+            exported_fun_facts,
         )
         .map_err(map_err_diagnostics)?;
+        self.export_written = self
+            .args
+            .export
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .or_else(|| self.export_vir_path_via_cargo.clone());
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
         self.maybe_log_impl_names(&merged_crate).map_err(map_err_diagnostics)?;
@@ -2979,6 +3033,72 @@ impl Verifier {
                 )
                 .map_err(|e| io_vir_err("log_impl_names".to_string(), e))?;
             }
+        }
+        Ok(())
+    }
+
+    /// Whether the verification pass needs the list of function instances (see `mono_items`):
+    /// for `--log mono-items`, and for every check that runs on the instances. Lifetime
+    /// checking has to be on: without it the MIR is not the MIR of the lifetime checks.
+    pub(crate) fn needs_mono_items(&self) -> bool {
+        !self.args.no_lifetime
+            && (self.args.log_args.log_mono_items || self.drop_check_mode().is_some())
+    }
+
+    /// How the drop check runs, if it does: a crate built with `--no-check-drops` that exports
+    /// (and verifies its function bodies, as the importing crates rely on the findings only then)
+    /// runs it as well and records what it finds. Needs lifetime checking, as the check reads
+    /// the MIR of the lifetime checks.
+    pub(crate) fn drop_check_mode(&self) -> Option<crate::mir_drops::DropCheckMode> {
+        use crate::mir_drops::DropCheckMode;
+        if self.args.no_lifetime {
+            None
+        } else if self.args.check_drops {
+            Some(DropCheckMode::Enforce)
+        } else if (self.args.export.is_some() || self.via_cargo_args.is_some())
+            && crate::fun_facts::ChecksRun::of_args(&self.args).verify
+        {
+            Some(DropCheckMode::Record)
+        } else {
+            None
+        }
+    }
+
+    fn maybe_log_mono_items<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        items: &crate::mono_items::MonoItems<'tcx>,
+    ) -> Result<(), VirErr> {
+        if self.args.log_args.log_mono_items {
+            let verus_items = self.verus_items.clone().expect("verus_items");
+            let table = self.fun_facts.clone().expect("fun_facts");
+            let describe = |inst: rustc_middle::ty::Instance<'_>| {
+                // (a closure or coroutine is verified with its enclosing function, but has no
+                // `no_unwind` or `atomic` contract: `FunFacts::of_closure`)
+                let root = tcx.typeck_root_def_id(inst.def_id());
+                let Some(path) =
+                    crate::rust_to_vir_path::def_id_to_vir_path_option(tcx, &verus_items, root)
+                else {
+                    return "no VIR path (assume it is not verified, may unwind, is not atomic)"
+                        .to_string();
+                };
+                let name = vir::ast_util::path_as_friendly_rust_name(&path);
+                match table.get(&path) {
+                    Some(f) if root != inst.def_id() => {
+                        format!("{name} {} (closure)", f.of_closure().describe())
+                    }
+                    Some(f) => format!("{name} {}", f.describe()),
+                    None => format!(
+                        "{name} unknown (outside Verus's view: assume it is not verified, may \
+                         unwind, is not atomic)"
+                    ),
+                }
+            };
+            let mut file = self.create_log_file(None, crate::config::MONO_ITEMS_SUFFIX)?;
+            writeln!(file, "facts about {} functions", table.len())
+                .map_err(|e| io_vir_err("log_mono_items".to_string(), e))?;
+            file.write_all(items.log_text(&describe).as_bytes())
+                .map_err(|e| io_vir_err("log_mono_items".to_string(), e))?;
         }
         Ok(())
     }
@@ -3109,6 +3229,11 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
             dep_tracker.config_install(config);
         }
 
+        crate::mono_items::set_enabled(self.verifier.needs_mono_items());
+        if crate::mono_items::enabled() {
+            crate::mono_items::configure(&mut config.opts);
+        }
+
         if self.verifier.args.no_lifetime {
             config.override_queries = Some(|_session, providers| {
                 providers.queries.lower_to_hir = lower_to_hir;
@@ -3158,6 +3283,11 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                     //pass.run_pass(tcx, &mut body);
                     tcx.alloc_steal_mir(body)
                 };
+                if crate::mono_items::enabled() {
+                    crate::mono_items::provide_roots(providers);
+                    crate::mono_items::provide_missing_mir(providers);
+                    crate::mono_items::provide_no_borrowck(providers);
+                }
             });
         }
     }
@@ -3256,6 +3386,7 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
                 verus_items.clone(),
                 &spans,
                 imported.vir_crates,
+                &imported.fun_facts,
                 &reporter,
             ) {
                 assert!(errs.len() > 0 || query_err.is_some());
@@ -3341,40 +3472,155 @@ impl rustc_driver::Callbacks for VerifierCallbacksEraseMacro {
         // info and modes, exportable and merged crates) is only needed for the lifetime checks
         // above (thir_body/mir_borrowck); verify_crate uses self.vir_crate. Drop it here so that
         // these copies of the crate do not stay alive during verification and compilation.
-        crate::query::clear_global_query();
+        // (The list of function instances also needs it, since the collector asks for the MIR
+        // of every function: it is dropped after the list.)
+        if !self.verifier.needs_mono_items() {
+            crate::query::clear_global_query();
+        }
 
         if let Some(_guar) = compiler.sess.dcx().has_errors() {
             return rustc_driver::Compilation::Stop;
         }
 
-        if self.verifier.args.check_drops && !self.verifier.args.no_lifetime {
-            // after borrowck, which drop elaboration needs
-            let crate_items = self.verifier.crate_items.as_ref().unwrap().clone();
+        if self.verifier.needs_mono_items() {
             let verus_items = self.verifier.verus_items.clone().expect("verus_items");
-            let findings = crate::mir_drops::check_drops(
-                tcx,
-                self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
-                &crate_items,
-                &verus_items,
-                |d| {
-                    crate::rust_to_vir_path::def_id_to_vir_path(
-                        tcx,
-                        &verus_items,
-                        d,
-                        None::<&mut HashMap<vir::ast::Path, rustc_span::def_id::DefId>>,
-                    )
-                },
-                std::env::var("VERUS_CHECK_DROPS_VERBOSE").is_ok(),
-            );
-            if !findings.is_empty() {
-                let reporter = Reporter::new(&spans, compiler);
-                for f in findings {
-                    let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
-                    reporter.report_as(&msg.to_any(), MessageLevel::Error);
+            let table = self.verifier.fun_facts.clone().expect("fun_facts");
+            let mode = self.verifier.drop_check_mode();
+            let check = mode.is_some();
+            crate::mir_drops::prepare_const_fns(tcx);
+            // after borrowck, which drop elaboration needs, and before the collector, which takes
+            // the MIR of the crate
+            let copies = if check {
+                let krate =
+                    self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized");
+                let others = crate::query::get_global_query(tcx)
+                    .and_then(|q| q.get_other_vir_crates().ok())
+                    .unwrap_or_default();
+                let inv_types = crate::mir_drops::datatypes_with_invariant(krate, &others);
+                let copies = crate::mir_drops::copy_bodies(tcx, &verus_items, &table, &inv_types);
+                Some(copies)
+            } else {
+                None
+            };
+            // the check of the body of each function (it reads MIR that the collector takes): its
+            // findings are reported after those of the check on the instances. A crate built with
+            // `--no-check-drops` that does not export does not run it: its generic functions are
+            // checked in the crates that instantiate them. One that exports records the findings
+            let body_findings = if mode.is_some() {
+                crate::mir_drops_body::check_drops_body(
+                    tcx,
+                    self.verifier.vir_crate.as_ref().expect("vir_crate should be initialized"),
+                    &verus_items,
+                    |d| {
+                        crate::rust_to_vir_path::def_id_to_vir_path(
+                            tcx,
+                            &verus_items,
+                            d,
+                            None::<&mut HashMap<vir::ast::Path, rustc_span::def_id::DefId>>,
+                        )
+                    },
+                    false,
+                )
+            } else {
+                vec![]
+            };
+            let items = crate::mono_items::MonoItems::collect(tcx);
+            if let Some(copies) = &copies {
+                let result = crate::mir_drops::check_drops(
+                    tcx,
+                    &items,
+                    copies,
+                    &table,
+                    &verus_items,
+                    std::env::var("VERUS_CHECK_DROPS_VERBOSE").is_ok(),
+                    mode.expect("the check runs"),
+                );
+                eprint!("{}", result.summary);
+                let mut recorded = vec![];
+                if mode == Some(crate::mir_drops::DropCheckMode::Record) {
+                    // the findings are not errors here: the crates that import this one report
+                    // them (they go into the export below, with the `dyn` facts of this crate)
+                    recorded = crate::mir_drops::recorded_findings(tcx, &result.findings);
+                    // (a drop in a function that is not generic is found by both checks: it is
+                    // recorded once)
+                    let seen: HashSet<String> =
+                        recorded.iter().map(|r| r.location.clone()).collect();
+                    recorded.extend(
+                        crate::mir_drops::recorded_body_findings(tcx, &body_findings)
+                            .into_iter()
+                            .filter(|r| !seen.contains(&r.location)),
+                    );
+                    // (the number of places, not of instances: a generic function that is used
+                    // with several types has one place)
+                    let n =
+                        recorded.iter().map(|r| r.location.as_str()).collect::<HashSet<_>>().len();
+                    if n > 0 {
+                        let reporter = Reporter::new(&spans, compiler);
+                        let msg = vir::messages::warning_bare(format!(
+                            "the drop check, which `--no-check-drops` turns off for this crate, found {n} problem{} in it: crates that import this library and run the drop check will report {}",
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "it" } else { "them" },
+                        ));
+                        reporter.report_as(&msg.to_any(), MessageLevel::Warning);
+                    }
+                } else {
+                    // both checks report what they found (the body check sees the drops that
+                    // no instance shows; one that both see is reported once, as the instance's)
+                    let seen: HashSet<(rustc_span::Span, String)> = result
+                        .findings
+                        .iter()
+                        .map(|f| (f.span, crate::mir_drops::without_instance_note(&f.msg)))
+                        .collect();
+                    let body_findings: Vec<_> = body_findings
+                        .into_iter()
+                        .filter(|f| {
+                            !seen.contains(&(
+                                f.span,
+                                crate::mir_drops::without_instance_note(&f.msg),
+                            ))
+                        })
+                        .collect();
+                    if !result.findings.is_empty() || !body_findings.is_empty() {
+                        let reporter = Reporter::new(&spans, compiler);
+                        for f in result.findings {
+                            let mut msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                            for (span, note) in f.notes {
+                                msg = msg.secondary_label(&spans.to_air_span(span), note);
+                            }
+                            reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                        }
+                        for f in body_findings {
+                            let msg = vir::messages::error(&spans.to_air_span(f.span), f.msg);
+                            reporter.report_as(&msg.to_any(), MessageLevel::Error);
+                        }
+                        self.verifier.encountered_vir_error = true;
+                        return rustc_driver::Compilation::Stop;
+                    }
                 }
+                // the export was written before the check, which adds to it what the importing
+                // crates need to know about calls through `dyn` values and the recorded findings
+                if let Some(path) = self.verifier.export_written.clone() {
+                    let mut dyn_facts = result.dyn_facts;
+                    dyn_facts.complete &= table.dyn_facts().complete;
+                    if let Err(err) = crate::import_export::add_check_results(
+                        &path,
+                        Some((dyn_facts, table.dyn_facts().complete)),
+                        recorded,
+                    ) {
+                        let reporter = Reporter::new(&spans, compiler);
+                        reporter.report_as(&err.to_any(), MessageLevel::Error);
+                        self.verifier.encountered_vir_error = true;
+                        return rustc_driver::Compilation::Stop;
+                    }
+                }
+            }
+            if let Err(err) = self.verifier.maybe_log_mono_items(tcx, &items) {
+                let reporter = Reporter::new(&spans, compiler);
+                reporter.report_as(&err.to_any(), MessageLevel::Error);
                 self.verifier.encountered_vir_error = true;
                 return rustc_driver::Compilation::Stop;
             }
+            crate::query::clear_global_query();
         }
 
         self.spans = Some(spans);
