@@ -331,6 +331,22 @@ fn place_to_pure_place_rec(state: &mut State, place: &Place) -> (Vec<Stmt>, Plac
 // that is, if node A is the parent of children B and C,
 // then simplify_one_expr is called first on B and C, and then on A
 
+/// To simplify the AIR/SMT encoding, add a dummy argument to any call with 0 arguments.
+/// This must agree with where simplify_function adds the dummy parameter:
+/// a const has no dummy parameter, even if it's called with ExprX::Call, as happens
+/// for a const in an impl that only has lifetime parameters.
+fn add_dummy_arg(state: &State, span: &Span, fun: &Fun, typs: &Typs, args: &Exprs) -> Exprs {
+    if typs.len() == 0 && args.len() == 0 && !state.const_statics.contains(fun) {
+        let typ = Arc::new(TypX::Int(IntRange::Int));
+        use num_traits::Zero;
+        let argx = ExprX::Const(Constant::Int(num_bigint::BigInt::zero()));
+        let arg = SpannedTyped::new(span, &typ, argx);
+        Arc::new(vec![arg])
+    } else {
+        args.clone()
+    }
+}
+
 fn simplify_one_expr(
     ctx: &GlobalCtx,
     state: &mut State,
@@ -385,15 +401,18 @@ fn simplify_one_expr(
                 const_var: true,
                 assume_external_allowed: false,
             };
+            // x may be a spec function rather than a const, because of when_used_as_spec
+            let typs = Arc::new(vec![]);
+            let args = add_dummy_arg(state, &expr.span, x, &typs, &Arc::new(vec![]));
             let call = ExprX::Call {
                 target: CallTarget::Fun(
                     CallTargetKind::Static,
                     x.clone(),
-                    Arc::new(vec![]),
+                    typs,
                     Arc::new(vec![]),
                     call_target_attrs,
                 ),
-                args: Arc::new(vec![]),
+                args,
                 post_args: None,
                 body: None,
             };
@@ -414,22 +433,10 @@ fn simplify_one_expr(
                 CallTargetKind::DynamicResolved { .. } => true,
                 CallTargetKind::ExternalTraitDefault => true,
             };
-            // This must agree with where simplify_function adds the dummy parameter
-            // (a const has no dummy parameter, even if it's called with ExprX::Call, as happens
-            // for a const in an impl that only has lifetime parameters)
-            let args = if typs.len() == 0
-                && args.len() == 0
-                && !state.const_statics.contains(tgt)
-                && !is_trait_impl
-            {
-                // To simplify the AIR/SMT encoding, add a dummy argument to any function with 0 arguments
-                let typ = Arc::new(TypX::Int(IntRange::Int));
-                use num_traits::Zero;
-                let argx = ExprX::Const(Constant::Int(num_bigint::BigInt::zero()));
-                let arg = SpannedTyped::new(&expr.span, &typ, argx);
-                Arc::new(vec![arg])
-            } else {
+            let args = if is_trait_impl {
                 args.clone()
+            } else {
+                add_dummy_arg(state, &expr.span, tgt, typs, args)
             };
 
             let call = ExprX::Call {

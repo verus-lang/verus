@@ -154,6 +154,28 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] const_when_used_as_spec_fn verus_code! {
+        spec fn spec_e() -> u64 { 7 }
+        #[verifier::when_used_as_spec(spec_e)]
+        exec const E: u64 ensures E == spec_e() { 7 }
+
+        struct S;
+        impl S {
+            spec fn spec_f() -> u64 { 8 }
+            #[verifier::when_used_as_spec(spec_f)]
+            exec const F: u64 ensures Self::spec_f() == 8 { 8 }
+        }
+
+        fn test1() {
+            let y = E;
+            assert(y == E);
+            assert(E == 7);
+            assert(S::F == 8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_use_const_twice verus_code! {
         // This behavior is important if X represents a Cell, for example
 
