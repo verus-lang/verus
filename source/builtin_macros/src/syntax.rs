@@ -2894,6 +2894,16 @@ fn chain_count(expr: &Expr) -> u32 {
 
 const ILLEGAL_CALLEES: &[&str] = &["forall", "exists", "choose"];
 
+/// Whether an argument is a closure, possibly in parentheses
+fn is_closure_arg(e: &Expr) -> bool {
+    match e {
+        Expr::Closure(..) => true,
+        Expr::Paren(p) => is_closure_arg(&p.expr),
+        Expr::Group(g) => is_closure_arg(&g.expr),
+        _ => false,
+    }
+}
+
 impl Visitor {
     fn inside_pat_or_type(&self) -> bool {
         self.inside_pat + self.inside_type > 0
@@ -2971,10 +2981,13 @@ impl Visitor {
             Expr::Unary(u @ ExprUnary { op: UnOp::Forall(..), .. }) => u,
             Expr::Unary(u @ ExprUnary { op: UnOp::Exists(..), .. }) => u,
             Expr::Unary(u @ ExprUnary { op: UnOp::Choose(..), .. }) => u,
-            Expr::Call(ExprCall { attrs: _, func, paren_token: _, args: _, atomically: _ }) => {
+            Expr::Call(ExprCall { attrs: _, func, paren_token: _, args, atomically: _ }) => {
+                // `forall(|x| ..)` is a mistaken quantifier; a call without a closure
+                // argument, such as `exists(path)`, calls a user function of that name.
                 if let Expr::Path(verus_syn::ExprPath { path, qself: None, attrs: _ }) = &**func {
                     if path.segments.len() == 1
                         && ILLEGAL_CALLEES.contains(&path.segments[0].ident.to_string().as_str())
+                        && args.iter().any(is_closure_arg)
                     {
                         let err = format!(
                             "forall, choose, and exists do not allow parentheses, use `{}|<vars>| expr` instead",
