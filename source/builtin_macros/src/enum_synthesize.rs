@@ -43,6 +43,69 @@ pub(crate) fn attribute_verus_enum_synthesize(
     stream
 }
 
+/// The condition under which rustc keeps an item with these attributes after cfg expansion,
+/// from its `#[cfg(p)]` (`p`) and `#[cfg_attr(q, .., cfg(p), ..)]` (`any(not(q), p)`: rustc
+/// applies the attributes of a `cfg_attr` only if its condition holds), also nested. `None`:
+/// the item is always kept. A `cfg_attr` that does not parse is left to rustc to report.
+pub(crate) fn cfg_condition(attrs: &[verus_syn::Attribute]) -> Option<proc_macro2::TokenStream> {
+    fn meta_condition(meta: &verus_syn::Meta) -> Option<proc_macro2::TokenStream> {
+        use verus_syn::parse::{ParseStream, Parser};
+        use verus_syn::punctuated::Punctuated;
+        use verus_syn::{Meta, Token};
+        match meta {
+            Meta::List(list) if list.path.is_ident("cfg") => Some(list.tokens.clone()),
+            Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                let parser = |input: ParseStream| {
+                    let mut condition = proc_macro2::TokenStream::new();
+                    while !input.peek(Token![,]) {
+                        condition.extend([input.parse::<proc_macro2::TokenTree>()?]);
+                    }
+                    input.parse::<Token![,]>()?;
+                    let nested = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
+                    Ok((condition, nested))
+                };
+                let (condition, nested) = parser.parse2(list.tokens.clone()).ok()?;
+                let inner: Vec<_> = nested.iter().filter_map(meta_condition).collect();
+                if inner.is_empty() {
+                    None
+                } else {
+                    Some(quote! { any(not(#condition), all(#(#inner),*)) })
+                }
+            }
+            _ => None,
+        }
+    }
+    let conds: Vec<_> = attrs.iter().filter_map(|a| meta_condition(&a.meta)).collect();
+    if conds.is_empty() { None } else { Some(quote! { all(#(#conds),*) }) }
+}
+
+/// `cfg_condition` for attributes parsed with `syn`
+pub(crate) fn cfg_condition_syn(attrs: &[syn::Attribute]) -> Option<proc_macro2::TokenStream> {
+    use quote::ToTokens;
+    let attrs: Vec<verus_syn::Attribute> = attrs
+        .iter()
+        .filter_map(|a| {
+            let meta = verus_syn::parse2::<verus_syn::Meta>(a.meta.to_token_stream()).ok()?;
+            Some(verus_syn::Attribute {
+                pound_token: Default::default(),
+                style: verus_syn::AttrStyle::Outer,
+                bracket_token: Default::default(),
+                meta,
+            })
+        })
+        .collect();
+    cfg_condition(&attrs)
+}
+
+/// The `#[cfg(..)]` for an accessor that exists if any of `conds` holds (each `None`: always)
+pub(crate) fn cfg_any(conds: &[Option<proc_macro2::TokenStream>]) -> proc_macro2::TokenStream {
+    if conds.iter().any(|c| c.is_none()) {
+        return quote! {};
+    }
+    let conds = conds.iter().map(|c| c.as_ref().unwrap());
+    quote! { #[cfg(any(#(#conds),*))] }
+}
+
 pub(crate) fn visit_item_enum_synthesize(
     erase_ghost: &EraseGhost,
     enum_: &mut ItemEnum,
@@ -90,18 +153,31 @@ pub(crate) fn visit_item_enum_synthesize(
         }
     }
 
-    let mut direct_fields: HashMap<FieldName, (FieldInfo, Vec<Ident>)> = HashMap::new();
+    // A variant or field under `#[cfg(..)]` may not exist after cfg expansion, and the types it
+    // names may not resolve then: each accessor exists exactly when one of the variants (and
+    // fields) it reads does (`cfg_condition`).
+    type Cond = Option<proc_macro2::TokenStream>;
+    let and = |a: &Cond, b: Cond| -> Cond {
+        match (a, b) {
+            (None, b) => b,
+            (Some(a), None) => Some(a.clone()),
+            (Some(a), Some(b)) => Some(quote! { all(#a, #b) }),
+        }
+    };
+    let mut direct_fields: HashMap<FieldName, (FieldInfo, Vec<(Ident, Cond)>)> = HashMap::new();
     // emit the methods in declaration order, so the output is deterministic
     let mut field_order: Vec<FieldName> = Vec::new();
-    let mut all_fields: Vec<(Ident, FieldName, FieldInfo)> = Vec::new();
+    let mut all_fields: Vec<(Ident, FieldName, FieldInfo, Cond)> = Vec::new();
     let mut invalid_fields: Vec<Ident> = Vec::new();
     for variant in &enum_.variants {
+        let variant_cond = cfg_condition(&variant.attrs);
         match &variant.fields {
             verus_syn::Fields::Named(named) => {
                 for field in &named.named {
                     let ident = field.ident.as_ref().expect("named field").clone();
                     let name = FieldName::Named(ident.clone());
                     let info = FieldInfo::from(field);
+                    let cond = and(&variant_cond, cfg_condition(&field.attrs));
                     use std::collections::hash_map::Entry;
                     match direct_fields.entry(name.clone()) {
                         Entry::Occupied(mut occ) => {
@@ -109,40 +185,45 @@ pub(crate) fn visit_item_enum_synthesize(
                                 occ.remove_entry();
                                 invalid_fields.push(ident);
                             } else {
-                                occ.get_mut().1.push(variant.ident.clone());
+                                occ.get_mut().1.push((variant.ident.clone(), cond.clone()));
                             }
                         }
                         Entry::Vacant(vac) => {
                             if !field_order.contains(&name) {
                                 field_order.push(name.clone());
                             }
-                            vac.insert((info.clone(), vec![variant.ident.clone()]));
+                            vac.insert((info.clone(), vec![(variant.ident.clone(), cond.clone())]));
                         }
                     }
-                    all_fields.push((variant.ident.clone(), name.clone(), info));
+                    all_fields.push((variant.ident.clone(), name.clone(), info, cond));
                 }
             }
+            // The position of a tuple field depends on which fields before it exist, so a tuple
+            // variant with a cfg-gated field gets no accessors.
+            verus_syn::Fields::Unnamed(unnamed)
+                if unnamed.unnamed.iter().any(|f| cfg_condition(&f.attrs).is_some()) => {}
             verus_syn::Fields::Unnamed(unnamed) => {
                 for (i, field) in unnamed.unnamed.iter().enumerate() {
                     let name = FieldName::Unnamed(i);
                     let info = FieldInfo::from(field);
+                    let cond = variant_cond.clone();
                     use std::collections::hash_map::Entry;
                     match direct_fields.entry(name.clone()) {
                         Entry::Occupied(mut occ) => {
                             if occ.get().0 != info {
                                 occ.remove_entry();
                             } else {
-                                occ.get_mut().1.push(variant.ident.clone());
+                                occ.get_mut().1.push((variant.ident.clone(), cond.clone()));
                             }
                         }
                         Entry::Vacant(vac) => {
                             if !field_order.contains(&name) {
                                 field_order.push(name.clone());
                             }
-                            vac.insert((info.clone(), vec![variant.ident.clone()]));
+                            vac.insert((info.clone(), vec![(variant.ident.clone(), cond.clone())]));
                         }
                     }
-                    all_fields.push((variant.ident.clone(), name.clone(), info));
+                    all_fields.push((variant.ident.clone(), name.clone(), info, cond));
                 }
             }
             verus_syn::Fields::Unit => {}
@@ -187,9 +268,10 @@ pub(crate) fn visit_item_enum_synthesize(
                 };
 
                 assert!(!variants.is_empty());
-                if variants.len() == 1 {
-                    let variant_ident = variants[0].to_string();
+                let single = |variant: &Ident, cfg: proc_macro2::TokenStream| {
+                    let variant_ident = variant.to_string();
                     quote_spanned_builtin! { verus_builtin, enum_.span() =>
+                        #cfg
                         #[cfg(verus_keep_ghost)]
                         #[allow(non_snake_case)]
                         #[#VERUS_INTERNAL(verus_macro)]
@@ -201,8 +283,10 @@ pub(crate) fn visit_item_enum_synthesize(
                             #verus_builtin::get_variant_field(self, #variant_ident, #field_str)
                         }
                     }
-                } else {
+                };
+                let many = |cfg: proc_macro2::TokenStream| {
                     quote_spanned! { enum_.span() =>
+                        #cfg
                         #[cfg(verus_keep_ghost)]
                         #[allow(non_snake_case)]
                         #[#VERUS_INTERNAL(verus_macro)]
@@ -214,13 +298,40 @@ pub(crate) fn visit_item_enum_synthesize(
                             ::core::unimplemented!()
                         }
                     }
+                };
+                if variants.len() == 1 {
+                    single(&variants[0].0, cfg_any(&[variants[0].1.clone()]))
+                } else if variants.iter().all(|(_, c)| c.is_none()) {
+                    many(quote! {})
+                } else {
+                    // Which variants exist is known only after cfg expansion: the accessor of the
+                    // one variant that exists, or the one for several (`all()` is true)
+                    let conds: Vec<proc_macro2::TokenStream> = variants
+                        .iter()
+                        .map(|(_, c)| c.clone().unwrap_or_else(|| quote! { all() }))
+                        .collect();
+                    let mut out = proc_macro2::TokenStream::new();
+                    for (i, (variant, _)) in variants.iter().enumerate() {
+                        let ci = &conds[i];
+                        let others = conds.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c);
+                        out.extend(single(variant, quote! { #[cfg(all(#ci, not(any(#(#others),*))))] }));
+                    }
+                    let mut pairs = Vec::new();
+                    for i in 0..conds.len() {
+                        for j in i + 1..conds.len() {
+                            let (ci, cj) = (&conds[i], &conds[j]);
+                            pairs.push(quote! { all(#ci, #cj) });
+                        }
+                    }
+                    out.extend(many(quote! { #[cfg(any(#(#pairs),*))] }));
+                    out
                 }
             })
             .collect::<proc_macro2::TokenStream>();
 
         let methods_all = all_fields
             .iter()
-            .map(|(variant, name, info)| {
+            .map(|(variant, name, info, cond)| {
                 let method_ident = match name {
                     FieldName::Named(named) => {
                         quote::format_ident!("arrow_{}_{}", variant, named)
@@ -245,7 +356,9 @@ pub(crate) fn visit_item_enum_synthesize(
                 };
 
                 let variant_ident = variant.to_string();
+                let cfg = cfg_any(std::slice::from_ref(cond));
                 quote_spanned_builtin! { verus_builtin, enum_.span() =>
+                    #cfg
                     #[cfg(verus_keep_ghost)]
                     #[allow(non_snake_case)]
                     #[#VERUS_INTERNAL(verus_macro)]
@@ -274,8 +387,11 @@ pub(crate) fn visit_item_enum_synthesize(
                 segs == ["verus", "trusted"] || segs == ["verus", "untrusted"]
             })
             .collect();
+        // the accessors exist exactly when the enum does
+        let enum_cfg = cfg_any(&[cfg_condition(&enum_.attrs)]);
         Some(Item::Verbatim(quote_spanned! { enum_.span() =>
             #(#trust_attrs)*
+            #enum_cfg
             #[#VERUS_INTERNAL(verus_macro)]
             impl #impl_generics #enum_ident #ty_generics #where_clause {
                 #methods
