@@ -459,7 +459,7 @@ pub fn output_primary_stuff(
                 #[verus::internal(verus_macro)]
                 #[verifier::proof]
                 pub fn #name(#params) {
-                    #vstd::prelude::assume_(pre.invariant());
+                    #vstd::prelude::assume_(Self::invariant(&pre));
                     #vstd::prelude::verus_proof_expr!({
                         #b
                     })
@@ -546,10 +546,10 @@ fn output_take_step_fns(
                 #[verifier::proof]
                 pub fn #tr_name#gen1(#params) -> #super_self_ty #gen2 {
                     #vstd::prelude::requires(
-                        super::State::#tr_name_enabled(#args) && pre.invariant()
+                        super::State::#tr_name_enabled(#args) && super::State::invariant(&pre)
                     );
                     #vstd::prelude::ensures(|post: #super_self_ty|
-                        super::State::#tr_name_strong(#args2) && post.invariant()
+                        super::State::#tr_name_strong(#args2) && super::State::invariant(&post)
                     );
                     #extra_deps
                     loop { }
@@ -589,7 +589,7 @@ fn output_take_step_fns(
                         #super_self_ty_turbo::#tr_name_enabled(#args)
                     );
                     #vstd::prelude::ensures(|post: #super_self_ty|
-                        super::State::#tr_name(#args2) && post.invariant()
+                        super::State::#tr_name(#args2) && super::State::invariant(&post)
                     );
                     #extra_deps
                     loop { }
@@ -1119,11 +1119,21 @@ fn output_other_fns(
     normal_fns: &Vec<ImplItemFn>,
 ) {
     let prophetic_attr = prophetic_attr(&bundle.sm);
-    let inv_names = invariants.iter().map(|i| &i.func.sig.ident);
-    let conj = if inv_names.len() == 0 {
+    // use path calls so that a trait method with the same name is never picked instead
+    let call_inv = |inv: &Invariant, s: TokenStream| {
+        let name = &inv.func.sig.ident;
+        match &inv.func.sig.inputs[0].kind {
+            FnArgKind::Receiver(r) if matches!(*r.ty, Type::Reference(_)) => {
+                quote! { Self::#name(&#s) }
+            }
+            _ => quote! { Self::#name(#s) },
+        }
+    };
+    let inv_calls = invariants.iter().map(|i| call_inv(i, quote! { *self }));
+    let conj = if inv_calls.len() == 0 {
         quote! { true }
     } else {
-        quote! { #(self.#inv_names())&&* }
+        quote! { #(#inv_calls)&&* }
     };
     impl_stream.extend(quote! {
         #[cfg(verus_keep_ghost_body)]
@@ -1153,6 +1163,7 @@ fn output_other_fns(
         let error_msg = format!("could not show invariant `{:}` on the `post` state", inv_name);
         let lemma_msg_ident = Ident::new(&format!("lemma_msg_{:}", inv_name), inv_ident.span());
         let self_ty = get_self_ty(&bundle.sm);
+        let inv_call = call_inv(inv, quote! { s });
         impl_stream.extend(quote_vstd! { vstd =>
             #[cfg(verus_keep_ghost_body)]
             #[verifier::external_body] /* vattr */
@@ -1161,9 +1172,9 @@ fn output_other_fns(
             fn #lemma_msg_ident(s: #self_ty) {
                 #vstd::prelude::requires(
                     #[verifier::custom_err(#error_msg)] /* vattr */
-                    s.#inv_ident(),
+                    #inv_call,
                 );
-                #vstd::prelude::ensures(s.#inv_ident());
+                #vstd::prelude::ensures(#inv_call);
             }
         });
     }
@@ -1227,7 +1238,7 @@ fn lemma_update_body(bundle: &SMBundle, l: &Lemma, func: &mut ImplItemFn) {
         );
         let self_ty = get_self_ty_turbofish(&bundle.sm);
         let trans_args: Vec<&Pat> = l.func.sig.inputs.iter().map(|i| left_of_colon(i)).collect();
-        quote! { pre.invariant() && #self_ty::#trans_name_strong(#(#trans_args),*) }
+        quote! { Self::invariant(&pre) && #self_ty::#trans_name_strong(#(#trans_args),*) }
     };
 
     let mut stmts = vec![
@@ -1242,7 +1253,7 @@ fn lemma_update_body(bundle: &SMBundle, l: &Lemma, func: &mut ImplItemFn) {
         Stmt::Expr(
             Expr::Verbatim(quote_vstd! { vstd =>
                 #vstd::prelude::ensures(
-                    post.invariant()
+                    Self::invariant(&post)
                 )
             }),
             Some(token::Semi { spans: [l.func.span()] }),
