@@ -1012,19 +1012,25 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file! {
-    #[test] tuple_clone_not_supported verus_code! {
+    // the compiler-provided `Clone` of a tuple of `Copy` types is a copy
+    #[test] tuple_clone verus_code! {
         use vstd::*;
 
         fn stuff(a: (u8, u8)) {
             let b = a.clone();
-            assert(a == b); // FAILS
+            assert(a == b);
         }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] tuple_clone_from verus_code! {
+        use vstd::*;
 
         fn clone_from_tuple(dest: &mut (u64, bool), source: &(u64, bool)) {
             dest.clone_from(source);
         }
     } => Err(err) => assert_vir_error_msgs(err, &[
-        "compiler-generated `Clone` implementations",
         "compiler-generated `Clone` implementations",
     ])
 }
@@ -3469,6 +3475,51 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // compiler-provided `Clone` at a `Copy` type (unit, tuples, closures) is a copy
+    #[test] test_builtin_clone_of_copy_types verus_code! {
+        use vstd::prelude::*;
+        #[derive(Clone)] struct P { _priv: (), n: u32 }
+        #[derive(Clone)] struct E(());
+        fn u() { let p = P { _priv: (), n: 3 }; let q = p.clone(); assert(q.n == 3); }
+        fn c() -> u32 { let f = |x: u32| x; let g = f.clone(); g(1) }
+        fn wrong(x: (u32, bool)) -> (r: (u32, bool))
+            ensures r.0 == 0, // FAILS
+        {
+            x.clone()
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a derived `Clone` keeps its specification for `()` and tuple fields
+    #[test] test_builtin_clone_derive_tuple_field verus_code! {
+        use vstd::prelude::*;
+        #[derive(Clone)] struct Q { t: (String, u8), n: u32 }
+        fn f(x: Q) {
+            let y = x.clone();
+            assert(y.n == x.n);
+            assert(y.t.1 == x.t.1);
+        }
+        fn g(x: Q) {
+            let y = x.clone();
+            assert(y.n == 0); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // the copy lowering of the compiler-provided `Clone` is an exec call: not allowed in ghost code
+    #[test] test_builtin_clone_of_tuple_ghost verus_code! {
+        use vstd::prelude::*;
+        spec fn s(x: (u8, u8)) -> (u8, u8) { x.clone() }
+        proof fn p(x: (u8, u8)) { let y = x.clone(); }
+    } => Err(err) => assert_vir_error_msgs(err, &[
+        "cannot call function `core::clone::Clone::clone` with mode exec",
+        "cannot call function `core::clone::Clone::clone` with mode exec",
+    ])
+}
+
+test_verify_one_file! {
     #[test] slice_sorts verus_code! {
         use vstd::prelude::*;
         use vstd::std_specs::cmp::OrdSpec;
@@ -3521,6 +3572,29 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // compiler-provided `Clone` of a tuple whose components' clones are not copies clones
+    // component-wise (vstd's `clone_tupleN`); a user `Clone` impl's postcondition carries over
+    #[test] test_builtin_clone_of_tuple_user_component verus_code! {
+        use vstd::prelude::*;
+        #[derive(Copy)]
+        pub struct X(pub u8);
+        impl Clone for X {
+            fn clone(&self) -> (r: X)
+                ensures r.0 == 0,
+            {
+                X(0)
+            }
+        }
+        fn f(a: (X, u8)) {
+            let b = a.clone();
+            assert(b.0.0 == 0);
+            assert(b.1 == a.1);
+            assert(b.0 == a.0); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
     // std's sorts may panic if the order is not total (Rust >= 1.81): the comparator must be
     // a total order on the elements, so an unannotated comparator is rejected
     #[test] sort_by_requires_total_order verus_code! {
@@ -3529,6 +3603,43 @@ test_verify_one_file! {
             v.sort_by(|a: &u8, b: &u8| a.cmp(b)); // FAILS
         }
     } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // tuples of non-`Copy` components, nested tuples
+    #[test] test_builtin_clone_of_tuple_non_copy verus_code! {
+        use vstd::prelude::*;
+        fn a(x: &(String, u8)) -> (r: (String, u8)) ensures r.1 == x.1, r.0@ == x.0@ { x.clone() }
+        fn b(x: &(Vec<u8>, u8)) -> (r: (Vec<u8>, u8)) ensures r.0@ == x.0@, r.1 == x.1 { x.clone() }
+        fn c(x: (String, (Vec<u8>, bool))) -> (r: (String, (Vec<u8>, bool)))
+            ensures r.0@ == x.0@, r.1.0@ == x.1.0@, r.1.1 == x.1.1,
+        {
+            broadcast use vstd::std_specs::clone::group_clone_tuple_axioms;
+            x.clone()
+        }
+        fn one(x: (String,)) -> (r: (String,)) ensures r.0@ == x.0@ { x.clone() }
+        fn wrong(x: &(String, u8)) -> (r: (String, u8))
+            ensures r.1 == 0, // FAILS
+        {
+            x.clone()
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // the component-wise clone of a tuple calls the components' `Clone` impls, so a `clone`
+    // that clones a tuple of its own type is a cycle (it recurses forever at run time)
+    #[test] test_builtin_clone_of_tuple_cycle verus_code! {
+        use vstd::prelude::*;
+        pub struct X(pub u8);
+        impl Clone for X {
+            fn clone(&self) -> (r: X) {
+                let t = (X(self.0), 1u8);
+                let u = t.clone();
+                u.0
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
 }
 
 test_verify_one_file! {
