@@ -68,6 +68,10 @@ pub struct ContextX<'tcx> {
     pub(crate) external_trait_extension_spec_to_impl: RefCell<HashMap<Path, Path>>,
     /// Cache of TSpec DefId -> TSpecImpl DefId (None if TSpec is not an extension trait)
     pub(crate) external_trait_extension_impl_def_ids: RefCell<HashMap<DefId, Option<DefId>>>,
+    /// Types with a `global layout` declaration
+    pub(crate) explicit_layout_typs: Vec<vir::ast::Typ>,
+    /// Concrete types seen while translating, for derived layout facts
+    pub(crate) layout_candidates: RefCell<HashMap<rustc_middle::ty::Ty<'tcx>, DefId>>,
 }
 
 /// Warnings and notes collected while translating HIR to VIR, waiting to be reported.
@@ -191,6 +195,8 @@ impl<'tcx> ContextX<'tcx> {
             next_read_kind_id: AtomicU64::new(0),
             external_trait_extension_spec_to_impl: RefCell::new(HashMap::new()),
             external_trait_extension_impl_def_ids: RefCell::new(HashMap::new()),
+            explicit_layout_typs: Vec::new(),
+            layout_candidates: RefCell::new(HashMap::new()),
         }
     }
 
@@ -257,7 +263,7 @@ impl<'tcx> ContextX<'tcx> {
         ty: &rustc_middle::ty::Ty<'tcx>,
         assume_specification_opaque_type_map: Option<&HashMap<Path, Path>>,
     ) -> Result<vir::ast::Typ, VirErr> {
-        crate::rust_to_vir_base::mid_ty_to_vir(
+        let typ = crate::rust_to_vir_base::mid_ty_to_vir(
             self.tcx,
             &self.verus_items,
             self.path_def_id_ref(),
@@ -265,7 +271,9 @@ impl<'tcx> ContextX<'tcx> {
             span,
             ty,
             assume_specification_opaque_type_map,
-        )
+        )?;
+        crate::rust_to_vir_layout::record_candidates(self, param_env_src, *ty);
+        Ok(typ)
     }
 
     pub(crate) fn unique_read_kind_id(&self) -> u64 {

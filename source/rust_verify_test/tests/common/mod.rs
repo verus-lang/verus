@@ -414,6 +414,8 @@ pub fn run_verus_with_crate_args(
             verus_args.push("--expand-errors".to_string());
             verus_args.push("--multiple-errors".to_string());
             verus_args.push("2".to_string());
+        } else if option.starts_with("-Zcrate-attr=") {
+            verus_args.push(option.to_string());
         } else if *option == "--compile" {
             verus_args.push("--compile".to_string());
         } else if *option == "--no-external-by-default" {
@@ -428,6 +430,9 @@ pub fn run_verus_with_crate_args(
             verus_args.push("--no-verify".to_string());
         } else if *option == "--no-report-long-running" {
             verus_args.push("--no-report-long-running".to_string());
+        } else if *option == "-V derive-layout" {
+            verus_args.push("-V".to_string());
+            verus_args.push("derive-layout".to_string());
         } else if *option == "--no-cheating" {
             verus_args.push("--no-cheating".to_string());
         } else if *option == "--no-trait-conflicts" {
@@ -865,6 +870,15 @@ pub fn verify_crates_with_deps(
     crates: Vec<(&str, Option<Vec<&str>>, String)>,
     options: &[&str],
 ) -> Result<TestErr, TestErr> {
+    let crates = crates.into_iter().map(|(n, deps, code)| (n, deps, options, code)).collect();
+    verify_crates_with_crate_options(name, crates)
+}
+
+/// Like verify_crates_with_deps, but each crate has its own options.
+pub fn verify_crates_with_crate_options(
+    name: &str,
+    crates: Vec<(&str, Option<Vec<&str>>, &[&str], String)>,
+) -> Result<TestErr, TestErr> {
     assert!(crates.len() >= 1);
     let current_exe = std::env::current_exe().unwrap();
     let target_dir = current_exe.parent().unwrap().parent().unwrap();
@@ -877,7 +891,7 @@ pub fn verify_crates_with_deps(
 
     let n_crates = crates.len();
     let mut deps: Vec<(String, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
-    for (i, (crate_name, crate_deps, code)) in crates.into_iter().enumerate() {
+    for (i, (crate_name, crate_deps, options, code)) in crates.into_iter().enumerate() {
         let is_last = i + 1 == n_crates;
         let entry_file = test_input_dir.join(format!("{crate_name}.rs"));
         let code = format!("{}{}\n{}", FEATURE_PRELUDE, USE_PRELUDE, code);

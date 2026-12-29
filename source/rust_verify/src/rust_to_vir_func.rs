@@ -296,6 +296,7 @@ fn handle_autospec<'tcx>(
                     print_as_method: functionx.attrs.print_as_method,
                     prophecy_dependent: false,
                     size_of_broadcast_proof: false,
+                    derived_layout_fact: false,
                     is_type_invariant_fn: false,
                     is_external_body: false,
                     no_cheating_trusted: functionx.attrs.no_cheating_trusted,
@@ -1594,6 +1595,7 @@ fn make_attributes<'tcx>(
         print_as_method,
         prophecy_dependent: vattrs.prophecy_dependent,
         size_of_broadcast_proof: vattrs.size_of_broadcast_proof,
+        derived_layout_fact: false,
         is_type_invariant_fn: vattrs.type_invariant_fn,
         is_external_body: vattrs.external_body,
         no_cheating_trusted: crate::no_cheating::effective_trust(ctxt.tcx, def_id)?

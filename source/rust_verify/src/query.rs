@@ -580,7 +580,30 @@ impl<'tcx> Query<'tcx> {
             return Err(err);
         }
 
+        // All types are known after all functions are translated
+        let derived = crate::rust_to_vir_layout::derive_layout_functions(
+            &pre_crate.ctxt,
+            cratex.arch.word_bits,
+        )
+        .map_err(|e| self.emit_error(e))?;
         let other_vir_crates = self.get_other_vir_crates()?;
+        let target = pre_crate.ctxt.tcx.sess.opts.target_triple.tuple();
+        for other in other_vir_crates.iter() {
+            if let Some(other_target) = &other.arch.derived_layout_target {
+                if other_target != target {
+                    return Err(self.emit_error(vir::messages::error_bare(format!(
+                        "an imported crate has `size_of` and `align_of` facts derived for target `{other_target}`, but this crate is built for `{target}`; build that crate for this target or without `-V derive-layout`"
+                    ))));
+                }
+            }
+        }
+        let mut warning_ctx = (*pre_crate.warning_ctx).clone();
+        for f in &derived.functions {
+            warning_ctx.fun_warn_configs.insert(f.x.name.clone(), None);
+        }
+        cratex.functions.extend(derived.functions);
+        cratex.arch.derived_layout_target = derived.target;
+
         let merged_traits = self.get_merged_traits()?;
         vir::traits::set_krate_dyn_compatibility(&other_vir_crates, &merged_traits, &mut cratex)
             .map_err(|e| self.emit_error(e))?;
@@ -591,7 +614,7 @@ impl<'tcx> Query<'tcx> {
             vir::ast_simplify::krate_merge_arch(&krate, &other_vir_crates)
                 .map_err(|e| self.emit_error(e))?;
 
-        let (check, diags) = vir::well_formed::check_crate_final(&krate, &pre_crate.warning_ctx);
+        let (check, diags) = vir::well_formed::check_crate_final(&krate, &warning_ctx);
         self.emit_diags(diags);
         let () = check.map_err(|e| self.emit_error(e))?;
 
@@ -645,6 +668,9 @@ impl<'tcx> Query<'tcx> {
 
         // Inherit default bodies
         let mut new_warning_ctx = (*pre_crate.warning_ctx).clone();
+        for f in &krate.functions {
+            new_warning_ctx.fun_warn_configs.entry(f.x.name.clone()).or_insert(None);
+        }
         let krate =
             vir::traits::inherit_default_bodies(&krate, &unpruned_crate, &mut new_warning_ctx)
                 .map_err(|e| self.emit_error(e))?;

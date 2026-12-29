@@ -1660,6 +1660,8 @@ pub struct FunctionAttrsX {
     pub prophecy_dependent: bool,
     /// broadcast proof from size_of global
     pub size_of_broadcast_proof: bool,
+    /// `size_of` or `align_of` fact derived from the compiler's layout (see `derived_layout_target`)
+    pub derived_layout_fact: bool,
     /// is type invariant
     pub is_type_invariant_fn: bool,
     /// Marked with external_body or external_fn_specification
@@ -2099,6 +2101,10 @@ pub enum ArchWordBits {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arch {
     pub word_bits: ArchWordBits,
+    /// The target for which `size_of` and `align_of` facts were derived, if any
+    pub derived_layout_target: Option<String>,
+    /// The types of this crate and its imports that have a `global layout` declaration
+    pub layout_declared_typs: Vec<Typ>,
 }
 
 /// An entire crate

@@ -1906,6 +1906,13 @@ pub fn merge_krates(
         kratex.external_types.extend(external_types.clone());
         kratex.path_as_rust_names.extend(path_as_rust_names.clone());
     }
+    // A declared layout takes precedence over the facts that a crate derived for the type
+    let declared = kratex.arch.layout_declared_typs.clone();
+    kratex.functions.retain(|f| {
+        !f.x.attrs.derived_layout_fact
+            || derived_fact_typ(f)
+                .is_some_and(|typ| !declared.iter().any(|t| crate::ast_util::types_equal(t, &typ)))
+    });
     kratex.traits = merged_traits.traits.clone();
     kratex.trait_impls = merged_traits.trait_impls.clone();
     Ok(Arc::new(kratex))
@@ -1913,6 +1920,8 @@ pub fn merge_krates(
 
 pub fn krate_merge_arch(krate: &Krate, other_krates: &[Krate]) -> Result<Arch, VirErr> {
     let mut word_bits = krate.arch.word_bits;
+    let mut derived_layout_target = krate.arch.derived_layout_target.clone();
+    let mut layout_declared_typs = krate.arch.layout_declared_typs.clone();
     for krate in other_krates.iter() {
         word_bits = match (word_bits, krate.arch.word_bits) {
             (crate::ast::ArchWordBits::Exactly(l), crate::ast::ArchWordBits::Exactly(r)) => {
@@ -1930,6 +1939,41 @@ pub fn krate_merge_arch(krate: &Krate, other_krates: &[Krate]) -> Result<Arch, V
         if let crate::ast::ArchWordBits::Exactly(e) = &word_bits {
             assert!(*e == 32 || *e == 64);
         }
+        derived_layout_target = match (derived_layout_target, &krate.arch.derived_layout_target) {
+            (Some(l), Some(r)) if &l != r => {
+                return Err(crate::messages::error_bare(format!(
+                    "all crates with derived `size_of` and `align_of` facts must be built for the same target (found `{l}` and `{r}`)"
+                )));
+            }
+            (l, r) => l.or_else(|| r.clone()),
+        };
+        for typ in krate.arch.layout_declared_typs.iter() {
+            if !layout_declared_typs.iter().any(|t| crate::ast_util::types_equal(t, typ)) {
+                layout_declared_typs.push(typ.clone());
+            }
+        }
     }
-    Ok(Arch { word_bits })
+    Ok(Arch { word_bits, derived_layout_target, layout_declared_typs })
+}
+
+/// The type of a derived `size_of` or `align_of` fact
+fn derived_fact_typ(f: &Function) -> Option<Typ> {
+    use crate::ast::{BinaryOp, CallTarget, ExprX, UnaryOp};
+    let ExprX::Binary(BinaryOp::Eq(_), lhs, _) = &f.x.ensure.0.first()?.x else { return None };
+    let ExprX::Unary(UnaryOp::Trigger(_), call) = &lhs.x else { return None };
+    let ExprX::Call { target: CallTarget::Fun(_, _, typs, _, _), .. } = &call.x else {
+        return None;
+    };
+    typs.first().cloned()
+}
+
+/// The crate without its derived `size_of` and `align_of` facts
+pub fn krate_without_derived_layout(krate: &Krate) -> Krate {
+    if krate.arch.derived_layout_target.is_none() {
+        return krate.clone();
+    }
+    let mut kratex = (**krate).clone();
+    kratex.functions.retain(|f| !f.x.attrs.derived_layout_fact);
+    kratex.arch.derived_layout_target = None;
+    Arc::new(kratex)
 }

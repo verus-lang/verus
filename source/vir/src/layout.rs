@@ -4,7 +4,13 @@ use crate::{
     messages::{Span, error},
 };
 
-pub fn layout_of_typ_supported(typ: &Typ, span: &Span) -> Result<(), VirErr> {
+/// Whether `size_of` and `align_of` facts for `typ` can be stated.
+/// `allocator_pointers` also accepts `Box`, `Rc` and `Arc` with their allocator argument.
+pub fn layout_of_typ_supported(
+    typ: &Typ,
+    span: &Span,
+    allocator_pointers: bool,
+) -> Result<(), VirErr> {
     let _ = map_typ_visitor(typ, &|typ| match &**typ {
         crate::ast::TypX::Bool
         | crate::ast::TypX::Int(_)
@@ -26,6 +32,12 @@ pub fn layout_of_typ_supported(typ: &Typ, span: &Span) -> Result<(), VirErr> {
         | crate::ast::TypX::ConstBool(_)
         | crate::ast::TypX::MutRef(_)
         | crate::ast::TypX::Primitive(_, _) => Ok(typ.clone()),
+
+        crate::ast::TypX::Decorate(
+            TypDecoration::Rc | TypDecoration::Arc | TypDecoration::Box,
+            Some(_),
+            _,
+        ) if allocator_pointers => Ok(typ.clone()),
 
         crate::ast::TypX::SpecFn(_, _)
         | crate::ast::TypX::Real

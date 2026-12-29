@@ -575,3 +575,371 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_vir_error_msg(err, "`global` must be a module-level item")
 }
+
+test_verify_one_file_with_options! {
+    #[test] test_global_layout_in_module ["vstd"] => verus_code! {
+        mod a {
+            #[repr(C)]
+            pub struct S { pub v: u64 }
+
+            global layout S is size == 8, align == 8;
+
+            pub mod child {
+                use vstd::prelude::*;
+
+                proof fn test() {
+                    assert(size_of::<super::S>() == 8);
+                }
+            }
+        }
+
+        // sibling and parent modules of the declaring module
+        mod sibling {
+            use vstd::prelude::*;
+
+            proof fn test() {
+                assert(size_of::<crate::a::S>() == 8);
+                assert(align_of::<crate::a::S>() == 8);
+            }
+        }
+
+        proof fn test() {
+            assert(size_of::<a::S>() == 8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_struct ["vstd", "-V derive-layout"] => verus_code! {
+        struct S { a: u64, b: u32 }
+        struct Pair<T> { a: T, b: T }
+        enum E { A(u8), B(u16) }
+
+        proof fn test() {
+            assert(size_of::<S>() == 16);
+            assert(align_of::<S>() == 8);
+            assert(size_of::<Pair<u32>>() == 8);
+            assert(align_of::<Pair<u32>>() == 4);
+            assert(size_of::<(u8, u16)>() == 4);
+            assert(size_of::<[u16; 5]>() == 10);
+            assert(size_of::<E>() == 4);
+            assert(align_of::<u32>() == 4);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_off_by_default ["vstd"] => verus_code! {
+        struct S { a: u64, b: u32 }
+
+        proof fn test() {
+            assert(size_of::<S>() == 16); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_wrong_claim ["vstd", "-V derive-layout"] => verus_code! {
+        struct S { a: u64, b: u32 }
+
+        proof fn wrong_size() {
+            assert(size_of::<S>() == 12); // FAILS
+        }
+
+        proof fn wrong_align() {
+            assert(align_of::<S>() == 4); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_in_module ["vstd", "-V derive-layout"] => verus_code! {
+        struct S { a: u64, b: u32 }
+
+        mod inner {
+            use super::S;
+
+            proof fn test() {
+                assert(size_of::<S>() == 16);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_generic_unknown ["vstd", "-V derive-layout"] => verus_code! {
+        struct Pair<T> { a: T, b: T }
+
+        proof fn param<T>() {
+            assert(size_of::<T>() == 8); // FAILS
+        }
+
+        proof fn generic_adt<T>() {
+            assert(size_of::<Pair<T>>() == 16); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_declared_layout_wins ["vstd", "-V derive-layout"] => verus_code! {
+        #[repr(C)]
+        struct S { v: u64 }
+
+        global layout S is size == 8;
+
+        proof fn test() {
+            assert(size_of::<S>() == 8);
+            assert(align_of::<S>() == 8); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[cfg(target_pointer_width = "64")] #[test] test_derived_layout_pointer_width_unknown ["vstd", "-V derive-layout"] => verus_code! {
+        struct W { p: usize }
+        struct R<'a> { r: &'a u8 }
+
+        // the size of `usize` is not known, so layouts that contain it are not derived
+        proof fn test() {
+            assert(size_of::<W>() == 8); // FAILS
+            assert(size_of::<R>() == 8); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[cfg(target_pointer_width = "64")] #[test] test_derived_layout_pointer_width_64 ["vstd", "-V derive-layout"] => verus_code! {
+        global layout usize is size == 8;
+
+        struct W { p: usize }
+        struct R<'a> { r: &'a u8 }
+
+        proof fn test() {
+            assert(size_of::<W>() == 8);
+            assert(size_of::<R>() == 8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[cfg(target_pointer_width = "64")] #[test] test_derived_layout_pointer_width_32 ["vstd", "-V derive-layout"] => verus_code! {
+        global layout usize is size == 4;
+
+        struct S { a: u64 }
+        struct W { p: usize }
+
+        // layouts that contain `usize` are not derived for a width other than the target's
+        proof fn test() {
+            assert(size_of::<S>() == 8);
+            assert(size_of::<W>() == 4); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_pattern_type ["vstd", "-V derive-layout"] => verus_code! {
+        // `NonZero<u32>` contains a pattern type, which does not depend on the pointer width
+        proof fn test() {
+            assert(size_of::<core::num::NonZeroU32>() == 4);
+            assert(size_of::<Option<core::num::NonZeroU32>>() == 4);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[cfg(target_pointer_width = "64")] #[test] test_derived_layout_pointers ["vstd", "-V derive-layout"] => verus_code! {
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        global layout usize is size == 8;
+
+        struct B { b: Box<u8>, c: u8 }
+
+        proof fn test() {
+            assert(size_of::<&mut u8>() == 8);
+            assert(size_of::<Box<u8>>() == 8);
+            assert(size_of::<Rc<u8>>() == 8);
+            assert(size_of::<Arc<u8>>() == 8);
+            assert(size_of::<Option<Box<u8>>>() == 8);
+            assert(size_of::<B>() == 16);
+            assert(size_of::<&mut [u8]>() == 16);
+            assert(size_of::<Box<u8>>() != 1); // the size of `u8` stays 1
+            assert(size_of::<u8>() == 1);
+        }
+
+        proof fn wrong() {
+            assert(size_of::<Box<u8>>() == 16); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[cfg(target_pointer_width = "64")] #[test] test_derived_layout_pointers_unknown_width ["vstd", "-V derive-layout"] => verus_code! {
+        // the size of `usize` is not known, so the sizes of pointers are not derived
+        proof fn test() {
+            assert(size_of::<&mut u8>() == 8); // FAILS
+            assert(size_of::<Box<u8>>() == 8); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_unnormalizable_type ["vstd", "-V derive-layout", "-Zcrate-attr=feature(trivial_bounds)"] => verus_code! {
+        // `<u8 as Tr>::A` cannot be normalized, so it has no layout
+        pub trait Tr {
+            type A;
+        }
+
+        #[allow(trivial_bounds)]
+        pub fn f(x: Option<<u8 as Tr>::A>) where u8: Tr {}
+
+        proof fn test() {
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_name_of_user_function ["vstd", "-V derive-layout"] => verus_code! {
+        pub struct S { pub a: u64, pub b: u32 }
+
+        // the names of the derived facts cannot be written in user code
+        pub proof fn VERUS_derived_size_of_test_crate__S_0() {}
+
+        pub proof fn VERUS_derived_align_of_test_crate__S_1() {}
+
+        proof fn test() {
+            assert(size_of::<S>() == 16);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] test_derived_layout_user_pattern_type ["vstd", "-V derive-layout", "-Zcrate-attr=feature(pattern_types,pattern_type_macro)"] => verus_code! {
+        // the bound of the pattern is computed from the width of `usize`, so the niche of the
+        // pattern type, and the layout of an enclosing enum, depend on the width of `usize`
+        #[verifier::external]
+        pub const K: u8 = match core::mem::size_of::<usize>() {
+            8 => 253,
+            _ => 254,
+        };
+
+        #[verifier::external_body]
+        pub struct P(core::pattern_type!(u8 is 0..=K));
+
+        pub enum Opt<T> {
+            N,
+            S(T),
+        }
+
+        proof fn test(x: Opt<Opt<P>>) {
+            assert(size_of::<Opt<Opt<P>>>() == 1); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+const DERIVE: &[&str] = &["-V derive-layout"];
+const NO_OPTIONS: &[&str] = &[];
+
+fn verify_a_then_b(name: &str, a: (&[&str], &str), b: (&[&str], &str)) -> Result<TestErr, TestErr> {
+    verify_crates_with_crate_options(
+        name,
+        vec![("a", None, a.0, a.1.to_string()), ("b", None, b.0, b.1.to_string())],
+    )
+}
+
+// derived facts of an imported crate are used with the option
+#[test]
+fn test_derived_layout_imported_type() {
+    let a = verus_code_str! { pub struct S { pub a: u64, pub b: u32 } };
+    let b = verus_code_str! {
+        use a::S;
+
+        proof fn test() {
+            assert(size_of::<S>() == 16);
+            assert(size_of::<S>() == 8); // FAILS
+        }
+    };
+    assert_one_fails(
+        verify_a_then_b("derived_layout_imported", (DERIVE, a), (DERIVE, b)).unwrap_err(),
+    );
+}
+
+// without the option, derived facts of an imported crate are not used
+#[test]
+fn test_derived_layout_imported_type_without_option() {
+    // the crate `a` mentions `S`, so it exports facts about it
+    let a = verus_code_str! {
+        use vstd::prelude::*;
+
+        pub struct S { pub a: u64, pub b: u32 }
+
+        pub proof fn mention(s: S) {}
+    };
+    let b = verus_code_str! {
+        use a::S;
+
+        proof fn test() {
+            assert(size_of::<S>() == 16); // FAILS
+        }
+    };
+    assert_one_fails(
+        verify_a_then_b("derived_layout_imported_no_option", (DERIVE, a), (NO_OPTIONS, b))
+            .unwrap_err(),
+    );
+}
+
+// a declaration in an imported crate also takes precedence over a derived fact
+#[test]
+fn test_derived_layout_imported_declared_layout_wins() {
+    let a = verus_code_str! {
+        pub struct S { pub a: u64, pub b: u32 }
+
+        global layout S is size == 16;
+    };
+    let b = verus_code_str! {
+        use a::S;
+
+        proof fn test() {
+            assert(align_of::<S>() == 8); // FAILS
+        }
+    };
+    assert_one_fails(
+        verify_a_then_b("derived_layout_imported_declared", (DERIVE, a), (DERIVE, b)).unwrap_err(),
+    );
+}
+
+// a declaration in a downstream crate takes precedence over facts that an upstream crate derived
+#[test]
+fn test_derived_layout_declared_downstream() {
+    let a = verus_code_str! {
+        use vstd::prelude::*;
+
+        pub struct S { pub a: u64, pub b: u32 }
+
+        pub proof fn mention(s: S) {}
+    };
+    let b = verus_code_str! {
+        use a::S;
+
+        global layout S is size == 16;
+    };
+    let c = verus_code_str! {
+        use a::S;
+
+        proof fn test() {
+            assert(align_of::<S>() == 8); // FAILS
+        }
+    };
+    assert_one_fails(
+        verify_crates_with_crate_options(
+            "derived_layout_declared_downstream",
+            vec![
+                ("a", None, DERIVE, a.to_string()),
+                ("b", None, DERIVE, b.to_string()),
+                ("c", None, DERIVE, c.to_string()),
+            ],
+        )
+        .unwrap_err(),
+    );
+}
