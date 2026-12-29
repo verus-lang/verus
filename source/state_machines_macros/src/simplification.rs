@@ -711,8 +711,8 @@ fn expr_add(stype: &ShardableType, cur: &Expr, elt: &MonoidElt) -> Expr {
                     ((#cur).union(#e))
                 }),
 
-                ShardableType::Count => Expr::Verbatim(quote! {
-                    (#cur) + (#e)
+                ShardableType::Count => Expr::Verbatim(quote_vstd! { vstd =>
+                    #vstd::prelude::SpecAdd::spec_add(#cur, #e)
                 }),
 
                 ShardableType::Bool => Expr::Verbatim(quote! {
@@ -775,7 +775,7 @@ fn expr_ge(stype: &ShardableType, cur: &Expr, elt: &MonoidElt, pat_opt: &Option<
             (#cur).contains_pair(#key, #val)
         }),
         MonoidElt::SingletonMultiset(e) => Expr::Verbatim(quote_vstd! { vstd =>
-            (#cur).count(#e) >= #vstd::prelude::spec_literal_nat("1")
+            #vstd::prelude::SpecOrd::spec_ge((#cur).count(#e), #vstd::prelude::spec_literal_nat("1"))
         }),
         MonoidElt::SingletonSet(e) => Expr::Verbatim(quote! {
             (#cur).contains(#e)
@@ -813,9 +813,11 @@ fn expr_ge(stype: &ShardableType, cur: &Expr, elt: &MonoidElt, pat_opt: &Option<
                 (#e).subset_of(#cur)
             }),
 
-            ShardableType::Count | ShardableType::PersistentCount => Expr::Verbatim(quote! {
-                (#cur) >= (#e)
-            }),
+            ShardableType::Count | ShardableType::PersistentCount => {
+                Expr::Verbatim(quote_vstd! { vstd =>
+                    #vstd::prelude::SpecOrd::spec_ge(#cur, #e)
+                })
+            }
 
             ShardableType::Bool | ShardableType::PersistentBool => {
                 Expr::Verbatim(quote_vstd! { vstd =>
@@ -875,7 +877,7 @@ fn expr_remove(stype: &ShardableType, cur: &Expr, elt: &MonoidElt) -> Expr {
             }),
 
             ShardableType::Count => Expr::Verbatim(quote_vstd! { vstd =>
-                (((#cur) - (#e)) as #vstd::prelude::nat)
+                (#vstd::prelude::SpecSub::spec_sub(#cur, #e) as #vstd::prelude::nat)
             }),
 
             ShardableType::Bool => Expr::Verbatim(quote! {
