@@ -2464,3 +2464,12 @@ test_verify_one_file! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] test_with_exec_param code! {
+        use vstd::prelude::*;
+
+        #[verus_spec(with k: u64)]
+        fn f() {}
+    } => Err(err) => assert_vir_error_msg(err, "`with` parameter must be `Ghost(..)` or `Tracked(..)`")
+}
