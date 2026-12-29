@@ -80,13 +80,13 @@ fn annotate_extractions(sops: &Vec<SimplStmt>) -> Vec<SimplStmt> {
     // should be empty (i.e., there should not be a variable which has is used,
     // and for which we are still looking for the assign).
     for var in all_assign_vars {
-        assert!(!used_ids.contains(&var));
+        assert!(!used_ids.contains(&var.to_string()));
     }
 
     sops
 }
 
-fn get_all_assigns(sop: &SimplStmt, assigned: &mut IndexSet<String>) {
+fn get_all_assigns(sop: &SimplStmt, assigned: &mut IndexSet<Ident>) {
     match sop {
         SimplStmt::Let(_span, _pat, _ty, _e, inner, _) => {
             for op in inner {
@@ -104,7 +104,7 @@ fn get_all_assigns(sop: &SimplStmt, assigned: &mut IndexSet<String>) {
         SimplStmt::PostCondition(..) => {}
         SimplStmt::Assert(..) => {}
         SimplStmt::Assign(_span, id, _ty, _e, _prequel) => {
-            assigned.insert(id.to_string());
+            assigned.insert(id.clone());
         }
     }
 }
@@ -169,9 +169,8 @@ fn annotate_extractions_vec(sops: &mut Vec<SimplStmt>, used_ids: &mut IndexSet<S
             let mut get_assigns = IndexSet::new();
             get_all_assigns(&sop, &mut get_assigns);
 
-            let span = sop.get_span();
             let intersection: Vec<Ident> =
-                get_assigns.intersection(&*used_ids).map(|s| Ident::new(&s, span)).collect();
+                get_assigns.into_iter().filter(|id| used_ids.contains(&id.to_string())).collect();
 
             match &mut sop {
                 SimplStmt::Let(_, _, _, _, _, extractions) => {

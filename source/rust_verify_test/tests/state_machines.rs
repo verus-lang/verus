@@ -9813,3 +9813,30 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] macro_field_name_scoped_add IMPORTS.to_string() + verus_code_str! {
+        pub fn update_tmp_n() {}
+        macro_rules! mk { ($n:ident, $m:ident, $x:ident) => {
+            tokenized_state_machine!{ X {
+                fields {
+                    #[sharding(count)] pub $n: nat,
+                    #[sharding(map)] pub $m: Map<int, int>,
+                    #[sharding(variable)] pub $x: int,
+                }
+                #[invariant] pub fn inv(&self) -> bool { true }
+                init!{ initialize() { init n = 0; init m = Map::empty(); init x = 0; } }
+                transition!{ tr() { { let x = 0int; add n += (1); } add n += (1); } }
+                transition!{ tr2() { remove m -= [0 => let v]; update x = v; } }
+                #[inductive(initialize)] fn init_inductive(post: Self) { }
+                #[inductive(tr)] fn tr_inductive(pre: Self, post: Self) {
+                    assert(post.n == pre.n + 2);
+                }
+                #[inductive(tr2)] fn tr2_inductive(pre: Self, post: Self) {
+                    assert(post.x == pre.m[0]);
+                }
+            }}
+        }}
+        mk!(n, m, x);
+    } => Ok(())
+}

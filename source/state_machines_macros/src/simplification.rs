@@ -339,7 +339,7 @@ fn simplify_ops_rec(ts: &TransitionStmt, sm: &SM) -> Vec<SimplStmt> {
                         let mut all_children = update_ops;
                         all_children.append(&mut new_child);
 
-                        let initializer = get_initializer_expr(f, op);
+                        let initializer = get_initializer_expr(&field.name, op);
 
                         let opt = assign_pat_or_arbitrary(pat, &initializer);
 
@@ -376,7 +376,7 @@ fn simplify_ops_rec(ts: &TransitionStmt, sm: &SM) -> Vec<SimplStmt> {
             let field = get_field(&sm.fields, f);
             vec![SimplStmt::Assign(
                 *span,
-                get_cur_ident(f),
+                get_cur_ident(&field.name),
                 Box::new(field.get_type()),
                 e.clone(),
                 false,
@@ -386,9 +386,9 @@ fn simplify_ops_rec(ts: &TransitionStmt, sm: &SM) -> Vec<SimplStmt> {
             let field = get_field(&sm.fields, f);
             vec![SimplStmt::Assign(
                 *span,
-                get_cur_ident(f),
+                get_cur_ident(&field.name),
                 Box::new(field.get_type()),
-                update_sub_expr(&get_cur(f), subs, 0, e),
+                update_sub_expr(&get_cur(&field.name), subs, 0, e),
                 false,
             )]
         }
