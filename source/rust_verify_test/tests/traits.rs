@@ -5437,3 +5437,128 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file! {
+    // A supertrait bound naming a type that Verus ignores is reported as a use of that type
+    #[test] supertrait_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        pub trait Store<S> { fn store(&self) -> S; }
+        verus! {
+            pub trait U32x4: Store<Storage> {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in an associated type bound of a trait
+    #[test] assoc_type_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub trait Tr { type A: Store<Storage>; }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in an associated-type equality of a supertrait bound
+    #[test] supertrait_equality_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Tr: Iterator<Item = Storage> {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in a datatype bound
+    #[test] datatype_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub struct D<T: Store<Storage>> { pub t: T }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in a function bound
+    #[test] function_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub fn g<T: Store<Storage>>(t: T) {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in a trait method bound
+    #[test] trait_method_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub trait Tr { fn f<T: Store<Storage>>(t: T); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in a trait impl bound
+    #[test] trait_impl_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub trait Tr {}
+            pub struct W<T>(pub T);
+            impl<T: Store<Storage>> Tr for W<T> {}
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in an associated type impl bound
+    #[test] assoc_type_impl_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub trait Tr { type A; }
+            pub struct W<T>(pub T);
+            impl<T: Store<Storage>> Tr for W<T> { type A = u8; }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
+
+test_verify_one_file! {
+    // ignored type in the bounds of an opaque (`impl Trait`) return type
+    #[test] opaque_type_bound_ignored_type code! {
+        use vstd::prelude::*;
+        #[derive(Clone, Copy)]
+        pub struct Storage(u64);
+        verus! {
+            pub trait Store<S> { fn store(&self) -> S; }
+            pub struct V;
+            #[verifier::external_body]
+            pub fn f() -> impl Store<Storage> { V }
+            pub fn g() { let x = f(); }
+        }
+        #[verifier::external]
+        impl Store<Storage> for V { fn store(&self) -> Storage { Storage(0) } }
+    } => Err(err) => assert_vir_error_msg(err, "which is ignored")
+}
