@@ -22,7 +22,7 @@ V@[global_item] ::= global layout R@[T:type] is size == R@[n:int_literal], align
 
 The global directive both:
 
- * Exports one or both of the axioms `size_of::<T>() == n` and `align_of::<T>() == m` for use in Verus proofs
+ * Exports one or both of the axioms `size_of::<T>() == n` and `align_of::<T>() == m` for use in Verus proofs, in every module of the crate
  * Creates a "static" check ensuring the given values are actually correct when compiled.
 
 Note that the second check _only_ happens when codegen is run; an "ordinary" verification pass will

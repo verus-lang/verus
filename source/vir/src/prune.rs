@@ -1099,6 +1099,12 @@ pub fn prune_krate_for_module_or_krate(
             reach(&mut state.reached_functions, &mut state.worklist_functions, f);
         }
     }
+    // The axioms of `global layout` hold in every module; they are reached through their triggers
+    for f in &krate.functions {
+        if f.x.attrs.size_of_broadcast_proof {
+            revealed_functions.insert(f.x.name.clone());
+        }
+    }
     for group in &krate.reveal_groups {
         if let Some(group_crate) = &group.x.broadcast_use_by_default_when_this_crate_is_imported {
             let is_imported = crate_name != group_crate;
