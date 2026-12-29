@@ -2360,9 +2360,24 @@ impl Visitor {
                         }
                     };
                     let span = item.span();
+                    // The checks compare in `u128`, with the literal's value written without a
+                    // suffix: they inherit the item's attributes, and under
+                    // `#[allow(overflowing_literals)]` a `usize` literal larger than
+                    // `usize::MAX` would wrap, while Verus uses the value as written.
+                    let lit_u128 = |lit: &ExprLit| match &lit.lit {
+                        Lit::Int(i) => match i.base10_parse::<u128>() {
+                            Ok(v) => {
+                                let v = proc_macro2::Literal::u128_unsuffixed(v);
+                                quote_spanned! { i.span() => #v }
+                            }
+                            Err(_) => quote! { #lit },
+                        },
+                        _ => quote! { #lit },
+                    };
                     let static_assert_size = if self.erase_ghost.erase() {
+                        let size_lit = lit_u128(size_lit);
                         quote! {
-                            if ::core::mem::size_of::<#type_>() != #size_lit {
+                            if ::core::mem::size_of::<#type_>() as u128 != #size_lit {
                                 ::core::panic!("does not have the expected size");
                             }
                         }
@@ -2371,8 +2386,9 @@ impl Visitor {
                     };
                     let static_assert_align = if let Some(align_lit) = align_lit {
                         if self.erase_ghost.erase() {
+                            let align_lit = lit_u128(align_lit);
                             quote! {
-                                if ::core::mem::align_of::<#type_>() != #align_lit {
+                                if ::core::mem::align_of::<#type_>() as u128 != #align_lit {
                                     ::core::panic!("does not have the expected alignment");
                                 }
                             }

@@ -575,3 +575,38 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_vir_error_msg(err, "`global` must be a module-level item")
 }
+
+#[cfg(target_pointer_width = "64")]
+test_verify_one_file_with_options! {
+    // under `allow(overflowing_literals)`, a size larger than `usize::MAX` that wraps to the
+    // actual size (2^64 + 16 wraps to 16) is still rejected (#3612)
+    #[test] test_size_of_literal_wraps_compile ["vstd", "--compile"] => verus_code! {
+        pub struct S { pub a: u64, pub b: u64 }
+        #[allow(overflowing_literals)]
+        global size_of S == 18446744073709551632;
+    } => Err(err) => {
+        assert_rust_error_msg(err.clone(), "evaluation panicked");
+        assert!(err.errors[0].rendered.contains("does not have the expected size"));
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+test_verify_one_file_with_options! {
+    #[test] test_align_of_literal_wraps_compile ["vstd", "--compile"] => verus_code! {
+        pub struct S { pub a: u64, pub b: u64 }
+        #[allow(overflowing_literals)]
+        global layout S is size == 16, align == 18446744073709551624;
+    } => Err(err) => {
+        assert_rust_error_msg(err.clone(), "evaluation panicked");
+        assert!(err.errors[0].rendered.contains("does not have the expected alignment"));
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+test_verify_one_file_with_options! {
+    // a suffixed alignment is compared by its value
+    #[test] test_align_of_suffixed_literal_compile ["vstd", "--compile"] => verus_code! {
+        pub struct S { pub a: u64, pub b: u64 }
+        global layout S is size == 16, align == 8usize;
+    } => Ok(())
+}
