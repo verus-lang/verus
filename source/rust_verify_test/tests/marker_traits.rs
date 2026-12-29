@@ -480,3 +480,33 @@ check_none!(
     "<K:Send+Sync, V: Send, P: Protocol<K, V> + Send + Sync>",
     "vstd::resource::storage_protocol::CopyableStorageResource<K, V, P>"
 );
+
+test_verify_one_file! {
+    // `UnwindSafe` and `RefUnwindSafe` bounds and supertraits are ignored, as `Send` and `Sync`
+    // are (they have no items)
+    #[test] unwind_safe_bounds verus_code! {
+        use vstd::prelude::*;
+        use std::panic::{RefUnwindSafe, UnwindSafe};
+        pub trait Prefilter: RefUnwindSafe + Send + Sync {
+            fn get(&self) -> (r: u8)
+                ensures r == 1;
+        }
+        pub struct P;
+        impl Prefilter for P {
+            fn get(&self) -> u8 { 1 }
+        }
+        pub fn takes<T: RefUnwindSafe + Prefilter>(t: &T) {
+            let x = t.get();
+            assert(x == 1);
+        }
+        pub fn takes2<F: FnOnce() -> u8 + UnwindSafe>(f: F) -> u8
+            requires f.requires(()),
+        {
+            f()
+        }
+        fn uses() {
+            takes(&P);
+            let y = takes2(|| 1u8);
+        }
+    } => Ok(())
+}

@@ -2811,6 +2811,42 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_specialize_dispatch_by_bound_unwind_safe verus_code! {
+        use vstd::prelude::*;
+        use std::panic::UnwindSafe;
+        struct S;
+        impl !UnwindSafe for S {}
+        trait T { spec fn f() -> int; }
+        impl T for S { spec fn f() -> int { 100 } }
+        impl<A: UnwindSafe> T for A { spec fn f() -> int { 200 } }
+        proof fn test() {
+            assert(<S as T>::f() == 100);
+            assert(<S as T>::f() == 200); // FAILS
+            assert(false);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
+    // TODO: } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] test_specialize_dispatch_by_bound_ref_unwind_safe verus_code! {
+        use vstd::prelude::*;
+        use std::panic::RefUnwindSafe;
+        struct S;
+        impl !RefUnwindSafe for S {}
+        trait T { spec fn f() -> int; }
+        impl T for S { spec fn f() -> int { 100 } }
+        impl<A: RefUnwindSafe> T for A { spec fn f() -> int { 200 } }
+        proof fn test() {
+            assert(<S as T>::f() == 100);
+            assert(<S as T>::f() == 200); // FAILS
+            assert(false);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
+    // TODO: } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
     #[test] test_tuples_and_marker_traits verus_code! {
         use vstd::prelude::*;
 

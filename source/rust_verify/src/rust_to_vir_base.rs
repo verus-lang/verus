@@ -448,21 +448,20 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                     _ => {}
                                 }
                             } else if Some(trait_def_id) == tcx.lang_items().sized_trait()
-                                || Some(trait_def_id) == tcx.lang_items().unpin_trait()
                                 || Some(trait_def_id) == tcx.lang_items().meta_sized_trait()
                                 || Some(trait_def_id) == tcx.lang_items().copy_trait()
                                 || Some(trait_def_id) == tcx.lang_items().tuple_trait()
                                 || Some(trait_def_id) == tcx.lang_items().pointee_trait()
-                                || Some(trait_def_id) == tcx.lang_items().sync_trait()
-                                || Some(trait_def_id) == tcx.lang_items().unpin_trait()
                                 || Some(trait_def_id) == tcx.lang_items().destruct_trait()
                                 || matches!(
                                     verus_items::get_rust_item(tcx, trait_def_id),
-                                    Some(RustItem::Send | RustItem::Thin | RustItem::Any)
+                                    Some(RustItem::Thin | RustItem::Any)
                                 )
+                                || auto_trait_of(tcx, trait_def_id).is_some()
                             {
-                                // Sized, MetaSized, Tuple, Pointee, Thin are all ok to do nothing.
-                                // There can't be user impls of these traits, they can only be built-in.
+                                // Auto traits have no items, so there is nothing to do for them.
+                                // Sized, MetaSized, Tuple, Pointee, Thin are all ok to do nothing too:
+                                // there can't be user impls of these traits, they can only be built-in.
                             } else if Some(trait_def_id) == tcx.lang_items().clone_trait() {
                                 // tuple: Clone and closure: Clone are special cases
                                 // because they require handling (unlike the do-nothings above) but
@@ -871,6 +870,7 @@ pub(crate) fn mid_generics_filter_for_external_impls<'tcx>(
                 // so we don't require it to be declared to Verus.
                 // (Since Rust 1.100, e.g., `impl Iterator for Range<A>` requires `A: [const] Destruct`)
                 if Some(trait_def_id) != tcx.lang_items().destruct_trait()
+                    && auto_trait_of(tcx, trait_def_id).is_none()
                     && !external_info.trait_id_set.contains(&trait_def_id)
                 {
                     return false;
@@ -1737,10 +1737,9 @@ pub(crate) fn check_generic_bound<'tcx>(
     trait_def_id: DefId,
     args: &[GenericArg<'tcx>],
 ) -> Result<Option<vir::ast::GenericBound>, VirErr> {
-    if Some(trait_def_id) == tcx.lang_items().unpin_trait()
-        || Some(trait_def_id) == tcx.lang_items().sync_trait()
-        || Some(trait_def_id) == tcx.get_diagnostic_item(rustc_span::sym::Send)
-    {
+    // Send, Sync, Unpin, UnwindSafe, RefUnwindSafe (`trait Prefilter: RefUnwindSafe + Send`):
+    // these traits have no items, so a bound on them gives Verus nothing to use
+    if auto_trait_of(tcx, trait_def_id).is_some() {
         // TODO: when we have full support for auto traits, return Some, not None here
         Ok(None)
     } else {

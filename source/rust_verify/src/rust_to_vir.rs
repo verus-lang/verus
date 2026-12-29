@@ -575,12 +575,6 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     let mut external_info = ExternalInfo::new();
     // Sized is fundamental enough that we always want it even with no-vstd
     external_info.trait_id_set.insert(tcx.lang_items().sized_trait().expect("lang_item"));
-    // TODO: remove the following when we have full support for auto traits:
-    external_info.trait_id_set.insert(tcx.lang_items().unpin_trait().expect("lang_item"));
-    external_info.trait_id_set.insert(tcx.lang_items().sync_trait().expect("lang_item"));
-    external_info
-        .trait_id_set
-        .insert(tcx.get_diagnostic_item(rustc_span::sym::Send).expect("send"));
 
     let fun_warn_configs = HashMap::new();
     let mut state = State { external_info, fun_warn_configs, trivial_clone_impls: Vec::new() };
