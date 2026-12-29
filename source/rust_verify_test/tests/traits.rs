@@ -5437,3 +5437,26 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file! {
+    // rustc rejects the second impl (E0119); Verus reports rustc's error and stops
+    #[test] conflicting_impl_blocks_no_crash verus_code! {
+        pub struct It {
+            pub n: usize,
+        }
+
+        impl Iterator for It {
+            type Item = usize;
+            fn next(&mut self) -> Option<usize> {
+                None
+            }
+        }
+
+        impl Iterator for It {
+            type Item = usize;
+            fn next(&mut self) -> Option<usize> {
+                None
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "conflicting implementations of trait")
+}
