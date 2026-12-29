@@ -9813,3 +9813,29 @@ test_verify_one_file! {
         }}
     } => Err(err) => assert_vir_error_msg(err, "macro not allowed in transition expression")
 }
+
+test_verify_one_file! {
+    #[test] transition_named_state IMPORTS.to_string() + verus_code_str! {
+        pub trait Dummy {
+            proof fn tr_inductive();
+        }
+
+        impl Dummy for bool {
+            proof fn tr_inductive() {}
+        }
+
+        state_machine!{ X {
+            fields { pub x: int }
+
+            #[invariant]
+            pub fn inv_zero(&self) -> bool { self.x == 0 }
+
+            transition!{ State() { update x = pre.x + 1; } }
+
+            #[inductive(State)]
+            fn tr_inductive(pre: Self, post: Self) {
+                take_step::State(pre);
+            }
+        }}
+    } => Err(err) => assert_vir_error_msg(err, "recursive function must have a `decreases` clause")
+}
