@@ -108,7 +108,7 @@ pub fn main() {
 
     if is_direct_rustc_call {
         args.insert(0, program.clone());
-        rust_verify::driver::run_rustc_compiler_directly(&args);
+        rust_verify::driver::run_rustc_compiler_directly_encoding_mir(&args);
         return;
     }
 
