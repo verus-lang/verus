@@ -818,9 +818,18 @@ pub(crate) fn from_diagnostic_items(tcx: TyCtxt) -> VerusItems {
     let mut id_to_name: HashMap<DefId, VerusItem> = HashMap::new();
     let mut name_to_id: HashMap<VerusItem, DefId> = HashMap::new();
     let mut name_to_rust_private_id: HashMap<VerusItem, DefId> = HashMap::new();
+    let builtin_krate = diagnostic_name_to_id
+        .get(&rustc_span::Symbol::intern("verus::verus_builtin::admit"))
+        .map(|d| d.krate);
     for (name, id) in diagnostic_name_to_id {
         let name = name.as_str();
         if name.starts_with("verus::verus_builtin") || name.starts_with("verus::vstd") {
+            // user crates can also use these names; their items are ordinary items
+            if Some(id.krate) != builtin_krate
+                && crate::rust_to_vir_path::mk_crate_id(tcx, id.krate) != CrateId::Vstd
+            {
+                continue;
+            }
             let Some(item) = verus_item_map.get(name) else {
                 panic!("unexpected verus diagnostic item {}", name);
             };

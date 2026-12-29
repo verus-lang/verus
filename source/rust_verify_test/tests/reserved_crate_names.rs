@@ -134,3 +134,14 @@ test_verify_one_file_with_options! {
         }
     => Err(err) => assert_vir_error_msg(err, "Verus does not support defining lang items (found `owned_box`)")
 }
+
+test_verify_one_file! {
+    #[test] test_user_crate_vstd_diagnostic_item_is_ordinary verus_code! {
+        use vstd::seq::*;
+        #[rustc_diagnostic_item = "verus::vstd::seq::Seq::ext_equal"]
+        spec fn bad(a: Seq<u8>, b: Seq<u8>) -> bool { false }
+        proof fn p() ensures false {
+            assert(bad(seq![1u8], seq![1u8])) by (compute);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "expression simplifies to false")
+}
