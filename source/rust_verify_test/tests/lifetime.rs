@@ -2182,3 +2182,20 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] lifetime_cfg_doesnt_delete_nodes_due_to_ghost_uninhabitness_unwrap_param verus_code! {
+        tracked struct X {
+            ghost g: !,
+        }
+
+        proof fn consume<T>(tracked t: T) { }
+
+        fn test2<T>(Tracked(x): Tracked<X>, Tracked(t): Tracked<T>) {
+            proof {
+                consume(t);
+                consume(t);
+            }
+        }
+    } => Err(err) => assert_rust_error_msg(err, "use of moved value: `t`")
+}
