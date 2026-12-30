@@ -4068,6 +4068,78 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default` spec functions")
 }
 
+// Regression for #3189: a blanket impl supplies a `default fn` with stronger ensures
+// than the trait contract, and a specialization overrides it with different ensures.
+// Generic dispatch must only assume the trait-level contract, never either impl's
+// stronger ensures; concrete dispatch to the final override may use its ensures.
+test_verify_one_file_with_options! {
+    #[test] specialization_default_fn_issue3189_dispatch ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self, x: u64) -> (r: u64) requires x > 0 ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self, x: u64) -> (r: u64) ensures r == 1 {
+                assert(x > 0);
+                1
+            }
+        }
+        impl T for S<u8> {
+            fn f(&self, x: u64) -> (r: u64) ensures r == 2 {
+                assert(x > 0);
+                2
+            }
+        }
+        fn use_concrete(s: &S<u8>, x: u64) requires x > 0 {
+            let r = s.f(x);
+            assert(r == 2);
+        }
+        fn use_generic<A>(s: &S<A>, x: u64) requires x > 0 {
+            let r = s.f(x);
+            assert(r <= 100);
+        }
+        } // verus!
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] specialization_default_fn_issue3189_no_leak ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> (r: u64) ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> (r: u64) ensures r == 1 { 1 }
+        }
+        impl T for S<u8> {
+            fn f(&self) -> (r: u64) ensures r == 2 { 2 }
+        }
+        fn use_generic<A>(s: &S<A>) {
+            let r = s.f();
+            assert(r == 1); // FAILS: must not assume the default fn's stronger ensures
+            assert(r == 2); // FAILS: must not assume the specialization's stronger ensures
+        }
+        fn use_concrete_override(s: &S<u8>) {
+            let r = s.f();
+            assert(r == 2);
+            assert(r == 1); // FAILS
+        }
+        } // verus!
+    } => Err(err) => assert_fails(err, 3)
+}
+
 test_verify_one_file_with_options! {
     #[test] default_fn_does_not_leak_stronger_ensures ["no-auto-import-verus_builtin"] => code! {
         #![feature(specialization)]
