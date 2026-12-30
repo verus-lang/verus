@@ -67,8 +67,6 @@ const PROOF_FN_OPENS: u8 = 7;
 // REVIEW: Most of this may be unnecessary now that lifetime-checking has moved out of here
 const PRELUDE: &str = "\
 #![feature(negative_impls)]
-#![feature(specialization)]
-#![allow(incomplete_features)]
 #![feature(with_negative_coherence)]
 #![feature(trivial_bounds)]
 #![feature(ptr_metadata)]
@@ -191,7 +189,18 @@ fn emit_check_trait_conflicts<'tcx>(
     let mut gen_state = crate::trait_check_generate::State::new();
     crate::trait_conflicts::gen_check_trait_impl_conflicts(spans, vir_crate, &mut gen_state);
 
-    let prelude = PRELUDE
+    // Specialization allows overlapping impls, but enabling the feature for every crate
+    // would also accept overlaps that Verus's model cannot distinguish (e.g. negative
+    // auto-trait impls). Only enable it when the crate actually has `default fn` items.
+    let has_default_fn = vir_crate.functions.iter().any(|f| {
+        matches!(&f.x.kind, vir::ast::FunctionKind::TraitMethodImpl { is_default: true, .. })
+    });
+    let prelude = if has_default_fn {
+        format!("#![feature(specialization)]\n#![allow(incomplete_features)]\n{}", PRELUDE)
+    } else {
+        PRELUDE.to_string()
+    };
+    let prelude = prelude
         .replace("(PROOF_FN_ONCE)", &PROOF_FN_ONCE.to_string())
         .replace("(PROOF_FN_MUT)", &PROOF_FN_MUT.to_string())
         .replace("(PROOF_FN)", &PROOF_FN.to_string())
