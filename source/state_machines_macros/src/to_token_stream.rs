@@ -1215,19 +1215,18 @@ fn lemma_update_body(bundle: &SMBundle, l: &Lemma, func: &mut ImplItemFn) {
     let trans = get_transition(&bundle.sm.transitions, &l.purpose.transition.to_string())
         .expect("transition");
 
-    let precondition = if trans.kind == TransitionKind::Init {
-        let trans_name =
-            Ident::new(&(l.purpose.transition.to_string()), l.purpose.transition.span());
-        let trans_args: Vec<&Pat> = l.func.sig.inputs.iter().map(|i| left_of_colon(i)).collect();
-        quote! { Self::#trans_name(#(#trans_args),*) }
+    let trans_args: Vec<&Pat> = l.func.sig.inputs.iter().map(|i| left_of_colon(i)).collect();
+    let (precondition, post) = if trans.kind == TransitionKind::Init {
+        let trans_name = &trans.name;
+        (quote! { Self::#trans_name(#(#trans_args),*) }, trans_args[0])
     } else {
-        let trans_name_strong = Ident::new(
-            &(l.purpose.transition.to_string() + "_strong"),
-            l.purpose.transition.span(),
-        );
+        let trans_name_strong =
+            Ident::new(&(trans.name.to_string() + "_strong"), trans.name.span());
         let self_ty = get_self_ty_turbofish(&bundle.sm);
-        let trans_args: Vec<&Pat> = l.func.sig.inputs.iter().map(|i| left_of_colon(i)).collect();
-        quote! { pre.invariant() && #self_ty::#trans_name_strong(#(#trans_args),*) }
+        let pre = trans_args[0];
+        let precondition =
+            quote! { #pre.invariant() && #self_ty::#trans_name_strong(#(#trans_args),*) };
+        (precondition, trans_args[1])
     };
 
     let mut stmts = vec![
@@ -1242,7 +1241,7 @@ fn lemma_update_body(bundle: &SMBundle, l: &Lemma, func: &mut ImplItemFn) {
         Stmt::Expr(
             Expr::Verbatim(quote_vstd! { vstd =>
                 #vstd::prelude::ensures(
-                    post.invariant()
+                    #post.invariant()
                 )
             }),
             Some(token::Semi { spans: [l.func.span()] }),
@@ -1259,7 +1258,7 @@ fn lemma_update_body(bundle: &SMBundle, l: &Lemma, func: &mut ImplItemFn) {
         let span = l.func.span();
         stmts.push(Stmt::Expr(
             Expr::Verbatim(quote_spanned! { span =>
-                Self::#lemma_msg_ident(post)
+                Self::#lemma_msg_ident(#post)
             }),
             Some(token::Semi { spans: [l.func.span()] }),
         ));
