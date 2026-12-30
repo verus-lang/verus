@@ -1,4 +1,3 @@
-#![feature(rustc_attrs)]
 #![allow(unused_imports)]
 
 #[cfg(all(feature = "alloc", not(verus_verify_core)))]

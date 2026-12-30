@@ -1,4 +1,3 @@
-#[macro_use]
 use super::imap::{IMap, assert_imaps_equal, assert_imaps_equal_internal};
 #[cfg(verus_keep_ghost)]
 use super::iset::*;

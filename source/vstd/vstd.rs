@@ -6,7 +6,6 @@
 #![allow(unused_parens)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
-#![allow(unused_attributes)]
 #![allow(unused_features)] // silences spurious warnings for features that cause errors when omitted
 #![cfg_attr(verus_keep_ghost, allow(duplicate_features))] // Verus also enables try_trait_v2
 #![allow(rustdoc::invalid_rust_codeblocks)]
