@@ -9856,3 +9856,97 @@ test_verify_one_file! {
         mk_sm!(pre);
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] inductive_lemma_post_from_macro IMPORTS.to_string() + verus_code_str! {
+        pub trait TrueInv {
+            spec fn invariant(&self) -> bool;
+        }
+
+        impl<T> TrueInv for T {
+            open spec fn invariant(&self) -> bool {
+                true
+            }
+        }
+
+        pub fn post() {
+        }
+
+        macro_rules! mk_sm {
+            ($($lemma:tt)*) => {
+                state_machine!{ X {
+                    fields {
+                        pub v: int,
+                    }
+
+                    init!{
+                        initialize() {
+                            init v = 1;
+                        }
+                    }
+
+                    #[invariant]
+                    pub fn inv0(&self) -> bool {
+                        self.v == 0
+                    }
+
+                    $($lemma)*
+                }}
+            }
+        }
+
+        mk_sm!{
+            #[inductive(initialize)]
+            fn initialize_inductive(post: Self) { return; } // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] inductive_lemma_transition_name_from_macro ["no-auto-import-verus_builtin"] => FEATURE_PRELUDE.to_string() + "#![feature(decl_macro)]\n" + IMPORTS + verus_code_str! {
+        macro mk_sm($init:ident, $tr:ident) {
+            state_machine!{ X {
+                fields {
+                    pub v: int,
+                }
+
+                init!{
+                    $init() {
+                        init v = 1;
+                    }
+                }
+
+                transition!{
+                    $tr() {
+                        update v = 1;
+                    }
+                }
+
+                #[invariant]
+                pub fn inv0(&self) -> bool {
+                    self.v == 0
+                }
+
+                #[inductive(initialize)]
+                fn initialize_inductive(post: Self) { } // FAILS
+
+                #[inductive(bump)]
+                fn bump_inductive(pre: Self, post: Self) { } // FAILS
+            }}
+
+            verus!{
+                impl X::State {
+                    pub open spec fn initialize(post: Self) -> bool {
+                        false
+                    }
+
+                    pub open spec fn bump_strong(pre: Self, post: Self) -> bool {
+                        false
+                    }
+                }
+            }
+        }
+
+        mk_sm!(initialize, bump);
+    } => Err(err) => assert_fails(err, 2)
+}
