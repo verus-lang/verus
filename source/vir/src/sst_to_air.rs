@@ -1870,6 +1870,17 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
             // FnDef types exist post-pruning.
             let emit_generic_conditions = ctx.fndef_types.contains(fun);
             let resolved_fun = resolved_method.as_ref().map(|(f, _)| f).cloned();
+            // A `default fn` implementation may be dispatched to a more specialized impl,
+            // so callers may only use the trait declaration's contract (not the impl's
+            // stronger ensures). The resolved method is still used for recursion checking.
+            let resolved_is_default_impl = resolved_fun.as_ref().is_some_and(|res_fun| {
+                matches!(
+                    &ctx.func_map[res_fun].x.kind,
+                    crate::ast::FunctionKind::TraitMethodImpl { is_default: true, .. }
+                )
+            });
+            let resolved_fun_for_spec =
+                if resolved_is_default_impl { None } else { resolved_fun.clone() };
 
             assert!(split.is_none());
             let mut stmts: Vec<Stmt> = Vec::new();
@@ -1983,7 +1994,9 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
 
             let typ_args: Vec<Expr> = typs.iter().flat_map(typ_to_ids).collect();
             let (has_ens, resolved_ens, ens_fun, ens_typ_args) = match resolved_method {
-                Some((res_fun, res_typs)) if ctx.funcs_with_ensure_predicate[res_fun] => {
+                Some((res_fun, res_typs))
+                    if !resolved_is_default_impl && ctx.funcs_with_ensure_predicate[res_fun] =>
+                {
                     // Use ens predicate for the statically-resolved function
                     let res_typ_args = res_typs.iter().flat_map(typ_to_ids).collect();
                     (true, true, res_fun, res_typ_args)
@@ -2036,7 +2049,7 @@ fn stm_to_stmts(ctx: &Ctx, state: &mut State, stm: &Stm) -> Result<Vec<Stmt>, Vi
                     fun,
                     typs,
                     func_sst,
-                    &resolved_fun,
+                    &resolved_fun_for_spec,
                     args,
                     dest_exp,
                 );

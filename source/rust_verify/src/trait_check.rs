@@ -67,6 +67,8 @@ const PROOF_FN_OPENS: u8 = 7;
 // REVIEW: Most of this may be unnecessary now that lifetime-checking has moved out of here
 const PRELUDE: &str = "\
 #![feature(negative_impls)]
+#![feature(specialization)]
+#![allow(incomplete_features)]
 #![feature(with_negative_coherence)]
 #![feature(trivial_bounds)]
 #![feature(ptr_metadata)]

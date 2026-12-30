@@ -182,12 +182,14 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
                 trait_path,
                 trait_typ_args,
                 inherit_body_from,
+                is_default,
             } => Ok(FunctionKind::TraitMethodImpl {
                 method: method.clone(),
                 impl_path: self.impl_path(impl_path),
                 trait_path: self.trait_path(trait_path),
                 trait_typ_args: Arc::new(self.visit_typs(trait_typ_args)?),
                 inherit_body_from: inherit_body_from.clone(),
+                is_default: *is_default,
             }),
             FunctionKind::ForeignTraitMethodImpl {
                 method,

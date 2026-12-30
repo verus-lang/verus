@@ -1734,6 +1734,9 @@ pub enum FunctionKind {
         trait_typ_args: Typs,
         /// If Some, inherit default method body from function in the trait:
         inherit_body_from: Option<Fun>,
+        /// This impl item is declared `default fn`: a more specialized impl may
+        /// override it, so callers may only assume the trait's contract.
+        is_default: bool,
     },
     /// These should get demoted into Static functions in `demote_foreign_traits`.
     /// This really only exists so that we can check the trait really is foreign.

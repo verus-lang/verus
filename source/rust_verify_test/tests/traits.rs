@@ -4010,10 +4010,11 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "cannot use the default implementation of trait method")
 }
 
-// Specialization can replace a `default` item, so the body Verus checks may not
-// be the one that runs.
+// A specialized impl may override a `default fn`; callers through the blanket
+// impl only get the trait contract, while a call resolved to the final override
+// gets the override's stronger ensures.
 test_verify_one_file_with_options! {
-    #[test] default_fn_items_rejected ["no-auto-import-verus_builtin"] => code! {
+    #[test] default_fn_specialization_basic ["no-auto-import-verus_builtin"] => code! {
         #![feature(specialization)]
         #![allow(incomplete_features)]
         use verus_builtin::*;
@@ -4021,14 +4022,120 @@ test_verify_one_file_with_options! {
 
         verus! {
         pub trait T {
-            fn f(&self) -> u64;
+            fn f(&self) -> (r: u64) ensures r <= 100;
         }
         pub struct S<A>(pub A);
         impl<A> T for S<A> {
-            default fn f(&self) -> u64 { 1 }
+            default fn f(&self) -> (r: u64) ensures r == 1 { 1 }
+        }
+        impl T for S<u8> {
+            fn f(&self) -> (r: u64) ensures r == 2 { 2 }
+        }
+        fn use_concrete() {
+            let s = S(0u8);
+            let r = s.f();
+            assert(r == 2);
+        }
+        fn use_generic<A>(s: &S<A>) {
+            let r = s.f();
+            assert(r <= 100);
+        }
+        fn use_inherited_concrete() {
+            let s = S(0u16);
+            let r = s.f();
+            assert(r <= 100);
         }
         } // verus!
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default` items")
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_spec_fn_rejected ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            spec fn f(&self) -> u64;
+        }
+        pub struct S;
+        impl T for S {
+            default spec fn f(&self) -> u64 { 1 }
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support `default` spec functions")
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_fn_does_not_leak_stronger_ensures ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> (r: u64) ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> (r: u64) ensures r == 1 { 1 }
+        }
+        fn use_generic<A>(s: &S<A>) {
+            let r = s.f();
+            assert(r == 1); // FAILS: a specialization may override the default fn
+        }
+        } // verus!
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_fn_body_checked_against_trait_contract ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> (r: u64) ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> (r: u64) { 200 }
+        }
+        } // verus!
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("postcondition not satisfied"));
+    }
+}
+
+test_verify_one_file_with_options! {
+    #[test] default_fn_override_checked_against_trait_contract ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+        pub trait T {
+            fn f(&self) -> (r: u64) ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        impl<A> T for S<A> {
+            default fn f(&self) -> (r: u64) ensures r == 1 { 1 }
+        }
+        impl T for S<u8> {
+            fn f(&self) -> (r: u64) { 200 }
+        }
+        } // verus!
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("postcondition not satisfied"));
+    }
 }
 
 test_verify_one_file_with_options! {

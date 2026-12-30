@@ -788,10 +788,7 @@ pub(crate) fn translate_impl_item<'tcx>(
         return Ok(());
     }
     let assoc_item = ctxt.tcx.associated_item(impl_item_id.hir_id().owner.to_def_id());
-    if assoc_item.defaultness(ctxt.tcx).is_default() {
-        // Specialization can replace this item with a definition Verus has not checked.
-        return err_span(impl_item.span, "Verus does not support `default` items (specialization)");
-    }
+    let is_default = assoc_item.defaultness(ctxt.tcx).is_default();
     let mk_trait_function_kind = || -> FunctionKind {
         if let Some((trait_path, trait_typ_args)) = trait_path_typ_args.clone() {
             let ident = impl_item.ident.to_string();
@@ -805,6 +802,7 @@ pub(crate) fn translate_impl_item<'tcx>(
                 trait_path,
                 trait_typ_args,
                 inherit_body_from: None,
+                is_default,
             }
         } else {
             FunctionKind::Static

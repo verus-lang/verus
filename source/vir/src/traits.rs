@@ -310,6 +310,7 @@ pub fn demote_external_traits(krate: &Krate, lookup: &DemoteTraitLookup) -> Resu
                     trait_path: trait_path.clone(),
                     trait_typ_args: trait_typ_args.clone(),
                     inherit_body_from: None,
+                    is_default: false,
                 };
             } else {
                 check_modes(function, &function.x.proxy.as_ref().unwrap().span)?;
@@ -834,6 +835,7 @@ pub(crate) fn trait_method_impl_shell(
         trait_path: tr.x.name.clone(),
         trait_typ_args: trait_impl.x.trait_typ_args.clone(),
         inherit_body_from,
+        is_default: false,
     };
     let mut subst_map: HashMap<Ident, Typ> = HashMap::new();
     assert!(trait_impl.x.trait_typ_args.len() == tr.x.typ_params.len() + 1);

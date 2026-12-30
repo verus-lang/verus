@@ -1173,6 +1173,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 trait_path,
                 trait_typ_args,
                 inherit_body_from,
+                is_default,
             } => {
                 let trait_typ_args = self.visit_typs(trait_typ_args)?;
                 R::ret(|| FunctionKind::TraitMethodImpl {
@@ -1181,6 +1182,7 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                     trait_path: trait_path.clone(),
                     trait_typ_args: R::get_vec_a(trait_typ_args),
                     inherit_body_from: inherit_body_from.clone(),
+                    is_default: *is_default,
                 })
             }
             FunctionKind::ForeignTraitMethodImpl {

@@ -1751,6 +1751,14 @@ pub(crate) fn check_item_fn<'tcx>(
         FnOrConstSigEnum::ConstVar(..) => get_mode(Mode::Spec, attrs),
     };
 
+    if mode == Mode::Spec && matches!(&kind, FunctionKind::TraitMethodImpl { is_default: true, .. })
+    {
+        return err_span(
+            sig.span,
+            "Verus does not support `default` spec functions (specialization)",
+        );
+    }
+
     let do_migration = {
         let migration_attr = crate::attributes::migrate_postconditions_walk_parents(ctxt.tcx, id);
         migration_attr == Some(true)
