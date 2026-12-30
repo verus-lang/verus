@@ -29,6 +29,7 @@ pub const VERUS_DRIVER_IS_BUILTIN_MACROS: &str = " __VERUS_DRIVER_IS_BUILTIN_MAC
 pub const VERUS_DRIVER_VERIFY: &str = "__VERUS_DRIVER_VERIFY_";
 pub const VERUS_DRIVER_VIA_CARGO: &str = "__VERUS_DRIVER_VIA_CARGO__";
 
+#[derive(Debug)]
 pub struct NewCreationPlan {
     pub current_dir: PathBuf,
     pub name: String,
@@ -144,6 +145,7 @@ unexpected_cfgs = {{ level = "warn", check-cfg = [
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(Debug)]
 pub struct FormattingPlan {
     pub is_check: bool,
     pub cargo_targets: Vec<PathBuf>,
