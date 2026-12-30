@@ -2156,3 +2156,11 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_one_fails(err)
 }
+
+test_verify_one_file! {
+    #[test] let_ghost_conflicting_mode_attr verus_code! {
+        fn test() {
+            #[verifier::exec] let ghost x: u64;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "conflicting mode attributes")
+}
