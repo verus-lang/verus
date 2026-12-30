@@ -91,7 +91,17 @@ fn simplify_one_expr(functions: &HashMap<Fun, FunctionStub>, expr: &Expr) -> Res
                         let new_resolved_path =
                             resolved.path.pop_segment().push_segment(new_t.path.last_segment());
                         let new_resolved = Arc::new(crate::ast::FunX { path: new_resolved_path });
-                        let kind = if !is_trait_default && functions.contains_key(&new_resolved) {
+                        // r_typs and r_impl_paths were computed for resolved, not new_resolved
+                        let (r, n) = (functions.get(resolved), functions.get(&new_resolved));
+                        let same_bounds =
+                            r.zip(n).is_some_and(|(r, n)| {
+                                r.x.typ_params == n.x.typ_params
+                                    && r.x.typ_bounds.len() == n.x.typ_bounds.len()
+                                    && r.x.typ_bounds.iter().zip(n.x.typ_bounds.iter()).all(
+                                        |(b1, b2)| crate::ast_util::generic_bounds_equal(b1, b2),
+                                    )
+                            });
+                        let kind = if !is_trait_default && same_bounds {
                             CallTargetKind::DynamicResolved {
                                 resolved: new_resolved,
                                 typs: r_typs.clone(),
