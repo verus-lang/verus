@@ -238,3 +238,22 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_fails(err, 2)
 }
+
+test_verify_one_file! {
+    #[test] pointee_metadata_dyn verus_code! {
+        use core::ptr::Pointee;
+
+        trait A {}
+        trait B {}
+
+        uninterp spec fn typefn<M>() -> int;
+
+        spec fn metatypefn<T: ?Sized>() -> int {
+            typefn::<<T as Pointee>::Metadata>()
+        }
+
+        proof fn test() {
+            assert(metatypefn::<dyn A>() == metatypefn::<dyn B>()); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
