@@ -3,7 +3,7 @@ use tracing_subscriber::{fmt::format::FmtSpan, EnvFilter};
 
 pub fn setup_logging() {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"));
+        .unwrap_or_else(|_| EnvFilter::new("warn"));
 
     let subscriber = FmtSubscriber::builder()
         .with_env_filter(filter)
