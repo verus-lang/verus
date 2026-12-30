@@ -19,9 +19,17 @@ sha2 = { workspace = true }
 tempfile = { workspace = true }
 walkdir = { workspace = true }
 
+# log
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
 [build-dependencies]
 cargo-verus-toolchains = { workspace = true }
 rustc_tools_util = { workspace = true }
+
+[features]
+default = ["log"]
+log = ["tracing", "tracing-subscriber"]
 
 [lints]
 workspace = true

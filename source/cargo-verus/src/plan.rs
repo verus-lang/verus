@@ -8,6 +8,7 @@ use crate::{
     subcommands::{self, CargoRunPlan, FormattingPlan, NewCreationPlan, VerusConfig},
 };
 
+#[derive(Debug)]
 pub enum ExecutionPlan {
     CreateNew(NewCreationPlan),
     FormatSources(FormattingPlan),
@@ -15,6 +16,7 @@ pub enum ExecutionPlan {
     RunCargo(CargoRunPlan),
 }
 
+#[cfg_attr(feature = "log", tracing::instrument)]
 pub fn execute_plan(plan: &ExecutionPlan) -> Result<ExitCode> {
     use ExecutionPlan::*;
 
