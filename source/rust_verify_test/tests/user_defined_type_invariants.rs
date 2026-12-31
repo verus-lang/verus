@@ -1876,6 +1876,74 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_inv_mixed_pub_and_private_fields verus_code! {
+        pub struct X { pub f: u8, g: u8 }
+        #[verifier::type_invariant] spec fn inv(x: X) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_reexported_mixed_fields verus_code! {
+        mod m { pub struct X { pub f: u8, g: u8 } }
+        pub use m::X;
+        #[verifier::type_invariant] spec fn inv(x: X) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_unit_struct verus_code! {
+        pub struct X;
+        #[verifier::type_invariant] spec fn inv(x: X) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_pub_enum verus_code! {
+        pub enum X { A }
+        #[verifier::type_invariant] spec fn inv(x: X) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_external_body_pub_field verus_code! {
+        #[verifier::external_body] pub struct X { pub f: core::cell::UnsafeCell<u8>, g: u8 }
+        #[verifier::type_invariant] spec fn inv(x: X) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_external_type_specification verus_code! {
+        #[verifier::external] pub struct Ext { pub f: u8 }
+        #[verifier::external_type_specification] pub struct ExExt(Ext);
+        #[verifier::type_invariant] spec fn inv(x: Ext) -> bool { true }
+    } => Err(err) => assert_vir_error_msg(err, "`#[verifier::type_invariant]` cannot be applied to a datatype that uses `#[verifier::external_type_specification]`")
+}
+
+test_verify_one_file! {
+    #[test] test_inv_restricted_visibility_ok verus_code! {
+        pub struct CrateField { pub(crate) f: u8, g: u8 }
+        #[verifier::type_invariant] spec fn inv1(x: CrateField) -> bool { true }
+
+        pub(crate) struct CrateStruct { pub f: u8 }
+        #[verifier::type_invariant] spec fn inv2(x: CrateStruct) -> bool { true }
+
+        pub(crate) enum CrateEnum { A }
+        #[verifier::type_invariant] spec fn inv3(x: CrateEnum) -> bool { true }
+
+        #[verifier::external_body] pub struct ExtPriv { f: core::cell::UnsafeCell<u8> }
+        #[verifier::type_invariant] spec fn inv4(x: ExtPriv) -> bool { true }
+
+        #[verifier::external_body] pub(crate) struct ExtCrate { pub f: u8 }
+        #[verifier::type_invariant] spec fn inv5(x: ExtCrate) -> bool { true }
+
+        mod m {
+            pub(super) struct SuperStruct { pub f: u8 }
+            #[verifier::type_invariant] spec fn inv6(x: SuperStruct) -> bool { true }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_enum verus_code! {
         enum X {
             Foo(u8),
