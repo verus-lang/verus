@@ -434,6 +434,10 @@ pub(crate) fn emit_trait_decl(state: &mut EmitState, t: &TraitDecl) {
         }
         state.write(";");
     }
+    for i in 0..t.num_dummy_methods {
+        state.newline();
+        state.write(format!("fn __verus_conflict_check_method_{}() where Self: Sized;", i));
+    }
     state.newline_unindent();
     state.write("}");
 }
@@ -474,6 +478,7 @@ pub(crate) fn emit_trait_impl(state: &mut EmitState, t: &TraitImpl) {
         assoc_typs,
         trait_polarity,
         is_clone,
+        ..
     } = t;
     state.newdecl();
     state.newline();
@@ -502,6 +507,13 @@ pub(crate) fn emit_trait_impl(state: &mut EmitState, t: &TraitImpl) {
     if *is_clone {
         state.newline();
         state.write("fn clone(&self) -> Self { panic!() }");
+    }
+    for (i, is_default) in t.dummy_method_defaultness.iter().enumerate() {
+        state.newline();
+        if *is_default {
+            state.write("default ");
+        }
+        state.write(format!("fn __verus_conflict_check_method_{}() {{ panic!() }}", i));
     }
     state.newline_unindent();
     state.write("}");

@@ -29,8 +29,8 @@ use crate::trait_check_ast::*;
 use crate::trait_check_generate::*;
 use std::collections::{HashMap, HashSet};
 use vir::ast::{
-    AssocTypeImpl, CrateId, Dt, GenericBoundX, GenericBounds, Ident, Path, Primitive, Sizedness,
-    TraitId, TypDecoration, TypDecorationArg,
+    AssocTypeImpl, CrateId, Dt, Fun, GenericBoundX, GenericBounds, Ident, Path, Primitive,
+    Sizedness, TraitId, TypDecoration, TypDecorationArg,
 };
 
 // General purpose type to represent various types, where N comes from the TypNum enum:
@@ -326,9 +326,23 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         state.datatype_decls.push(decl);
     }
 
+    // Record which impl items are `default`, so the synthetic methods emitted below
+    // let rustc's specialization validity check reject overlaps that are not valid
+    // specializations (while still allowing genuine `default fn` overrides).
+    let mut default_impl_methods: HashSet<(Path, Fun)> = HashSet::new();
+    for f in &vir_crate.functions {
+        if let vir::ast::FunctionKind::TraitMethodImpl {
+            impl_path, method, is_default: true, ..
+        } = &f.x.kind
+        {
+            default_impl_methods.insert((impl_path.clone(), method.clone()));
+        }
+    }
+    let mut trait_methods: HashMap<Path, Vec<Fun>> = HashMap::new();
     let mut used_traits: HashSet<Path> = HashSet::new();
     let mut used_assoc_typs: HashSet<(Path, Ident)> = HashSet::new();
     for t in &vir_crate.traits {
+        trait_methods.insert(t.x.name.clone(), t.x.methods.as_ref().clone());
         let (t_params, mut t_bounds) = gen_generics(
             state,
             &t.x.typ_params.iter().map(|(x, _)| x.clone()).collect(),
@@ -348,8 +362,14 @@ pub(crate) fn gen_check_trait_impl_conflicts(
             assoc_typs.push((x.name.clone(), vec![], bounds_x));
         }
         t_bounds.extend(a_bounds);
-        let decl =
-            TraitDecl { name, generic_params: t_params, generic_bounds: t_bounds, assoc_typs };
+        let num_dummy_methods = std::cmp::max(t.x.methods.len(), 1);
+        let decl = TraitDecl {
+            name,
+            generic_params: t_params,
+            generic_bounds: t_bounds,
+            assoc_typs,
+            num_dummy_methods,
+        };
         state.trait_decls.push(decl);
     }
 
@@ -391,6 +411,16 @@ pub(crate) fn gen_check_trait_impl_conflicts(
             }
         }
         let trait_polarity = rustc_middle::ty::ImplPolarity::Positive;
+        let dummy_method_defaultness = {
+            let methods = trait_methods.get(&i.x.trait_path);
+            match methods {
+                Some(methods) if !methods.is_empty() => methods
+                    .iter()
+                    .map(|m| default_impl_methods.contains(&(i.x.impl_path.clone(), m.clone())))
+                    .collect(),
+                _ => vec![false],
+            }
+        };
         let decl = TraitImpl {
             span,
             self_typ,
@@ -400,6 +430,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
             assoc_typs,
             trait_polarity,
             is_clone: false,
+            dummy_method_defaultness,
         };
         state.trait_impls.push(decl);
     }
@@ -448,6 +479,8 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         ));
         let trait_as_datatype = Box::new(TypX::Datatype(name, Vec::new(), t_args));
         let trait_polarity = rustc_middle::ty::ImplPolarity::Positive;
+        let dummy_method_defaultness =
+            vec![false; std::cmp::max(trait_methods.get(&t.x.name).map_or(0, |m| m.len()), 1)];
         let decl = TraitImpl {
             span,
             self_typ,
@@ -457,6 +490,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
             assoc_typs,
             trait_polarity,
             is_clone: false,
+            dummy_method_defaultness,
         };
         state.trait_impls.push(decl);
         n_trait += 1;

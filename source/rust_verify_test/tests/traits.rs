@@ -4210,6 +4210,32 @@ test_verify_one_file_with_options! {
     }
 }
 
+// Regression for the adversarial case where a crate has a `default fn` somewhere
+// else: the trait-conflict checker must still reject unrelated overlapping spec-fn
+// impls (here overlapping through an auto-trait bound that Verus's model does not
+// resolve via the negative impl).
+test_verify_one_file_with_options! {
+    #[test] specialization_default_fn_conflict_checker_still_strict ["no-auto-import-verus_builtin"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use vstd::prelude::*;
+        verus! {
+        trait Dummy { fn d(&self); }
+        impl<T> Dummy for T { default fn d(&self) {} }
+        struct S;
+        impl !Send for S {}
+        trait T { spec fn f() -> int; }
+        impl T for S { spec fn f() -> int { 100 } }
+        impl<A: Send> T for A { spec fn f() -> int { 200 } }
+        proof fn test() {
+            assert(<S as T>::f() == 100);
+            assert(<S as T>::f() == 200);
+            assert(false);
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "not marked `default`")
+}
+
 test_verify_one_file_with_options! {
     #[test] default_impl_rejected ["no-auto-import-verus_builtin"] => code! {
         #![feature(specialization)]
