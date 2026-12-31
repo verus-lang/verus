@@ -301,3 +301,23 @@ test_verify_one_file_with_options! {
         proof fn test() { assert(is_pos_exec(1)); }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    #[test] trait_impl_weaker_bounds_cycle verus_code! {
+        pub trait U { spec fn g() -> u64; }
+        pub trait T {
+            spec fn s<A: U>(&self) -> u64;
+            #[verifier::when_used_as_spec(s)]
+            fn e<A: U>(&self) -> u64;
+        }
+        pub struct S;
+        impl T for S {
+            open spec fn s<A: U>(&self) -> u64 { if A::g() == 0 { 1 } else { 0 } }
+            fn e<A>(&self) -> u64 { 0 }
+        }
+        pub struct X;
+        impl U for X {
+            open spec fn g() -> u64 { S.e::<X>() }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
