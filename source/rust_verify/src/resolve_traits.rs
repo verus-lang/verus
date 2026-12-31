@@ -48,7 +48,7 @@ pub(crate) fn resolve_trait_item<'tcx>(
             // Based on the implementation of resolve_associated_item
             // from rustc_ty_utils/src/instance.rs
 
-            let impl_def_id = impl_data.impl_def_id;
+            let _impl_def_id = impl_data.impl_def_id;
 
             let trait_def = tcx.trait_def(trait_def_id);
 
@@ -80,15 +80,9 @@ pub(crate) fn resolve_trait_item<'tcx>(
             let item_def_id = leaf_def.item.def_id;
 
             let resolved_item = match tcx.impl_of_assoc(item_def_id) {
-                Some(impl_def_id_containing_item) => {
-                    if impl_def_id_containing_item != impl_def_id {
-                        crate::internal_err!(
-                            span,
-                            "ImplDefIds don't match; this may be caused by the use of the unstable specialization feature"
-                        );
-                    }
-                    ResolvedItem::FromImpl(item_def_id, impl_item_args)
-                }
+                // With specialization, leaf_def may find the item in an ancestor impl
+                // (e.g. a blanket impl's `default fn`) rather than the selected impl.
+                Some(_defining_impl) => ResolvedItem::FromImpl(item_def_id, impl_item_args),
                 None => ResolvedItem::FromTrait(item_def_id, args),
             };
 

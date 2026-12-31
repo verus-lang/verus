@@ -86,6 +86,10 @@ pub(crate) struct TraitDecl {
     pub(crate) generic_params: Vec<GenericParam>,
     pub(crate) generic_bounds: Vec<GenericBound>,
     pub(crate) assoc_typs: Vec<(Id, Vec<GenericParam>, Vec<GenericBound>)>,
+    /// One synthetic method per trait method (or one placeholder method for a
+    /// method-less trait), used to make rustc's specialization validity check
+    /// reject unsound impl overlaps.
+    pub(crate) num_dummy_methods: usize,
 }
 
 #[derive(Debug)]
@@ -99,6 +103,9 @@ pub(crate) struct TraitImpl {
     pub(crate) trait_polarity: rustc_middle::ty::ImplPolarity,
     pub(crate) assoc_typs: Vec<(Id, Vec<GenericParam>, Typ)>,
     pub(crate) is_clone: bool,
+    /// For each synthetic trait method, whether this impl's corresponding item is
+    /// declared `default` (and therefore may be specialized).
+    pub(crate) dummy_method_defaultness: Vec<bool>,
 }
 
 #[derive(Debug)]
