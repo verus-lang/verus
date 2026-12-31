@@ -3376,11 +3376,14 @@ fn get_external_def_id<'tcx>(
                     types.push(ctxt.mid_ty_to_vir(impl_item_id, sig.span, &ty, None)?);
                 }
 
+                let is_default =
+                    ctxt.tcx.associated_item(impl_item_id).defaultness(ctxt.tcx).is_default();
                 let kind = FunctionKind::ForeignTraitMethodImpl {
                     method: Arc::new(FunX { path: ctxt.def_id_to_vir_path(external_id) }),
                     impl_path: ctxt.def_id_to_vir_path(impl_def_id),
                     trait_path: trait_path,
                     trait_typ_args: Arc::new(types),
+                    is_default,
                 };
                 Ok((impl_item_id, kind, is_const))
             }

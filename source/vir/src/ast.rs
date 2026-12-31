@@ -1745,6 +1745,8 @@ pub enum FunctionKind {
         impl_path: Path,
         trait_path: Path,
         trait_typ_args: Typs,
+        /// The resolved impl item was declared `default fn` (specializable).
+        is_default: bool,
     },
 }
 

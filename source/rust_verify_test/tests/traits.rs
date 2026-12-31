@@ -5642,3 +5642,46 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+// An `assume_specification` for a generic `default fn` impl item must not expose
+// its stronger ensures as a blanket postcondition: specialization may dispatch to
+// a different impl at concrete types. The assumed spec is still usable for the
+// trait-level contract, and a final override may keep its own stronger assumption.
+test_verify_one_file_with_options! {
+    #[test] specialization_foreign_default_fn_spec ["no-auto-import-verus_builtin", "--no-trait-conflicts"] => code! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use vstd::prelude::*;
+        verus! {
+        pub trait T {
+            fn f(&self) -> (r: u64) ensures r <= 100;
+        }
+        pub struct S<A>(pub A);
+        #[verifier::external]
+        impl<A> T for S<A> {
+            default fn f(&self) -> u64 { 1 }
+        }
+        #[verifier::external]
+        impl T for S<u8> {
+            fn f(&self) -> u64 { 2 }
+        }
+        pub assume_specification<X>[<S<X> as T>::f](s: &S<X>) -> (r: u64)
+            ensures r == 1;
+        pub assume_specification[<S<u8> as T>::f](s: &S<u8>) -> (r: u64)
+            ensures r == 2;
+
+        fn generic_ok<X>(s: &S<X>) -> (r: u64) ensures r <= 100 {
+            s.f()
+        }
+        fn concrete_override(s: &S<u8>) -> (r: u64) ensures r == 2 {
+            s.f()
+        }
+        fn generic_strong<X>(s: &S<X>) -> (r: u64) ensures r == 1 {
+            s.f()
+        }
+        } // verus!
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 1);
+        assert!(err.errors[0].message.contains("postcondition not satisfied"));
+    }
+}

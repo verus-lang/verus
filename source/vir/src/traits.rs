@@ -299,6 +299,7 @@ pub fn demote_external_traits(krate: &Krate, lookup: &DemoteTraitLookup) -> Resu
             impl_path,
             trait_path,
             trait_typ_args,
+            is_default,
         } = &function.x.kind
         {
             let our_trait_method = traits.contains(trait_path) && funs.contains(method);
@@ -310,7 +311,7 @@ pub fn demote_external_traits(krate: &Krate, lookup: &DemoteTraitLookup) -> Resu
                     trait_path: trait_path.clone(),
                     trait_typ_args: trait_typ_args.clone(),
                     inherit_body_from: None,
-                    is_default: false,
+                    is_default: *is_default,
                 };
             } else {
                 check_modes(function, &function.x.proxy.as_ref().unwrap().span)?;

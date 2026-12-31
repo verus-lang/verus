@@ -196,11 +196,13 @@ impl AstVisitor<Rewrite, VirErr, NoScoper> for EliminateExtensions {
                 impl_path,
                 trait_path,
                 trait_typ_args,
+                is_default,
             } => Ok(FunctionKind::ForeignTraitMethodImpl {
                 method: method.clone(),
                 impl_path: self.impl_path(impl_path),
                 trait_path: self.trait_path(trait_path),
                 trait_typ_args: Arc::new(self.visit_typs(trait_typ_args)?),
+                is_default: *is_default,
             }),
         }
     }
