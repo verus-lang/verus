@@ -1909,17 +1909,8 @@ fn check_datatype(ctxt: &Ctxt, dt: &Datatype, emit: &mut EmitErrorState) -> Resu
                 "`#[verifier::type_invariant]` cannot be applied to a datatype that uses `#[verifier::external_type_specification]`",
             ));
         }
-        match &dt.x.transparency {
-            DatatypeTransparency::Never => {}
-            DatatypeTransparency::WhenVisible(vis) => {
-                if vis.is_public() {
-                    return Err(error(
-                        &dt.span,
-                        "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate",
-                    ));
-                }
-            }
-        }
+        // Public-field encapsulation (including zero-field and `external_body` types) is
+        // checked in `rust_to_vir_adts::setup_type_invariants` using rustc's `AdtDef`.
     }
 
     // I actually think it's impossible to trigger this, at least when the datatype's public

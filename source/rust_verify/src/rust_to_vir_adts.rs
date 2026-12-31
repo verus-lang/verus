@@ -811,6 +811,7 @@ pub(crate) fn check_item_external<'tcx>(
 }
 
 pub(crate) fn setup_type_invariants(
+    ctxt: &Context<'_>,
     krate: &mut KrateX,
     functions: &[FunctionStub],
 ) -> Result<(), VirErr> {
@@ -869,6 +870,28 @@ pub(crate) fn setup_type_invariants(
                 return Err(vir::messages::error(
                     &f.span,
                     "`#[verifier::type_invariant]` function parameter must be a datatype declared in this crate",
+                ));
+            }
+        }
+    }
+
+    // Check after attaching all invariants so duplicate-invariant errors run first.
+    // Inspect rustc's `AdtDef` rather than VIR's `DatatypeTransparency`, which takes
+    // the most restrictive field visibility and is `Never` for `external_body` types.
+    for dt in krate.datatypes.iter() {
+        if dt.x.user_defined_invariant_fn.is_some()
+            && dt.x.proxy.is_none()
+            && dt.x.visibility.is_public()
+        {
+            let Dt::Path(path) = &dt.x.name else { unreachable!() };
+            let adt_def = ctxt.tcx.adt_def(ctxt.name_def_id_map.borrow()[path]);
+            if adt_def.is_enum()
+                || adt_def.non_enum_variant().fields.is_empty()
+                || adt_def.non_enum_variant().fields.iter().any(|f| f.vis.is_public())
+            {
+                return Err(vir::messages::error(
+                    &dt.span,
+                    "a struct with a `#[verifier::type_invariant]` cannot have any fields public to the crate",
                 ));
             }
         }
