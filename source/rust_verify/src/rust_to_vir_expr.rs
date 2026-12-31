@@ -4658,12 +4658,7 @@ fn unwrap_parameter_to_vir<'tcx>(
             if mode != Mode::Exec {
                 erasure_info.ghost_param_binders.push(hir_id1);
             }
-            erasure_info.resolved_calls.push((
-                hir_id_get,
-                stmt2.span.data(),
-                resolved_call,
-                bctx.in_ghost,
-            ));
+            erasure_info.resolved_calls.push((hir_id_get, stmt2.span.data(), resolved_call, true));
             let unwrap = vir::ast::UnwrapParameter { mode, outer_name: y, inner_name: x1 };
             let headerx = HeaderExprX::UnwrapParameter(unwrap.clone());
             let exprx = ExprX::Header(Arc::new(headerx));
