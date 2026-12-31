@@ -2240,6 +2240,31 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_proof_with_struct_update code!{
+        use vstd::prelude::*;
+
+        #[verus_verify]
+        struct Counter {
+            n: u64,
+            max: u64,
+            #[cfg(verus_keep_ghost_body)]
+            total: Ghost<int>,
+        }
+
+        #[verus_spec(r =>
+            ensures
+                r.n == 0,
+                r.max == c.max,
+                r.total == c.total + c.n,
+        )]
+        fn reset(c: Counter) -> Counter {
+            proof_with!{ total: Ghost(c.total + c.n) }
+            Counter { n: 0, ..c }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     // Regression test for https://github.com/verus-lang/verus/issues/2283
     // proof_with! with only |= follow output before a struct constructor
     // should not attempt to parse the follow as struct fields.
