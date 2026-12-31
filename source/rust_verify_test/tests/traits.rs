@@ -2811,6 +2811,27 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_specialize_dispatch_by_extension_trait_bound verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::fmt::OctalSpec;
+        use core::fmt::{Formatter, Octal, Result};
+        struct B;
+        impl !Send for B {}
+        struct S<X>(X);
+        impl<X: Send> Octal for S<X> {
+            fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) }
+        }
+        trait T { spec fn f() -> int; }
+        impl T for S<B> { spec fn f() -> int { 100 } }
+        impl<A: OctalSpec> T for A { spec fn f() -> int { 200 } }
+        proof fn test() ensures false {
+            assert(<S<B> as T>::f() == 100);
+            assert(<S<B> as T>::f() == 200);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
+}
+
+test_verify_one_file! {
     #[test] test_tuples_and_marker_traits verus_code! {
         use vstd::prelude::*;
 
