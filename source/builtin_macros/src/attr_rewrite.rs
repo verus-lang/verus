@@ -1118,6 +1118,7 @@ fn apply_erased_fields<'a>(
             expr: syn::Expr::Verbatim(rewritten.into()),
         };
         expr_struct.fields.push(extra_field);
+        expr_struct.fields.push_punct(syn::Token![,](field.span()));
     }
     return Ok(());
 }
