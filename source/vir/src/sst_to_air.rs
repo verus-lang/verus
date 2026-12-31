@@ -354,7 +354,12 @@ pub fn typ_to_ids(ctx: &Ctx, typ: &Typ) -> Vec<Expr> {
                 vec![t]
             }
         }
-        TypX::Dyn(name, typs, _) => mk_id(dyn_id(ctx, name, typs), crate::def::DECORATE_NIL_DYN),
+        TypX::Dyn(name, typs, _) => {
+            // <dyn T as Pointee>::Metadata depends on T, so the decoration must too
+            let t = dyn_id(ctx, name, typs);
+            let ds = str_apply(crate::def::DECORATE_NIL_DYN, &vec![t.clone()]);
+            if crate::context::DECORATE { vec![ds, t] } else { vec![t] }
+        }
         TypX::Primitive(name, typs) => {
             let base = decoration_base_for_primitive(*name);
             mk_id(primitive_id(ctx, &name, typs), base)
