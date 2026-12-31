@@ -328,6 +328,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
 
     let mut used_traits: HashSet<Path> = HashSet::new();
     let mut used_assoc_typs: HashSet<(Path, Ident)> = HashSet::new();
+    let mut extension_traits: HashSet<Path> = HashSet::new();
     for t in &vir_crate.traits {
         let (t_params, mut t_bounds) = gen_generics(
             state,
@@ -336,6 +337,7 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         );
         let (a_params, mut a_bounds) = gen_generics(state, &t.x.assoc_typs, &t.x.assoc_typs_bounds);
         used_traits.insert(t.x.name.clone());
+        extension_traits.extend(t.x.external_trait_extension.iter().map(|(x, _)| x.clone()));
         for a in t.x.assoc_typs.iter() {
             used_assoc_typs.insert((t.x.name.clone(), a.clone()));
         }
@@ -368,7 +370,8 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         if !used_traits.contains(&i.x.trait_path) {
             continue;
         }
-        if i.x.external_trait_blanket {
+        // The blanket impl<A: T> TSpec for A already covers the other impls of TSpec
+        if extension_traits.contains(&i.x.trait_path) && !i.x.external_trait_blanket {
             continue;
         }
         let span = spans.from_air_span(&i.span, None);
