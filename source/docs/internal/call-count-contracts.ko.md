@@ -324,15 +324,20 @@ fn f(x: X, Tracked(cr): Tracked<Credit>) -> (rc: Tracked<Receipt>)
 | 내보내기 | `source/vir/src/cnt_export.rs` |
 | 다른 저장소 | verusfmt(`fip` 브랜치), verus-analyzer, `verus-cnt-backend` |
 
+라벨을 새로 만들 때는 그 연산이 VIR에서 보이는지 먼저 확인한다. 예를 들어 Verus는 `Rc::clone`을 항등식으로
+바꾸므로 VIR에 남지 않아서, `-V emit-cnt`는 clone 옆에 표시(`vstd::cnt::clone_event`)를 넣는다.
+
 먼저 넣을 회귀 시험은 10.1절의 세 가지, 4.2절의 차이(`when`이 거짓일 때 상한이 0이 아님), 4.3절의 모순되는
 항목, 7절의 하한 방향이다.
 
 ## 11. 근거 문서
 
-프로젝트 파일의 `count-tracking/`에 있다.
+[`call-count-contracts/`](call-count-contracts/README.md)에 사본이 있다. 그 README에 읽는 순서와, 그대로 따르면 안 되는
+곳을 적었다.
 
-- `호출횟수_추적_사례_조사.md` 7절: 방안 비교와 확정
-- `1단계_형식규칙_초안.md`: 판정 규칙, 토큰 번역, 건전성 정리의 진술(아직 증명하지 않음)
-- `V1_VIR_교환형식_스키마.md`: `-V emit-cnt`의 형식
+- [`호출횟수_추적_사례_조사.md`](call-count-contracts/호출횟수_추적_사례_조사.md) 7절: 방안 비교와 확정
+- [`1단계_형식규칙_초안.md`](call-count-contracts/1단계_형식규칙_초안.md): 판정 규칙, 토큰 번역, 건전성 정리의 진술(아직 증명하지 않음)
+- [`V1_VIR_교환형식_스키마.md`](call-count-contracts/V1_VIR_교환형식_스키마.md): `-V emit-cnt`의 형식
+- [`비평_8절_VIR_백엔드.md`](call-count-contracts/비평_8절_VIR_백엔드.md): 위 문서들이 인용하는 "비평 문서" 8절
 
 조건부 계약(4절)과 10.1절은 이 문서에서 처음 적은 것이라 위 문서들에는 없다.
