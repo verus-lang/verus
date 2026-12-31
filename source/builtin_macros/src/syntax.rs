@@ -1590,7 +1590,11 @@ impl Visitor {
         // The VERUS_SPEC__ copy of a trait method (see split_trait_method) holds only the specs
         // of the method, so it gets no return type, return mode, or async-ness of its own
         let specified_method = if is_trait {
-            sig.ident.to_string().strip_prefix(VERUS_SPEC).map(|x| Ident::new(x, sig.ident.span()))
+            sig.ident.to_string().strip_prefix(VERUS_SPEC).map(|x| {
+                let is_keyword = verus_syn::parse_str::<Ident>(x).is_err();
+                let new_ident = if is_keyword { Ident::new_raw } else { Ident::new };
+                new_ident(x, sig.ident.span())
+            })
         } else {
             None
         };

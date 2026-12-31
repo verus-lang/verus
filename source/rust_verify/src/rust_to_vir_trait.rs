@@ -513,7 +513,7 @@ pub(crate) fn translate_trait<'tcx>(
             TraitItemKind::Type(_generic_bounds, None) => {
                 unsupported_err_unless!(item_generics_params.len() == 0, *span, "trait generics");
                 unsupported_err_unless!(item_typ_bounds.len() == 0, *span, "trait generics");
-                assoc_typs.push(Arc::new(ident.to_string()));
+                assoc_typs.push(Arc::new(ident.name.to_string()));
 
                 let bounds = tcx.item_bounds(trait_item.owner_id.def_id.to_def_id()).skip_binder();
                 let bounds = bounds.iter().map(|p| (p, *span)).collect::<Vec<_>>();

@@ -794,9 +794,8 @@ pub(crate) fn translate_impl_item<'tcx>(
     }
     let mk_trait_function_kind = || -> FunctionKind {
         if let Some((trait_path, trait_typ_args)) = trait_path_typ_args.clone() {
-            let ident = impl_item.ident.to_string();
-            let ident = vir::ast::Segment::V(Arc::new(ident), 0);
-            let path = trait_path.push_segment(ident);
+            let decl_id = assoc_item.trait_item_def_id().expect("trait method");
+            let path = trait_path.push_segment(ctxt.def_id_to_vir_path(decl_id).last_segment());
             let fun = FunX { path };
             let method = Arc::new(fun);
             FunctionKind::TraitMethodImpl {
@@ -849,7 +848,7 @@ pub(crate) fn translate_impl_item<'tcx>(
             }
             if let ImplItemKind::Type(_ty) = impl_item.kind {
                 if let Some((trait_path, trait_typ_args)) = trait_path_typ_args.clone() {
-                    let name = Arc::new(impl_item.ident.to_string());
+                    let name = Arc::new(impl_item.ident.name.to_string());
                     let assoc_type_impl = translate_assoc_type(
                         ctxt,
                         name,
