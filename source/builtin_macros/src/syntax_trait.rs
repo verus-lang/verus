@@ -269,7 +269,7 @@ pub(crate) fn expand_extension_traits(erase_all: bool, items: &mut Vec<Item>) {
 macro_rules! do_split_trait_method {
     ($s:ident, $fun:ident, $spec_fun:ident, $mk_rust_attr:ident, $recv:ident, $pred:ident) => {
         let mut $spec_fun = $fun.clone();
-        let x = &$fun.sig.ident;
+        let x = $s::ext::IdentExt::unraw(&$fun.sig.ident);
         let span = x.span();
         $spec_fun.sig.ident = $s::Ident::new(&format!("{VERUS_SPEC}{x}"), span);
         $spec_fun.attrs.push($mk_rust_attr(span, "doc", quote! { hidden }));

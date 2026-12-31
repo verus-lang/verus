@@ -5437,3 +5437,26 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "trait method implementation has 2 parameters, but the trait method declaration has 1")
 }
+
+test_verify_one_file! {
+    #[test] trait_items_with_raw_identifiers verus_code! {
+        trait T {
+            type r#type;
+            fn r#match(&self) -> (r: u8) ensures r == 1;
+            fn r#loop(&self, x: Self::r#type) -> (r: u8) ensures r == 0 { 0 }
+        }
+
+        struct S;
+
+        impl T for S {
+            type r#type = bool;
+            fn r#match(&self) -> (r: u8) { 1 }
+            fn r#loop(&self, x: bool) -> (r: u8) { 0 }
+        }
+
+        fn test<A: T>(a: &A) {
+            let r = a.r#match();
+            assert(r == 1);
+        }
+    } => Ok(())
+}
