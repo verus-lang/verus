@@ -564,6 +564,24 @@ fn verus_item_to_vir<'tcx, 'a>(
         );
     }
 
+    // Exec code can have these calls, but only from the macros. Mode checking rejects the other ghost
+    // calls there.
+    let is_ghost_code = match verus_item {
+        // Users call `extra_dependency`, which does nothing
+        VerusItem::Directive(DirectiveItem::ExtraDependency) => false,
+        VerusItem::Directive(DirectiveItem::RevealHide)
+        | VerusItem::Spec(SpecItem::Atomically)
+        | VerusItem::CompilableOpr(
+            CompilableOprItem::GhostExec
+            | CompilableOprItem::TrackedExec
+            | CompilableOprItem::TrackedExecBorrow,
+        ) => true,
+        _ => crate::pre_header::is_header_verus_item(verus_item),
+    };
+    if is_ghost_code {
+        crate::erasure_map_check::check_ghost_construct(bctx, expr.hir_id)?;
+    }
+
     let mk_expr = |x: ExprX| Ok(bctx.spanned_typed_new(expr.span, &expr_typ()?, x));
     let mk_expr_span = |span: Span, x: ExprX| Ok(bctx.spanned_typed_new(span, &expr_typ()?, x));
     match verus_item {

@@ -169,7 +169,7 @@ fn trusted_clone() -> TokenStream {
     return quote_vstd! { vstd =>
         #[cfg(verus_keep_ghost_body)]
         #[verus::internal(verus_macro)]
-        #[cfg_attr(verus_keep_ghost, verifier::proof)]
+        #[verus::internal(proof)]
         #[verifier::external_body] /* vattr */
         #[verifier::returns(proof)] /* vattr */
         pub fn clone(#[cfg_attr(verus_keep_ghost, verifier::proof)] &self) -> Self {

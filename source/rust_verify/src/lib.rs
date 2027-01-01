@@ -42,6 +42,7 @@ pub mod context;
 pub mod def;
 pub mod driver;
 pub mod erase;
+mod erasure_map_check;
 mod expand_errors_driver;
 pub mod external;
 pub mod externs;

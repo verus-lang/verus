@@ -62,7 +62,7 @@ fn walk_expr<'tcx>(
             while let Some(stmt) = iter.next() {
                 let attrs =
                     crate::attributes::parse_attrs_opt(ctxt.tcx.hir_attrs(stmt.hir_id), None);
-                if let [Attr::UnwrapParameter] = attrs[..] {
+                if let [Attr::UnwrapParameter, ..] = attrs[..] {
                     if let Some(stmt2) = iter.next() {
                         let u = unwrap_param_extract_idents(ctxt.tcx, vir_params, stmt2)?;
                         pre_header.unwrap_parameters.push(u);

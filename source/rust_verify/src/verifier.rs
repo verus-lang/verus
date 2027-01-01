@@ -2820,6 +2820,7 @@ impl Verifier {
             )
             .map_err(map_err_diagnostics)?;
         }
+        let mode_checked = crate::erasure_map_check::mode_checked_roots(&crate_items, &pre_crate);
 
         let time1 = Instant::now();
 
@@ -2847,6 +2848,11 @@ impl Verifier {
 
         // Export crate if requested.
         let local_crate = query.get_exportable_crate().map_err(map_query_err)?;
+        let errors = crate::erasure_map_check::entry_errors(&ctxt, &query, &mode_checked)
+            .map_err(map_query_err)?;
+        if !errors.is_empty() {
+            return Err(map_errs_diagnostics(errors));
+        }
 
         let time2 = Instant::now();
 

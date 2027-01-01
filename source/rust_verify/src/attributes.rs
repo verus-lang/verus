@@ -306,10 +306,6 @@ pub(crate) enum Attr {
     ExtEqual,
     // Rust ghost block
     GhostBlock(GhostBlockAttr),
-    // The type of this expression (or of the variables declared by this let statement)
-    // may be determined by ghost code; it may only be used by ghost code
-    // (see `ghost_determined_type_attrs` in identify_ghost_code)
-    GhostDeterminedType,
     // The tuple `(e, follow)` of `proof_with!{|= follow} e`
     ProofWithFollow,
     // proof block inside spec-mode code
@@ -893,9 +889,6 @@ pub(crate) fn parse_attrs(
                     AttrTree::Fun(_, arg, None) if arg == "ghost_wrapper" => {
                         v.push(Attr::GhostBlock(GhostBlockAttr::Wrapper))
                     }
-                    AttrTree::Fun(_, arg, None) if arg == "ghost_determined_type" => {
-                        v.push(Attr::GhostDeterminedType)
-                    }
                     AttrTree::Fun(_, arg, None) if arg == "proof_with_follow" => {
                         v.push(Attr::ProofWithFollow)
                     }
@@ -999,6 +992,15 @@ pub(crate) fn parse_attrs(
                     AttrTree::Fun(_, arg, None) if arg == "logatom_function_call" => {
                         v.push(Attr::LogatomFunctionCall)
                     }
+                    // Erasure map markers, read only through identify_ghost_code
+                    AttrTree::Fun(_, arg, None)
+                        if matches!(
+                            &**arg,
+                            "header_call"
+                                | "atomic_call_argument"
+                                | "ghost_call"
+                                | "ghost_determined_type"
+                        ) => {}
                     _ => {
                         return err_span(span, "unrecognized internal attribute");
                     }

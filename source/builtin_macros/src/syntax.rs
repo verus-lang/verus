@@ -572,7 +572,7 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
             //   fn f(x: Tracked<T>) {
             // to
             //   fn f(verus_tmp_x: Tracked<T>) {
-            //       #[verus::internal(header_unwrap_parameter)] let t;
+            //       #[verus::internal(header_unwrap_parameter)] #[verus::internal(proof)] let t;
             //       #[verus::internal(proof_block)] { t = verus_tmp_x.get() };
             let span = pat.span();
             let x = wrapped_pat_id.ident;
@@ -581,8 +581,13 @@ fn rewrite_args_unwrap_ghost_tracked(erase_ghost: &EraseGhost, arg: &mut FnArg) 
             wrapped_pat_id.ident = tmp_id.clone();
             *pat = Pat::Ident(wrapped_pat_id);
             if erase_ghost.keep() {
+                let mode = if tracked_wrapper {
+                    quote! { proof }
+                } else {
+                    quote! { spec }
+                };
                 unwrap_ghost_tracked.push(stmt_with_semi!(
-                    span => #[#VERUS_INTERNAL(header_unwrap_parameter)] let #x));
+                    span => #[#VERUS_INTERNAL(header_unwrap_parameter)] #[#VERUS_INTERNAL(#mode)] let #x));
                 if tracked_wrapper {
                     unwrap_ghost_tracked.push(stmt_with_semi!(
                         span => #[#VERUS_INTERNAL(proof_block)] { #x = #tmp_id.get() }));
@@ -1203,7 +1208,7 @@ impl Visitor {
         if self.erase_ghost == EraseGhost::Keep {
             stmts.push(Stmt::Expr(
                 Expr::Verbatim(quote_spanned_builtin!(builtin, full_span =>
-                    #builtin::atomic_spec( #atomic_update )
+                    #[#VERUS_INTERNAL(header_call)] #builtin::atomic_spec( #atomic_update )
                 )),
                 Some(Semi { spans: [full_span] }),
             ));
@@ -1304,7 +1309,7 @@ impl Visitor {
                 }
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::requires([#exprs])),
+                        quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::requires([#exprs])),
                     ),
                     Some(Semi { spans: [token.span] }),
                 ));
@@ -1316,14 +1321,14 @@ impl Visitor {
                     self.visit_expr_mut(expr);
                 }
                 spec_stmts.push(Stmt::Expr(
-                    Expr::Verbatim(quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::recommends([#exprs]))),
+                    Expr::Verbatim(quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::recommends([#exprs]))),
                     Some(Semi { spans: [token.span] }),
                 ));
             }
             if let Some((via_token, via_expr)) = via {
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, via_expr.span() => #verus_builtin::recommends_by(#via_expr)),
+                        quote_spanned_builtin!(verus_builtin, via_expr.span() => #[#VERUS_INTERNAL(header_call)] #verus_builtin::recommends_by(#via_expr)),
                     ),
                     Some(Semi { spans: [via_token.span] }),
                 ));
@@ -1400,7 +1405,7 @@ impl Visitor {
                             // closures cannot return impl xxx so it's safe to
                             spec_stmts.push(Stmt::Expr(
                                 Expr::Verbatim(
-                                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::ensures(|#ret_val_ident: #ty| [#exprs])),
+                                    quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures(|#ret_val_ident: #ty| [#exprs])),
                                 ),
                                 Some(Semi { spans: [token.span] }),
                             ));
@@ -1446,7 +1451,7 @@ impl Visitor {
                             let contrain_typ_expr = Expr::Verbatim(constrain_type);
                             spec_stmts.push(Stmt::Expr(
                                     Expr::Verbatim(
-                                        quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::ensures(|#ret_val_ident| [#contrain_typ_expr, #exprs])),
+                                        quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures(|#ret_val_ident| [#contrain_typ_expr, #exprs])),
                                     ),
                                     Some(Semi { spans: [token.span] }),
                                 ));
@@ -1454,7 +1459,7 @@ impl Visitor {
                     } else {
                         spec_stmts.push(Stmt::Expr(
                             Expr::Verbatim(quote_spanned_builtin!(verus_builtin, token.span =>
-                                #verus_builtin::ensures([#exprs])
+                                #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures([#exprs])
                             )),
                             Some(Semi { spans: [token.span] }),
                         ));
@@ -1469,7 +1474,7 @@ impl Visitor {
                 }
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::returns([#exprs])),
+                        quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::returns([#exprs])),
                     ),
                     Some(Semi { spans: [token.span] }),
                 ));
@@ -1489,7 +1494,7 @@ impl Visitor {
             }
             spec_stmts.push(Stmt::Expr(
                 Expr::Verbatim(
-                    quote_spanned_builtin!(verus_builtin, token.span => #verus_builtin::decreases((#exprs))),
+                    quote_spanned_builtin!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::decreases((#exprs))),
                 ),
                 Some(Semi { spans: [token.span] }),
             ));
@@ -1497,7 +1502,7 @@ impl Visitor {
                 self.visit_expr_mut(&mut when_expr);
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, when_expr.span() => #verus_builtin::decreases_when(#when_expr)),
+                        quote_spanned_builtin!(verus_builtin, when_expr.span() => #[#VERUS_INTERNAL(header_call)] #verus_builtin::decreases_when(#when_expr)),
                     ),
                     Some(Semi { spans: [when_token.span] }),
                 ));
@@ -1505,7 +1510,7 @@ impl Visitor {
             if let Some((via_token, via_expr)) = via {
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, via_expr.span() => #verus_builtin::decreases_by(#via_expr)),
+                        quote_spanned_builtin!(verus_builtin, via_expr.span() => #[#VERUS_INTERNAL(header_call)] #verus_builtin::decreases_by(#via_expr)),
                     ),
                     Some(Semi { spans: [via_token.span] }),
                 ));
@@ -1516,7 +1521,7 @@ impl Visitor {
             let mask_expr = self.inv_name_set_to_mask_expr(set);
             spec_stmts.push(Stmt::Expr(
                 Expr::Verbatim(quote_spanned_builtin!(verus_builtin, full_span =>
-                    #verus_builtin::opens_invariant_mask(#mask_expr)
+                    #[#VERUS_INTERNAL(header_call)] #verus_builtin::opens_invariant_mask(#mask_expr)
                 )),
                 Some(Semi { spans: [full_span] }),
             ));
@@ -1527,14 +1532,14 @@ impl Visitor {
                 self.visit_expr_mut(&mut when_expr);
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, when_expr.span() => #verus_builtin::no_unwind_when(#when_expr)),
+                        quote_spanned_builtin!(verus_builtin, when_expr.span() => #[#VERUS_INTERNAL(header_call)] #verus_builtin::no_unwind_when(#when_expr)),
                     ),
                     Some(Semi { spans: [when_token.span] }),
                 ));
             } else {
                 spec_stmts.push(Stmt::Expr(
                     Expr::Verbatim(
-                        quote_spanned_builtin!(verus_builtin, token.span() => #verus_builtin::no_unwind()),
+                        quote_spanned_builtin!(verus_builtin, token.span() => #[#VERUS_INTERNAL(header_call)] #verus_builtin::no_unwind()),
                     ),
                     Some(Semi { spans: [token.span] }),
                 ));
@@ -1856,7 +1861,7 @@ impl Visitor {
                         self.visit_expr_mut(expr);
                     }
                     stmts.push(
-                        stmt_with_semi!(builtin, token.span => #builtin::ensures(|| [#exprs]) ),
+                        stmt_with_semi!(builtin, token.span => #[#VERUS_INTERNAL(header_call)] #builtin::ensures(|| [#exprs]) ),
                     );
                 }
                 let mut block = std::mem::take(con_block).expect("const-with-ensures block");
@@ -3876,6 +3881,9 @@ impl Visitor {
             )
         };
         if is_hide {
+            let expr_replacement = Expr::Verbatim(
+                quote_spanned!(span => #[#VERUS_INTERNAL(header_call)] #expr_replacement),
+            );
             *expr = self.maybe_erase_expr(span, expr_replacement);
         } else {
             *expr = expr_replacement;
@@ -3955,7 +3963,10 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Tracked #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::tracked_exec #turbofish (#[#VERUS_INTERNAL(tracked_block_wrapped)] #inner))
+                    marked_wrapper_call(
+                        span,
+                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::tracked_exec #turbofish (#[#VERUS_INTERNAL(tracked_block_wrapped)] #inner)),
+                    )
                 });
             } else {
                 // Ghost(...)
@@ -3965,7 +3976,10 @@ impl Visitor {
                 } else if is_inside_ghost {
                     quote_spanned_builtin!(verus_builtin, span => #verus_builtin::Ghost #turbofish ::new(#inner))
                 } else {
-                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(ghost_wrapper)] #verus_builtin::ghost_exec #turbofish (#[#VERUS_INTERNAL(ghost_block_wrapped)] #inner))
+                    marked_wrapper_call(
+                        span,
+                        quote_spanned_builtin!(verus_builtin, span => #verus_builtin::ghost_exec #turbofish (#[#VERUS_INTERNAL(ghost_block_wrapped)] #inner)),
+                    )
                 });
             }
         } else if let Expr::Unary(unary) = expr {
@@ -4087,10 +4101,10 @@ impl Visitor {
                 let paren_token = Paren { span: into_spans(clos.span()) };
                 let args = Expr::Tuple(ExprTuple { attrs: vec![], paren_token, elems });
                 stmts.push(stmt_with_semi!(verus_builtin, clos.span() =>
-                    #verus_builtin::requires([<#t as #verus_builtin::ProofFnReqEnsDef<_, #output>>::req(#args)])
+                    #[#VERUS_INTERNAL(header_call)] #verus_builtin::requires([<#t as #verus_builtin::ProofFnReqEnsDef<_, #output>>::req(#args)])
                 ));
                 stmts.push(stmt_with_semi!(verus_builtin, clos.span() =>
-                    #verus_builtin::ensures(|ret| [<#t as #verus_builtin::ProofFnReqEnsDef<_, #output>>::ens(#args, ret)])
+                    #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures(|ret| [<#t as #verus_builtin::ProofFnReqEnsDef<_, #output>>::ens(#args, ret)])
                 ));
             }
             if let Some(Requires { token, mut exprs }) = requires {
@@ -4098,7 +4112,7 @@ impl Visitor {
                     self.visit_expr_mut(expr);
                 }
                 stmts.push(stmt_with_semi!(
-                    verus_builtin, token.span => #verus_builtin::requires([#exprs])));
+                    verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::requires([#exprs])));
             }
             if let Some(Ensures { token, mut exprs, attrs }) = ensures {
                 if attrs.len() > 0 {
@@ -4112,10 +4126,10 @@ impl Visitor {
                     }
                     if let Some((p, ty)) = ret_pat {
                         stmts.push(stmt_with_semi!(
-                            verus_builtin, token.span => #verus_builtin::ensures(|#p: #ty| [#exprs])));
+                            verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures(|#p: #ty| [#exprs])));
                     } else {
                         stmts.push(stmt_with_semi!(
-                            verus_builtin, token.span => #verus_builtin::ensures([#exprs])));
+                            verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures([#exprs])));
                     }
                 }
             }
@@ -4125,7 +4139,7 @@ impl Visitor {
                 let mask_expr = self.inv_name_set_to_mask_expr(set);
                 stmts.push(Stmt::Expr(
                     Expr::Verbatim(quote_spanned_builtin!(verus_builtin, full_span =>
-                        #verus_builtin::opens_invariant_mask(#mask_expr)
+                        #[#VERUS_INTERNAL(header_call)] #verus_builtin::opens_invariant_mask(#mask_expr)
                     )),
                     Some(Semi { spans: [full_span] }),
                 ));
@@ -4303,6 +4317,7 @@ impl Visitor {
         };
 
         let extra_arg = quote_spanned_builtin_builtin_macros_vstd!(builtin, _m, vstd, span =>
+            #[#VERUS_INTERNAL(atomic_call_argument)]
             #vstd::atomic::atomically(
                 |#update_fn_binder, _verus_internal_ghost_atomic_update| {
                     #[#VERUS_INTERNAL(spec)]
@@ -4344,22 +4359,22 @@ impl Visitor {
         if let Some(InvariantExceptBreak { token, exprs }) = invariant_except_breaks {
             if exprs.exprs.len() > 0 {
                 stmts.push(stmt_with_semi!(verus_builtin, token.span =>
-                    #verus_builtin::invariant_except_break([#exprs])
+                    #[#VERUS_INTERNAL(header_call)] #verus_builtin::invariant_except_break([#exprs])
                 ));
             }
         }
         if let Some(Invariant { token, exprs }) = invariants {
             if exprs.exprs.len() > 0 && old_style {
                 stmts.push(stmt_with_semi!(verus_builtin, token.span =>
-                    #verus_builtin::invariant_except_break([#exprs])
+                    #[#VERUS_INTERNAL(header_call)] #verus_builtin::invariant_except_break([#exprs])
                 ));
             } else if exprs.exprs.len() > 0 {
-                stmts.push(stmt_with_semi!(verus_builtin, token.span => #verus_builtin::invariant([#exprs])));
+                stmts.push(stmt_with_semi!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::invariant([#exprs])));
             }
         }
         if let Some(InvariantEnsures { token, exprs }) = invariant_ensures {
             if exprs.exprs.len() > 0 {
-                stmts.push(stmt_with_semi!(verus_builtin, token.span => #verus_builtin::invariant([#exprs])));
+                stmts.push(stmt_with_semi!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::invariant([#exprs])));
             }
         }
         if let Some(Ensures { token, exprs, attrs }) = ensures {
@@ -4370,7 +4385,7 @@ impl Visitor {
                 stmts.push(Stmt::Expr(expr, Some(Semi { spans: [token.span] })));
             } else if exprs.exprs.len() > 0 {
                 stmts.push(
-                    stmt_with_semi!(verus_builtin, token.span => #verus_builtin::ensures([#exprs])),
+                    stmt_with_semi!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::ensures([#exprs])),
                 );
             }
         }
@@ -4384,7 +4399,7 @@ impl Visitor {
                 }
             }
             stmts.push(
-                stmt_with_semi!(verus_builtin, token.span => #verus_builtin::decreases((#exprs))),
+                stmt_with_semi!(verus_builtin, token.span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::decreases((#exprs))),
             );
         }
         self.inside_ghost -= 1;
@@ -5260,7 +5275,7 @@ impl VisitMut for Visitor {
             let span = method.sig.fn_token.span;
             stmts.push(Stmt::Expr(
                 Expr::Verbatim(
-                    quote_spanned_builtin!(verus_builtin, span => #verus_builtin::no_method_body()),
+                    quote_spanned_builtin!(verus_builtin, span => #[#VERUS_INTERNAL(header_call)] #verus_builtin::no_method_body()),
                 ),
                 None,
             ));
@@ -6578,6 +6593,9 @@ pub(crate) fn proof_macro_exprs(
     proc_macro::TokenStream::from(new_stream)
 }
 
+/// Rewrites `f!(elements)` for vstd's internal invariant and atomic-update macros. It applies
+/// Verus syntax to the expressions and puts `@keep` or `@erase` first, to select the arm that
+/// emits or leaves out the ghost code that opens and closes the invariant or update.
 pub(crate) fn inv_au_macro_exprs(
     erase_ghost: EraseGhost,
     treat_elements_as_ghost: bool,
@@ -6620,6 +6638,14 @@ pub(crate) fn inv_au_macro_exprs(
             visitor.visit_expr_mut(expr);
         });
 
+    let arm = if erase_ghost.keep() {
+        quote! { keep }
+    } else {
+        quote! { erase }
+    };
+    let elements = &mut invoke.elements.elements;
+    elements.insert(0, MacroElement::Expr(Box::new(Expr::Verbatim(arm))));
+    elements.insert(0, MacroElement::At(Default::default()));
     invoke.to_tokens(&mut new_stream);
     proc_macro::TokenStream::from(new_stream)
 }
@@ -6712,6 +6738,15 @@ pub(crate) fn is_external(attrs: &Vec<Attribute>) -> bool {
                 _ => false,
            }
     })
+}
+
+/// `(#[verus::internal(ghost_wrapper)] call)`. The parentheses keep the marker on the call when it is a
+/// method receiver. The macro's span keeps `unused_parens` quiet.
+fn marked_wrapper_call(span: Span, call: TokenStream) -> TokenStream {
+    let call = quote_spanned!(span => #[#VERUS_INTERNAL(ghost_wrapper)] #call);
+    let mut group = Group::new(proc_macro2::Delimiter::Parenthesis, call);
+    group.set_span(Span::mixed_site().located_at(span));
+    group.into_token_stream()
 }
 
 /// Constructs #[name(tokens)]

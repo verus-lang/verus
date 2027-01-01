@@ -1278,9 +1278,9 @@ fn rewrite_unverified_func(
         Some(syn::token::Semi { spans: [span] }),
     );
     let precondition_false = syn::Stmt::Expr(
-        syn::Expr::Verbatim(
-            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::requires([false])),
-        ),
+        syn::Expr::Verbatim(quote_spanned_builtin!(verus_builtin, span =>
+            #[#VERUS_INTERNAL(header_call)] #verus_builtin::requires([false])
+        )),
         Some(syn::token::Semi { spans: [span] }),
     );
     unverified_fun.attrs_mut().push(mk_verus_attr_syn(span, quote! { external_body }));

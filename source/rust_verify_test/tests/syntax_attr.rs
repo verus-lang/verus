@@ -1531,6 +1531,30 @@ test_verify_crates! {
     ] => Ok(())
 }
 
+// A `proof_with!` call that a macro puts in an argument of another `proof_with!` call is checked
+// inside the outer call as written (`proof_with_callee`'s second argument).
+test_verify_one_file! {
+    #[test] test_proof_with_callee_from_a_macro_in_an_argument code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r => with Ghost(tag): Ghost<u8> ensures r == x)]
+        pub fn tagged(x: u8) -> u8 { x }
+
+        macro_rules! inner {
+            ($x:expr) => {{
+                #[verus_spec(with Ghost(1u8))]
+                tagged($x)
+            }};
+        }
+
+        #[verus_spec(r => ensures r == x)]
+        pub fn caller(x: u8) -> u8 {
+            proof_with! { Ghost(2u8) }
+            tagged(inner!(x))
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] test_impl_method code!{
         use vstd::prelude::*;

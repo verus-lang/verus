@@ -592,13 +592,16 @@ test_verify_one_file_with_options! {
     #[test] patterns_in_param_position_without_macro ["--allow-hand-written-internal-attrs"] => code! {
         #[verus::internal(verify)]
         fn add_pair((a, b): (i32, i32)) -> i32 {
+            #[verus::internal(header_call)]
             requires(a == 1 && b == 2);
+            #[verus::internal(header_call)]
             ensures(|result: i32| [result == a + b]);
             a + b
         }
 
         #[verus::internal(verify)]
         fn ignore_arg(_: bool, value: i32, _: u64) -> i32 {
+            #[verus::internal(header_call)]
             ensures(|result: i32| [result == value]);
             value
         }

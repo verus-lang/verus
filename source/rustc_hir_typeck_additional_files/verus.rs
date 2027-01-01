@@ -22,20 +22,16 @@ To prevent this, the typeck fork type-checks each body in two phases:
     reporting "type annotations needed" otherwise.
  2. It type-checks the ghost code.
 
-Ghost code is identified syntactically by the `identify_ghost_code` crate, using exactly the
-same criteria as the rustc_mir_build fork. Specifically, the following are delayed:
+Ghost code is identified syntactically by the `identify_ghost_code` crate. The following are
+delayed until the second phase:
 
- - Any expression with ghost attributes (e.g., a `proof { ... }` block).
-   Its type must be `()`.
- - The arguments of a call to a ghost function (e.g., `requires`, `assert`,
-   or `ghost_exec`, which is used for `Ghost(...)`). In the first phase, the callee
-   is type-checked, so the call's type is known (e.g., `Ghost<T>` for `Ghost(e)`,
-   where `T` must be determined by the non-ghost code).
- - Any ghost `let` statement: one with ghost attributes (e.g., `let ghost x = ...;`),
-   or `let PATTERN = f(...);` for a function `f` that begins an invariant block or atomic update
-   block (e.g., `open_atomic_invariant_begin`; see `ghost_stmt_fns` in identify_ghost_code).
+ - Any ghost block (e.g., a `proof { ... }` block). Its type must be `()`.
+ - The arguments of a call to a ghost function (e.g., `ghost_exec`, which is used for
+   `Ghost(...)`). In the first phase, the callee is type-checked, so the call's type is known
+   (e.g., `Ghost<T>` for `Ghost(e)`, where `T` must be determined by the non-ghost code).
+ - Any ghost `let` statement (e.g., `let ghost x = ...;`).
    In the first phase, its variables are declared, with type variables for their types.
- - A statement `f(...);` for such a function (e.g., `open_invariant_end`).
+ - A statement `f(...);` for a ghost function `f` (e.g., `requires(...);`).
    Delayed statements are skipped entirely in the first phase.
 
 A use of a variable declared by a delayed ghost `let` in non-ghost code is reported as a mode
@@ -44,7 +40,7 @@ error, since the variable's type isn't known until the ghost code is type-checke
 
 All type variables in non-ghost code must be resolved after the first phase.
 (The one exception is a node marked with `#[verus::internal(ghost_determined_type)]`,
-see `is_ghost_determined_type_attrs` in identify_ghost_code: the type variables in its type
+see `Marker::GhostDeterminedType` in identify_ghost_code: the type variables in its type
 may remain unresolved in the types of non-ghost expressions and variables, but not in the
 type arguments of non-ghost paths or method calls, which determine which code is run.)
 For example, in `let x = Ghost(e);`, the `T` in `x: Ghost<T>` must be determined by non-ghost code
@@ -60,7 +56,9 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use identify_ghost_code::{GhostDetectionCtxt, GhostVarMode, SpecCapture, SpecCaptureProjection};
+use identify_ghost_code::{
+    Action, ClosureCaptureCtxt, ErasureMap, Marker, SpecCapture, SpecCaptureProjection, has_marker,
+};
 use rustc_data_structures::fx::FxHashSet;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir as hir;
@@ -77,7 +75,7 @@ use rustc_middle::ty::{
     self, GenericArg, Ty, TyCtxt, TyVid, TypeSuperVisitable, TypeVisitable, TypeVisitableExt,
     TypeVisitor,
 };
-use rustc_span::{Span, span_bug};
+use rustc_span::Span;
 use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotationNeeded;
 
 use crate::TupleArgumentsFlag;
@@ -90,10 +88,10 @@ use crate::gather_locals::GatherLocalsVisitor;
 /// Per-typeck-root state (stored in the `TypeckRootCtxt`)
 pub(crate) struct VerusTypeckState<'tcx> {
     /// None if there's no ghost code to delay (e.g., the entire body is ghost code)
-    ghost_detection: Option<Arc<GhostDetectionCtxt>>,
+    erasure_map: Option<Arc<ErasureMap>>,
     /// For identifying pure spec code in closures (even if the entire body is ghost code);
     /// None if there's no ghost code to identify
-    pure_spec_detection: Option<Arc<GhostDetectionCtxt>>,
+    pure_spec_detection: Option<Arc<ClosureCaptureCtxt>>,
     /// Set during the second phase, when we type-check the delayed ghost code.
     /// (Ghost code nested in delayed ghost code is checked along with it.)
     checking_ghost: Cell<bool>,
@@ -103,8 +101,8 @@ pub(crate) struct VerusTypeckState<'tcx> {
     ghost_nodes: RefCell<HirIdSet>,
     /// The type arguments of the delayed calls to ghost functions (only used for diagnostics)
     ghost_callee_args: RefCell<Vec<ty::GenericArgsRef<'tcx>>>,
-    /// The variables declared by delayed ghost `let` statements, with their modes (if known)
-    ghost_vars: RefCell<HirIdMap<Option<GhostVarMode>>>,
+    /// The variables declared by delayed ghost `let` statements, with the markers of the `let`s
+    ghost_vars: RefCell<HirIdMap<Marker>>,
     /// The spec captures of the closures analyzed so far (see `verus_set_closure_spec_captures`)
     closure_spec_places: RefCell<LocalDefIdMap<Vec<Place<'tcx>>>>,
 }
@@ -119,7 +117,7 @@ struct DeferredGhost<'tcx> {
 }
 
 enum DeferredGhostKind<'tcx> {
-    /// An expression with ghost attributes, or a ghost statement's expression.
+    /// A block or call statement that the erasure map erases.
     /// `ty` is the type it must have (if any).
     Expr { expr: &'tcx hir::Expr<'tcx>, ty: Option<Ty<'tcx>> },
     /// The arguments of a call to a ghost function, along with the formal parameter types
@@ -130,17 +128,11 @@ enum DeferredGhostKind<'tcx> {
 
 impl<'tcx> VerusTypeckState<'tcx> {
     pub(crate) fn new(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> Self {
-        let pure_spec_detection = identify_ghost_code::get_ghost_detection_ctxt();
-        let ghost_detection = pure_spec_detection.clone().filter(|gd| {
-            // Note: since this body is a typeck root (not a closure), it is ghost only if it
-            // belongs to a ghost item, or it is nested inside ghost code (e.g., an array length).
-            // Type-checking results aren't available, so we can only use the calls whose
-            // callee is known before type-checking (this doesn't matter for the
-            // bodies that this applies to, like array lengths).
-            !gd.body_is_ghost(tcx, def_id, identify_ghost_code::resolved_path_callee)
-        });
+        let pure_spec_detection = identify_ghost_code::get_closure_capture_ctxt();
+        let erasure_map = Some(identify_ghost_code::erasure_map(tcx, def_id))
+            .filter(|erasure_map| !erasure_map.erases_root());
         VerusTypeckState {
-            ghost_detection,
+            erasure_map,
             pure_spec_detection,
             checking_ghost: Cell::new(false),
             deferred: RefCell::new(Vec::new()),
@@ -154,9 +146,9 @@ impl<'tcx> VerusTypeckState<'tcx> {
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// Returns Some if we're in the first phase, and ghost code needs to be delayed
-    fn verus_ghost_detection(&self) -> Option<&'a GhostDetectionCtxt> {
+    fn verus_erasure_map(&self) -> Option<&'a ErasureMap> {
         let verus = &self.root_ctxt.verus;
-        if verus.checking_ghost.get() { None } else { verus.ghost_detection.as_deref() }
+        if verus.checking_ghost.get() { None } else { verus.erasure_map.as_deref() }
     }
 
     /// Are we type-checking delayed ghost code? (i.e., the second phase)
@@ -191,11 +183,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         &self,
         expr: &'tcx hir::Expr<'tcx>,
     ) -> Option<Ty<'tcx>> {
-        let gd = self.verus_ghost_detection()?;
-        // We don't know the callee yet (that's handled by `verus_try_defer_ghost_call_args`)
-        if !gd.is_ghost_expr(self.tcx, expr, None) {
+        let erasure_map = self.verus_erasure_map()?;
+        let Some(Action::EraseBlock) = erasure_map.entry(expr.hir_id).map(|entry| entry.action)
+        else {
             return None;
-        }
+        };
         let ty = self.tcx.types.unit;
         self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, ty: Some(ty) });
         Some(ty)
@@ -212,24 +204,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         c_variadic: bool,
         tuple_arguments: TupleArgumentsFlag,
     ) -> bool {
-        let Some(gd) = self.verus_ghost_detection() else {
+        let Some(erasure_map) = self.verus_erasure_map() else {
             return false;
         };
-        let SplatLoweringInfo::FnDef(def_id) = fn_id else {
+        let SplatLoweringInfo::FnDef(_) = fn_id else {
             return false;
         };
-        if !gd.is_ghost_expr(self.tcx, call_expr, Some(def_id)) {
+        let Some(Action::EraseCall | Action::ReplaceCall) =
+            erasure_map.entry(call_expr.hir_id).map(|entry| entry.action)
+        else {
             return false;
-        }
-        if let hir::ExprKind::MethodCall(..) = call_expr.kind {
-            // We identify ghost code before type-checking it, which relies on the calls
-            // to ghost functions being resolvable without type-checking (see `erase_call_fns`).
-            span_bug!(
-                call_expr.span,
-                "verus: the ghost function {} cannot be called as a method",
-                self.tcx.def_path_str(def_id)
-            );
-        }
+        };
         if c_variadic
             || tuple_arguments != TupleArgumentsFlag::DontTupleArguments
             || formal_input_tys.len() != provided_args.len()
@@ -256,72 +241,20 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         qpath: &'tcx hir::QPath<'tcx>,
         expr: &'tcx hir::Expr<'tcx>,
     ) -> Option<ErrorGuaranteed> {
-        self.verus_ghost_detection()?;
+        self.verus_erasure_map()?;
         let hir::QPath::Resolved(None, path) = qpath else {
             return None;
         };
         let Res::Local(var_id) = path.res else {
             return None;
         };
-        let mode = *self.root_ctxt.verus.ghost_vars.borrow().get(&var_id)?;
-        let mode = mode.or_else(|| self.verus_unwrapped_param_mode(var_id));
-        let msg = match mode {
-            Some(GhostVarMode::Spec) => "cannot access spec-mode place in executable context",
-            Some(GhostVarMode::Proof) => "cannot access proof-mode place in executable context",
-            None => "cannot access spec-mode or proof-mode place in executable context",
+        let marker = *self.root_ctxt.verus.ghost_vars.borrow().get(&var_id)?;
+        let msg = match marker {
+            Marker::Spec => "cannot access spec-mode place in executable context",
+            // `let tracked` has the marker `proof`, or `infer_mode` if it declares a pattern
+            _ => "cannot access proof-mode place in executable context",
         };
         Some(self.dcx().struct_span_err(expr.span, msg).emit_err())
-    }
-
-    /// The mode of a variable `x` declared for a `Ghost(x)` or `Tracked(x)` parameter.
-    /// The macro-generated encoding is (see `pre_header.rs` in rust_verify):
-    /// ```ignore
-    /// fn f(verus_tmp_x: Tracked<T>) {
-    ///     #[verus::internal(header_unwrap_parameter)] let x;
-    ///     #[verus::internal(proof_block)] { x = verus_tmp_x.get() };
-    /// ```
-    /// so the mode is determined by the type of the parameter (`Ghost` or `Tracked`).
-    fn verus_unwrapped_param_mode(&self, var_id: HirId) -> Option<GhostVarMode> {
-        let tcx = self.tcx;
-        let gd = self.root_ctxt.verus.ghost_detection.as_deref()?;
-        let hir::Node::LetStmt(local) = tcx.parent_hir_node(var_id) else {
-            return None;
-        };
-        let hir::Node::Block(block) = tcx.parent_hir_node(tcx.parent_hir_id(local.hir_id)) else {
-            return None;
-        };
-        let idx = block.stmts.iter().position(
-            |stmt| matches!(stmt.kind, hir::StmtKind::Let(l) if l.hir_id == local.hir_id),
-        )?;
-        let next = block.stmts.get(idx + 1)?;
-        let (hir::StmtKind::Semi(e) | hir::StmtKind::Expr(e)) = next.kind else {
-            return None;
-        };
-        let hir::ExprKind::Block(proof_block, _) = e.kind else {
-            return None;
-        };
-        let assign = proof_block.expr.or_else(|| match proof_block.stmts.first()?.kind {
-            hir::StmtKind::Semi(e) | hir::StmtKind::Expr(e) => Some(e),
-            _ => None,
-        })?;
-        let hir::ExprKind::Assign(_, rhs, _) = assign.kind else {
-            return None;
-        };
-        let hir::ExprKind::MethodCall(_, rcvr, _, _) = rhs.kind else {
-            return None;
-        };
-        let hir::ExprKind::Path(hir::QPath::Resolved(None, path)) = rcvr.kind else {
-            return None;
-        };
-        let Res::Local(param_id) = path.res else {
-            return None;
-        };
-        let param_ty = self.deeply_resolve_ignoring_regions(self.local_ty(rcvr.span, param_id));
-        match param_ty.kind() {
-            ty::Adt(adt, _) if adt.did() == gd.ghost_struct_def_id => Some(GhostVarMode::Spec),
-            ty::Adt(adt, _) if adt.did() == gd.tracked_struct_def_id => Some(GhostVarMode::Proof),
-            _ => None,
-        }
     }
 
     /// Is `vid` related (by equality or subtyping) to a type argument of a delayed call to a
@@ -329,7 +262,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// Such a type is only determined by ghost code (the call's arguments), unless the non-ghost
     /// code determines it. (This is only used for diagnostics.)
     fn verus_is_ghost_callee_ty_var(&self, vid: TyVid) -> bool {
-        if self.verus_ghost_detection().is_none() {
+        if self.verus_erasure_map().is_none() {
             return false;
         }
         let root = |vid| self.verus_ty_var_root(vid);
@@ -381,28 +314,26 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// If `local` is a ghost `let` statement, declare its variables, delay type-checking the rest,
     /// and return true.
     pub(crate) fn verus_try_defer_ghost_let(&self, local: &'tcx hir::LetStmt<'tcx>) -> bool {
-        let Some(gd) = self.verus_ghost_detection() else {
+        let Some(erasure_map) = self.verus_erasure_map() else {
             return false;
         };
-        let callee = identify_ghost_code::resolved_path_callee;
-        if !gd.is_ghost_let(self.tcx, local, callee) {
+        let Some(marker) = erasure_map.entry(local.hir_id).and_then(|entry| entry.marker) else {
             return false;
-        }
+        };
         // Declare the variables now, in case non-ghost code refers to them
         // (which is reported by `verus_check_ghost_var_use`)
         GatherLocalsVisitor::gather_from_local(self, local);
-        let mode = gd.ghost_let_var_mode(self.tcx, local, callee);
         local.pat.each_binding(|_, hir_id, _, _| {
-            self.root_ctxt.verus.ghost_vars.borrow_mut().insert(hir_id, mode);
+            self.root_ctxt.verus.ghost_vars.borrow_mut().insert(hir_id, marker);
         });
         self.verus_defer(local.hir_id, DeferredGhostKind::Let { local });
         true
     }
 
-    /// If `stmt` is a ghost statement `f(...);` (see `is_ghost_stmt`), delay type-checking it,
+    /// If `stmt` is an erased call `f(...);` (`Action::EraseCall`), delay type-checking it,
     /// and return true. (Ghost `let` statements are handled by `verus_try_defer_ghost_let`.)
     pub(crate) fn verus_try_defer_ghost_expr_stmt(&self, stmt: &'tcx hir::Stmt<'tcx>) -> bool {
-        let Some(gd) = self.verus_ghost_detection() else {
+        let Some(erasure_map) = self.verus_erasure_map() else {
             return false;
         };
         let (expr, ty) = match stmt.kind {
@@ -410,9 +341,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             hir::StmtKind::Expr(e) => (e, Some(self.tcx.types.unit)),
             hir::StmtKind::Let(_) | hir::StmtKind::Item(_) => return false,
         };
-        if !gd.is_ghost_stmt(self.tcx, stmt, identify_ghost_code::resolved_path_callee) {
+        let Some(Action::EraseCall) = erasure_map.entry(expr.hir_id).map(|entry| entry.action)
+        else {
             return false;
-        }
+        };
         self.verus_defer(expr.hir_id, DeferredGhostKind::Expr { expr, ty });
         true
     }
@@ -476,15 +408,19 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     }
 
     /// The roots (see `verus_ty_var_root`) of the unresolved type variables in the types of
-    /// nodes marked with `ghost_determined_type` (see `is_ghost_determined_type_attrs`)
+    /// nodes marked with `ghost_determined_type`
     fn verus_ghost_determined_type_vars(&self, body: &'tcx hir::Body<'tcx>) -> FxHashSet<TyVid> {
-        let Some(gd) = self.verus_ghost_detection() else {
+        if self.verus_erasure_map().is_none() {
             return FxHashSet::default();
-        };
+        }
         struct MarkedVisitor<'a, 'b, 'tcx> {
             fcx: &'a FnCtxt<'b, 'tcx>,
-            gd: &'a GhostDetectionCtxt,
             tys: Vec<Ty<'tcx>>,
+        }
+        impl<'a, 'b, 'tcx> MarkedVisitor<'a, 'b, 'tcx> {
+            fn is_marked(&self, hir_id: HirId) -> bool {
+                has_marker(self.fcx.tcx.hir_attrs(hir_id), Marker::GhostDeterminedType)
+            }
         }
         impl<'a, 'b, 'tcx> Visitor<'tcx> for MarkedVisitor<'a, 'b, 'tcx> {
             type NestedFilter = nested_filter::OnlyBodies;
@@ -494,14 +430,14 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             }
 
             fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
-                if self.gd.has_ghost_determined_type(self.fcx.tcx, expr.hir_id) {
+                if self.is_marked(expr.hir_id) {
                     self.tys.extend(self.fcx.node_ty_opt(expr.hir_id));
                 }
                 intravisit::walk_expr(self, expr);
             }
 
             fn visit_local(&mut self, local: &'tcx hir::LetStmt<'tcx>) {
-                if self.gd.has_ghost_determined_type(self.fcx.tcx, local.hir_id) {
+                if self.is_marked(local.hir_id) {
                     local.pat.each_binding(|_, hir_id, _, _| {
                         self.tys.extend(self.fcx.node_ty_opt(hir_id));
                     });
@@ -509,7 +445,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 intravisit::walk_local(self, local);
             }
         }
-        let mut visitor = MarkedVisitor { fcx: self, gd, tys: vec![] };
+        let mut visitor = MarkedVisitor { fcx: self, tys: vec![] };
         visitor.visit_body(body);
         let mut vars = FxHashSet::default();
         for ty in visitor.tys {
@@ -685,10 +621,10 @@ minimized in the same way as captures, and recorded in `identify_ghost_code`'s s
 /// How the ExprUseVisitor treats pure spec code
 pub(crate) enum PureSpecMode {
     /// Don't visit pure spec code (to compute a closure's captures)
-    Skip(Arc<GhostDetectionCtxt>),
+    Skip(Arc<ClosureCaptureCtxt>),
     /// Visit only pure spec code (to compute a closure's spec captures). The counter is the number
     /// of enclosing pure spec calls; `PureSpecOnlyDelegate` only forwards uses when it's nonzero.
-    Only(Arc<GhostDetectionCtxt>, Rc<Cell<u32>>),
+    Only(Arc<ClosureCaptureCtxt>, Rc<Cell<u32>>),
 }
 
 /// What the ExprUseVisitor should do with an expression (see `PureSpecMode`)
@@ -812,7 +748,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let gd = self.root_ctxt.verus.pure_spec_detection.clone()?;
         struct VarsVisitor<'a, 'b, 'tcx> {
             fcx: &'a FnCtxt<'b, 'tcx>,
-            gd: &'a GhostDetectionCtxt,
+            gd: &'a ClosureCaptureCtxt,
             vars: FxHashSet<HirId>,
         }
         impl<'a, 'b, 'tcx> Visitor<'tcx> for VarsVisitor<'a, 'b, 'tcx> {

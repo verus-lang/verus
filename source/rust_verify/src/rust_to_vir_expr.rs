@@ -58,6 +58,7 @@ use crate::attributes::{
 };
 use crate::context::{BodyCtxt, Context, HeaderSetting};
 use crate::erase::{MiscCall, ResolvedCall};
+use crate::erasure_map_check::{check_ghost_construct, check_ghost_stmts, record_ghost_construct};
 use crate::fn_call_to_vir::{const_var_to_vir, fn_call_to_vir};
 use crate::rust_intrinsics_to_vir::int_intrinsic_constant_to_vir;
 use crate::rust_to_vir_base::{
@@ -1137,6 +1138,11 @@ pub(crate) fn block_expr_to_vir_inner<'tcx>(
         move |x: ExprX| Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(expr.span, &expr_typ()?, x)));
 
     if let Some(g_attr) = get_ghost_block_opt(bctx.ctxt.tcx.hir_attrs(expr.hir_id)) {
+        // Mode checking rejects a tracked block in exec code. A wrapped block is the argument of a
+        // checked call.
+        if g_attr == GhostBlockAttr::Proof {
+            check_ghost_construct(bctx, expr.hir_id)?;
+        }
         let bctx = &BodyCtxt { in_ghost: true, ..bctx.clone() };
         let block = block_to_vir(bctx, body, &expr.span, &expr_typ()?)?;
         let tracked = match g_attr {
@@ -1462,6 +1468,8 @@ pub(crate) fn check_proof_with_callee<'tcx>(
         }
     }
     EraseClosures(bctx).visit_expr(compiled_call);
+    // Accept the markers in the copy, which VIR does not translate
+    record_ghost_construct(bctx, compiled_call.hir_id);
 
     let Some(verified_call) = proof_with_verified_call(bctx, verified) else {
         return err_span(verified.span, "ill-formed `proof_with!` call");
@@ -1706,6 +1714,7 @@ fn invariant_block_to_vir<'tcx>(
     //      spend_open_invariant_credit($credit_expr);
     //      let (guard, mut $inner) = open_atomic_invariant_begin($eexpr);
     //      $bblock
+    //      #[verus::internal(ghost_call)]
     //      open_invariant_end(guard, $inner);
     //  }
     //
@@ -1754,6 +1763,9 @@ fn invariant_block_to_vir<'tcx>(
     } else {
         return malformed_inv_block_err(expr);
     }
+
+    // The `let` that opens the invariant and the call that closes it are ghost code
+    check_ghost_stmts(bctx, [open_stmt, close_stmt])?;
 
     let (vir_body, block_hir_id) = match mid_stmt.kind {
         StmtKind::Expr(e @ Expr { kind: ExprKind::Block(body, None), .. }) => {
@@ -1831,11 +1843,13 @@ fn open_au_block_to_vir<'tcx>(
 ) -> Result<ExprOrPlace, VirErr> {
     // ```
     // #[verifier::open_au_block] {
+    //     #[verus::internal(proof)]
     //     let guard = try_open_atomic_update_begin($au);
+    //     #[verus::internal(proof)]
     //     let $x = bind_lifetime_internal(&guard);
     //     let res = $body;
     //     match res {
-    //         res => try_open_atomic_update_end(guard, res),
+    //         res => #[verus::internal(ghost_wrapper)] try_open_atomic_update_end(guard, res),
     //         ..?
     //     }
     // }
@@ -2020,6 +2034,10 @@ fn open_au_block_to_vir<'tcx>(
     if res_bind != res_use || guard_bind != guard_use {
         return malformed_au_block_err(expr, line!());
     }
+
+    // The `let`s that open the update and the block's value are ghost code
+    check_ghost_stmts(bctx, [open_stmt, bind_stmt])?;
+    check_ghost_construct(bctx, close_expr.hir_id)?;
 
     let mut vir_stmts = Vec::new();
     for stmt in body_block.stmts {
@@ -4481,6 +4499,7 @@ fn expr_assign_to_vir_innermost<'tcx>(
 
 pub(crate) fn let_stmt_to_vir<'tcx>(
     bctx: &BodyCtxt<'tcx>,
+    let_hir_id: HirId,
     pattern: &rustc_hir::Pat<'tcx>,
     initializer: &Option<&Expr<'tcx>>,
     els: &Option<&Block<'tcx>>,
@@ -4489,6 +4508,9 @@ pub(crate) fn let_stmt_to_vir<'tcx>(
     let mode = get_var_mode(bctx.mode, attrs);
     let parsed_attrs = parse_attrs_opt(attrs, None);
     let infer_mode = parsed_attrs.contains(&Attr::InferMode);
+    if mode != Mode::Exec || infer_mode {
+        check_ghost_construct(bctx, let_hir_id)?;
+    }
     let prophetic = parsed_attrs.contains(&Attr::Prophetic);
     let els = if let Some(els) = els {
         if matches!(mode, Mode::Spec | Mode::Proof) {
@@ -4651,6 +4673,7 @@ fn unwrap_parameter_to_vir<'tcx>(
             Some(GhostBlockAttr::Proof),
             Some((hir_id2, hir_id_y, hir_id_get, Some(x2), Some(y), Some((mode, resolved_call)))),
         ) if x1 == x2 => {
+            check_ghost_stmts(bctx, [stmt1, stmt2])?;
             let mut erasure_info = bctx.erasure_info.borrow_mut();
             erasure_info.direct_var_modes.push((hir_id1, mode));
             erasure_info.direct_var_modes.push((hir_id2, mode));
@@ -4758,8 +4781,8 @@ pub(crate) fn stmt_to_vir<'tcx>(
                 }
             }
         }
-        StmtKind::Let(LetStmt { pat, ty: _, init, els, .. }) => {
-            let_stmt_to_vir(bctx, pat, init, els, bctx.ctxt.tcx.hir_attrs(stmt.hir_id))
+        StmtKind::Let(LetStmt { hir_id, pat, ty: _, init, els, .. }) => {
+            let_stmt_to_vir(bctx, *hir_id, pat, init, els, bctx.ctxt.tcx.hir_attrs(stmt.hir_id))
         }
     }
 }
@@ -4787,7 +4810,7 @@ pub(crate) fn stmts_to_vir<'tcx>(
 ) -> Result<Option<Vec<vir::ast::Stmt>>, VirErr> {
     if let Some(stmt) = stmts.next() {
         let attrs = crate::attributes::parse_attrs_opt(bctx.ctxt.tcx.hir_attrs(stmt.hir_id), None);
-        if let [Attr::UnwrapParameter] = attrs[..] {
+        if let [Attr::UnwrapParameter, ..] = attrs[..] {
             if let Some(stmt2) = stmts.next() {
                 return Ok(Some(unwrap_parameter_to_vir(bctx, stmt, stmt2)?));
             } else {

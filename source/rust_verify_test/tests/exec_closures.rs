@@ -781,11 +781,12 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
-    #[test] ens_type_doesnt_match ["vstd"] => verus_code! {
+    #[test] ens_type_doesnt_match ["vstd", "--allow-hand-written-internal-attrs"] => verus_code! {
         use vstd::prelude::*;
 
         fn foo() {
             let f = |x: u64| {
+                #[verus::internal(header_call)]
                 ensures(|b: bool| b);
                 x
             };

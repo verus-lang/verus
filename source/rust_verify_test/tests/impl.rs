@@ -35,8 +35,9 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_impl_no_self STRUCT.to_string() + verus_code_str! {
         impl Bike {
-            fn new() -> Bike {
-                ensures(|result: Bike| result.hard_tail);
+            fn new() -> (result: Bike)
+                ensures result.hard_tail,
+            {
                 Bike { hard_tail: true }
             }
         }
@@ -46,8 +47,9 @@ test_verify_one_file! {
 test_verify_one_file! {
     #[test] test_impl_no_self_fail_pub_private STRUCT.to_string() + verus_code_str! {
         impl Bike {
-            pub fn new() -> Bike {
-                ensures(|result: Bike| result.hard_tail);
+            pub fn new() -> (result: Bike)
+                ensures result.hard_tail,
+            {
                 Bike { hard_tail: true }
             }
         }
@@ -68,8 +70,9 @@ test_verify_one_file! {
                     self.hard_tail
                 }
 
-                pub fn new() -> Bike {
-                    ensures(|result: Bike| result.hard_tail);
+                pub fn new() -> (result: Bike)
+                    ensures result.hard_tail,
+                {
                     Bike { hard_tail: true }
                 }
             }
