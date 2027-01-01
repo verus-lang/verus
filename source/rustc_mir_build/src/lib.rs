@@ -43,6 +43,7 @@ pub mod verus_expr;
 pub mod verus_time_travel_prevention;
 
 use rustc_middle::util::Providers;
+pub use thir::cx::compiled_thir_body;
 
 pub fn verus_provide(providers: &mut Providers) {
     providers.queries.thir_body = thir::cx::thir_body;

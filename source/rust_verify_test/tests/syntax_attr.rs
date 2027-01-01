@@ -736,6 +736,27 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "in the compiled program, `f` here resolves to `call::f`, not to `f` (declared with `#[verus_spec(with ...)]`)")
 }
 
+// Const evaluation runs the verified calls in unverified bodies too, so their pairs are checked
+test_verify_one_file! {
+    #[test] test_proof_with_callee_shadowed_by_local_fn_in_external_function code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<u8>
+            ensures r == 1
+        )]
+        pub const fn f(x: u8) -> u8 { 1 }
+
+        #[verus_verify(external)]
+        pub const fn call() -> u8 {
+            const fn f(x: u8) -> u8 { 0 }
+
+            proof_with!{Ghost(0u8)}
+            f(7)
+        }
+    } => Err(err) => assert_vir_error_msg(err, "in the compiled program, `f` here resolves to `call::f`, not to `f` (declared with `#[verus_spec(with ...)]`)")
+}
+
 test_verify_one_file_with_options! {
     #[test] test_proof_with_callee_incremental ["--incremental"] => code!{
         // With incremental compilation, rustc sets the parent of item spans,
@@ -1492,6 +1513,29 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+test_verify_one_file! {
+    #[test] test_verus_spec_closure_in_with_const_fn_const_evaluation code!{
+        use vstd::prelude::*;
+        #[verus_spec(r => with Ghost(g): Ghost<u8>)]
+        pub const fn h() -> usize {
+            let w = 1u64;
+            let _c = #[verus_spec(result: u64 => ensures result == w)] move || w;
+            core::mem::size_of_val(&w)
+        }
+
+        #[verus_spec]
+        pub const fn call_h() -> usize {
+            proof_with!{Ghost(0u8)}
+            h()
+        }
+
+        #[verus_spec(ensures true)]
+        pub const W: usize = call_h();
+
+        const _: () = assert!(W == 8);
+    } => Ok(())
+}
+
 test_verify_crates! {
     #[test] test_proof_with_callee_in_const_fn_ghost_outputs_cross_crate [
         "a" => code! {
@@ -1529,6 +1573,36 @@ test_verify_crates! {
             }
         },
     ] => Ok(())
+}
+
+// Check const drop glue without the test prelude's const_destruct feature.
+test_verify_one_file_with_options! {
+    #[test] const_fn_with_an_output_whose_value_has_drop_glue ["--compile", "no-auto-import-verus_builtin"] => code! {
+        #![feature(proc_macro_hygiene)]
+        use vstd::prelude::*;
+
+        #[verus_spec(r => with Ghost(g): Ghost<u8> -> out: (Ghost<u8>, Ghost<u8>))]
+        pub const fn make_vec() -> Vec<u8> {
+            proof_with!{|= (Ghost(g), Ghost(g))}
+            Vec::new()
+        }
+
+        #[verus_spec]
+        pub const fn bound() -> Vec<u8> {
+            proof_with!{Ghost(1u8) => (Ghost(a), Ghost(b))}
+            let v = make_vec();
+            v
+        }
+
+        #[verus_spec]
+        pub const fn discarded() -> Vec<u8> {
+            proof_with!{Ghost(1u8) => _}
+            make_vec()
+        }
+
+        pub const BOUND: Vec<u8> = bound();
+        pub const DISCARDED: Vec<u8> = discarded();
+    } => Ok(())
 }
 
 // A `proof_with!` call that a macro puts in an argument of another `proof_with!` call is checked
@@ -2030,6 +2104,73 @@ test_verify_one_file! {
             ))]
             for i in 0..10 {
             }
+        }
+    } => Ok(())
+}
+
+// A user's macro can refer to ghost inputs and locals in the executable copy.
+#[test]
+fn test_unverified_callers_run_the_executable_code() {
+    let stdout = verify_compile_and_run(
+        code_str! {
+            use vstd::prelude::*;
+
+            verus! {
+            pub proof fn lemma_le(a: int, b: int) requires a <= b ensures a <= b {}
+            }
+
+            macro_rules! check_le {
+                ($a:expr, $b:ident) => { proof_decl! { lemma_le($a, $b); } };
+            }
+
+            #[verus_spec(r => with Ghost(bound): Ghost<int>, Tracked(t): Tracked<&mut int>
+                -> out: Ghost<int>
+                requires x as int <= bound, bound < 10)]
+            pub fn checked(x: u32) -> u32 {
+                proof_decl! { let ghost twice_bound: int = 2 * bound; }
+                check_le!(x as int, bound);
+                check_le!(x as int, twice_bound);
+                proof! { *t = *t + 1; }
+                proof_with! { |= Ghost(twice_bound) }
+                x
+            }
+
+            #[verifier::external]
+            fn main() {
+                println!("{}", checked(5));
+            }
+        },
+        &[],
+    );
+    assert_eq!(stdout, "5\n");
+}
+
+test_verify_one_file! {
+    #[test] test_unverified_copy_passes_on_an_unwrapped_input code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r => with tag: Ghost<u8> ensures r == x)]
+        fn inner(x: u8) -> u8 { x }
+
+        #[deny(unused_variables)]
+        #[verus_spec(r =>
+            with tag: Ghost<u8>, Ghost(g): Ghost<u8>, Tracked(t): Tracked<u8>
+            requires g == 1,
+            ensures r == x
+        )]
+        fn outer(x: u8) -> u8 {
+            proof_with!{ tag }
+            inner(x)
+        }
+
+        #[verus_spec(with n: u8)]
+        fn plain_input(x: u8) {}
+
+        // The copy leaves out a follow, also under a path to the attribute
+        #[verus_spec(r => with -> out: Ghost<u8>)]
+        fn output(x: u8) -> u8 {
+            #[vstd::prelude::verus_spec(with |= Ghost(x))]
+            x
         }
     } => Ok(())
 }

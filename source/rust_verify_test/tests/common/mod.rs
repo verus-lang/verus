@@ -676,8 +676,13 @@ pub fn verify_compile_and_run(code: &str, extra_args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let exe_name = if cfg!(target_os = "windows") { "test.exe" } else { "test" };
-    let run = std::process::Command::new(tempdir.path().join(exe_name))
-        .current_dir(tempdir.path())
+    run_compiled_binary(tempdir.path(), exe_name)
+}
+
+/// What the binary `exe_name` in `dir` prints. Panics if it fails.
+pub fn run_compiled_binary(dir: &std::path::Path, exe_name: &str) -> String {
+    let run = std::process::Command::new(dir.join(exe_name))
+        .current_dir(dir)
         .output()
         .expect("could not run the compiled binary");
     assert!(run.status.success(), "the binary failed:\n{}", String::from_utf8_lossy(&run.stderr));

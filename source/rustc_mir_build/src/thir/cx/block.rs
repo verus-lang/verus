@@ -78,6 +78,14 @@ impl<'tcx> ThirBuildCx<'tcx> {
 
                         // (Verus) In full-erasure mode, drop the initializer for ghost variables
                         let verus_erase_init = crate::verus::full_erasure_erase_let(self, stmt);
+                        if verus_erase_init
+                            && identify_ghost_code::is_compiled_body(
+                                self.tcx,
+                                self.verus_ctxt.local_def_id,
+                            )
+                        {
+                            return None;
+                        }
                         let else_block = if verus_erase_init {
                             None
                         } else {

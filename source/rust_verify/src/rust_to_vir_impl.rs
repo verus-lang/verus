@@ -349,7 +349,7 @@ fn translate_assoc_type<'tcx>(
 
 /// A trait default method declared with `#[verus_spec(with ...)]` becomes two trait methods:
 /// `_VERUS_VERIFIED_f` (verified, called by `proof_with!` in the verification run) and `f`
-/// (called in the compiled program).
+/// (called by unverified code and in a build without Verus).
 /// An impl that overrides one of them would make the verified and compiled programs
 /// dispatch to different functions, and the generated twins cannot be used as an
 /// override either (the unverified twin has `requires false`), so reject overriding them.

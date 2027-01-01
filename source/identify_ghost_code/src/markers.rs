@@ -26,6 +26,14 @@ pub enum Marker {
     /// On vstd's atomic-update block and its result. These are exec code, but only ghost code
     /// determines their type, so the type check may leave it unresolved.
     GhostDeterminedType,
+    /// On the const with the checks of a `global size_of` or `global layout` directive
+    SizeOf,
+    /// On the function that the macros generate for an `assume_specification`
+    ExternalFnSpecification,
+    /// On the function that the macros generate for a `reveal`
+    RevealFn,
+    /// On the method that the macros generate for the specification of a trait method
+    TraitMethodSpec,
 }
 
 impl Marker {
@@ -41,6 +49,10 @@ impl Marker {
             Marker::AtomicCallArgument => "atomic_call_argument",
             Marker::GhostCall => "ghost_call",
             Marker::GhostDeterminedType => "ghost_determined_type",
+            Marker::SizeOf => "size_of",
+            Marker::ExternalFnSpecification => "external_fn_specification",
+            Marker::RevealFn => "reveal_fn",
+            Marker::TraitMethodSpec => "trait_method_spec",
         }
     }
 }

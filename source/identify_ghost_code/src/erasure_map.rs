@@ -5,13 +5,15 @@ use rustc_hir::def::DefKind;
 use rustc_hir::def_id::LocalDefId;
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{HirId, HirIdSet, QPath};
+use rustc_middle::dep_graph::DepKind;
+use rustc_middle::traits::cache::WithDepNodeCache;
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Symbol;
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// The erasure maps computed so far, by typeck root
-static ERASURE_MAPS: LazyLock<Mutex<HashMap<LocalDefId, Arc<ErasureMap>>>> =
+/// The erasure maps computed so far, by typeck root. A query that looks up a map depends on what
+/// the map was built from, so an incremental build reruns the query when that changes.
+static ERASURE_MAPS: LazyLock<Mutex<WithDepNodeCache<LocalDefId, Arc<ErasureMap>>>> =
     LazyLock::new(Default::default);
 
 /// What the compiled program has in place of a node. The names in parentheses are the markers.
@@ -26,7 +28,8 @@ pub enum Action {
     ReplaceCall,
     /// The `let` without its initializer and `else` block, for a `let` such as `let ghost x = ..`
     EraseLet,
-    /// `proof_with_callee(verified, compiled)` erases to `compiled`
+    /// `verified` for `proof_with_callee(verified, compiled)`. A plain cargo build without Verus
+    /// uses `compiled`.
     ProofWithCall,
 }
 
@@ -71,23 +74,29 @@ impl ErasureMap {
 /// The erasure map of the typeck root of the body owner `def_id`
 pub fn erasure_map<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> Arc<ErasureMap> {
     let root = tcx.typeck_root_def_id_local(def_id);
-    if let Some(erasure_map) = ERASURE_MAPS.lock().unwrap().get(&root) {
-        return erasure_map.clone();
+    if let Some(erasure_map) = ERASURE_MAPS.lock().unwrap().get(&root, tcx) {
+        return erasure_map;
     }
-    let erasure_map = Arc::new(build(tcx, root));
-    ERASURE_MAPS.lock().unwrap().insert(root, erasure_map.clone());
+    let (erasure_map, dep_node) =
+        tcx.dep_graph.with_anon_task(tcx, DepKind::TraitSelect, || Arc::new(build(tcx, root)));
+    ERASURE_MAPS.lock().unwrap().insert(root, dep_node, erasure_map.clone());
     erasure_map
 }
 
-/// Whether `def_id` is a spec or proof function
+/// Whether `def_id` is a spec or proof function. In the build session, also a function that the
+/// macros generate for ghost code such as `reveal`.
 fn is_ghost_function<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> bool {
     let attrs = tcx.hir_attrs(tcx.local_def_id_to_hir_id(def_id));
+    let generated = [Marker::ExternalFnSpecification, Marker::RevealFn, Marker::TraitMethodSpec];
     matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
-        && (has_marker(attrs, Marker::Spec) || has_marker(attrs, Marker::Proof))
+        && (has_marker(attrs, Marker::Spec)
+            || has_marker(attrs, Marker::Proof)
+            || crate::is_build_session() && generated.iter().any(|m| has_marker(attrs, *m)))
 }
 
 /// Whether `def_id` is a const or static without a value in the compiled program: a spec const or
-/// static, or a proof const that is not `pub`
+/// static, or a proof const that is not `pub`. During verification, also the const with the checks
+/// of `global size_of`, since verification may assume a layout other than the host's.
 pub fn has_stub_body<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> bool {
     let attrs = tcx.hir_attrs(tcx.local_def_id_to_hir_id(def_id));
     match tcx.def_kind(def_id) {
@@ -95,6 +104,7 @@ pub fn has_stub_body<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> bool {
         DefKind::Const { .. } | DefKind::AssocConst { .. } => {
             has_marker(attrs, Marker::Spec)
                 || has_marker(attrs, Marker::Proof) && !tcx.visibility(def_id).is_public()
+                || has_marker(attrs, Marker::SizeOf) && !crate::is_build_session()
         }
         _ => false,
     }

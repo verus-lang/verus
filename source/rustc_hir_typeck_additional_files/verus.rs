@@ -610,6 +610,9 @@ pure spec code (e.g., in an `assert`) isn't captured. Pure spec code is erased e
 for lifetime checking, so the closure body's MIR never refers to such a variable.
 (Variables used by other ghost code, e.g., `let ghost a = b;`, are still captured.)
 
+In a body for which `identify_ghost_code::is_compiled_body`, a closure captures only what its
+non-ghost code uses (`PureSpecMode::SkipErased`).
+
 For time-travel prevention, the rustc_mir_build fork still needs the places used by the
 closure's pure spec code (the "spec captures"), which it checks against their shadow variables
 at the point where the closure is created. These are computed by a second pass of the
@@ -622,6 +625,8 @@ minimized in the same way as captures, and recorded in `identify_ghost_code`'s s
 pub(crate) enum PureSpecMode {
     /// Don't visit pure spec code (to compute a closure's captures)
     Skip(Arc<ClosureCaptureCtxt>),
+    /// Don't visit any erased code (to compute the captures that the compiled program has)
+    SkipErased(Arc<ErasureMap>),
     /// Visit only pure spec code (to compute a closure's spec captures). The counter is the number
     /// of enclosing pure spec calls; `PureSpecOnlyDelegate` only forwards uses when it's nonzero.
     Only(Arc<ClosureCaptureCtxt>, Rc<Cell<u32>>),
@@ -645,6 +650,8 @@ impl PureSpecMode {
         match self {
             PureSpecMode::Skip(gd) if gd.is_pure_spec_call(callee) => PureSpecAction::Skip,
             PureSpecMode::Skip(_) => PureSpecAction::Visit,
+            PureSpecMode::SkipErased(map) if map.is_erased(expr.hir_id) => PureSpecAction::Skip,
+            PureSpecMode::SkipErased(_) => PureSpecAction::Visit,
             // Uses in `old(...)` etc. don't need time-travel checks, so they aren't spec captures
             PureSpecMode::Only(gd, _) if gd.is_no_shadow_check_call(callee) => PureSpecAction::Skip,
             PureSpecMode::Only(gd, _) if gd.is_pure_spec_call(callee) => {
@@ -724,7 +731,13 @@ impl<'tcx, D: Delegate<'tcx>> Delegate<'tcx> for PureSpecOnlyDelegate<D> {
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// The mode for computing a closure's captures (None if there's no ghost code to skip)
     pub(crate) fn verus_capture_pure_spec_mode(&self) -> Option<PureSpecMode> {
-        self.root_ctxt.verus.pure_spec_detection.clone().map(PureSpecMode::Skip)
+        let verus = &self.root_ctxt.verus;
+        if identify_ghost_code::is_compiled_body(self.tcx, self.body_def_id)
+            && let Some(erasure_map) = &verus.erasure_map
+        {
+            return Some(PureSpecMode::SkipErased(erasure_map.clone()));
+        }
+        verus.pure_spec_detection.clone().map(PureSpecMode::Skip)
     }
 
     /// The mode for computing a closure's spec captures, with the counter for
@@ -745,10 +758,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         &self,
         body: &'tcx hir::Body<'tcx>,
     ) -> Option<FxHashSet<HirId>> {
-        let gd = self.root_ctxt.verus.pure_spec_detection.clone()?;
+        let mode = self.verus_capture_pure_spec_mode()?;
         struct VarsVisitor<'a, 'b, 'tcx> {
             fcx: &'a FnCtxt<'b, 'tcx>,
-            gd: &'a ClosureCaptureCtxt,
+            mode: PureSpecMode,
             vars: FxHashSet<HirId>,
         }
         impl<'a, 'b, 'tcx> Visitor<'tcx> for VarsVisitor<'a, 'b, 'tcx> {
@@ -759,9 +772,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             }
 
             fn visit_expr(&mut self, expr: &'tcx hir::Expr<'tcx>) {
-                let callee =
-                    identify_ghost_code::expr_callee(&self.fcx.typeck_results.borrow(), expr);
-                if self.gd.is_pure_spec_call(callee) {
+                let action = self.mode.action(&self.fcx.typeck_results.borrow(), expr);
+                if let PureSpecAction::Skip = action {
                     return;
                 }
                 if let hir::ExprKind::Path(hir::QPath::Resolved(None, path)) = expr.kind
@@ -772,7 +784,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 intravisit::walk_expr(self, expr);
             }
         }
-        let mut visitor = VarsVisitor { fcx: self, gd: &gd, vars: FxHashSet::default() };
+        let mut visitor = VarsVisitor { fcx: self, mode, vars: FxHashSet::default() };
         visitor.visit_body(body);
         Some(visitor.vars)
     }

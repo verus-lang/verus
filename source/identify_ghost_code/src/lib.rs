@@ -33,7 +33,33 @@ use rustc_hir::HirId;
 use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_middle::ty::{self, TyKind};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
+
+/// The typeck roots that Verus verifies, or None in the build session
+static VERIFIED_BODIES: OnceLock<Option<Arc<HashSet<LocalDefId>>>> = OnceLock::new();
+
+/// Must be called before rustc type-checks any body
+pub fn set_verified_bodies(roots: Option<Arc<HashSet<LocalDefId>>>) {
+    assert!(VERIFIED_BODIES.set(roots).is_ok(), "VERIFIED_BODIES has already been set");
+}
+
+pub fn verified_bodies() -> Option<&'static HashSet<LocalDefId>> {
+    VERIFIED_BODIES.get()?.as_deref()
+}
+
+pub fn is_build_session() -> bool {
+    matches!(VERIFIED_BODIES.get(), Some(None))
+}
+
+/// Whether this session handles the body `def_id` as the compiled program does, without its ghost
+/// code: every body in the build session, and a body that Verus does not verify
+pub fn is_compiled_body(tcx: ty::TyCtxt<'_>, def_id: LocalDefId) -> bool {
+    match VERIFIED_BODIES.get() {
+        None => false,
+        Some(None) => true,
+        Some(Some(roots)) => !roots.contains(&tcx.typeck_root_def_id_local(def_id)),
+    }
+}
 
 /// The callees that the closure capture analysis treats specially, set before type checking
 /// (`set_closure_capture_ctxt`)

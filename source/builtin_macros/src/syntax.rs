@@ -1562,10 +1562,7 @@ impl Visitor {
         let mut unwrap_ghost_tracked: Vec<Stmt> = Vec::new();
 
         let has_body = semi_token.is_none();
-        if self.erase_ghost.erase()
-            && has_body
-            && !matches!(sig.mode, FnMode::Exec(_) | FnMode::Default)
-        {
+        if has_body && !matches!(sig.mode, FnMode::Exec(_) | FnMode::Default) {
             filter_ghost_stub_attrs(attrs);
         }
         let atomic_perm_clause = self.handle_atomic_spec(sig, vis, &mut stmts);
@@ -2365,24 +2362,16 @@ impl Visitor {
                         }
                     };
                     let span = item.span();
-                    let static_assert_size = if self.erase_ghost.erase() {
-                        quote! {
-                            if ::core::mem::size_of::<#type_>() != #size_lit {
-                                ::core::panic!("does not have the expected size");
-                            }
+                    let static_assert_size = quote! {
+                        if ::core::mem::size_of::<#type_>() != #size_lit {
+                            ::core::panic!("does not have the expected size");
                         }
-                    } else {
-                        quote! {}
                     };
                     let static_assert_align = if let Some(align_lit) = align_lit {
-                        if self.erase_ghost.erase() {
-                            quote! {
-                                if ::core::mem::align_of::<#type_>() != #align_lit {
-                                    ::core::panic!("does not have the expected alignment");
-                                }
+                        quote! {
+                            if ::core::mem::align_of::<#type_>() != #align_lit {
+                                ::core::panic!("does not have the expected alignment");
                             }
-                        } else {
-                            quote! {}
                         }
                     } else {
                         quote! {}
@@ -2446,17 +2435,17 @@ impl Visitor {
                 Item::BroadcastUse(item_broadcast_use) => {
                     let span = item.span();
                     let paths = &item_broadcast_use.paths;
-                    if self.erase_ghost.erase() {
-                        if item_broadcast_use.warning {
-                            #[cfg(verus_keep_ghost)]
-                            proc_macro::Diagnostic::spanned(
-                                span.unwrap(),
-                                proc_macro::Level::Warning,
-                                "Outdated syntax for broadcast use.\n\
+                    #[cfg(verus_keep_ghost)]
+                    if item_broadcast_use.warning {
+                        proc_macro::Diagnostic::spanned(
+                            span.unwrap(),
+                            proc_macro::Level::Warning,
+                            "Outdated syntax for broadcast use.\n\
                                          Use curly braces for multiple uses.",
-                            )
-                            .emit();
-                        }
+                        )
+                        .emit();
+                    }
+                    if self.erase_ghost.erase() {
                         *item = Item::Verbatim(quote! { const _: () = (); });
                     } else {
                         let stmts: Vec<Stmt> = paths.iter().map(|path| Stmt::Expr(Expr::Verbatim(

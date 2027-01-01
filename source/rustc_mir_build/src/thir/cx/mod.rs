@@ -17,8 +17,22 @@ pub(crate) fn thir_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     owner_def: LocalDefId,
 ) -> Result<(&'tcx Steal<Thir<'tcx>>, ExprId), ErrorGuaranteed> {
+    if let Some(result) = compiled_thir_body(tcx, owner_def) {
+        return result; // Verus
+    }
     let (thir, expr) = thir_body_inner(tcx, owner_def, None)?;
     Ok((tcx.alloc_steal_thir(thir), expr))
+}
+
+/// (Verus) The fully erased THIR of a body for which `is_compiled_body`
+pub fn compiled_thir_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    owner_def: LocalDefId,
+) -> Option<rustc_middle::queries::thir_body::ProvidedValue<'tcx>> {
+    let full_erasure = crate::verus::get_full_erasure_ctxt()
+        .filter(|_| identify_ghost_code::is_compiled_body(tcx, owner_def))?;
+    let result = thir_body_full_erasure(tcx, owner_def, full_erasure);
+    Some(result.map(|(thir, expr)| (tcx.alloc_steal_thir(thir), expr)))
 }
 
 /// Build the THIR in Verus's "full erasure" mode (see verus.rs).

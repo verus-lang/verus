@@ -245,7 +245,7 @@ pub fn get_future_output_type<T>(_x: impl Future<Output = T>) -> T {
 // In the verification run, `proof_with!{..} f(args)` becomes
 // `proof_with_callee(_VERUS_VERIFIED_f(args, ghost_args), f(args))`
 // (the first argument may also be wrapped by `=>` outputs and `|=` follows).
-// The second argument is the call as it appears in the compiled program;
+// The second argument is the call as it appears in a build without Verus;
 // it is never evaluated or verified, and rust_verify only uses it to check
 // that it resolves to the `f` declared with #[verus_spec(with ...)]
 // together with the verified callee `_VERUS_VERIFIED_f`.
@@ -2583,8 +2583,9 @@ pub fn array_index<T, const N: usize>(_a: [T; N], _i: int) -> T {
 
 #[cfg(verus_keep_ghost)]
 #[rustc_diagnostic_item = "verus::verus_builtin::erased_ghost_value"]
-pub fn erased_ghost_value<S, T>(_: S) -> T {
-    unimplemented!()
+#[track_caller]
+pub const fn erased_ghost_value<S, T>(_: S) -> T {
+    panic!("ghost code has no executable body")
 }
 
 #[cfg(verus_keep_ghost)]

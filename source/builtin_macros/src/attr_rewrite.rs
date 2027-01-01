@@ -217,6 +217,8 @@ pub(crate) fn rewrite_verus_attribute(
 struct ExecReplacer {
     erase: EraseGhost,
     inside_external_code: bool,
+    /// Remove the `|= ..` of `proof_with!`, since an unverified copy returns no ghost outputs
+    drop_follows: bool,
 }
 
 impl VisitMut for ExecReplacer {
@@ -246,6 +248,11 @@ impl VisitMut for ExecReplacer {
         // Ignore verus_spec in non-verification mode.
         // Thus, non-verification mode does not need to use unstable features.
         if self.erase.keep() {
+            if let (true, syn::Meta::List(list)) = (self.drop_follows, &mut node.meta) {
+                if list.path.segments.last().is_some_and(|name| name.ident == VERUS_SPEC) {
+                    list.tokens = without_follows(&list.tokens);
+                }
+            }
             return;
         }
         if let Some(last) = node.path().segments.last() {
@@ -299,6 +306,9 @@ impl VisitMut for ExecReplacer {
         for stmt in &mut block.stmts {
             match stmt {
                 syn::Stmt::Macro(syn::StmtMacro { mac, .. }) if mac.path.is_ident("proof_with") => {
+                    if self.drop_follows {
+                        mac.tokens = without_follows(&mac.tokens);
+                    }
                     verus_syn::Token![with](mac.span()).to_tokens(&mut with_args);
                     mac.tokens.to_tokens(&mut with_args);
                 }
@@ -541,12 +551,12 @@ pub(crate) fn replace_block(
     fblock: &mut syn::Block,
     inside_external_code: bool,
 ) {
-    let mut replacer = ExecReplacer { erase, inside_external_code };
+    let mut replacer = ExecReplacer { erase, inside_external_code, drop_follows: false };
     replacer.visit_block_mut(fblock);
 }
 
 pub(crate) fn replace_expr(erase: EraseGhost, expr: &mut syn::Expr) {
-    let mut replacer = ExecReplacer { erase, inside_external_code: false };
+    let mut replacer = ExecReplacer { erase, inside_external_code: false, drop_follows: false };
     replacer.visit_expr_mut(expr);
 }
 
@@ -782,7 +792,7 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
             // we add `requires false` and thus prevent verified function to use it.
             // Allow unverified code to use the function without changing in/output.
             if let Some(with) = &spec_attr.spec.with {
-                let mut extra_funs = rewrite_unverified_func(&mut fun, with.with.span(), erase);
+                let mut extra_funs = rewrite_unverified_func(&mut fun, with, erase);
 
                 if crate::rustdoc::env_rustdoc() {
                     if let Some(unverified_fun) = extra_funs.last_mut() {
@@ -1065,6 +1075,18 @@ fn apply_follows(erase: &EraseGhost, expr: &mut Expr, follow_tokens: TokenStream
     );
 }
 
+/// The tokens of a `proof_with!` invocation before its `|=` follows, which come last
+fn without_follows(tokens: &TokenStream) -> TokenStream {
+    use proc_macro2::TokenTree;
+    let is_punct = |t: &TokenTree, c| matches!(t, TokenTree::Punct(p) if p.as_char() == c);
+    let mut tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    if let Some(end) = tokens.windows(2).position(|t| is_punct(&t[0], '|') && is_punct(&t[1], '='))
+    {
+        tokens.truncate(end);
+    }
+    tokens.into_iter().collect()
+}
+
 fn is_tracked_ghost_expr(expr: &verus_syn::Expr) -> bool {
     // check expr is of the form Tracked(...) or Ghost(...)
     if let verus_syn::Expr::Call(verus_syn::ExprCall { func, .. }) = expr {
@@ -1131,13 +1153,13 @@ fn rewrite_with_expr(
 ) -> Vec<verus_syn::Stmt> {
     let verus_syn::WithSpecOnExpr { inputs, outputs, follows, erased_fields, .. } = call_with_spec;
 
-    // The call as it appears in the compiled program (where it is not renamed).
+    // The call as it appears in a build without Verus (where it is not renamed).
     // rust_verify checks that it resolves to the twin of the renamed verified callee.
     let mut compiled_call: Option<Expr> = None;
     if outputs.is_some() || inputs.len() > 0 {
         let mut original = expr.clone();
         // Nested proof_with! calls in the arguments were already rewritten;
-        // use their compiled-program versions in the copy.
+        // use the calls as written in the copy.
         StripProofWithCallee { func: proof_with_callee_path(expr.span()).to_string() }
             .visit_expr_mut(&mut original);
         match expr {
@@ -1264,13 +1286,14 @@ impl VisitMut for StripProofWithCallee {
 
 // Create a copy of function with unverified function signature, to enable
 // seamless use of unverified call to the function in verification.
-// In keep mode, its body is `requires false` followed by `unimplemented!()`,
-// or, for a const fn, by its executable code without the proof code.
+// In keep mode, its body is `requires false`, declarations of the `with` inputs and the
+// verified function's body without its `|=` follows.
 fn rewrite_unverified_func(
     fun: &mut syn::ItemFn,
-    span: proc_macro2::Span,
+    with: &verus_syn::WithSpecOnFn,
     erase: EraseGhost,
 ) -> Vec<syn::ItemFn> {
+    let span = with.with.span();
     let mut ret = vec![];
     let mut unverified_fun = fun.clone();
     let unimplemented = syn::Stmt::Expr(
@@ -1292,22 +1315,11 @@ fn rewrite_unverified_func(
         ));
     }
     if let Some(block) = unverified_fun.block_mut() {
-        // For an unverified function, if it is in keep mode,
-        // we erase the function body to avoid using
-        // proof code, since we do not need to verify anything in unverified
-        // function and we never pass ghost/tracked to unverified function
-        // and so it may cause errors due to undefined vars.
-        // Since the body is erased only in keep mode, we still
-        // see correct body in generated executable in erase mode.
-        // A const fn keeps its executable code, without the proof code,
-        // because const evaluation during type checking may call it.
         if erase.keep() {
-            if fun.sig.constness.is_some() {
-                replace_block(EraseGhost::Erase, block, has_external_code_syn(&fun.attrs));
-            } else {
-                block.stmts.clear();
-                block.stmts.push(unimplemented.clone());
-            }
+            let inside_external_code = has_external_code_syn(&fun.attrs);
+            ExecReplacer { erase, inside_external_code, drop_follows: true }.visit_block_mut(block);
+            // The body's ghost code names the `with` inputs, which unverified callers do not pass
+            block.stmts.splice(0..0, with.inputs.iter().flat_map(with_input_declaration));
             block.stmts.insert(0, precondition_false);
         }
     }
@@ -1325,4 +1337,32 @@ fn rewrite_unverified_func(
     }
     ret.push(unverified_fun);
     ret
+}
+
+/// The declaration of the `with` input `p: T` in the unverified copy. A `Ghost` or `Tracked` input
+/// gets a value, since executable code can pass it on.
+fn with_input_declaration(arg: &verus_syn::FnArg) -> Vec<syn::Stmt> {
+    let verus_syn::FnArgKind::Typed(verus_syn::PatType { pat, ty, .. }) = &arg.kind else {
+        return vec![];
+    };
+    let is_wrapper = |path: &verus_syn::Path, has_args: bool| {
+        path.segments.last().is_some_and(|name| {
+            (name.ident == "Ghost" || name.ident == "Tracked")
+                && name.arguments.is_none() != has_args
+        })
+    };
+    let declaration = if matches!(&**pat, verus_syn::Pat::TupleStruct(p) if is_wrapper(&p.path, false))
+        || matches!(&**ty, verus_syn::Type::Path(p) if is_wrapper(&p.path, true))
+    {
+        let mut pat = (**pat).clone();
+        let (x_declares, x_assigns) = syntax::rewrite_exe_pat(&mut pat);
+        quote_spanned!(arg.span() => {
+            let #pat: #ty = <#ty>::assume_new();
+            #(#x_declares)*
+            #[#VERUS_INTERNAL(proof_block)] { #(#x_assigns)* }
+        })
+    } else {
+        quote_spanned!(arg.span() => { let #pat: #ty; })
+    };
+    parse2::<syn::Block>(declaration).expect("declaration of a `with` input").stmts
 }

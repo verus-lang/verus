@@ -2162,11 +2162,9 @@ test_verify_one_file! {
         }
     } => Ok(err) => {
         assert!(err.errors.len() == 0);
-        assert!(err.warnings.len() == 4);
+        assert!(err.warnings.len() == 2);
         assert!(err.warnings[0].message.contains("label name `'a` shadows a label name that is already in scope"));
         assert!(err.warnings[1].message.contains("1 warning emitted"));
-        assert!(err.warnings[2].message.contains("label name `'a` shadows a label name that is already in scope"));
-        assert!(err.warnings[3].message.contains("1 warning emitted"));
     }
 }
 

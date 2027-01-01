@@ -1000,6 +1000,7 @@ pub(crate) fn parse_attrs(
                                 | "atomic_call_argument"
                                 | "ghost_call"
                                 | "ghost_determined_type"
+                                | "trait_method_spec"
                         ) => {}
                     _ => {
                         return err_span(span, "unrecognized internal attribute");
