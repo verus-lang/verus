@@ -4807,8 +4807,15 @@ pub(crate) fn closure_to_vir<'tcx>(
     is_spec_fn: bool,
     proof_fn_modes: Option<(Arc<Vec<Mode>>, Mode)>,
 ) -> Result<vir::ast::Expr, VirErr> {
-    if let ExprKind::Closure(Closure { fn_decl, body: body_id, def_id, .. }) = &closure_expr.kind {
+    if let ExprKind::Closure(Closure { fn_decl, body: body_id, def_id, capture_clause, .. }) =
+        &closure_expr.kind
+    {
         unsupported_err_unless!(!fn_decl.c_variadic(), closure_expr.span, "C-variadic closures");
+        unsupported_err_unless!(
+            !matches!(capture_clause, rustc_hir::CaptureBy::Use { .. }),
+            closure_expr.span,
+            "`use` closures"
+        );
         internal_err_unless!(
             matches!(fn_decl.implicit_self(), rustc_hir::ImplicitSelfKind::None),
             closure_expr.span,

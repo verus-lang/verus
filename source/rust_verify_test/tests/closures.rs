@@ -242,6 +242,20 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+test_verify_one_file_with_options! {
+    #[test] use_closure_unsupported ["no-auto-import-verus_builtin"] => code! {
+        #![feature(ergonomic_clones)]
+        use vstd::prelude::*;
+        verus! {
+        macro_rules! mk { () => { use || {} } }
+        fn test() {
+            let f = mk!();
+            f();
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `use` closures")
+}
+
 test_verify_one_file! {
     #[test] return_in_closure verus_code! {
         proof fn p(){
