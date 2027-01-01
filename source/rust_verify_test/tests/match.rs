@@ -1663,6 +1663,50 @@ test_verify_one_file! {
     } => Ok(())
 }
 
+test_verify_one_file_with_options! {
+    #[test] immut_ref_pattern_on_mut_ref ["no-auto-import-verus_builtin"] => code! {
+        #![feature(ref_pat_eat_one_layer_2024)]
+        #![allow(incomplete_features)]
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+            fn test<T: Copy>(a: T, c: T)
+                requires a != c,
+            {
+                let mut v = a;
+                let r1 = &mut v;
+                let &x1 = r1;
+                let r2 = &mut v;
+                let &x2 = r2;
+                *r2 = c;
+                assert(x1 != x2); // FAILS
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] immut_ref_pattern_on_mut_ref_ok ["no-auto-import-verus_builtin"] => code! {
+        #![feature(ref_pat_eat_one_layer_2024)]
+        #![allow(incomplete_features)]
+
+        use verus_builtin::*;
+        use verus_builtin_macros::*;
+
+        verus! {
+            fn test<T: Copy>(a: T, c: T) {
+                let mut v = a;
+                let r = &mut v;
+                let &x = r;
+                *r = c;
+                assert(x == a);
+            }
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] float_patterns verus_code! {
         const ZERO: f64 = 0.0;

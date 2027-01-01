@@ -1017,7 +1017,8 @@ pub(crate) fn pattern_to_vir_unadjusted<'tcx>(
 
             let subpattern = pattern_to_vir(bctx, subpat)?;
 
-            match mutability {
+            // a `&` pattern can match a `&mut` reference (ref_pat_eat_one_layer_2024)
+            match bctx.types.node_type(pat.hir_id).ref_mutability().unwrap_or(*mutability) {
                 Mutability::Not => PatternX::ImmutRef(subpattern), // '&' pattern
                 Mutability::Mut => PatternX::MutRef(subpattern),   // '&mut' pattern
             }
